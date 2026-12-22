@@ -100,9 +100,10 @@ use self::client::{ClusterAccess, Created, KubeClient, KubeTransport};
 pub use self::manifest::KubernetesBackendConfig;
 use self::manifest::{EPOCH_KEY, GENERATION_KEY, INCARNATION_ANNOTATION, RESOURCE_KEY_ANNOTATION};
 use self::objects::{PersistentVolumeClaim, Pod};
+use crate::ssh_host_keys::SshHostKeys;
 use narsor_controller_runtime::backend::{
-    ArchiveProgress, BackendError, BackendResult, ExecutionBackend, Provisioned, ReaderStart,
-    Removal, StorageState, TaskObservation, TaskResources, WakeListener, WakeSignal,
+    ArchiveProgress, BackendError, BackendResult, ExecutionBackend, PreLaunch, Provisioned,
+    ReaderStart, Removal, StorageState, TaskObservation, TaskResources, WakeListener, WakeSignal,
     WorkloadLaunch, WorkloadPhase, WorkloadState,
 };
 use narsor_model::domain::TaskId;
@@ -118,6 +119,10 @@ pub struct KubernetesBackend {
     listener: Arc<WakeListener>,
     /// Starts the Pod watch, once, at the first wait.
     following: Arc<Once>,
+    /// The SSH host keys of the tasks' repository hosts, recorded before a
+    /// launch and given to the runner ([`crate::ssh_host_keys`]). `None`
+    /// gives a runner no host key and records none.
+    ssh_host_keys: Option<SshHostKeys>,
 }
 
 impl Clone for KubernetesBackend {
@@ -128,6 +133,7 @@ impl Clone for KubernetesBackend {
             listener: Arc::new(self.wake.listen()),
             wake: self.wake.clone(),
             following: Arc::clone(&self.following),
+            ssh_host_keys: self.ssh_host_keys.clone(),
         }
     }
 }
@@ -168,7 +174,15 @@ impl KubernetesBackend {
             listener: Arc::new(wake.listen()),
             wake,
             following: Arc::new(Once::new()),
+            ssh_host_keys: None,
         })
+    }
+
+    /// This adapter, recording the SSH host keys of its tasks' repository
+    /// hosts in `keys` before a launch.
+    pub fn with_ssh_host_keys(mut self, keys: SshHostKeys) -> Self {
+        self.ssh_host_keys = Some(keys);
+        self
     }
 
     /// The configuration.
@@ -286,7 +300,15 @@ impl KubernetesBackend {
         create_storage: bool,
     ) -> BackendResult<Provisioned> {
         // Everything that can be refused is refused before the first call.
-        let plan = manifest::plan(launch, &self.config)?;
+        let mut plan = manifest::plan(launch, &self.config)?;
+        if let Some(keys) = &self.ssh_host_keys {
+            let spec = serde_json::from_value(launch.launch_spec.clone()).map_err(|error| {
+                BackendError::rejected(format!("the launch spec is malformed: {error}"))
+            })?;
+            plan.ssh_args = keys.runner_args(&spec).map_err(|error| {
+                BackendError::transient(format!("cannot read the recorded SSH host keys: {error}"))
+            })?;
+        }
         let namespace = self.client.namespace();
         let pod = manifest::pod(&self.config, namespace, task, launch, &plan);
 
@@ -503,6 +525,25 @@ impl ExecutionBackend for KubernetesBackend {
 
     fn image_capability(&self) -> Option<narsor_protocol::controller::ImageCapability> {
         Some(manifest::image_capability(&self.config))
+    }
+
+    /// Waits until the SSH host keys of the task's repository hosts are
+    /// recorded, before anything is issued or created; the scans run in the
+    /// background ([`SshHostKeys::record_missing`]).
+    async fn pre_launch(
+        &self,
+        _task_id: &TaskId,
+        spec: &narsor_model::domain::TaskLaunchSpec,
+    ) -> PreLaunch {
+        let Some(keys) = self.ssh_host_keys.clone() else {
+            return PreLaunch::Proceed;
+        };
+        let spec = spec.clone();
+        tokio::task::spawn_blocking(move || keys.record_missing(&spec))
+            .await
+            .unwrap_or_else(|error| PreLaunch::Wait {
+                detail: format!("the SSH host key scan failed: {error}"),
+            })
     }
 
     async fn changed(&self) {

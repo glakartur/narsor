@@ -5,6 +5,7 @@
 //! | `catalog-set list [--json]` | the registered sets with their copy, updates and problems, and the problems of `catalog-sets.yaml` |
 //! | `catalog-set update [<PREFIX>] [--no-wait]` | asks for an update of one set or of all sets, and waits until it ends |
 //! | `catalog-set check` | asks for a local check of `catalog-sets.yaml` now, without a git update |
+//! | `catalog-set forget-host-key <HOST>` | makes the server forget the SSH host key it recorded for a host of a set fetch |
 //!
 //! The server does not wait for an update (KTD10): `update` asks for it,
 //! then reads the list every [`POLL_INTERVAL`] until no requested set is
@@ -25,14 +26,14 @@ use futures::future::BoxFuture;
 
 use super::catalog_set_text::{
     attempts_before, catalog_set_list_output, catalog_set_update_output, failed_sets,
-    update_pending,
+    forget_host_key_output, update_pending,
 };
 use super::commands::{CliError, Result};
 use super::remote::failure;
 use super::task_text::safe_json_output;
 use crate::api::{ApiClient, ClientError, ServerTarget};
 use crate::config::Flags;
-use crate::controller_protocol::CatalogSetListResponse;
+use crate::controller_protocol::{CatalogSetForgetHostKeyResponse, CatalogSetListResponse};
 use crate::domain::without_unsafe_chars;
 
 /// How often `update` reads the list while it waits.
@@ -67,6 +68,16 @@ pub enum CatalogSetCommand {
     /// check (every 15 minutes). It updates only a due set, for example one
     /// whose registration changed; it does not fetch the other sets.
     Check,
+
+    /// Makes the server forget the SSH host key it recorded for a host of a
+    /// set fetch, so the next update records the key the host has now. Use
+    /// it only when you know why the host's key changed.
+    ForgetHostKey {
+        /// The host as the set problem names it: `host`, or `[host]:port`
+        /// for a port other than 22.
+        #[arg(value_name = "HOST")]
+        host: String,
+    },
 }
 
 /// What a command prints, and the failure it ends with, if any: `update`
@@ -123,6 +134,12 @@ pub trait CatalogSetApi: Send + Sync {
     fn check_catalog_sets(
         &self,
     ) -> BoxFuture<'_, std::result::Result<CatalogSetListResponse, ClientError>>;
+
+    /// Asks the server to forget the recorded SSH host key of `host`.
+    fn forget_host_key<'a>(
+        &'a self,
+        host: &'a str,
+    ) -> BoxFuture<'a, std::result::Result<CatalogSetForgetHostKeyResponse, ClientError>>;
 }
 
 impl CatalogSetApi for ApiClient {
@@ -143,6 +160,13 @@ impl CatalogSetApi for ApiClient {
         &self,
     ) -> BoxFuture<'_, std::result::Result<CatalogSetListResponse, ClientError>> {
         Box::pin(ApiClient::check_catalog_sets(self))
+    }
+
+    fn forget_host_key<'a>(
+        &'a self,
+        host: &'a str,
+    ) -> BoxFuture<'a, std::result::Result<CatalogSetForgetHostKeyResponse, ClientError>> {
+        Box::pin(ApiClient::forget_catalog_set_host_key(self, host))
     }
 }
 
@@ -199,6 +223,13 @@ where
                  `narsor-cli catalog-set list`.\n"
                     .to_string(),
             ))
+        }
+        CatalogSetCommand::ForgetHostKey { host } => {
+            let answer = api
+                .forget_host_key(&host)
+                .await
+                .map_err(|error| failure("Could not forget the SSH host key", error))?;
+            Ok(Outcome::done(forget_host_key_output(&answer)))
         }
     }
 }

@@ -114,6 +114,7 @@ controller:
     insecure_process_mode: false   # true lets a network server's own controller run tasks in the process mode
     workspace_roots: []        # not set: server.local_workspace_roots; a list set here counts, even an empty one
     catalog: ""                # where profiles/ and the task image definition runtime/runtime.yaml are; empty: server.catalog
+    remote_repositories: approve   # with a server on another machine: approve (each repository address on this computer) or trust
 runner:
   agent_args:                  # by harness (claude, codex, opencode, copilot); only the running harness's list is added to its command
     claude:                    # one list item is one argument, spaces included; win over Narsor's own values of the same flag
@@ -202,6 +203,7 @@ its new one; the program still starts on the values it found.
 | `controller.local.insecure_process_mode` | `NARSOR_CONTROLLER__LOCAL__INSECURE_PROCESS_MODE` (`false` or `true`) | `false`. `true` lets the local controller of a network server run tasks in the `process` work mode: a task then runs as the server's account and can read the server's state, other tasks and the automation secrets. Without it such a server refuses to start. |
 | `controller.local.workspace_roots` | `NARSOR_CONTROLLER__LOCAL__WORKSPACE_ROOTS` | empty: a controller the server starts uses `server.local_workspace_roots`. The host directories a task of this controller may use as its workspace. |
 | `controller.local.catalog` | `NARSOR_CONTROLLER__LOCAL__CATALOG` | empty: a controller the server starts uses `server.catalog`. The catalogue directory the controller reads `profiles/` from when it assembles a task's environment, and `runtime/runtime.yaml` from when it checks a `home` source of the published task image. `narsor-controller local image check` and `build` read the task image definition there too, else in `server.catalog`. A controller started by hand has no other source: without this setting it cannot assemble an environment, and each task stops at start with a problem that names the setting. |
+| `controller.local.remote_repositories` | `NARSOR_CONTROLLER__LOCAL__REMOTE_REPOSITORIES` (`approve` or `trust`; flag `--remote-repositories`) | `approve`. Used only by a controller that serves a server on another machine: `approve` makes a task wait until each repository address it clones is approved on this computer, `trust` clones every address that server sends. See [Repository addresses](../operations/server.md#repository-addresses). |
 | `runner.agent_args` | `NARSOR_RUNNER__AGENT_ARGS` (a mapping as YAML text; see below) | empty |
 | `runner.conductor.model` | `NARSOR_RUNNER__CONDUCTOR__MODEL` | empty |
 | `runner.conductor.effort` | `NARSOR_RUNNER__CONDUCTOR__EFFORT` | empty |
@@ -528,7 +530,9 @@ repository registry and the other catalogue files. With the built-in values
 │   ├── narsor-controller-local/     # the local controller (narsor-controller local)
 │   │   ├── credential(.lock)        # its identity, written at enrollment
 │   │   ├── controller-id            # label of the Docker images it builds
-│   │   ├── secrets/                 # token store of the Docker mode (`secret set`), 0700
+│   │   ├── secrets/                 # token store (`secret set`), 0700
+│   │   ├── ssh/known_hosts          # SSH host keys of task clones (Docker mode, or a server on another machine)
+│   │   ├── repository-addresses.json  # approved and waiting repository addresses (a server on another machine), 0600
 │   │   ├── images/                  # task image cache entries of tasks from older versions
 │   │   └── tasks/{task_id}.json     # last runner kind and image of a task
 │   ├── narsor-image/                # the task image check, shared by the clients (see task-image.md)

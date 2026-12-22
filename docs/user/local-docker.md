@@ -158,8 +158,10 @@ task_image:
 **The runner's contract.** The runner checks the image before any work, as
 on Kubernetes: `/bin/sh`, **`git`** and a **CA bundle** must be present (on
 Debian: `apt-get install git ca-certificates`). An image without them fails
-the task with a `base_image_contract` problem. The example's `base-tools`
-component installs them.
+the task with a `base_image_contract` problem. A task that clones a
+repository over SSH also needs **`ssh`** (Debian: `openssh-client`; see
+[Git access](catalogue.md#git-access)). The example's `base-tools`
+component installs all three.
 
 The build adds a passwd and group entry for the task user (named `narsor`)
 when the base has none, so tools that look up the user work. A ready image
@@ -270,8 +272,9 @@ the problem, which names it. For a missing secret the message gives the
 
 ## Tokens
 
-The container never sees your host logins. A component gets a token from the
-**token store** of the local controller:
+The container never sees your host logins. A component, and a repository's
+`git_credential`, gets its secret from the **token store** of the local
+controller:
 
 ```console
 $ narsor-cli secret set gitlab-token < token.txt

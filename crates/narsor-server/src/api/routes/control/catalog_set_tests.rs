@@ -9,7 +9,9 @@ use axum::Router;
 use narsor_engine::controller_protocol::ProtocolService;
 use narsor_engine::orchestration::ControlPlane;
 use narsor_engine::persistence::ServerStatePaths;
-use narsor_engine::registry::{BranchListError, BranchLister};
+use narsor_engine::registry::{
+    BranchListError, BranchLister, ListingAccess, RepositoryEntry, RepositoryRegistry,
+};
 use serde_json::Value;
 use tower::ServiceExt as _;
 
@@ -23,13 +25,20 @@ use crate::controller_protocol::test_support::NoLaunches;
 
 const TOKEN: &str = "owner-token";
 
-/// Records the remotes it is asked about; answers `main`.
+/// Records the remotes it is asked about and the access; answers `main`.
 #[derive(Default)]
-struct Branches(Mutex<Vec<String>>);
+struct Branches(Mutex<Vec<(String, ListingAccess)>>);
 
 impl BranchLister for Branches {
-    fn list_branches(&self, remote: &str) -> Result<Vec<String>, BranchListError> {
-        self.0.lock().unwrap().push(remote.to_string());
+    fn list_branches(
+        &self,
+        remote: &str,
+        access: &ListingAccess,
+    ) -> Result<Vec<String>, BranchListError> {
+        self.0
+            .lock()
+            .unwrap()
+            .push((remote.to_string(), access.clone()));
         Ok(vec!["main".to_string()])
     }
 }
@@ -89,6 +98,7 @@ async fn only_the_owner_lists_and_updates_sets_and_a_refused_update_requests_not
         ("GET", "/control/v1/catalog-sets"),
         ("POST", "/control/v1/catalog-sets/update"),
         ("POST", "/control/v1/catalog-sets/check"),
+        ("POST", "/control/v1/catalog-sets/forget-host-key"),
     ] {
         for token in [None, Some("wrong")] {
             let (status, _) = send(&router, method, uri, token, r#"{"prefix":"team"}"#).await;
@@ -225,31 +235,96 @@ async fn the_list_shows_the_copy_and_the_last_problem_without_the_url_credential
 }
 
 #[tokio::test]
-async fn an_encoded_qualified_repository_id_reaches_the_branch_listing_as_one_id() {
+async fn forgetting_a_host_key_removes_only_its_lines_and_an_unknown_host_changes_nothing() {
+    let scratch = Scratch::new();
+    let sets = team_sets(&scratch, FakeFetcher::serving(&commit('a')));
+    let router = router(&scratch, &sets, Arc::default());
+    let known_hosts = scratch.0.join("status/known_hosts");
+    std::fs::create_dir_all(known_hosts.parent().unwrap()).unwrap();
+    std::fs::write(
+        &known_hosts,
+        "git.example.com ssh-ed25519 AAAA1\n\
+         [git.example.com]:2222 ssh-ed25519 AAAA2\n\
+         [git.example.com]:2222 ssh-rsa AAAA3\n\
+         other.example.com ssh-ed25519 AAAA4\n",
+    )
+    .unwrap();
+    let forget = |host: &'static str| {
+        let router = router.clone();
+        async move {
+            send(
+                &router,
+                "POST",
+                "/control/v1/catalog-sets/forget-host-key",
+                Some(TOKEN),
+                &serde_json::json!({ "host": host }).to_string(),
+            )
+            .await
+        }
+    };
+
+    let (status, body) = forget("[git.example.com]:2222").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["forgotten"], true);
+    assert_eq!(
+        std::fs::read_to_string(&known_hosts).unwrap(),
+        "git.example.com ssh-ed25519 AAAA1\nother.example.com ssh-ed25519 AAAA4\n"
+    );
+
+    let before = std::fs::read(&known_hosts).unwrap();
+    let (status, body) = forget("unknown.example.com").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["forgotten"], false);
+    assert_eq!(std::fs::read(&known_hosts).unwrap(), before);
+
+    let (status, _) = forget("git.example.com ssh-rsa").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn a_set_entry_lists_branches_without_the_servers_own_git_setup() {
     let scratch = Scratch::new();
     let sets = team_sets(&scratch, FakeFetcher::serving(&commit('a')));
     let repository = scratch.catalog().join("sets/team/repositories");
     std::fs::create_dir_all(&repository).unwrap();
     std::fs::write(
         repository.join("api.yaml"),
-        "name: API\nprovider: git\nremote: https://example.com/team/api.git\n",
+        "name: API\nprovider: git\nremote: git@git.example.com:team/api.git\n",
     )
     .unwrap();
+    RepositoryRegistry::new(scratch.catalog())
+        .add(RepositoryEntry::new(
+            "own",
+            "git@git.example.com:owner/own.git",
+        ))
+        .unwrap();
     let branches = Arc::new(Branches::default());
     let router = router(&scratch, &sets, Arc::clone(&branches));
 
-    let (status, body) = send(
-        &router,
-        "GET",
-        "/control/v1/repositories/team%2Fapi/branches",
-        Some(TOKEN),
-        "",
-    )
-    .await;
+    for id in ["team%2Fapi", "own"] {
+        let uri = format!("/control/v1/repositories/{id}/branches");
+        let (status, body) = send(&router, "GET", &uri, Some(TOKEN), "").await;
+        assert_eq!(status, StatusCode::OK, "{id}: {body}");
+    }
 
-    assert_eq!(status, StatusCode::OK, "{body}");
+    let asked = branches.0.lock().unwrap().clone();
     assert_eq!(
-        *branches.0.lock().unwrap(),
-        ["https://example.com/team/api.git"]
+        asked,
+        [
+            (
+                "git@git.example.com:team/api.git".to_string(),
+                sets.listing_access()
+            ),
+            (
+                "git@git.example.com:owner/own.git".to_string(),
+                ListingAccess::User
+            ),
+        ],
+        "the encoded qualified id reaches the listing as one id"
+    );
+    assert!(
+        matches!(&asked[0].1, ListingAccess::Pinned { known_hosts, .. }
+            if *known_hosts == scratch.0.join("status/known_hosts")),
+        "{asked:?}"
     );
 }

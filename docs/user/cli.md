@@ -85,16 +85,17 @@ is checked out in its own folder, `workspace/<name>/`. Its source is one of:
 
 1. `repository: <id>` — resolved **registry first** (see [`repo`](#repo)): a
    value that names a registered repository is cloned from that entry's
-   remote, and anything else is handed to `git clone` as a raw remote (a URL
-   or a local path).
+   remote, and anything else is handed to `git clone` as a raw remote. A
+   remote must be an `https://` or SSH URL (see
+   [Git access](catalogue.md#git-access)); a disk path or a `file://` URL is
+   refused before git runs. For a folder on this computer, use `path:`.
 2. `path: …` — the contents of that directory are copied into the workspace.
    The path may hold a `{{ inputs.* }}` template, which is expanded before
    use. The path must be absolute and, once symlinks and `..` are resolved,
    lie inside a directory listed in the `server.local_workspace_roots`
    setting (a list; `NARSOR_SERVER__LOCAL_WORKSPACE_ROOTS`,
    comma-separated). **It is empty by default, which refuses every local
-   directory** — and the same applies to a `repository` that is a plain
-   local path. Symlinks are copied as links; one that leads outside the
+   directory**. Symlinks are copied as links; one that leads outside the
    directory fails the task's provisioning instead of copying its target.
 3. Neither — you choose the repository when you create the task:
    `--repository <name>=<id>` and `--branch <name>=<branch>`.
@@ -543,15 +544,16 @@ is resolved in this order:
    `default_branch`. The bundled workflows declare no `ref`, so they use the
    branch of the repository. With neither, the clone takes the remote's `HEAD`.
 2. **A raw remote.** Anything not found in the registry is handed to `git clone`
-   unchanged — a URL or a local path — which is what the CLI did before a
-   registry existed. Every workflow that carried a URL keeps working untouched.
+   unchanged, which is what the CLI did before a registry existed. It must be
+   an `https://` or SSH URL; a disk path or a `file://` URL is refused before
+   git runs (see [Git access](catalogue.md#git-access)).
 
 `RUST_LOG=debug` says which of the two was taken, on stderr.
 
 ```console
-$ narsor-cli repo add acme-api --remote /srv/git/api --default-branch main
-$ narsor-cli run pipeline --input repository=acme-api   # clones /srv/git/api
-$ narsor-cli run pipeline --input repository=/srv/git/other   # raw remote
+$ narsor-cli repo add acme-api --remote git@git.example.com:team/api.git --default-branch main
+$ narsor-cli run pipeline --input repository=acme-api   # clones git@git.example.com:team/api.git
+$ narsor-cli run pipeline --input repository=https://git.example.com/team/other.git   # raw remote
 ```
 
 ### `queue`
@@ -653,20 +655,54 @@ commands.
 | `catalog-set list [--json]` | One block per set: prefix, name, description, URL and ref, commit (12 characters), last update, next attempt and problems. Then the problems of `catalog-sets.yaml`. A set that was never fetched shows "never updated". With `--json`, the server's whole answer. |
 | `catalog-set update [<PREFIX>] [--no-wait]` | Asks for an update of one set, or of all sets without a prefix. It waits until the update ends (at most 10 minutes) and prints the result. It exits with a non-zero code when a requested set has a problem from this update (an older problem does not count), and when the update has not ended after 10 minutes. `--no-wait` returns at once. An unknown prefix is refused with its name. |
 | `catalog-set check` | Asks the server to read `catalog-sets.yaml` now instead of at its next check (every 15 minutes). The server gets only a due set from git, for example a new set or a set whose registration changed. It does not wait for the check. |
+| `catalog-set forget-host-key <HOST>` | Makes the server forget the SSH host key it recorded for `HOST` (`host`, or `'[host]:port'` for a port other than 22), so the next update records the key the host has now. Use it only when you know why the key changed. See [SSH host keys](catalogue.md#ssh-host-keys). |
 
 ```console
 $ narsor-cli catalog-set list
 $ narsor-cli catalog-set update team
 $ narsor-cli catalog-set check
+$ narsor-cli catalog-set forget-host-key git.example.com
 ```
 
 ### `secret set <NAME>`
 
-Stores a token in the token store of the local controller, which tasks in the
-Docker work mode take their component secrets from. The value is read from
+Stores a secret in the token store of the local controller, which tasks take
+their component secrets and the `git_credential` of their repositories from.
+For a `git_credential`, the value is a token, a user name and password, or an
+SSH key (see [Git secrets](catalogue.md#git-secrets)). The value is read from
 standard input (a trailing newline is dropped), never from the command line.
 Works only next to the local daemon. See
 [Local tasks in Docker](local-docker.md#tokens).
+
+### `repository-address`
+
+Lists, approves and withdraws the repository addresses that a local
+controller serving a server on another machine may clone in its `approve`
+mode. Works only on the controller's computer; it runs the
+`narsor-controller` next to `narsor-cli`. See
+[Repository addresses](../operations/server.md#repository-addresses).
+
+| Command | What it does |
+| --- | --- |
+| `repository-address list` | The approved addresses and those tasks wait for, each with its host and port. |
+| `repository-address approve <ADDRESS>` | Approves `ADDRESS` exactly as written. A task that waits for it starts within seconds. |
+| `repository-address withdraw <ADDRESS>` | Withdraws the approval. The next launch that clones the address waits again. |
+
+`--state-root DIRECTORY` (before the command) names the controller's state
+root; the default is that of a controller started by hand
+(`$XDG_STATE_HOME/narsor`).
+
+```console
+$ narsor-cli repository-address approve 'git@git.example.com:team/api.git'
+```
+
+### `ssh-host-key forget <HOST>`
+
+Makes the local controller on this computer forget the SSH host key it
+recorded for `HOST` (`host`, or `'[host]:port'` for a port other than 22),
+so the next task start records the key the host has now. Use it only when
+you know why the key changed. See
+[SSH host keys](catalogue.md#ssh-host-keys).
 
 ### `image`
 

@@ -477,18 +477,21 @@ fn catalog_sets(
     paths: &narsor_engine::persistence::ServerStatePaths,
 ) -> Arc<crate::catalog_sets::CatalogSets> {
     let status_dir = paths.catalog_sets_dir();
-    let fetcher = narsor_engine::catalog_sets::GitSetFetcher::new(status_dir.join(GIT_HOME_DIR));
-    crate::catalog_sets::CatalogSets::new(narsor_engine::catalog_sets::SetSync::new(
-        config.catalog_dir(),
-        Arc::new(fetcher),
-        config.secrets_dir(),
-        status_dir,
-    ))
+    // The git HOME, the SSH host keys and the SSH key copies live beside the
+    // set statuses (on the state volume in Kubernetes, so host keys survive
+    // a restart); no name ends in `.json`, so none is read as a status.
+    let git = narsor_engine::catalog_sets::SetGitFiles::under(&status_dir);
+    let fetcher = narsor_engine::catalog_sets::GitSetFetcher::new(git.clone());
+    crate::catalog_sets::CatalogSets::new(
+        narsor_engine::catalog_sets::SetSync::new(
+            config.catalog_dir(),
+            Arc::new(fetcher),
+            config.secrets_dir(),
+            status_dir,
+        ),
+        git,
+    )
 }
-
-/// The HOME git runs with for set fetches, below the status folder of the
-/// sets. Its name ends in no `.json`, so it is never read as a status.
-const GIT_HOME_DIR: &str = "git-home";
 
 /// The server's security from its checked `plan` (U7).
 ///

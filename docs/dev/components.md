@@ -175,7 +175,7 @@ graph TD
 | `narsor-cli` | `narsor-gateway` (login host) | Start a login, redeem its one-time code, refresh and revoke tokens | HTTP (`narsor-api-client/src/api/login/gateway.rs`, `narsor-gateway/src/login/routes.rs`) |
 | `narsor-gateway` | Identity provider | Discovery; with a login host also the token and revocation endpoints, with the client secret | HTTPS (`narsor-auth/src/oidc.rs`, `narsor-gateway/src/login/provider.rs`) |
 | `narsor-gateway` | Kubernetes | Read the registry `narsor-instances`; per instance read the Deployments, scale them through `deployments/scale`, read and write `narsor-gateway-state`, read `narsor-gateway-secret` | Kubernetes API (`narsor-gateway/src/kube.rs`) |
-| `narsor-server` | git host of a catalog set | Fetch each registered set (shallow `git fetch` over `https`, a token from the server's secrets directory) | `git` process (`narsor-exec/src/catalog_sets/fetch.rs`) |
+| `narsor-server` | git host of a catalog set | Fetch each registered set (one commit with `git fetch` over `https` or SSH, a token, a user name and password or an SSH key from the server's secrets directory; SSH host keys recorded on first use) | `git` process (`narsor-exec/src/catalog_sets/fetch.rs`) |
 | `narsor-observer-worker` | `narsor-server` | Claim due runs (the server holds the claim up to 25 s), report results | HTTP, `/observer/v1/worker` |
 | Automation script (`check` only) | `narsor-cli` → `narsor-server` | Create tasks (`task create`, as the owner does); answer the decision gate of its queue entry (`task decide`, `POST /observer/v1/runs/{run}/decide`) | process, then HTTP `/observer/v1/runs` |
 
@@ -232,7 +232,7 @@ Properties of the runtime:
   scripts ended, and then removes the entry. A runner gets an automation's
   answer as a queued input, as a person's answer; a held exit reaches it at
   its next poll. The runner protocol has no event delivery (D77, D78).
-- Shared catalog sets (D100) are kept up to date by a loop of
+- Shared catalog sets (D100, D103) are kept up to date by a loop of
   `narsor-server`, separate from the observer schedule. Every 15 min, or
   at once on the owner's check (`POST /control/v1/catalog-sets/check`) or
   update request, it reads `{catalog}/catalog-sets.yaml` and the set

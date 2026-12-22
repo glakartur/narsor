@@ -340,12 +340,10 @@ fn the_catalog_set_texts_and_refusals_are_english() {
          file: narsor-set.yaml\n",
     )
     .unwrap();
-    let sets = CatalogSets::new(SetSync::new(
-        catalog,
-        Arc::new(GoneRepository),
-        None,
-        root.join("status"),
-    ));
+    let sets = CatalogSets::new(
+        SetSync::new(catalog, Arc::new(GoneRepository), None, root.join("status")),
+        narsor_engine::catalog_sets::SetGitFiles::under(&root.join("status")),
+    );
     let now = Utc::now();
     let mut texts: Vec<String> = ["nope", "Bad_Prefix"]
         .into_iter()

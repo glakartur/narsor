@@ -49,7 +49,7 @@
 //! a child it has not announced yet. A runner a previous controller started
 //! is no child of this one: it is noticed at the periodic observation.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::Path;
@@ -65,10 +65,12 @@ use narsor_shared::config::{CLAUDE_CONFIG_DIR_ENV, CODEX_HOME_ENV, ENV_PREFIX};
 use narsor_shared::git::USER_GIT_ACCESS_ENVS;
 
 use super::backend::LocalBackendConfig;
+use super::container::secrets::{SecretError, SecretStore};
 use super::workload::{
     io_error, task_args, ExitRecord, LastRunner, Look, Role, TaskRecord, WorkloadKind,
     WorkloadRecord, WorkloadStore, WORKLOAD_MARK_ENV,
 };
+use narsor_model::domain::TaskLaunchSpec;
 
 /// How long removing compute waits for a killed runner to disappear before
 /// it answers "in progress" and lets the controller come back.
@@ -215,9 +217,10 @@ impl ProcessRunners {
         task: &TaskResources,
         launch: &WorkloadLaunch,
         storage: &Path,
+        spec: &TaskLaunchSpec,
     ) -> BackendResult<WorkloadState> {
         let previous = self.note_start(task);
-        let workload = self.spawn(task, Role::Work, launch, storage)?;
+        let workload = self.spawn(task, Role::Work, launch, storage, Some(spec))?;
         if let Some(previous) = previous {
             self.remember_start(task, previous);
         }
@@ -279,18 +282,30 @@ impl ProcessRunners {
     }
 
     /// Starts the task's runner of `role` as a process in its own group,
-    /// in a new workload directory.
+    /// in a new workload directory. A working runner gets the secrets of
+    /// `work`, its launch spec, and the SSH host keys of its repositories.
     pub(super) fn spawn(
         &self,
         task: &TaskResources,
         role: Role,
         launch: &WorkloadLaunch,
         storage: &Path,
+        work: Option<&TaskLaunchSpec>,
     ) -> BackendResult<WorkloadState> {
         use std::os::unix::process::CommandExt;
 
-        let args = self.runner_args(role, launch, &self.store.workload_dir(task, role), storage)?;
+        let mut args =
+            self.runner_args(role, launch, &self.store.workload_dir(task, role), storage)?;
         let dir = self.store.prepare_workload_dir(task, role, launch)?;
+        if let Some(spec) = work {
+            match self.work_args(spec, &dir) {
+                Ok(work_args) => args.extend(work_args),
+                Err(error) => {
+                    let _ = fs::remove_dir_all(&dir);
+                    return Err(error);
+                }
+            }
+        }
         let log = fs::File::create(dir.join("runner.log"))
             .map_err(|error| io_error("create the runner log", error))?;
         let log_err = log
@@ -353,6 +368,32 @@ impl ProcessRunners {
         })
     }
 
+    /// The arguments only a working runner gets: `--secrets-dir` with a
+    /// copy of the task's secrets from the token store in the workload
+    /// directory `dir` (it goes with the workload), and where Narsor owns
+    /// them, the SSH host keys of the task's repositories.
+    fn work_args(&self, spec: &TaskLaunchSpec, dir: &Path) -> BackendResult<Vec<OsString>> {
+        let mut args = Vec::new();
+        let names = work_secret_names(spec);
+        if !names.is_empty() {
+            let secrets_dir = dir.join("secrets");
+            SecretStore::of(&self.config.state)
+                .copy_into(names.iter().map(String::as_str), &secrets_dir)
+                .map_err(|error| match error {
+                    SecretError::Io { .. } => BackendError::transient(error.to_string()),
+                    refused => BackendError::rejected(refused.to_string()),
+                })?;
+            args.extend(["--secrets-dir".into(), secrets_dir.into()]);
+        }
+        if let Some(keys) = &self.config.ssh_host_keys {
+            let ssh = keys
+                .runner_args(spec)
+                .map_err(|error| io_error("read the recorded SSH host keys", error))?;
+            args.extend(ssh.into_iter().map(OsString::from));
+        }
+        Ok(args)
+    }
+
     /// Kills the process `pid` of `record` and what is left of its group;
     /// true once both are gone, false while they are still going.
     pub(super) fn stop(
@@ -403,6 +444,22 @@ impl ProcessRunners {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
+}
+
+/// The secrets a working runner of `spec` reads: those its environment
+/// names, and each repository's git credential, by name.
+fn work_secret_names(spec: &TaskLaunchSpec) -> BTreeSet<String> {
+    spec.pinned_environment()
+        .iter()
+        .flat_map(|environment| &environment.secrets)
+        .map(|secret| secret.name.clone())
+        .chain(
+            spec.workspace
+                .git_identities()
+                .filter_map(|identity| identity.credential.as_ref())
+                .map(|credential| credential.name.clone()),
+        )
+        .collect()
 }
 
 fn lock_children(
@@ -583,6 +640,85 @@ mod tests {
             matches!(observed.phase, WorkloadPhase::Exited { .. }),
             "{observed:?}"
         );
+    }
+
+    /// A repository's git credential reaches a process-mode runner as a
+    /// private copy from the token store, which goes with the workload.
+    #[tokio::test]
+    async fn a_repository_credential_reaches_a_process_runner_and_goes_with_its_workload() {
+        use narsor_model::domain::{
+            GitIdentity, SecretDelivery, SecretReference, TaskRepository, TaskRepositorySource,
+            TaskWorkspace,
+        };
+        use std::os::unix::fs::PermissionsExt;
+
+        let scratch = Scratch::new();
+        let backend = &scratch.backend;
+        SecretStore::of(&backend.config.state)
+            .set("deploy-token", "s3cret")
+            .unwrap();
+        let workspace = TaskWorkspace {
+            repositories: vec![TaskRepository::new(
+                "code",
+                TaskRepositorySource::Git(Box::new(GitIdentity {
+                    repository: None,
+                    remote_url: "https://git.example.com/team/code.git".to_string(),
+                    commit: String::new(),
+                    git_ref: None,
+                    ref_origin: None,
+                    credential: Some(SecretReference::new(
+                        "deploy-token",
+                        "git",
+                        "deploy-token",
+                        SecretDelivery::Env("GIT_TOKEN".to_string()),
+                    )),
+                })),
+            )],
+        };
+        let task = scratch.task();
+
+        backend
+            .provision(&task, &scratch.launch_of("task-1-g1", workspace))
+            .await
+            .unwrap();
+
+        let secrets_dir = backend
+            .store
+            .workload_dir(&task, Role::Work)
+            .join("secrets");
+        let args = wait_for_args(&scratch);
+        assert!(
+            args.contains(&format!("--secrets-dir {}", secrets_dir.display())),
+            "{args}"
+        );
+        let file = secrets_dir.join("deploy-token");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "s3cret");
+        assert_eq!(
+            fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            fs::metadata(&secrets_dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+
+        backend.release_compute(&task).await.unwrap();
+        assert!(!secrets_dir.exists());
+    }
+
+    /// What the fake runner of `scratch` was started with, once it wrote it.
+    fn wait_for_args(scratch: &Scratch) -> String {
+        let file = scratch.root.join("args");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Ok(args) = fs::read_to_string(&file) {
+                if !args.is_empty() {
+                    return args;
+                }
+            }
+            assert!(Instant::now() < deadline, "the runner never started");
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     #[test]

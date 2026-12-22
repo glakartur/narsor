@@ -2,9 +2,12 @@
 //! remotes an untrusted caller may name and the parts of the user's own git
 //! setup such a clone must not see.
 
+pub mod known_hosts;
 pub mod remote_policy;
 
-pub use remote_policy::{check_https_remote, without_credentials, RemoteWording};
+pub use remote_policy::{
+    check_git_remote, without_credentials, RemoteKind, RemoteWording, DEFAULT_SSH_PORT,
+};
 
 /// The variables through which git would reach the user's own credentials
 /// or configuration, none of which a clone pinned to its own credential

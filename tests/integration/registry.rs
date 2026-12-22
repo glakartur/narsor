@@ -932,8 +932,8 @@ fn a_set_entry_is_read_and_listed_by_its_qualified_id() {
 #[test]
 fn a_set_entry_cannot_reach_a_credential_or_a_remote_the_owner_did_not_allow() {
     // A set entry passed no `repo add`: a credential the registration does
-    // not list, or a remote that is not https beyond this machine, would let
-    // the set send an instance credential where it likes.
+    // not list, or a remote that is not https or SSH, would let the set send
+    // an instance credential where it likes.
     let cases = [
         ("not allowed", &[][..], SET_ENTRY, "does not allow"),
         (
@@ -949,10 +949,10 @@ fn a_set_entry_cannot_reach_a_credential_or_a_remote_the_owner_did_not_allow() {
             "https",
         ),
         (
-            "internal host",
+            "disk path",
             &["missing-token"][..],
-            "name: API\nprovider: git\nremote: https://169.254.169.254/team/api.git\n",
-            "private network",
+            "name: API\nprovider: git\nremote: /srv/team/api.git\n",
+            "https:// or SSH",
         ),
     ];
     for (case, allowed, contents, reason) in cases {
@@ -967,6 +967,28 @@ fn a_set_entry_cannot_reach_a_credential_or_a_remote_the_owner_did_not_allow() {
         assert!(listing.entries.is_empty(), "{case}");
         assert_eq!(listing.failures.len(), 1, "{case}");
         assert_eq!(listing.failures[0].path, path, "{case}");
+    }
+}
+
+#[test]
+fn a_set_entry_may_name_a_private_https_host_or_an_ssh_remote() {
+    for remote in [
+        "https://10.0.0.5/team/api.git",
+        "ssh://git@git.internal:2222/team/api.git",
+        "git@git.internal:team/api.git",
+    ] {
+        let root = TempRoot::new();
+        register_set(&root, "team", &[]);
+        plant_in_set(
+            &root,
+            "team",
+            "api.yaml",
+            &format!("name: API\nprovider: git\nremote: {remote}\n"),
+        );
+
+        let entry = root.registry().get("team/api").unwrap().expect(remote);
+
+        assert_eq!(entry.remote, remote);
     }
 }
 

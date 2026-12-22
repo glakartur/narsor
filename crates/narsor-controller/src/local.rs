@@ -47,10 +47,13 @@
 //! Started by hand, the same controller serves a remote control plane
 //! (R16-R18). It reaches it only over `https://` with the certificate
 //! checked and follows no redirect ([`check_transport`]); it treats what the
-//! server sends as untrusted ([`untrusted`]); tasks get a private HOME, no
-//! harness login of the user's and a Git clone with none of the user's git
-//! credentials unless the user accepts their own with `--accept-host-home`;
-//! and it warns about all of this at start. Its HOME settings come from the
+//! server sends as untrusted ([`untrusted`]); tasks get a private HOME and
+//! no harness login of the user's unless the user accepts their own with
+//! `--accept-host-home`; a Git clone always uses none of the user's git
+//! credentials, and in the `approve` mode (`--remote-repositories`, the
+//! default) only a repository address approved on this computer is cloned
+//! ([`address_approvals`]) — `--accept-host-home` changes neither; and it
+//! warns about all of this at start. Its HOME settings come from the
 //! flags, then the `NARSOR_CONTROLLER__LOCAL__*` variables, then the
 //! `controller` section of the Narsor configuration file.
 //!
@@ -83,8 +86,9 @@ use clap::Args;
 use crate::controller::{
     enrollment_error, exit_code, shutdown_signal, ConnectionArgs, ControllerError,
 };
-use untrusted::UntrustedServer;
+use untrusted::{AddressMode, UntrustedServer};
 
+pub mod address_approvals;
 pub mod backend;
 pub mod container;
 pub mod docker_check;
@@ -95,6 +99,7 @@ mod process;
 mod test_support;
 mod untrusted;
 mod workload;
+use crate::ssh_host_keys::SshHostKeys;
 use backend::{LaunchCheck, LocalBackend, LocalBackendConfig};
 use container::docker::{DockerCli, DockerTransport};
 use container::{image, secrets, ContainerMode};
@@ -107,7 +112,7 @@ use narsor_controller_runtime::environment::{
 };
 use narsor_controller_runtime::{Controller, ControllerConfig};
 use narsor_protocol::controller::ImageUser;
-use narsor_shared::config::local_controller::{self, LocalMode};
+use narsor_shared::config::local_controller::{self, LocalMode, RemoteRepositories};
 use narsor_shared::config::{Flags, HarnessHome, HomeMode, Resolved, SettingKey, Source};
 use paths::{ControllerStatePaths, ControllerWorkPaths};
 
@@ -190,6 +195,14 @@ pub struct LocalArgs {
     #[arg(long)]
     pub accept_host_home: bool,
 
+    /// With a control plane beyond this machine: `approve` (the default)
+    /// makes a task wait until each repository address it clones is
+    /// approved on this computer (`narsor-cli repository-address approve`);
+    /// `trust` clones every address that server sends. Overrides
+    /// `controller.local.remote_repositories`.
+    #[arg(long, value_enum, value_name = "MODE")]
+    pub remote_repositories: Option<RemoteRepositories>,
+
     /// With a control plane beyond this machine: also allow a secret to be
     /// delivered as environment variable NAME (repeatable).
     #[arg(long = "allow-env", value_name = "NAME")]
@@ -236,6 +249,76 @@ pub enum LocalCommand {
         #[command(subcommand)]
         command: DockerCommand,
     },
+    /// Lists, approves and withdraws the repository addresses a control
+    /// plane beyond this machine may have cloned.
+    #[command(hide = true)]
+    RepositoryAddress {
+        /// What to do with the approvals.
+        #[command(subcommand)]
+        command: RepositoryAddressCommand,
+    },
+    /// Forgets an SSH host key the controller recorded for its tasks.
+    #[command(hide = true)]
+    SshHostKey {
+        /// What to do with the recorded keys.
+        #[command(subcommand)]
+        command: SshHostKeyCommand,
+    },
+}
+
+/// What `narsor-controller local ssh-host-key` can do.
+#[derive(Debug, Clone, clap::Subcommand)]
+pub enum SshHostKeyCommand {
+    /// Forgets every recorded key of HOST, so the next launch records the
+    /// key the host has now.
+    Forget(SshHostKeyForgetArgs),
+}
+
+/// Arguments of `narsor-controller local ssh-host-key forget`.
+#[derive(Debug, Clone, Args)]
+pub struct SshHostKeyForgetArgs {
+    /// The host: `host`, or `[host]:port` for another port than 22.
+    #[arg(value_name = "HOST")]
+    pub host: String,
+
+    /// The state root of the controller. Defaults to that of a controller
+    /// started by hand.
+    #[arg(long, value_name = "DIRECTORY")]
+    pub state_root: Option<PathBuf>,
+}
+
+/// What `narsor-controller local repository-address` can do.
+#[derive(Debug, Clone, clap::Subcommand)]
+pub enum RepositoryAddressCommand {
+    /// Lists the approved addresses and those waiting for an approval.
+    List(RepositoryAddressRoot),
+    /// Approves ADDRESS, exactly as written: a task that clones it no
+    /// longer waits.
+    Approve(RepositoryAddressArgs),
+    /// Withdraws the approval of ADDRESS: the next launch that clones it
+    /// waits again.
+    Withdraw(RepositoryAddressArgs),
+}
+
+/// The controller whose approvals `repository-address` reads or changes.
+#[derive(Debug, Clone, Args)]
+pub struct RepositoryAddressRoot {
+    /// The state root of the controller. Defaults to that of a controller
+    /// started by hand.
+    #[arg(long, value_name = "DIRECTORY")]
+    pub state_root: Option<PathBuf>,
+}
+
+/// Arguments of `repository-address approve` and `withdraw`.
+#[derive(Debug, Clone, Args)]
+pub struct RepositoryAddressArgs {
+    /// The repository address, exactly as the task's remote writes it.
+    #[arg(value_name = "ADDRESS")]
+    pub address: String,
+
+    /// The controller whose approvals these are.
+    #[command(flatten)]
+    pub root: RepositoryAddressRoot,
 }
 
 /// What `narsor-controller local docker` can do.
@@ -310,7 +393,141 @@ pub fn run_local_helper(
         LocalCommand::Docker {
             command: DockerCommand::Check,
         } => docker_check(&DockerCli::default()),
+        LocalCommand::RepositoryAddress { command } => {
+            repository_address(command, &mut std::io::stdout().lock())
+        }
+        LocalCommand::SshHostKey {
+            command: SshHostKeyCommand::Forget(args),
+        } => {
+            let state = ControllerStatePaths::new(state_root(args.state_root.as_deref(), None)?);
+            forget_ssh_host_key(&state.ssh_known_hosts_file(), &args.host)
+        }
     }
+}
+
+/// `ssh-host-key forget`: forgets the recorded keys of `host` in the store
+/// `file`, and says what it did on stderr.
+pub(crate) fn forget_ssh_host_key(file: &Path, host: &str) -> Result<(), ControllerError> {
+    let (named, forgotten) =
+        crate::ssh_host_keys::forget(file, host).map_err(|error| match error {
+            crate::ssh_host_keys::ForgetError::InvalidHost(_) => {
+                ControllerError::usage(error.to_string())
+            }
+            crate::ssh_host_keys::ForgetError::Store(_) => {
+                ControllerError::failure(error.to_string())
+            }
+        })?;
+    if forgotten {
+        eprintln!(
+            "narsor-controller: the recorded SSH host key of {named} is forgotten; the next \
+             launch of a task that clones from it records the key the host has now"
+        );
+    } else {
+        eprintln!("narsor-controller: no SSH host key of {named} is recorded");
+    }
+    Ok(())
+}
+
+/// The command a person runs, followed by a host, to forget a host key this
+/// controller recorded: `--state-root` only for a root other than the one
+/// of a controller started by hand.
+fn local_forget_command(given_state_root: Option<&Path>) -> String {
+    let base = "narsor-cli ssh-host-key";
+    match given_state_root {
+        Some(root) if Some(root.to_path_buf()) != default_state_root() => format!(
+            "{base} --state-root {} forget",
+            address_approvals::shell_quoted(&root.display().to_string())
+        ),
+        _ => format!("{base} forget"),
+    }
+}
+
+/// `local repository-address`: the approvals of the controller whose
+/// state root the command names, listed on `out` or changed.
+fn repository_address(
+    command: RepositoryAddressCommand,
+    out: &mut impl std::io::Write,
+) -> Result<(), ControllerError> {
+    let root = match &command {
+        RepositoryAddressCommand::List(root) => root,
+        RepositoryAddressCommand::Approve(args) | RepositoryAddressCommand::Withdraw(args) => {
+            &args.root
+        }
+    };
+    let approvals = address_approvals::AddressApprovals::of(&ControllerStatePaths::new(
+        state_root(root.state_root.as_deref(), None)?,
+    ));
+    let written = |error: std::io::Error| ControllerError::failure(error.to_string());
+    match command {
+        RepositoryAddressCommand::List(_) => {
+            let record = approvals.list().map_err(ControllerError::failure)?;
+            if record.approved.is_empty() && record.pending.is_empty() {
+                writeln!(out, "No repository address is approved or waiting.").map_err(written)?;
+                return Ok(());
+            }
+            writeln!(out, "Approved:").map_err(written)?;
+            if record.approved.is_empty() {
+                writeln!(out, "  (none)").map_err(written)?;
+            }
+            for entry in &record.approved {
+                writeln!(
+                    out,
+                    "  {}  ({}; approved {})",
+                    address_approvals::shell_quoted(&entry.address),
+                    address_approvals::describe(&entry.address),
+                    entry.approved_at.format("%Y-%m-%d %H:%M UTC")
+                )
+                .map_err(written)?;
+            }
+            writeln!(out, "Waiting for approval:").map_err(written)?;
+            if record.pending.is_empty() {
+                writeln!(out, "  (none)").map_err(written)?;
+            }
+            for entry in &record.pending {
+                writeln!(
+                    out,
+                    "  {}  ({}; first seen {})",
+                    address_approvals::shell_quoted(&entry.address),
+                    address_approvals::describe(&entry.address),
+                    entry.first_seen.format("%Y-%m-%d %H:%M UTC")
+                )
+                .map_err(written)?;
+            }
+        }
+        RepositoryAddressCommand::Approve(args) => {
+            let added = approvals
+                .approve(&args.address)
+                .map_err(ControllerError::usage)?;
+            eprintln!(
+                "narsor-controller: repository address {} ({}) {}",
+                address_approvals::shell_quoted(&args.address),
+                address_approvals::describe(&args.address),
+                if added {
+                    "is approved; a task waiting for it starts within seconds"
+                } else {
+                    "was approved already"
+                }
+            );
+        }
+        RepositoryAddressCommand::Withdraw(args) => {
+            let withdrawn = approvals
+                .withdraw(&args.address)
+                .map_err(ControllerError::failure)?;
+            if !withdrawn {
+                return Err(ControllerError::usage(format!(
+                    "repository address {} is not approved; `narsor-cli repository-address list` \
+                     shows the approved ones",
+                    address_approvals::shell_quoted(&args.address)
+                )));
+            }
+            eprintln!(
+                "narsor-controller: the approval of repository address {} is withdrawn; the next \
+                 launch that clones it waits again",
+                address_approvals::shell_quoted(&args.address)
+            );
+        }
+    }
+    Ok(())
 }
 
 /// `local docker check`: the availability check the backend makes before
@@ -558,7 +775,7 @@ pub fn check_command(file: Option<&Path>) -> ! {
 
 /// Tells the user, before anything else happens, what serving a control
 /// plane beyond this machine means.
-fn warn_untrusted(control_plane: &str, home: &HarnessHome) {
+fn warn_untrusted(control_plane: &str, home: &HarnessHome, addresses: RemoteRepositories) {
     eprintln!(
         "narsor-controller: this computer is a backend of the control plane at {control_plane}."
     );
@@ -576,6 +793,17 @@ fn warn_untrusted(control_plane: &str, home: &HarnessHome) {
     }
     for (name, dir) in home.variables() {
         eprintln!("WARNING: --accept-host-home: tasks use {name}={dir}, with its harness login.");
+    }
+    match addresses {
+        RemoteRepositories::Approve => eprintln!(
+            "narsor-controller: repository addresses: approve. A task waits until each \
+             repository address it clones is approved on this computer \
+             (narsor-cli repository-address list | approve <address>)."
+        ),
+        RemoteRepositories::Trust => eprintln!(
+            "WARNING: repository addresses: trust. Tasks clone every repository address that \
+             server sends, over https:// or SSH, from any host this computer can reach."
+        ),
     }
 }
 
@@ -644,8 +872,9 @@ async fn run(args: LocalArgs) -> Result<(), ControllerError> {
     }
     let setup = configure(&args, place, &config)?;
     let home = setup.home;
+    let addresses = local_controller::remote_repositories(&config, args.remote_repositories);
     if place == ControlPlanePlace::Remote {
-        warn_untrusted(&connection.control_plane, &home);
+        warn_untrusted(&connection.control_plane, &home, addresses);
     }
     let timeout = Duration::from_secs(args.lock_timeout_secs);
     let lock_path = state.credential_lock_file();
@@ -671,15 +900,7 @@ async fn run(args: LocalArgs) -> Result<(), ControllerError> {
         secret_locator: SecretLocator::ByName,
     });
     if place == ControlPlanePlace::Remote {
-        backend_config.stored_secrets_only = Some(secrets::SecretStore::of(&state));
-        backend_config.own_environments_only = true;
-        backend_config.launch_check = Some(untrusted_check(&args, &work)?);
-        if home.mode == HomeMode::Private {
-            backend_config
-                .runner_args
-                .push("--pinned-git-credential-only".into());
-            backend_config.withhold_user_credentials = true;
-        }
+        apply_remote_rules(&mut backend_config, &args, &home, addresses)?;
     }
     // Containers are observed and removed in either mode: a process-mode
     // controller still removes what a Docker-mode one left (KTD1).
@@ -691,6 +912,14 @@ async fn run(args: LocalArgs) -> Result<(), ControllerError> {
             &state,
             state_root,
             config.file().path().map(Path::to_path_buf),
+        ));
+    }
+    // Narsor owns the host keys of a clone it sets SSH up for: in a
+    // container, and for a control plane beyond this machine.
+    if setup.mode == LocalMode::Docker || place == ControlPlanePlace::Remote {
+        backend_config.ssh_host_keys = Some(SshHostKeys::new(
+            state.ssh_known_hosts_file(),
+            local_forget_command(args.state_root.as_deref()),
         ));
     }
     let backend = LocalBackend::new(backend_config);
@@ -780,17 +1009,61 @@ fn current_user() -> ImageUser {
     ImageUser { uid, gid }
 }
 
+/// What a control plane beyond this machine gets: only stored secrets and
+/// environments this controller assembled, the launch checks with the
+/// repository address rule in `addresses` mode, pinned git access, and with
+/// a private HOME none of the user's credential variables.
+///
+/// Pinned git access and the address rule depend on the control plane
+/// alone: `--accept-host-home` accepts the user's HOME and harness logins,
+/// not the server's repository addresses.
+fn apply_remote_rules(
+    config: &mut LocalBackendConfig,
+    args: &LocalArgs,
+    home: &HarnessHome,
+    addresses: RemoteRepositories,
+) -> Result<(), ControllerError> {
+    config.stored_secrets_only = Some(secrets::SecretStore::of(&config.state));
+    config.own_environments_only = true;
+    config.launch_check = Some(untrusted_check(
+        args,
+        &config.state,
+        &config.work,
+        addresses,
+    )?);
+    config
+        .runner_args
+        .push("--pinned-git-credential-only".into());
+    if home.mode == HomeMode::Private {
+        config.withhold_user_credentials = true;
+    }
+    Ok(())
+}
+
 /// The checks of every launch spec from a control plane beyond this
-/// machine, over the controller's work directory (R17).
+/// machine, over the controller's work directory, with the repository
+/// addresses treated as `addresses` says (R17, R13).
 fn untrusted_check(
     args: &LocalArgs,
+    state: &ControllerStatePaths,
     work: &ControllerWorkPaths,
+    addresses: RemoteRepositories,
 ) -> Result<LaunchCheck, ControllerError> {
     create_private_dir(work.dir())?;
-    let checks = UntrustedServer::new(work.dir(), &args.allow_env).map_err(|error| {
-        ControllerError::failure(format!("cannot use {}: {error}", work.dir().display()))
-    })?;
-    Ok(LaunchCheck::new(move |spec| checks.check(spec)))
+    let mode = match addresses {
+        RemoteRepositories::Approve => {
+            AddressMode::Approve(address_approvals::AddressApprovals::of(state))
+        }
+        RemoteRepositories::Trust => AddressMode::Trust,
+    };
+    let checks = Arc::new(
+        UntrustedServer::new(work.dir(), &args.allow_env, mode).map_err(|error| {
+            ControllerError::failure(format!("cannot use {}: {error}", work.dir().display()))
+        })?,
+    );
+    let gate = Arc::clone(&checks);
+    Ok(LaunchCheck::new(move |spec| checks.check(spec))
+        .with_addresses(move |spec| gate.addresses(spec)))
 }
 
 fn create_private_dir(path: &Path) -> Result<(), ControllerError> {
@@ -994,6 +1267,7 @@ mod tests {
             no_config: false,
             config: None,
             accept_host_home: false,
+            remote_repositories: None,
             allow_env: Vec::new(),
             network_server: false,
             default_workspace_roots: Vec::new(),
@@ -1058,6 +1332,71 @@ mod tests {
         assert_eq!(
             resolve_home(&accepted, remote, &set_host).unwrap().mode,
             HomeMode::Host
+        );
+    }
+
+    /// Covers R13: the address mode is `approve` unless this computer says
+    /// otherwise (flag over variable over file), and accepting the host
+    /// HOME neither turns the approval gate off nor gives git the user's own
+    /// access.
+    #[tokio::test]
+    async fn a_remote_control_plane_with_the_host_home_accepted_still_needs_approved_addresses() {
+        let trust_env = configuration(
+            None,
+            &[("NARSOR_CONTROLLER__LOCAL__REMOTE_REPOSITORIES", "trust")],
+        );
+        let approve = configuration(None, &[]);
+        assert_eq!(
+            local_controller::remote_repositories(&approve, None),
+            RemoteRepositories::Approve
+        );
+        assert_eq!(
+            local_controller::remote_repositories(&trust_env, None),
+            RemoteRepositories::Trust
+        );
+        assert_eq!(
+            local_controller::remote_repositories(&trust_env, Some(RemoteRepositories::Approve)),
+            RemoteRepositories::Approve
+        );
+
+        let root = std::env::temp_dir().join(format!("narsor-remote-{}", uuid::Uuid::new_v4()));
+        let accepted = LocalArgs {
+            home: Some(HomeMode::Host),
+            accept_host_home: true,
+            ..args()
+        };
+        let home = resolve_home(&accepted, ControlPlanePlace::Remote, &approve).unwrap();
+        let mut config = LocalBackendConfig::with_program(
+            ControllerStatePaths::new(root.join("state")),
+            ControllerWorkPaths::new(root.join("work")),
+            "/bin/false",
+        );
+        apply_remote_rules(
+            &mut config,
+            &accepted,
+            &home,
+            local_controller::remote_repositories(&approve, accepted.remote_repositories),
+        )
+        .unwrap();
+
+        assert!(config
+            .runner_args
+            .contains(&"--pinned-git-credential-only".into()));
+        let backend = LocalBackend::new(config);
+        let task = narsor_model::domain::TaskId::parse("task-1").unwrap();
+        let decision = backend
+            .pre_launch(
+                &task,
+                &untrusted::tests::git_spec("https://git.example.com/a.git"),
+            )
+            .await;
+        let _ = fs::remove_dir_all(&root);
+        assert!(
+            matches!(
+                decision,
+                narsor_controller_runtime::backend::PreLaunch::Wait { .. }
+            ),
+            "{decision:?}"
         );
     }
 

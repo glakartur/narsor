@@ -10,7 +10,9 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, Utc};
 
 use super::task_text::age;
-use crate::controller_protocol::{CatalogSetListResponse, CatalogSetView};
+use crate::controller_protocol::{
+    CatalogSetForgetHostKeyResponse, CatalogSetListResponse, CatalogSetView,
+};
 use crate::domain::without_unsafe_chars;
 
 /// How many characters of a commit the text shows.
@@ -31,6 +33,19 @@ pub fn catalog_set_list_output(listing: &CatalogSetListResponse, now: DateTime<U
     }
     out.push_str(&registration_problems(listing));
     out
+}
+
+/// What `catalog-set forget-host-key` prints.
+pub fn forget_host_key_output(answer: &CatalogSetForgetHostKeyResponse) -> String {
+    let host = without_unsafe_chars(&answer.host);
+    if answer.forgotten {
+        format!(
+            "The server forgot the SSH host key of {host}. The next update of a set on this \
+             host records the key the host has now: `narsor-cli catalog-set update <PREFIX>`.\n"
+        )
+    } else {
+        format!("The server has no SSH host key recorded for {host}. Nothing changed.\n")
+    }
 }
 
 /// What `catalog-set update` prints: the requested sets as `list` shows

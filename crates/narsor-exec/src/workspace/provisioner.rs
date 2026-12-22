@@ -35,8 +35,11 @@
 //! Running the user's own `git` makes their existing authentication simply
 //! work, and lets every failure be reported in git's own words.
 
+use super::git_secret::{GitSecretError, PreparedSecret};
+use super::git_ssh::{apply_ssh, registered_host_key_problem, GitSsh, HostKeyProblem};
 use crate::domain::{RefOrigin, RepositoryInfo, Workspace};
 use crate::persistence::paths::WorkPaths;
+use narsor_shared::git::RemoteKind;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -133,6 +136,38 @@ pub enum WorkspaceError {
         remote: String,
         /// Why it was rejected.
         reason: String,
+    },
+
+    /// A remote the shared remote policy refuses: not an `https://` or SSH
+    /// remote. Refused before git runs.
+    #[error("repository '{repository}': {reason}")]
+    RefusedRemote {
+        /// The repository the remote belongs to.
+        repository: String,
+        /// Why, naming the remote without its credentials.
+        reason: String,
+    },
+
+    /// The git secret of a repository cannot be used (its format, its kind
+    /// for the remote, or its file). The problem never holds the value.
+    #[error("repository '{repository}': {source}")]
+    GitSecret {
+        /// The repository the secret belongs to.
+        repository: String,
+        /// Why the secret cannot be used.
+        #[source]
+        source: GitSecretError,
+    },
+
+    /// `ssh` refused the host key of the remote's host: it differs from the
+    /// recorded one, or none is recorded under strict checking. The caller
+    /// adds the command that forgets a recorded key.
+    #[error("repository '{repository}': {problem}")]
+    HostKey {
+        /// The repository being cloned.
+        repository: String,
+        /// The host and what is wrong with its key.
+        problem: HostKeyProblem,
     },
 
     /// A git reference that `git` would not read as a plain reference.
@@ -673,10 +708,10 @@ pub enum GitAccess {
     #[default]
     User,
     /// None of it, for a clone a control plane beyond this machine asked
-    /// for (R17): HOME is `home`, git reads no global or system
-    /// configuration, has no SSH agent or askpass helper, speaks `https`
-    /// only and follows no redirect. The pinned credential is the only one
-    /// it has.
+    /// for (R17), or for the server's set fetch: HOME is `home`, git reads
+    /// no global or system configuration, has no SSH agent, SSH config or
+    /// askpass helper, speaks `https` and `ssh` only and follows no
+    /// redirect. The pinned credential is the only one it has.
     PinnedOnly {
         /// The HOME git runs with: one holding nothing of the user's.
         home: PathBuf,
@@ -687,6 +722,45 @@ pub enum GitAccess {
 /// or configuration, none of which a [`GitAccess::PinnedOnly`] clone sees.
 pub use narsor_shared::git::USER_GIT_ACCESS_ENVS;
 
+/// Everything a clone may use: the git access, Narsor's SSH setup, and a
+/// private folder for the copy of an SSH key secret.
+///
+/// `GitSetup::from(access)` is today's behavior: no Narsor known hosts,
+/// and an SSH key secret is refused for want of a private folder.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GitSetup {
+    /// How much of the user's own git setup git may use.
+    pub access: GitAccess,
+    /// Narsor's SSH command settings.
+    pub ssh: GitSsh,
+    /// A private folder (not in the workspace or the agent's HOME) where an
+    /// SSH key secret is copied for the clone and removed after it.
+    pub key_dir: Option<PathBuf>,
+    /// TEST SEAM. Also accepts an absolute local path or a `file://`
+    /// remote, so a test can clone a bare repository on disk. Production
+    /// code must not set it: every other remote must pass the shared remote
+    /// policy.
+    pub local_remotes_for_tests: bool,
+}
+
+impl GitSetup {
+    /// TEST SEAM: this setup, also accepting local remotes
+    /// ([`Self::local_remotes_for_tests`]).
+    pub fn with_local_remotes_for_tests(mut self) -> Self {
+        self.local_remotes_for_tests = true;
+        self
+    }
+}
+
+impl From<GitAccess> for GitSetup {
+    fn from(access: GitAccess) -> Self {
+        Self {
+            access,
+            ..Self::default()
+        }
+    }
+}
+
 /// Clones `remote` into `target` and leaves it on `commit`, detached (R39).
 ///
 /// The remote-task counterpart of [`WorkspaceProvisioner::provision`]: a task
@@ -695,25 +769,27 @@ pub use narsor_shared::git::USER_GIT_ACCESS_ENVS;
 /// checkout is verified afterwards — a commit that is not in the remote's
 /// history is an error, never a silent fallback to the default branch.
 ///
-/// `credential_file` is a read-only file holding an HTTPS token (mounted
-/// outside task storage, R19). It reaches `git` only through a one-shot
-/// credential helper given on the command line, which reads the file
-/// itself: the token is never an argument, an environment variable or a
-/// line of `.git/config`, so nothing about it survives into the work tree.
-/// The helper answers with the user name `x-access-token`, which GitHub and
-/// GitLab both accept for a token.
+/// `credential_file` is a read-only git secret file (mounted outside task
+/// storage, R19): a token, a user name and password, or an SSH key (see
+/// [`super::git_secret`]). A token or a password reaches `git` only through
+/// a one-shot credential helper given on the command line, which reads the
+/// file itself: the value is never an argument, an environment variable or
+/// a line of `.git/config`, so nothing about it survives into the work tree.
+/// A token goes with the user name `x-access-token`, which GitHub and
+/// GitLab both accept. An SSH key is copied below `setup.key_dir` for the
+/// clone only.
 ///
 /// `target` must not exist yet; the caller decides where a half-finished
 /// clone may live (see `narsor-runner`'s `runner::storage`).
 ///
-/// `access` says how much of the user's own git setup the clone and its
-/// checkout may use.
+/// `setup` says how much of the user's own git setup the clone and its
+/// checkout may use, and how `ssh` checks host keys.
 fn clone_without_checkout(
     repository: &str,
     remote: &str,
     target: &Path,
     credential_file: Option<&Path>,
-    access: &GitAccess,
+    setup: &GitSetup,
 ) -> Result<String> {
     check_remote(repository, remote)?;
     if target.exists() {
@@ -726,16 +802,37 @@ fn clone_without_checkout(
         ));
     }
 
-    let helper = credential_file
-        .map(pinned_credential_helper)
-        .transpose()
-        .map_err(|error| WorkspaceError::io(credential_file.unwrap_or(target), error))?;
+    let secret_error = |source| WorkspaceError::GitSecret {
+        repository: repository.to_string(),
+        source,
+    };
+    // Only an `https://` or SSH remote, whoever asked for the clone: git
+    // would read a path of this disk or run a command for anything else.
+    // The test seam alone lets a local path through, and its secret takes
+    // no SSH or HTTPS kind check.
+    let remote_kind = match narsor_shared::git::check_git_remote(
+        remote,
+        &narsor_shared::git::RemoteWording::TASK_REPOSITORY,
+    ) {
+        Ok(kind) => Some(kind),
+        Err(_) if setup.local_remotes_for_tests && is_local_remote(remote) => None,
+        Err(reason) => {
+            return Err(WorkspaceError::RefusedRemote {
+                repository: repository.to_string(),
+                reason,
+            })
+        }
+    };
+    // Dropped when this function returns: the SSH key copy goes with it.
+    let secret = PreparedSecret::prepare(
+        credential_file,
+        remote_kind.as_ref(),
+        setup.key_dir.as_deref(),
+    )
+    .map_err(secret_error)?;
 
     let target_arg = target.to_string_lossy().into_owned();
-    let mut clone: Vec<&str> = Vec::new();
-    if let Some(helper) = &helper {
-        clone.extend(pinned_credential_args(helper));
-    }
+    let mut clone: Vec<&str> = secret.config_args();
     clone.extend([
         "clone",
         "--no-checkout",
@@ -744,7 +841,31 @@ fn clone_without_checkout(
         remote,
         &target_arg,
     ]);
-    run_git_with(repository, &clone, access)?;
+    let command =
+        git_command_with(&clone, &setup.access, &setup.ssh, secret.key()).map_err(secret_error)?;
+    let run = git_run_command(command).map_err(|error| {
+        WorkspaceError::git(
+            repository,
+            &clone,
+            None,
+            format!("could not run git: {error}"),
+        )
+    })?;
+    if !run.ok {
+        let registered = match &remote_kind {
+            Some(RemoteKind::Ssh { host, port }) => Some((host.as_str(), *port)),
+            _ => None,
+        };
+        if let Some(problem) = registered_host_key_problem(&run.stderr, registered) {
+            return Err(WorkspaceError::HostKey {
+                repository: repository.to_string(),
+                problem,
+            });
+        }
+        return Err(WorkspaceError::git(
+            repository, &clone, run.code, run.stderr,
+        ));
+    }
     Ok(target_arg)
 }
 
@@ -784,8 +905,31 @@ pub fn clone_pinned_commit(
     credential_file: Option<&Path>,
     access: &GitAccess,
 ) -> Result<()> {
+    clone_pinned_commit_with(
+        repository,
+        remote,
+        commit,
+        git_ref,
+        target,
+        credential_file,
+        &GitSetup::from(access.clone()),
+    )
+}
+
+/// [`clone_pinned_commit`] with Narsor's SSH setup and a private folder for
+/// an SSH key secret.
+pub fn clone_pinned_commit_with(
+    repository: &str,
+    remote: &str,
+    commit: &str,
+    git_ref: Option<&str>,
+    target: &Path,
+    credential_file: Option<&Path>,
+    setup: &GitSetup,
+) -> Result<()> {
+    let access = &setup.access;
     check_ref(repository, commit)?;
-    let target_arg = clone_without_checkout(repository, remote, target, credential_file, access)?;
+    let target_arg = clone_without_checkout(repository, remote, target, credential_file, setup)?;
     run_git_with(
         repository,
         &[
@@ -840,10 +984,33 @@ pub fn clone_resolving_ref(
     credential_file: Option<&Path>,
     access: &GitAccess,
 ) -> Result<String> {
+    clone_resolving_ref_with(
+        repository,
+        remote,
+        git_ref,
+        ref_origin,
+        target,
+        credential_file,
+        &GitSetup::from(access.clone()),
+    )
+}
+
+/// [`clone_resolving_ref`] with Narsor's SSH setup and a private folder for
+/// an SSH key secret.
+pub fn clone_resolving_ref_with(
+    repository: &str,
+    remote: &str,
+    git_ref: Option<&str>,
+    ref_origin: Option<RefOrigin>,
+    target: &Path,
+    credential_file: Option<&Path>,
+    setup: &GitSetup,
+) -> Result<String> {
+    let access = &setup.access;
     if let Some(git_ref) = git_ref {
         check_ref(repository, git_ref)?;
     }
-    let target_arg = clone_without_checkout(repository, remote, target, credential_file, access)?;
+    let target_arg = clone_without_checkout(repository, remote, target, credential_file, setup)?;
     let wanted = git_ref.unwrap_or("HEAD");
     // A fresh clone has only the default branch locally; any other branch is
     // reachable as `origin/<branch>`, and a tag by its own name.
@@ -1023,6 +1190,12 @@ pub(crate) fn redact_remote(text: &str, url: &str) -> String {
     redact_credentials(&text.replace(url, &narsor_shared::git::without_credentials(url)))
 }
 
+/// An absolute local path or a `file://` remote: what only the test seam
+/// [`GitSetup::local_remotes_for_tests`] accepts.
+fn is_local_remote(remote: &str) -> bool {
+    remote.starts_with('/') || remote.starts_with("file://")
+}
+
 /// Rejects a remote `git` would not read as a plain URL.
 ///
 /// Two cases matter. A value starting with `-` is read as an option, and the
@@ -1105,15 +1278,35 @@ fn git_run(args: &[&str]) -> io::Result<GitRun> {
 }
 
 /// A `git` command that never prompts and is restricted as `access` says.
+/// A pinned one gets Narsor's isolated SSH command, with no known hosts of
+/// its own (see [`git_command_with`]).
 pub(crate) fn git_command(args: &[&str], access: &GitAccess) -> Command {
+    git_command_with(args, access, &GitSsh::default(), None)
+        .expect("an SSH command without paths has nothing to refuse")
+}
+
+/// [`git_command`] with Narsor's SSH setup `ssh` and the private SSH key
+/// copy `key` (see [`super::git_ssh::ssh_command`]). Refused when a path of
+/// the SSH command holds a quote or a newline.
+pub fn git_command_with(
+    args: &[&str],
+    access: &GitAccess,
+    ssh: &GitSsh,
+    key: Option<&Path>,
+) -> std::result::Result<Command, GitSecretError> {
     let mut command = Command::new("git");
     command.args(args).env("GIT_TERMINAL_PROMPT", "0");
     restrict_git_access(&mut command, access);
-    command
+    apply_ssh(&mut command, access, ssh, key)?;
+    Ok(command)
 }
 
 fn git_run_with(args: &[&str], access: &GitAccess) -> io::Result<GitRun> {
-    let output = git_command(args, access).output()?;
+    git_run_command(git_command(args, access))
+}
+
+fn git_run_command(mut command: Command) -> io::Result<GitRun> {
+    let output = command.output()?;
     Ok(GitRun {
         ok: output.status.success(),
         code: output.status.code(),
@@ -1123,8 +1316,10 @@ fn git_run_with(args: &[&str], access: &GitAccess) -> io::Result<GitRun> {
 }
 
 /// Takes from `command` what `access` does not allow of the user's own git
-/// setup. A [`GitAccess::PinnedOnly`] git also follows no HTTP redirect, so
-/// a public host cannot send the clone on to a private network.
+/// setup. A [`GitAccess::PinnedOnly`] git also follows no HTTP redirect and
+/// speaks only `https` and `ssh` (no `file`, `ext` or other transport, also
+/// not for a submodule). The user's own access keeps its transports, so its
+/// `insteadOf` rewrites keep working; the textual remote policy applies.
 pub(crate) fn restrict_git_access(command: &mut Command, access: &GitAccess) {
     if let GitAccess::PinnedOnly { home } = access {
         for name in USER_GIT_ACCESS_ENVS {
@@ -1137,7 +1332,7 @@ pub(crate) fn restrict_git_access(command: &mut Command, access: &GitAccess) {
             .env("GIT_CONFIG_COUNT", "1")
             .env("GIT_CONFIG_KEY_0", "http.followRedirects")
             .env("GIT_CONFIG_VALUE_0", "false")
-            .env("GIT_ALLOW_PROTOCOL", "https");
+            .env("GIT_ALLOW_PROTOCOL", "https:ssh");
     }
 }
 
@@ -1619,9 +1814,135 @@ mod tests {
             "{env}"
         );
         assert!(lines.contains(&"GIT_CONFIG_GLOBAL=/dev/null"), "{env}");
+        assert!(lines.contains(&"GIT_ALLOW_PROTOCOL=https:ssh"), "{env}");
         assert!(!env.contains("SSH_AUTH_SOCK="), "{env}");
         assert!(!env.contains("GIT_ASKPASS="), "{env}");
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_built_git_command_carries_secret_paths_and_never_secret_values() {
+        let root = std::env::temp_dir().join(format!("narsor-git-secret-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let secret = root.join("secret");
+        fs::write(&secret, "username=ann\npassword=s3cret\n").unwrap();
+        let prepared = PreparedSecret::prepare(
+            Some(&secret),
+            Some(&narsor_shared::git::RemoteKind::Https),
+            None,
+        )
+        .unwrap();
+        let mut args = prepared.config_args();
+        args.extend(["ls-remote", "--", "https://git.example.com/a.git"]);
+        let ssh = GitSsh {
+            known_hosts: Some(crate::workspace::KnownHostsMode::AcceptNew {
+                file: root.join("known_hosts"),
+            }),
+            isolate_user_ssh: false,
+        };
+        let pinned = GitAccess::PinnedOnly { home: root.clone() };
+        let command = git_command_with(&args, &pinned, &ssh, None).unwrap();
+
+        let built: Vec<String> = command
+            .get_args()
+            .chain(command.get_envs().filter_map(|(_, value)| value))
+            .map(|part| part.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            built.iter().any(|part| part.contains("secret'")),
+            "{built:?}"
+        );
+        assert!(
+            built.iter().all(|part| !part.contains("s3cret")),
+            "{built:?}"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_local_remote_is_refused_before_git_runs_unless_a_test_allows_it() {
+        let root = std::env::temp_dir().join(format!("narsor-git-local-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let secret = root.join("token");
+        fs::write(&secret, "s3cret\n").unwrap();
+        let missing = root.join("no-such-origin.git");
+        let target = root.join("clone");
+
+        for remote in ["file:///x".to_string(), missing.display().to_string()] {
+            let error = clone_resolving_ref_with(
+                "a",
+                &remote,
+                None,
+                None,
+                &target,
+                Some(&secret),
+                &GitSetup::default(),
+            )
+            .expect_err("a local remote is refused");
+            assert!(
+                matches!(error, WorkspaceError::RefusedRemote { .. }),
+                "{remote}: {error}"
+            );
+            assert!(!target.exists(), "git never ran for {remote}");
+        }
+
+        let seam = clone_resolving_ref_with(
+            "a",
+            &missing.display().to_string(),
+            None,
+            None,
+            &target,
+            None,
+            &GitSetup::default().with_local_remotes_for_tests(),
+        )
+        .expect_err("the origin does not exist");
+        assert!(
+            !matches!(seam, WorkspaceError::RefusedRemote { .. }),
+            "{seam}"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_failed_ssh_clone_leaves_no_key_copy_and_no_secret_in_its_error() {
+        let root = std::env::temp_dir().join(format!("narsor-git-key-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let secret = root.join("deploy-key");
+        fs::write(
+            &secret,
+            "-----BEGIN OPENSSH PRIVATE KEY-----\ns3cret\n-----END OPENSSH PRIVATE KEY-----\n",
+        )
+        .unwrap();
+        let key_dir = root.join("keys");
+        let setup = GitSetup {
+            access: GitAccess::PinnedOnly {
+                home: root.join("home"),
+            },
+            ssh: GitSsh {
+                known_hosts: Some(crate::workspace::KnownHostsMode::Strict {
+                    file: root.join("known_hosts"),
+                }),
+                isolate_user_ssh: false,
+            },
+            key_dir: Some(key_dir.clone()),
+            local_remotes_for_tests: false,
+        };
+
+        // Port 1 on this machine refuses at once.
+        let error = clone_resolving_ref_with(
+            "a",
+            "ssh://git@127.0.0.1:1/a.git",
+            None,
+            None,
+            &root.join("clone"),
+            Some(&secret),
+            &setup,
+        )
+        .expect_err("nothing listens on port 1");
+
+        assert!(!error.to_string().contains("s3cret"), "{error}");
+        assert_eq!(fs::read_dir(&key_dir).unwrap().count(), 0);
         let _ = fs::remove_dir_all(&root);
     }
 }

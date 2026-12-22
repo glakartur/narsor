@@ -20,6 +20,9 @@
 pub(crate) mod bounded_run;
 pub mod checkpoint;
 pub mod conductor_repos;
+pub mod git_secret;
+pub mod git_ssh;
+pub mod known_hosts;
 pub mod provisioner;
 pub mod state;
 
@@ -27,8 +30,11 @@ pub use checkpoint::{
     capture, materialise, Base, Capture, CaptureRequest, CheckpointError, MaterialiseRequest,
     CHECKPOINT_REF,
 };
+pub use git_secret::{GitSecretError, GitSecretKind, PreparedSecret};
+pub use git_ssh::{host_key_problem, GitSsh, HostKeyProblem, KnownHostsMode};
 pub use provisioner::{
-    checked_out_commit, clone_pinned_commit, clone_resolving_ref, CleanupOutcome, CleanupPolicy,
-    GitAccess, ProvisionedRepository, ProvisionedWorkspace, RepositorySource, RepositorySpec,
-    WorkspaceError, WorkspaceProvisioner, WorkspaceRequest, CODE_DIR, TASKS_DIR,
+    checked_out_commit, clone_pinned_commit, clone_pinned_commit_with, clone_resolving_ref,
+    clone_resolving_ref_with, git_command_with, CleanupOutcome, CleanupPolicy, GitAccess, GitSetup,
+    ProvisionedRepository, ProvisionedWorkspace, RepositorySource, RepositorySpec, WorkspaceError,
+    WorkspaceProvisioner, WorkspaceRequest, CODE_DIR, TASKS_DIR,
 };

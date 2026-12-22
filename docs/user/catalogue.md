@@ -234,14 +234,15 @@ receives it:
 * in a profile (`secrets` of `profiles/{id}.yaml`);
 * in the task image (`task_image.secrets` and each component's `secrets`
   of `runtime.yaml`), which the published record carries;
-* as a repository's `git_credential` (delivered to git only, for the clone).
+* as a repository's `git_credential` (delivered to git only, for the clone;
+  see [Git access](#git-access)).
 
 The value never is in the catalogue. The controller that runs the task
 finds it by its name:
 
 | Controller | Where the values are |
 | --- | --- |
-| local | its **token store**, written with `narsor-cli secret set <name>` (see [Tokens](local-docker.md#tokens)). The Docker work mode mounts the values a task needs into the container. |
+| local | its **token store**, written with `narsor-cli secret set <name>` (see [Tokens](local-docker.md#tokens)). The Docker work mode mounts the values a task needs into the container; the process mode copies them into the runner's private workload folder, which goes with the workload. A secret that is not in the token store stops the launch with a message that names `narsor-cli secret set`. |
 | Kubernetes | one Secret of the task namespace, `task_secret` of `backend.yaml` (default `narsor-task-secrets`): each key is a secret name. |
 
 Rules:
@@ -294,9 +295,98 @@ one file for each name, readable by the server's user only (see
 worker gives the script only the secrets its automation declares, as
 environment variables, and masks their values in the logs it reports.
 
-The fetch token of a catalog set is a file of the same directory. Only the
+The fetch secret of a catalog set is a file of the same directory. Only the
 server reads it, for the fetch (see
 [Secrets and credentials](#secrets-and-credentials)).
+
+## Git access
+
+The server fetches [catalog sets](#catalog-sets) with git, and a task
+clones its repositories with git. Both follow the rules of this section.
+
+### Remotes
+
+A set `url`, the `remote` of a set's repository entry and a repository that
+a task clones accept these remotes, to any host: a public host, a host on
+your private network and this machine.
+
+| Remote | Example | Accepted |
+| --- | --- | --- |
+| `https://` URL | `https://git.example.com/team/api.git` | yes |
+| SSH URL | `ssh://git@git.example.com:2222/team/api.git` | yes |
+| SSH, short form | `git@git.example.com:team/api.git` | yes |
+| `http://`, `git://`, `file://` URL | `http://git.example.com/api.git` | no |
+| A path on the disk | `/srv/git/api.git`, `../api` | no |
+| A transport (`ext::`, `<transport>::`) | `ext::sh -c …` | no |
+| A user, host or path that starts with `-` | `ssh://-oProxyCommand=…/x` | no |
+
+git reads the text as written: the scheme is case-sensitive (`HTTPS://` is
+refused), and `https:host/x` is the short SSH form to the host `https`.
+
+On a local controller that serves a server on another machine, a task
+clones a repository only after you approve its address, unless you trust
+that server (see
+[Repository addresses](../operations/server.md#repository-addresses)).
+
+### Git secrets
+
+A set's fetch `secret` and a repository's `git_credential` name a secret
+for git. Its value says its kind:
+
+| The value | Kind | Remote |
+| --- | --- | --- |
+| Starts with a private key header (`-----BEGIN OPENSSH PRIVATE KEY-----`, `-----BEGIN RSA PRIVATE KEY-----`, …) | SSH private key, without a passphrase | SSH |
+| Exactly two lines, `username=<name>` and `password=<password>` | User name and password | `https://` |
+| Any other single line | Token; git gets it with the user name `x-access-token` | `https://` |
+
+```text
+username=ci-reader
+password=<password>
+```
+
+The kind must fit the remote: an SSH key with an `https://` remote, or a
+token with an SSH remote, is a problem. A key with a passphrase, a token
+with more than one line, and a `username=` line without its `password=`
+line are problems too. No problem text shows the value.
+
+> **Warning:** the task can read its mounted `git_credential`, as it can
+> read a token. Use an SSH key with read access to the repository only, for
+> example a deploy key.
+
+### SSH host keys
+
+The first connection to an SSH host records the host's key (trust on first
+use). Later connections check the key. When the host shows another key,
+the fetch or the clone stops with a problem that names the host and the
+command that forgets the recorded key. Forget the key only when you know
+why it changed; the next connection then records the new key.
+
+| Git runs on | Recorded in | Forget a key |
+| --- | --- | --- |
+| The server, for a set fetch and for the branch list of a set repository | `{state}/narsor-server/catalog-sets/known_hosts`; on Kubernetes on the server volume | `narsor-cli catalog-set forget-host-key <host>` (owner) |
+| A task of a local controller in the Docker work mode, or of a local controller that serves a server on another machine | `{state_root}/narsor-controller-local/ssh/known_hosts` on the controller's computer | `narsor-cli ssh-host-key forget <host>` on that computer |
+| A task of a Kubernetes controller | `/var/lib/narsor-controller/ssh/known_hosts` on the controller's state volume `narsor-controller-state` | `kubectl -n <namespace> exec deploy/narsor-controller -- narsor-controller kubernetes ssh-host-key forget <host>` |
+| A task of a local controller in the process work mode that serves the server of its own machine | your own SSH setup: `~/.ssh/known_hosts`, your SSH config and agent | your own `ssh-keygen -R <host>` |
+
+`<host>` is the host as the problem names it: `git.example.com`, or
+`'[git.example.com]:2222'` for a port other than 22.
+
+For a task, the controller records the keys of the task's SSH hosts before
+the task starts (`ssh-keyscan`), and the task checks them strictly. So:
+
+* the controller must reach the SSH host too; on Kubernetes the controller
+  Pod needs that network access, not only the task Pod;
+* the task waits while the controller records a key; if the host does not
+  answer, the task status shows the reason and the controller tries again
+  after one minute;
+* a host that the task reaches but the controller did not record, for
+  example the host of a submodule, stops the clone as an unknown host;
+* a `known_hosts` file that a secret delivers into the task's private HOME
+  is not used for the clone. SSH keys and the SSH config in that HOME are.
+
+An SSH remote needs `ssh` in the image that runs git: the server and
+controller images have it, and a task image of your own needs OpenSSH (see
+[The task base image](../operations/container-images.md#the-task-base-image)).
 
 ## Catalog sets
 
@@ -309,7 +399,7 @@ items of a set have the names `<prefix>/<name>`, for example `team/review`.
 ```mermaid
 flowchart LR
     reg["{catalog}/catalog-sets.yaml<br/>prefix, url, ref, file"] -- "local check<br/>every 15 min<br/>or Check now" --> loop["server"]
-    repo["git repository<br/>set file + items"] -- "git fetch once a day<br/>(shallow, over https;<br/>1 h after a failure,<br/>or Update now)" --> loop
+    repo["git repository<br/>set file + items"] -- "git fetch once a day<br/>(one commit, https or SSH;<br/>1 h after a failure,<br/>or Update now)" --> loop
     loop -- "copy the listed items,<br/>swap the link" --> copy["{catalog}/sets/&lt;prefix&gt;"]
     loop -- "problem:<br/>keep the previous copy" --> status["set status"]
     copy --> use["team/review, team/api,<br/>team/ci-green, …"]
@@ -343,14 +433,16 @@ sets:
 | Field | Meaning |
 | --- | --- |
 | `prefix` | Required. The first part of the names of the set's items. 1–32 characters of `[a-z0-9-]`, starting with a letter or a digit. Unique in the file. |
-| `url` | Required. The repository. `https` only. A host on this machine or on its private network is refused. |
+| `url` | Required. The repository: an `https://` or SSH remote to any host (see [Remotes](#remotes)). |
 | `ref` | A branch, a tag or a full commit id. Without it, the default branch. A commit id needs a git host that allows a fetch of a reachable commit (GitHub and GitLab do). |
 | `file` | Required. The path of the set file in the repository. |
-| `secret` | The name of a file in the server's secrets directory. Its content is the HTTPS token for the fetch. See [Secrets and credentials](#secrets-and-credentials). |
+| `secret` | The name of a file in the server's secrets directory. Its content is the secret for the fetch: a token, a user name and password, or an SSH key (see [Git secrets](#git-secrets)). |
 | `credentials` | The task secrets that the set's repositories may name as `git_credential`. |
 
-The catalogue root must be writable by the server: the copies are in
-`{catalog}/sets/`. An example with comments is
+The server fetches only the one commit of `ref`, with no limit on the
+size of the repository: a large repository uses space on the server's
+state volume. The catalogue root must be writable by the server: the
+copies are in `{catalog}/sets/`. An example with comments is
 [`examples/catalog/catalog-sets.yaml.example`](../../examples/catalog/catalog-sets.yaml.example).
 
 ### The set file
@@ -381,8 +473,9 @@ another repository. Problems are:
 | --- | --- |
 | The set file | An unknown key, no `name`, a `version` other than `1`, a name listed twice. |
 | A listed path | Missing, outside the repository, in `.git`, a file where a folder is expected (or the reverse), a symbolic link in a copied folder. |
-| A limit | More than 1000 files or 20 MiB copied, a fetched tree over 100 MiB, a git command over 120 s. |
-| The fetch | The host refuses the URL or the token, the ref does not exist, the secret file is missing. |
+| A limit | More than 1000 files or 20 MiB copied, a fetch step over 10 min, another git command over 120 s. |
+| The fetch | The host refuses the URL or the secret, the ref does not exist, the secret file is missing, the secret does not fit the URL. |
+| The SSH host key | The host shows another key than the recorded one. The problem names the host and `narsor-cli catalog-set forget-host-key <host>` (see [SSH host keys](#ssh-host-keys)). |
 
 ### Names
 
@@ -459,12 +552,12 @@ already uses a set workflow keeps the definition it sealed at creation.
 
 | Secret | Where the value is | Who uses it |
 | --- | --- | --- |
-| The fetch token (`secret`) | A file of the server's secrets directory, `server.observer.secrets_dir`. On Kubernetes, a key of the Secret `narsor-observer-secrets`. | The server, for the fetch only. |
+| The fetch secret (`secret`) | A file of the server's secrets directory, `server.observer.secrets_dir`. On Kubernetes, a key of the Secret `narsor-observer-secrets`. | The server, for the fetch only. |
 | The secrets of a set automation | The same directory, as for a local automation (see [Secrets of automations](#secrets-of-automations)). | The observer worker. |
 | A set repository's `git_credential` | The task secrets (see [Secrets](#secrets)). | The task, for the clone. |
 
-* A set automation that declares the fetch token of any registered set is
-  refused. A set cannot read the token that fetches a set.
+* A set automation that declares the fetch secret of any registered set is
+  refused. A set cannot read the secret that fetches a set.
 * A set repository can name only the credentials of its `credentials` list.
   A repository that names another credential is not usable.
 

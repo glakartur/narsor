@@ -31,10 +31,16 @@
 use std::fs;
 use std::path::Path;
 
+use narsor_shared::git::known_hosts::host_pattern;
+use narsor_shared::git::{check_git_remote, RemoteKind, RemoteWording};
+
 use crate::domain::{GitIdentity, TaskId, TaskLaunchSpec, TaskRepositorySource};
 use crate::persistence::ExecutionStore;
 use crate::workspace::provisioner::is_usable_directory_name;
-use crate::workspace::{checked_out_commit, clone_pinned_commit, clone_resolving_ref, GitAccess};
+use crate::workspace::{
+    checked_out_commit, clone_pinned_commit_with, clone_resolving_ref_with, GitAccess, GitSetup,
+    GitSsh, HostKeyProblem, KnownHostsMode, WorkspaceError,
+};
 
 use super::secrets::MountedSecrets;
 use super::storage::{InitializationMarker, TaskStorage};
@@ -49,9 +55,88 @@ pub enum Initialization {
     Resumed,
 }
 
+/// The SSH host keys a controller recorded for the task's repository hosts
+/// (`--ssh-known-host`), where Narsor owns them, and the command that
+/// forgets a recorded key (`--ssh-forget-command`), which a host key
+/// problem names.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SshHostKeys {
+    /// Known-hosts lines, public keys only.
+    pub lines: Vec<String>,
+    /// What a person runs, followed by the host, to forget a recorded key.
+    pub forget_command: String,
+}
+
+/// How the runner clones the task's Git repositories.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GitClone {
+    /// How much of the user's own git setup a clone may use.
+    pub access: GitAccess,
+    /// The host keys the controller recorded: `ssh` then checks every host
+    /// strictly against them alone. `None` leaves host keys to the user's
+    /// own SSH setup (a trusted process-mode task).
+    pub host_keys: Option<SshHostKeys>,
+    /// TEST SEAM: also clone from a local path
+    /// ([`GitSetup::local_remotes_for_tests`]).
+    pub local_remotes_for_tests: bool,
+}
+
+impl GitClone {
+    /// TEST SEAM: the user's own git access, and local remotes accepted.
+    pub fn local_remotes_for_tests() -> Self {
+        Self {
+            local_remotes_for_tests: true,
+            ..Self::default()
+        }
+    }
+
+    /// The setup of one clone on `storage`: the recorded host keys in a
+    /// private file, and a private folder for the copy of an SSH key
+    /// secret, both on the runner's own part of the storage — neither in
+    /// the workspace nor in the agent's HOME.
+    fn setup(&self, storage: &TaskStorage) -> Result<GitSetup, RunnerError> {
+        let dir = storage.git_ssh_dir();
+        let known_hosts = match &self.host_keys {
+            Some(keys) => {
+                let file = dir.join("known_hosts");
+                write_known_hosts(&file, &keys.lines)?;
+                Some(KnownHostsMode::Strict { file })
+            }
+            None => None,
+        };
+        Ok(GitSetup {
+            access: self.access.clone(),
+            ssh: GitSsh {
+                known_hosts,
+                isolate_user_ssh: false,
+            },
+            key_dir: Some(dir.join("keys")),
+            local_remotes_for_tests: self.local_remotes_for_tests,
+        })
+    }
+}
+
+/// Writes `lines` as the whole known-hosts `file`, private to the runner.
+fn write_known_hosts(file: &Path, lines: &[String]) -> Result<(), RunnerError> {
+    use std::os::unix::fs::PermissionsExt;
+
+    if let Some(parent) = file.parent() {
+        fs::create_dir_all(parent).map_err(|source| RunnerError::io(parent, source))?;
+        fs::set_permissions(parent, fs::Permissions::from_mode(0o700))
+            .map_err(|source| RunnerError::io(parent, source))?;
+    }
+    match fs::remove_file(file) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(source) => return Err(RunnerError::io(file, source)),
+    }
+    narsor_shared::git::known_hosts::append_lines(file, lines)
+        .map_err(|source| RunnerError::io(file, source))
+}
+
 /// Initializes `storage` for `task_id` from `spec`, once; a Git workspace
-/// is cloned with `git`'s access to the user's own git setup. With a
-/// `replacement`, `spec` replaces the storage's copy of the same task.
+/// is cloned as `git` says. With a `replacement`, `spec` replaces the
+/// storage's copy of the same task.
 pub fn initialize(
     storage: &TaskStorage,
     store: &ExecutionStore,
@@ -59,7 +144,7 @@ pub fn initialize(
     spec: &TaskLaunchSpec,
     replacement: Option<&AcceptedReplacement>,
     secrets: &MountedSecrets,
-    git: &GitAccess,
+    git: &GitClone,
 ) -> Result<Initialization, RunnerError> {
     if let Some(marker) = storage.marker()? {
         // With a replacement, the copy was already proved to be this task's
@@ -113,6 +198,10 @@ pub fn initialize(
     }
 
     let workspace = storage.workspace_dir();
+    let setup = match spec.workspace.git_identities().next() {
+        Some(_) => Some(git.setup(storage)?),
+        None => None,
+    };
     // The marker keeps the commit of the primary repository, the first one.
     let mut commit = None;
     let mut seen = std::collections::BTreeSet::new();
@@ -131,7 +220,10 @@ pub fn initialize(
                 None
             }
             TaskRepositorySource::Git(identity) => {
-                Some(provision_git(storage, identity, &target, secrets, git)?)
+                let setup = setup.as_ref().expect("a Git repository has its setup");
+                Some(provision_git(
+                    storage, identity, &target, secrets, setup, git,
+                )?)
             }
         };
         if index == 0 {
@@ -156,7 +248,8 @@ fn provision_git(
     identity: &GitIdentity,
     target: &Path,
     secrets: &MountedSecrets,
-    git: &GitAccess,
+    setup: &GitSetup,
+    git: &GitClone,
 ) -> Result<String, RunnerError> {
     let partial = storage.partial_clone_dir();
     if partial.exists() {
@@ -193,32 +286,102 @@ fn provision_git(
         .repository
         .clone()
         .unwrap_or_else(|| crate::tasks::repository_name(&identity.remote_url));
-    let pinned = if identity.is_pinned() {
-        clone_pinned_commit(
+    let ssh_remote = matches!(
+        check_git_remote(&identity.remote_url, &RemoteWording::TASK_REPOSITORY),
+        Ok(RemoteKind::Ssh { .. })
+    );
+    if ssh_remote && git.host_keys.is_some() && !ssh_on_path() {
+        return Err(RunnerError::GitClone(format!(
+            "repository '{repository}' is cloned over SSH, and `ssh` is not on PATH: the task \
+             image needs OpenSSH (the openssh-client package)"
+        )));
+    }
+    // The SSH key copy of a secret lives only as long as one clone call.
+    let cloned = if identity.is_pinned() {
+        clone_pinned_commit_with(
             &repository,
             &identity.remote_url,
             &identity.commit,
             identity.git_ref.as_deref(),
             &partial,
             credential.as_deref(),
-            git,
-        )?;
-        identity.commit.clone()
+            setup,
+        )
+        .map(|()| identity.commit.clone())
     } else {
-        clone_resolving_ref(
+        clone_resolving_ref_with(
             &repository,
             &identity.remote_url,
             identity.git_ref.as_deref(),
             identity.ref_origin,
             &partial,
             credential.as_deref(),
-            git,
-        )?
+            setup,
+        )
     };
+    let pinned = cloned.map_err(|error| match error {
+        WorkspaceError::HostKey {
+            repository,
+            problem,
+        } => RunnerError::GitClone(host_key_problem(
+            &repository,
+            &problem,
+            git.host_keys.as_ref(),
+        )),
+        other => RunnerError::Workspace(other),
+    })?;
     let parent = storage.workspace_dir();
     fs::create_dir_all(&parent).map_err(|source| RunnerError::io(&parent, source))?;
     fs::rename(&partial, target).map_err(|source| RunnerError::io(target, source))?;
     Ok(pinned)
+}
+
+/// Whether `ssh` is on the runner's PATH.
+fn ssh_on_path() -> bool {
+    std::env::var_os("PATH")
+        .is_some_and(|path| super::preflight::find_on_path("ssh", &path).is_some())
+}
+
+/// The problem a host key refusal of `repository` is reported with: the
+/// host (taken from the registered remote by the clone) and, for a changed
+/// key, the command that forgets the recorded one. No secret is in it.
+fn host_key_problem(
+    repository: &str,
+    problem: &HostKeyProblem,
+    keys: Option<&SshHostKeys>,
+) -> String {
+    let place = host_pattern(problem.host(), problem.port());
+    match problem {
+        HostKeyProblem::Changed { .. } => {
+            let forget = match keys {
+                Some(keys) if !keys.forget_command.trim().is_empty() => format!(
+                    "; if the host's key changed on purpose, forget the recorded one with `{} {}` \
+                     and start the task again",
+                    keys.forget_command.trim(),
+                    shell_word(&place)
+                ),
+                _ => String::new(),
+            };
+            format!("repository '{repository}': {problem}{forget}")
+        }
+        HostKeyProblem::Unknown { .. } => format!(
+            "repository '{repository}': {problem}; the controller records the key of a task's \
+             SSH host before the launch: start the task again"
+        ),
+    }
+}
+
+/// `word` as one shell word: in single quotes when it holds a character a
+/// shell reads (the brackets of `[host]:port`).
+fn shell_word(word: &str) -> String {
+    if word
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "-._:".contains(c))
+    {
+        word.to_string()
+    } else {
+        format!("'{word}'")
+    }
 }
 
 /// Copies a sealed host-local workspace only after admission.  This lives at
@@ -522,7 +685,7 @@ terminal_states: { completed: completed }
             &spec,
             None,
             &MountedSecrets::new(None),
-            &GitAccess::User,
+            &GitClone::local_remotes_for_tests(),
         )
         .unwrap();
 
@@ -621,7 +784,7 @@ terminal_states: { completed: completed }
                 &spec(workspace),
                 None,
                 &MountedSecrets::new(None),
-                &GitAccess::User,
+                &GitClone::local_remotes_for_tests(),
             )
             .unwrap();
 
@@ -668,7 +831,7 @@ terminal_states: { completed: completed }
                 &spec,
                 None,
                 &MountedSecrets::new(None),
-                &GitAccess::User,
+                &GitClone::local_remotes_for_tests(),
             )
             .unwrap_err();
 
@@ -702,7 +865,7 @@ terminal_states: { completed: completed }
             &spec,
             None,
             &MountedSecrets::new(None),
-            &GitAccess::User,
+            &GitClone::local_remotes_for_tests(),
         )
         .unwrap_err();
 
@@ -744,7 +907,7 @@ terminal_states: { completed: completed }
             &spec,
             None,
             &MountedSecrets::new(None),
-            &GitAccess::User,
+            &GitClone::local_remotes_for_tests(),
         )
         .unwrap();
 
@@ -798,7 +961,7 @@ terminal_states: { completed: completed }
             &spec,
             None,
             &MountedSecrets::new(None),
-            &GitAccess::User,
+            &GitClone::local_remotes_for_tests(),
         )
         .unwrap();
 
@@ -854,7 +1017,7 @@ terminal_states: { completed: completed }
                 &new,
                 Some(&replacement),
                 &MountedSecrets::new(None),
-                &GitAccess::User,
+                &GitClone::local_remotes_for_tests(),
             )
             .unwrap_err();
 
@@ -891,11 +1054,167 @@ terminal_states: { completed: completed }
                 &spec,
                 None,
                 &MountedSecrets::new(None),
-                &GitAccess::User,
+                &GitClone::local_remotes_for_tests(),
             )
             .unwrap_err();
             assert!(error.to_string().contains("folder name"), "{error}");
         }
         let _ = fs::remove_dir_all(base);
+    }
+
+    fn remote(url: &str, credential: Option<&str>) -> TaskWorkspace {
+        TaskWorkspace::single(TaskRepository::new(
+            "demo",
+            TaskRepositorySource::Git(Box::new(GitIdentity {
+                repository: Some("demo".to_string()),
+                remote_url: url.to_string(),
+                commit: String::new(),
+                git_ref: None,
+                ref_origin: None,
+                credential: credential.map(|name| {
+                    crate::domain::SecretReference::new(
+                        name,
+                        "git",
+                        name,
+                        crate::domain::SecretDelivery::Env("GIT_TOKEN".to_string()),
+                    )
+                }),
+            })),
+        ))
+    }
+
+    fn owned_host_keys() -> GitClone {
+        GitClone {
+            access: GitAccess::User,
+            host_keys: Some(SshHostKeys {
+                lines: vec!["git.example.com ssh-ed25519 AAAArecorded".to_string()],
+                forget_command: "narsor-cli ssh-host-key forget".to_string(),
+            }),
+            local_remotes_for_tests: false,
+        }
+    }
+
+    /// R4 on every controller: a remote outside the shared policy is
+    /// refused before git runs, whatever controller trusts the task.
+    #[test]
+    fn a_file_remote_is_refused_before_git_runs() {
+        let base = temp("file-remote");
+        let storage = TaskStorage::new(base.join("storage"));
+        fs::create_dir_all(storage.root()).unwrap();
+
+        let error = initialize(
+            &storage,
+            &storage.store(),
+            &task(),
+            &spec(remote("file:///srv/repo.git", None)),
+            None,
+            &MountedSecrets::new(None),
+            &GitClone::default(),
+        )
+        .unwrap_err();
+
+        assert!(
+            matches!(
+                error,
+                RunnerError::Workspace(WorkspaceError::RefusedRemote { .. })
+            ),
+            "{error}"
+        );
+        assert!(!storage.partial_clone_dir().exists(), "git never ran");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// Where the controller owns the host keys, the clone checks them
+    /// strictly against the recorded lines alone, in a file on the runner's
+    /// own part of the storage, and keeps the HOME's SSH config; the copy
+    /// of an SSH key secret is gone once the clone ends.
+    #[test]
+    fn an_ssh_clone_checks_the_recorded_host_keys_and_leaves_no_key_copy() {
+        let base = temp("ssh-clone");
+        let storage = TaskStorage::new(base.join("storage"));
+        fs::create_dir_all(storage.root()).unwrap();
+        let git = owned_host_keys();
+
+        let setup = git.setup(&storage).unwrap();
+        let known_hosts = storage.git_ssh_dir().join("known_hosts");
+        assert_eq!(
+            setup.ssh.known_hosts,
+            Some(KnownHostsMode::Strict {
+                file: known_hosts.clone()
+            })
+        );
+        assert_eq!(
+            fs::read_to_string(&known_hosts).unwrap(),
+            "git.example.com ssh-ed25519 AAAArecorded\n"
+        );
+        let key_dir = setup.key_dir.clone().unwrap();
+        assert!(!key_dir.starts_with(storage.home_dir()));
+        assert!(!key_dir.starts_with(storage.workspace_dir()));
+        let command =
+            crate::workspace::git_command_with(&["ls-remote"], &setup.access, &setup.ssh, None)
+                .unwrap();
+        let ssh = command
+            .get_envs()
+            .find(|(name, _)| *name == "GIT_SSH_COMMAND")
+            .and_then(|(_, value)| value)
+            .map(|value| value.to_string_lossy().into_owned())
+            .unwrap();
+        assert!(ssh.contains("-o StrictHostKeyChecking=yes"), "{ssh}");
+        assert!(
+            ssh.contains(&format!("UserKnownHostsFile='{}'", known_hosts.display())),
+            "{ssh}"
+        );
+        assert!(!ssh.contains("-F /dev/null"), "{ssh}");
+
+        let secrets = base.join("secrets");
+        fs::create_dir_all(&secrets).unwrap();
+        fs::write(
+            secrets.join("deploy-key"),
+            "-----BEGIN OPENSSH PRIVATE KEY-----\ns3cret\n-----END OPENSSH PRIVATE KEY-----\n",
+        )
+        .unwrap();
+        // Port 1 on this machine refuses at once.
+        let error = initialize(
+            &storage,
+            &storage.store(),
+            &task(),
+            &spec(remote("ssh://git@127.0.0.1:1/a.git", Some("deploy-key"))),
+            None,
+            &MountedSecrets::new(Some(secrets)),
+            &git,
+        )
+        .unwrap_err();
+        assert!(!error.to_string().contains("s3cret"), "{error}");
+        let copies = fs::read_dir(&key_dir).map_or(0, |entries| entries.count());
+        assert_eq!(copies, 0, "no SSH key copy is left");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// A changed host key is named by the registered host, with the
+    /// controller's forget command; an unknown one asks for a new start.
+    #[test]
+    fn a_host_key_problem_names_the_host_and_the_forget_command() {
+        let keys = owned_host_keys().host_keys;
+        let changed = HostKeyProblem::Changed {
+            host: "git.example.com".to_string(),
+            port: 2222,
+        };
+        let text = host_key_problem("demo", &changed, keys.as_ref());
+        assert!(
+            text.contains("[git.example.com]:2222")
+                && text.contains("`narsor-cli ssh-host-key forget '[git.example.com]:2222'`"),
+            "{text}"
+        );
+
+        let unknown = HostKeyProblem::Unknown {
+            host: "git.example.com".to_string(),
+            port: 22,
+        };
+        let text = host_key_problem("demo", &unknown, keys.as_ref());
+        assert!(
+            text.contains("git.example.com") && text.contains("start the task again"),
+            "{text}"
+        );
+        assert!(!text.contains("forget"), "{text}");
     }
 }

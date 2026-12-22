@@ -121,6 +121,42 @@ impl LocalMode {
     }
 }
 
+/// What a local controller serving a control plane beyond this machine
+/// does with a repository address that server sends
+/// (`controller.local.remote_repositories`). Only this computer sets it: no
+/// server, API or wire path can change it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
+pub enum RemoteRepositories {
+    /// A new address waits until it is approved on this computer.
+    #[default]
+    Approve,
+    /// Every address the server sends is cloned.
+    Trust,
+}
+
+impl RemoteRepositories {
+    /// The word in configuration.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RemoteRepositories::Approve => "approve",
+            RemoteRepositories::Trust => "trust",
+        }
+    }
+}
+
+/// The repository address mode: `flag` when given, else
+/// `controller.local.remote_repositories` (its variable, else the file),
+/// else `approve`.
+pub fn remote_repositories(
+    config: &Resolved,
+    flag: Option<RemoteRepositories>,
+) -> RemoteRepositories {
+    flag.unwrap_or_else(|| match config.text(SettingKey::LocalRemoteRepositories) {
+        Some("trust") => RemoteRepositories::Trust,
+        _ => RemoteRepositories::Approve,
+    })
+}
+
 /// The `narsor-controller local` defaults the server passes: `--network-server`,
 /// one `--default-workspace-root` per root and `--default-catalog`.
 pub fn default_args(

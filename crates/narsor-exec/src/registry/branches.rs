@@ -1,21 +1,27 @@
 //! The branches a repository has on its remote, listed with `git ls-remote`.
 //!
-//! Git runs with the git setup of the server's user — its configuration,
-//! credential helpers and SSH keys — the same access the clone of a task's
-//! workspace has: the listing reads only remotes of the owner's registry,
-//! behind the same owner gate as their registration. A remote that git
-//! cannot read with that access answers with an error and the reason, never
+//! | Entry | Access ([`ListingAccess`]) |
+//! | --- | --- |
+//! | registered by the owner | the server user's own git setup: configuration, credential helpers, SSH config, keys and agent |
+//! | named by a shared catalog set | none of it: a private HOME, Narsor's isolated SSH command, the server's set known-hosts file |
+//!
+//! A set entry was written by the set's author, not by the owner, so its
+//! remote must not reach the server user's own logins. A remote that git
+//! cannot read with its access answers with an error and the reason, never
 //! with an empty list. The call never prompts and ends after a bounded time,
 //! and nothing it returns or says carries the credentials of a remote URL.
 
+use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
 
+use narsor_shared::git::{check_git_remote, RemoteWording};
 use thiserror::Error;
 
 use crate::workspace::bounded_run::{run_bounded, Finished, Stopped};
+use crate::workspace::git_ssh::{GitSsh, KnownHostsMode};
 use crate::workspace::provisioner::{
-    check_remote, git_command, redact_remote, GitAccess, WorkspaceError,
+    check_remote, git_command, git_command_with, redact_remote, GitAccess, WorkspaceError,
 };
 
 pub const DEFAULT_LISTING_LIMIT: Duration = Duration::from_secs(20);
@@ -32,10 +38,32 @@ pub enum BranchListError {
     Failed(String),
 }
 
+/// How much of the server user's own git setup a listing may use.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ListingAccess {
+    /// All of it, for a repository the owner registered.
+    User,
+    /// None of it, for a repository a shared catalog set named: HOME is
+    /// `home`, git speaks only `https` and `ssh`, and `ssh` uses no SSH
+    /// config, agent or key of the user. Host keys are checked against
+    /// `known_hosts`, the server's set file, and a new host is recorded
+    /// there.
+    Pinned {
+        /// A HOME that holds nothing of the user's.
+        home: PathBuf,
+        /// The server's known-hosts file of the set fetch.
+        known_hosts: PathBuf,
+    },
+}
+
 pub trait BranchLister: Send + Sync {
     /// The names of the branches of `remote`, without the `refs/heads/`
-    /// prefix. Tags and other refs are not branches.
-    fn list_branches(&self, remote: &str) -> Result<Vec<String>, BranchListError>;
+    /// prefix, read with `access`. Tags and other refs are not branches.
+    fn list_branches(
+        &self,
+        remote: &str,
+        access: &ListingAccess,
+    ) -> Result<Vec<String>, BranchListError>;
 }
 
 #[derive(Debug, Clone)]
@@ -56,9 +84,13 @@ impl Default for GitBranchLister {
 }
 
 impl BranchLister for GitBranchLister {
-    fn list_branches(&self, remote: &str) -> Result<Vec<String>, BranchListError> {
+    fn list_branches(
+        &self,
+        remote: &str,
+        access: &ListingAccess,
+    ) -> Result<Vec<String>, BranchListError> {
         check_listable(remote)?;
-        let answer = run_with_limit(ls_remote_command(remote), self.limit)?;
+        let answer = run_with_limit(ls_remote_command(remote, access)?, self.limit)?;
         if !answer.success {
             return Err(BranchListError::Failed(redact_remote(
                 &answer.failure_text(None),
@@ -69,16 +101,43 @@ impl BranchLister for GitBranchLister {
     }
 }
 
-/// The `git ls-remote --heads` command for `remote`, with the remote after
-/// `--` so it is never read as an option. SSH runs in batch mode, so a
-/// passphrase or an unknown host key fails the listing instead of waiting on
-/// a terminal; a `GIT_SSH_COMMAND` or `GIT_SSH` the server has is kept.
-pub fn ls_remote_command(remote: &str) -> Command {
-    let mut command = git_command(&["ls-remote", "--heads", "--", remote], &GitAccess::User);
-    if std::env::var_os("GIT_SSH_COMMAND").is_none() && std::env::var_os("GIT_SSH").is_none() {
-        command.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
+/// The `git ls-remote --heads` command for `remote` with `access`, with
+/// the remote after `--` so it is never read as an option. SSH runs in
+/// batch mode, so a passphrase or an unknown host key fails the listing
+/// instead of waiting on a terminal. With the user's access, a
+/// `GIT_SSH_COMMAND` or `GIT_SSH` the server has is kept; pinned access
+/// refuses a remote that is not `https://` or SSH before git runs.
+pub fn ls_remote_command(remote: &str, access: &ListingAccess) -> Result<Command, BranchListError> {
+    let args = ["ls-remote", "--heads", "--", remote];
+    let ListingAccess::Pinned { home, known_hosts } = access else {
+        let mut command = git_command(&args, &GitAccess::User);
+        if std::env::var_os("GIT_SSH_COMMAND").is_none() && std::env::var_os("GIT_SSH").is_none() {
+            command.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
+        }
+        return Ok(command);
+    };
+    check_git_remote(remote, &RemoteWording::SET_REPOSITORY).map_err(BranchListError::Refused)?;
+    for dir in [Some(home.as_path()), known_hosts.parent()]
+        .into_iter()
+        .flatten()
+    {
+        std::fs::create_dir_all(dir).map_err(|error| {
+            BranchListError::Failed(format!("could not make '{}': {error}", dir.display()))
+        })?;
     }
-    command
+    let ssh = GitSsh {
+        known_hosts: Some(KnownHostsMode::AcceptNew {
+            file: known_hosts.clone(),
+        }),
+        isolate_user_ssh: true,
+    };
+    git_command_with(
+        &args,
+        &GitAccess::PinnedOnly { home: home.clone() },
+        &ssh,
+        None,
+    )
+    .map_err(|error| BranchListError::Refused(error.to_string()))
 }
 
 /// Refuses what git must not be asked about: an option and the `ext::`
@@ -93,11 +152,10 @@ fn check_listable(remote: &str) -> Result<(), BranchListError> {
 }
 
 fn run_with_limit(command: Command, limit: Duration) -> Result<Finished, BranchListError> {
-    run_bounded(command, limit, None).map_err(|stopped| match stopped {
+    run_bounded(command, limit).map_err(|stopped| match stopped {
         Stopped::TimedOut => BranchListError::TimedOut { limit },
         Stopped::Spawn(error) => BranchListError::Failed(format!("could not run git: {error}")),
         Stopped::Wait(error) => BranchListError::Failed(format!("could not wait for git: {error}")),
-        Stopped::Watch(reason) => BranchListError::Failed(reason),
     })
 }
 

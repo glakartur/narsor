@@ -207,6 +207,10 @@ pub struct LaunchPlan {
     pub cpu: String,
     /// `{memory}Mi`.
     pub memory: String,
+    /// The runner's SSH host key arguments (the forget command text and the
+    /// recorded lines of the task's hosts), which the backend adds after
+    /// [`plan`]; none by default.
+    pub ssh_args: Vec<String>,
 }
 
 fn rejected(message: impl Into<String>) -> BackendError {
@@ -367,6 +371,7 @@ pub fn plan(
         secrets: secrets.into_values().collect(),
         cpu: format!("{}m", resources.cpu_millicores),
         memory: format!("{}Mi", resources.memory_mib),
+        ssh_args: Vec::new(),
     })
 }
 
@@ -583,6 +588,8 @@ pub fn pod(
             .into_iter()
             .map(|arg| arg.to_string_lossy().into_owned()),
     );
+    // Host keys are public: they go as arguments, like the digests.
+    args.extend(plan.ssh_args.iter().cloned());
 
     json!({
         "apiVersion": "v1",

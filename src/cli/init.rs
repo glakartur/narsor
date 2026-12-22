@@ -810,6 +810,12 @@ const OPTIONAL_SETTINGS: &[(SettingKey, &str, &str)] = &[
          server's catalogue.",
     ),
     (
+        SettingKey::LocalRemoteRepositories,
+        "approve",
+        "With a server on another machine: approve (a task waits until each repository address \
+         is approved with narsor-cli repository-address approve) or trust (clone every address).",
+    ),
+    (
         SettingKey::CorsAllowedOrigins,
         "[]",
         "Browser origins allowed to call the API.",

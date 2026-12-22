@@ -878,6 +878,12 @@ pub fn value_from_text(setting: SettingKey, text: &str) -> Result<SettingValue, 
 
         SettingKey::LocalMode => one_of(text, "local work mode", &settings::LOCAL_MODES),
 
+        SettingKey::LocalRemoteRepositories => one_of(
+            text,
+            "remote repository mode",
+            &settings::REMOTE_REPOSITORY_MODES,
+        ),
+
         SettingKey::ObserverEnabled
         | SettingKey::ObserverInsecureSameUser
         | SettingKey::LocalInsecureProcessMode

@@ -362,6 +362,7 @@ fn offline_config(root: &TempRoot, storage: &Path, incarnation: &str) -> RunnerC
         contract: test_contract(root),
         read_only: false,
         pinned_git_credential_only: false,
+        ssh_host_keys: None,
     }
 }
 
@@ -395,7 +396,7 @@ impl Fixture {
             spec,
             None,
             &MountedSecrets::new(None),
-            &crate::workspace::GitAccess::User,
+            &super::GitClone::local_remotes_for_tests(),
         )
         .expect("initialize the storage");
         let definition = Arc::new(spec.definition().expect("the definition"));
@@ -1874,7 +1875,7 @@ fn initialized(root: &TempRoot, spec: &TaskLaunchSpec) -> TaskStorage {
         spec,
         None,
         &MountedSecrets::new(None),
-        &crate::workspace::GitAccess::User,
+        &super::GitClone::local_remotes_for_tests(),
     )
     .expect("initialize the storage");
     storage
@@ -1907,7 +1908,7 @@ async fn load_and_initialize(
         &loaded.spec,
         loaded.replacement.as_ref(),
         &MountedSecrets::new(None),
-        &crate::workspace::GitAccess::User,
+        &super::GitClone::local_remotes_for_tests(),
     )?;
     Ok((loaded.spec, initialization))
 }

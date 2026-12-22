@@ -1,7 +1,7 @@
 //! Shared catalog sets fetched with the real `git` from a bare repository on
 //! disk: a tag stays at its commit while a branch moves, a URL beyond the
-//! policy is refused before git runs, and a fetch that grows past the size
-//! limit is stopped.
+//! policy is refused before git runs, a private host reaches git, and a
+//! large set is fetched whole.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -9,7 +9,9 @@ use std::process::Command;
 use std::sync::Arc;
 
 use chrono::{DateTime, Duration, Utc};
-use narsor_exec::catalog_sets::{FetchError, GitSetFetcher, SetFetcher, SetSync, SyncTrigger};
+use narsor_exec::catalog_sets::{
+    FetchError, GitSetFetcher, SetFetcher, SetGitFiles, SetSync, SyncTrigger,
+};
 use narsor_exec::domain::catalog_set::RegisteredSet;
 
 struct TempRoot(PathBuf);
@@ -102,6 +104,10 @@ fn local_sync(root: &Path, fetcher: GitSetFetcher) -> SetSync {
     )
 }
 
+fn set_git(root: &Path) -> SetGitFiles {
+    SetGitFiles::under(&root.join("set-git"))
+}
+
 fn now() -> DateTime<Utc> {
     "2026-12-19T10:00:00Z".parse().unwrap()
 }
@@ -113,7 +119,7 @@ fn a_tag_ref_stays_at_its_commit_while_a_branch_ref_moves() {
     let first = git(&work, &["rev-parse", "HEAD"]);
     let sync = local_sync(
         root.path(),
-        GitSetFetcher::for_local_tests(root.path().join("git-home")),
+        GitSetFetcher::for_local_tests(set_git(root.path())),
     );
     let pinned = registered("pinned", &bare, Some("v1"));
     let moving = registered("moving", &bare, Some("main"));
@@ -151,11 +157,12 @@ fn a_tag_ref_stays_at_its_commit_while_a_branch_ref_moves() {
 #[test]
 fn a_url_beyond_the_policy_is_refused_before_git_runs() {
     let root = TempRoot::new();
-    let fetcher = GitSetFetcher::new(root.path().join("git-home"));
+    let fetcher = GitSetFetcher::new(set_git(root.path()));
     for url in [
-        "http://git.example.com/team/catalog.git",
-        "https://169.254.169.254/x",
-        "https://bot:s3cr3t@localhost/x",
+        "http://bot:s3cr3t@git.example.com/team/catalog.git",
+        "file:///srv/team/catalog.git",
+        "/srv/team/catalog.git",
+        "git://git.example.com/team/catalog.git",
     ] {
         let target = root.path().join("target");
         fs::create_dir_all(&target).unwrap();
@@ -169,44 +176,47 @@ fn a_url_beyond_the_policy_is_refused_before_git_runs() {
 }
 
 #[test]
-fn a_fetch_past_the_size_limit_is_stopped_and_its_folder_removed() {
-    // Bytes that do not compress, so the fetched pack is as large as they
-    // are; and zeros, whose pack is small but which expand at checkout.
-    let mut state: u64 = 0x2545_f491_4f6c_dd1d;
-    let noise: Vec<u8> = (0..2 * 1024 * 1024)
-        .map(|_| {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            state as u8
-        })
-        .collect();
-    let zeros = vec![0u8; 2 * 1024 * 1024];
-    for (case, content) in [("noise", noise), ("zeros", zeros)] {
-        let root = TempRoot::new();
-        let (work, bare) = set_repository(root.path());
-        fs::write(work.join("flows/large.bin"), content).unwrap();
-        git(&work, &["add", "."]);
-        git(&work, &["commit", "--quiet", "-m", "large"]);
-        git(&work, &["push", "--quiet", bare.to_str().unwrap(), "main"]);
-        let sync = local_sync(
-            root.path(),
-            GitSetFetcher::for_local_tests(root.path().join("git-home"))
-                .with_size_limit(256 * 1024),
-        );
+fn a_url_on_this_machine_or_its_network_reaches_git() {
+    // Port 1 refuses at once: git runs and fails, it is not refused before.
+    let root = TempRoot::new();
+    let fetcher = GitSetFetcher::new(set_git(root.path()));
+    for url in [
+        "https://127.0.0.1:1/team/catalog.git",
+        "ssh://git@127.0.0.1:1/team/catalog.git",
+    ] {
+        let target = root.path().join(format!("target-{}", url.len()));
+        fs::create_dir_all(&target).unwrap();
 
-        let status = sync
-            .sync_one(&registered("team", &bare, None), now(), SyncTrigger::Start)
-            .unwrap();
+        let error = fetcher.fetch(url, None, None, &target).unwrap_err();
 
-        assert!(
-            status.problems.iter().any(|p| p.contains("larger than")),
-            "{case}: {status:?}"
-        );
-        assert!(sync.store().current("team").unwrap().is_none(), "{case}");
-        let leftovers = fs::read_dir(sync.store().fetch_dir())
-            .map(|entries| entries.count())
-            .unwrap_or(0);
-        assert_eq!(leftovers, 0, "{case}");
+        assert!(matches!(error, FetchError::Failed(_)), "{url}: {error:?}");
+        assert!(target.join(".git").exists(), "{url}: git did not run");
     }
+}
+
+#[test]
+fn a_set_larger_than_the_old_size_limit_is_fetched_whole() {
+    // One commit with 101 MiB of zeros: small as a pack, large at checkout.
+    let root = TempRoot::new();
+    let (work, bare) = set_repository(root.path());
+    fs::write(work.join("flows/large.bin"), vec![0u8; 101 * 1024 * 1024]).unwrap();
+    git(&work, &["add", "."]);
+    git(&work, &["commit", "--quiet", "-m", "large"]);
+    git(&work, &["push", "--quiet", bare.to_str().unwrap(), "main"]);
+    let head = git(&work, &["rev-parse", "HEAD"]);
+    let sync = local_sync(
+        root.path(),
+        GitSetFetcher::for_local_tests(set_git(root.path())),
+    );
+
+    let status = sync
+        .sync_one(&registered("team", &bare, None), now(), SyncTrigger::Start)
+        .unwrap();
+
+    assert!(status.problems.is_empty(), "{status:?}");
+    assert_eq!(sync.store().current("team").unwrap().unwrap().commit, head);
+    let leftovers = fs::read_dir(sync.store().fetch_dir())
+        .map(|entries| entries.count())
+        .unwrap_or(0);
+    assert_eq!(leftovers, 0, "the fetch folder is removed");
 }

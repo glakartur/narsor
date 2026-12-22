@@ -51,12 +51,22 @@ impl Scratch {
     }
 
     pub(super) fn launch(&self, incarnation: &str) -> WorkloadLaunch {
-        use narsor_model::domain::{ResolvedEnvironment, ResourceProfile, TaskWorkspace};
+        use narsor_model::domain::TaskWorkspace;
+        self.launch_of(incarnation, TaskWorkspace::none())
+    }
+
+    /// A launch of a task that works in `workspace`.
+    pub(super) fn launch_of(
+        &self,
+        incarnation: &str,
+        workspace: narsor_model::domain::TaskWorkspace,
+    ) -> WorkloadLaunch {
+        use narsor_model::domain::{ResolvedEnvironment, ResourceProfile};
         let spec = TaskLaunchSpec::new(
             "wf",
             1,
             serde_json::json!({}),
-            TaskWorkspace::none(),
+            workspace,
             ResolvedEnvironment::harness_only("claude-code"),
             ResourceProfile::new(1000, 2048),
         );

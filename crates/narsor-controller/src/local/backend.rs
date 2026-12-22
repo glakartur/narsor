@@ -43,8 +43,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Once};
 
 use narsor_controller_runtime::backend::{
-    ArchiveProgress, BackendError, BackendResult, ExecutionBackend, Provisioned, ReaderStart,
-    Removal, StorageState, TaskObservation, TaskResources, WakeListener, WakeSignal,
+    ArchiveProgress, BackendError, BackendResult, ExecutionBackend, PreLaunch, Provisioned,
+    ReaderStart, Removal, StorageState, TaskObservation, TaskResources, WakeListener, WakeSignal,
     WorkloadLaunch, WorkloadState,
 };
 use narsor_controller_runtime::environment::{assemble, EnvironmentConfig};
@@ -60,22 +60,54 @@ use super::docker_check::{DockerCheck, DockerCheckIntervals};
 use super::paths::{ControllerStatePaths, ControllerWorkPaths};
 use super::process::ProcessRunners;
 use super::workload::{io_error, Look, Role, WorkloadKind, WorkloadRecord, WorkloadStore};
+use crate::ssh_host_keys::SshHostKeys;
 
 /// A check of every launch spec before anything of its task is created:
 /// `Err` refuses the task with that problem. What a controller serving a
 /// control plane it does not trust sets (R17).
+///
+/// It may also carry the repository address rule, which can make a launch
+/// wait rather than fail ([`PreLaunch`]): the backend's
+/// [`ExecutionBackend::pre_launch`] applies it before the runner credential
+/// is issued, and the creation of a working runner applies it again.
 #[derive(Clone)]
-pub struct LaunchCheck(Arc<LaunchCheckFn>);
+pub struct LaunchCheck {
+    check: Arc<LaunchCheckFn>,
+    addresses: Option<Arc<AddressCheckFn>>,
+}
 
 /// The function of a [`LaunchCheck`].
 type LaunchCheckFn = dyn Fn(&TaskLaunchSpec) -> Result<(), String> + Send + Sync;
+
+/// The repository address rule of a [`LaunchCheck`].
+type AddressCheckFn = dyn Fn(&TaskLaunchSpec) -> PreLaunch + Send + Sync;
 
 impl LaunchCheck {
     /// A check running `check`.
     pub fn new(
         check: impl Fn(&TaskLaunchSpec) -> Result<(), String> + Send + Sync + 'static,
     ) -> Self {
-        Self(Arc::new(check))
+        Self {
+            check: Arc::new(check),
+            addresses: None,
+        }
+    }
+
+    /// The same check, with `addresses` deciding whether a working runner
+    /// may clone the spec's repositories.
+    pub fn with_addresses(
+        mut self,
+        addresses: impl Fn(&TaskLaunchSpec) -> PreLaunch + Send + Sync + 'static,
+    ) -> Self {
+        self.addresses = Some(Arc::new(addresses));
+        self
+    }
+
+    /// The address rule's decision; [`PreLaunch::Proceed`] without one.
+    fn addresses(&self, spec: &TaskLaunchSpec) -> PreLaunch {
+        self.addresses
+            .as_ref()
+            .map_or(PreLaunch::Proceed, |addresses| addresses(spec))
     }
 }
 
@@ -133,6 +165,12 @@ pub struct LocalBackendConfig {
     /// How often the Docker work mode checks its daemon in the background
     /// ([`LocalBackend::check_docker`]).
     pub docker_check: DockerCheckIntervals,
+    /// Where Narsor owns the SSH host keys of a working runner's clone (the
+    /// Docker mode, and a control plane beyond this machine): the store the
+    /// controller records them in before a launch, and gives the runner.
+    /// `None` leaves host keys to the user's own SSH setup (a trusted
+    /// process-mode task).
+    pub ssh_host_keys: Option<SshHostKeys>,
 }
 
 impl LocalBackendConfig {
@@ -171,6 +209,7 @@ impl LocalBackendConfig {
             stored_secrets_only: None,
             own_environments_only: false,
             docker_check: DockerCheckIntervals::default(),
+            ssh_host_keys: None,
         }
     }
 }
@@ -365,7 +404,7 @@ impl LocalBackend {
         launch: &WorkloadLaunch,
         create_storage: bool,
     ) -> BackendResult<Provisioned> {
-        let spec = self.checked_spec(launch)?;
+        let spec = self.checked_spec(launch, Role::Work)?;
         let storage = self.storage_dir(task);
         let created_storage = !storage.is_dir();
         if created_storage && !create_storage {
@@ -404,7 +443,16 @@ impl LocalBackend {
                     return Err(error);
                 }
             },
-            None => self.process.start_working(task, launch, &storage)?,
+            None => match self.process.start_working(task, launch, &storage, &spec) {
+                Ok(workload) => workload,
+                Err(error) => {
+                    // A refusal leaves no new task storage behind.
+                    if created_storage {
+                        let _ = fs::remove_dir_all(&storage);
+                    }
+                    return Err(error);
+                }
+            },
         };
         Ok(Provisioned {
             workload,
@@ -419,7 +467,7 @@ impl LocalBackend {
         task: &TaskResources,
         launch: &WorkloadLaunch,
     ) -> BackendResult<ReaderStart> {
-        self.checked_spec(launch)?;
+        self.checked_spec(launch, Role::Read)?;
         let storage = self.storage_dir(task);
         if !storage.is_dir() {
             // A reader never creates storage: there would be nothing to read.
@@ -435,7 +483,9 @@ impl LocalBackend {
             });
         }
         // A host process in both modes (D63).
-        let workload = self.process.spawn(task, Role::Read, launch, &storage)?;
+        let workload = self
+            .process
+            .spawn(task, Role::Read, launch, &storage, None)?;
         Ok(ReaderStart {
             workload,
             created: true,
@@ -444,12 +494,25 @@ impl LocalBackend {
 
     /// The launch spec, refused when it is malformed or fails the
     /// configured [`LaunchCheck`].
-    fn checked_spec(&self, launch: &WorkloadLaunch) -> BackendResult<TaskLaunchSpec> {
+    ///
+    /// For a working runner the address rule applies again, behind
+    /// [`ExecutionBackend::pre_launch`]: an address not approved (an
+    /// approval withdrawn in between) makes the launch wait
+    /// ([`BackendError::waiting`]), never fail the task. A reader clones
+    /// nothing, so the rule does not hold it back.
+    fn checked_spec(&self, launch: &WorkloadLaunch, role: Role) -> BackendResult<TaskLaunchSpec> {
         let spec = serde_json::from_value::<TaskLaunchSpec>(launch.launch_spec.clone()).map_err(
             |error| BackendError::rejected(format!("the launch spec is malformed: {error}")),
         )?;
-        if let Some(LaunchCheck(check)) = &self.config.launch_check {
-            check(&spec).map_err(BackendError::rejected)?;
+        if let Some(launch_check) = &self.config.launch_check {
+            (launch_check.check)(&spec).map_err(BackendError::rejected)?;
+            if role == Role::Work {
+                match launch_check.addresses(&spec) {
+                    PreLaunch::Proceed => {}
+                    PreLaunch::Wait { detail } => return Err(BackendError::waiting(detail)),
+                    PreLaunch::Refuse { reason } => return Err(BackendError::rejected(reason)),
+                }
+            }
         }
         Ok(spec)
     }
@@ -568,9 +631,11 @@ impl LocalBackend {
                 }
             }
         }
-        // The checks of every launch run on the spec as it will start.
-        if let Some(LaunchCheck(check)) = &self.config.launch_check {
-            check(&spec.clone().with_environment(environment.clone()))?;
+        // The checks of every launch run on the spec as it will start. The
+        // address rule is not one of them: it decided before the assembly
+        // (`pre_launch`) and decides again at creation.
+        if let Some(launch_check) = &self.config.launch_check {
+            (launch_check.check)(&spec.clone().with_environment(environment.clone()))?;
         }
         Ok(environment)
     }
@@ -715,6 +780,32 @@ impl ExecutionBackend for LocalBackend {
              (narsor-cli task refresh-env {task_id})",
             environment.identity
         ))
+    }
+
+    /// With a control plane beyond this machine: the repository address
+    /// rule ([`LaunchCheck::with_addresses`]). Then, where Narsor owns the
+    /// SSH host keys, the keys of the task's hosts not recorded yet (scanned
+    /// in the background, [`SshHostKeys::record_missing`]): only after the
+    /// address rule let the launch go, so no host the user did not approve
+    /// is ever contacted.
+    async fn pre_launch(&self, _task_id: &TaskId, spec: &TaskLaunchSpec) -> PreLaunch {
+        let addresses = self
+            .config
+            .launch_check
+            .as_ref()
+            .map_or(PreLaunch::Proceed, |check| check.addresses(spec));
+        if addresses != PreLaunch::Proceed {
+            return addresses;
+        }
+        let Some(keys) = self.config.ssh_host_keys.clone() else {
+            return PreLaunch::Proceed;
+        };
+        let spec = spec.clone();
+        tokio::task::spawn_blocking(move || keys.record_missing(&spec))
+            .await
+            .unwrap_or_else(|error| PreLaunch::Wait {
+                detail: format!("the SSH host key scan failed: {error}"),
+            })
     }
 
     fn launch_specs(&self) -> Option<LaunchSpecs> {
@@ -1051,6 +1142,118 @@ mod tests {
             "no workload"
         );
         assert!(!scratch.root.join("args").exists(), "no runner");
+    }
+
+    /// The second layer of the address rule: an address that waits at
+    /// creation (an approval withdrawn after the pre-launch decision) makes
+    /// the launch wait, creates nothing and leaves a reader alone.
+    #[tokio::test]
+    async fn an_address_waiting_at_creation_waits_and_creates_nothing() {
+        let mut scratch = Scratch::new();
+        let mut config = (*scratch.backend.config).clone();
+        config.launch_check =
+            Some(
+                LaunchCheck::new(|_| Ok(())).with_addresses(|_| PreLaunch::Wait {
+                    detail: "waiting for approval".into(),
+                }),
+            );
+        scratch.backend = LocalBackend::new(config);
+        let task = scratch.task();
+        let launch = scratch.launch("task-1-g1");
+
+        let waiting = scratch
+            .backend
+            .provision(&task, &launch)
+            .await
+            .expect_err("the launch waits");
+
+        assert_eq!(
+            waiting.kind,
+            narsor_controller_runtime::backend::BackendErrorKind::Waiting
+        );
+        assert!(!scratch.backend.storage_dir(&task).exists(), "no storage");
+        assert!(!scratch.root.join("args").exists(), "no runner");
+        assert!(scratch.backend.checked_spec(&launch, Role::Read).is_ok());
+    }
+
+    /// A scanner that records the hosts it was asked for.
+    #[derive(Debug, Default)]
+    struct CountingScanner(std::sync::Mutex<Vec<String>>);
+
+    impl crate::ssh_host_keys::HostKeyScanner for CountingScanner {
+        fn scan(
+            &self,
+            host: &str,
+            _port: u16,
+        ) -> Result<Vec<String>, crate::ssh_host_keys::ScanError> {
+            self.0.lock().unwrap().push(host.to_string());
+            Ok(vec![format!("{host} ssh-ed25519 AAAAkey")])
+        }
+    }
+
+    /// The SSH host of a task is scanned only once its address may be
+    /// cloned, and the runner started for it gets the recorded key.
+    #[tokio::test]
+    async fn an_ssh_host_is_scanned_only_after_its_address_is_approved() {
+        let mut scratch = Scratch::new();
+        let approved = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let scanner = Arc::new(CountingScanner::default());
+        let mut config = (*scratch.backend.config).clone();
+        config.launch_check = Some(LaunchCheck::new(|_| Ok(())).with_addresses({
+            let approved = Arc::clone(&approved);
+            move |_| {
+                if approved.load(std::sync::atomic::Ordering::SeqCst) {
+                    PreLaunch::Proceed
+                } else {
+                    PreLaunch::Wait {
+                        detail: "waiting for approval".into(),
+                    }
+                }
+            }
+        }));
+        config.ssh_host_keys = Some(SshHostKeys::with_scanner(
+            config.state.ssh_known_hosts_file(),
+            "narsor-cli ssh-host-key forget",
+            scanner.clone(),
+        ));
+        scratch.backend = LocalBackend::new(config);
+        let task = scratch.task();
+        let spec = crate::local::untrusted::tests::git_spec("git@git.example.com:team/a.git");
+        let mut launch = scratch.launch("task-1-g1");
+        launch.launch_spec = serde_json::to_value(&spec).unwrap();
+
+        let waiting = scratch.backend.pre_launch(&task.task_id, &spec).await;
+        assert!(matches!(waiting, PreLaunch::Wait { .. }), "{waiting:?}");
+        assert!(
+            scanner.0.lock().unwrap().is_empty(),
+            "no unapproved host is contacted"
+        );
+
+        approved.store(true, std::sync::atomic::Ordering::SeqCst);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut outcome = scratch.backend.pre_launch(&task.task_id, &spec).await;
+        while outcome != PreLaunch::Proceed && std::time::Instant::now() < deadline {
+            assert!(matches!(outcome, PreLaunch::Wait { .. }), "{outcome:?}");
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            outcome = scratch.backend.pre_launch(&task.task_id, &spec).await;
+        }
+        assert_eq!(outcome, PreLaunch::Proceed);
+        assert_eq!(*scanner.0.lock().unwrap(), ["git.example.com"]);
+
+        scratch.backend.provision(&task, &launch).await.unwrap();
+        let file = scratch.root.join("args");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !file.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let args = fs::read_to_string(&file).unwrap();
+        assert!(
+            args.contains(
+                "--ssh-forget-command narsor-cli ssh-host-key forget \
+                 --ssh-known-host git.example.com ssh-ed25519 AAAAkey"
+            ),
+            "{args}"
+        );
     }
 
     #[tokio::test]

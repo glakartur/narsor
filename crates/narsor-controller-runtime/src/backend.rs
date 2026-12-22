@@ -298,6 +298,10 @@ pub enum BackendErrorKind {
     /// A relaunch found no task storage: the work it should continue is
     /// gone, and a fresh storage would silently restart it (R13).
     StorageMissing,
+    /// The launch waits for something only the backend's own computer can
+    /// give (an approval): nothing was created, the task is not lost, and
+    /// the launch is tried again later. The message says what it waits for.
+    Waiting,
 }
 
 /// A failed backend operation. The message is for humans and must not hold
@@ -335,6 +339,32 @@ impl BackendError {
             message: message.into(),
         }
     }
+
+    /// A launch that waits (see [`BackendErrorKind::Waiting`]).
+    pub fn waiting(message: impl Into<String>) -> Self {
+        Self {
+            kind: BackendErrorKind::Waiting,
+            message: message.into(),
+        }
+    }
+}
+
+/// What [`ExecutionBackend::pre_launch`] decides about a task's launch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PreLaunch {
+    /// Go on: issue the runner credential and create the workload.
+    Proceed,
+    /// Not yet: nothing is issued or created, the task is not lost, and the
+    /// launch is tried again later. `detail` is the task's status detail.
+    Wait {
+        /// What the launch waits for, for the owner.
+        detail: String,
+    },
+    /// Never: the task stops with `reason`, as for a rejected workload.
+    Refuse {
+        /// Why, for the owner; holds no secret.
+        reason: String,
+    },
 }
 
 /// Result of a backend operation.
@@ -484,6 +514,22 @@ pub trait ExecutionBackend: Send + Sync + 'static {
         _spec: &TaskLaunchSpec,
     ) -> Result<(), String> {
         Ok(())
+    }
+
+    /// Decides about the launch of `task_id`'s working runner from `spec`,
+    /// the verified launch spec as fetched (before the controller assembles
+    /// an environment for it). Called before a runner credential is issued
+    /// and before anything is created, on every launch. A backend whose
+    /// control plane it does not trust makes a launch wait here for what
+    /// only its own computer can give, and a backend that records the SSH
+    /// host keys of the task's repositories records the missing ones here.
+    /// [`PreLaunch::Proceed`] by default.
+    fn pre_launch(
+        &self,
+        _task_id: &TaskId,
+        _spec: &TaskLaunchSpec,
+    ) -> impl Future<Output = PreLaunch> + Send {
+        async { PreLaunch::Proceed }
     }
 
     /// The launch-spec cache of a backend that needs a task's spec after

@@ -7,6 +7,7 @@ edition = "2021"
 narsor-exec = { path = "../narsor-exec", features = ["copilot-sdk"] }
 narsor-controller-client = { path = "../narsor-controller-client" }
 narsor-protocol = { path = "../narsor-protocol" }
+narsor-shared = { path = "../narsor-shared" }
 bytes = "1"
 clap = { version = "4.6.10", features = ["derive"] }
 chrono = { version = "0.4", features = ["serde"] }

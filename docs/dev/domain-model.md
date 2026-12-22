@@ -361,8 +361,8 @@ the local catalog.
 - `prefix`: the first part of the qualified names `<prefix>/<name>` of the
   set's items. `[a-z0-9][a-z0-9-]*`, 1–32 characters, unique.
 - `url`, `ref` (optional), `file`: where the set file is.
-- `secret` (optional): the fetch token, a file of the server's secrets
-  directory.
+- `secret` (optional): the fetch secret (a token, a user name and
+  password, or an SSH key), a file of the server's secrets directory.
 - `credentials` (optional): the task secrets that the set's repositories
   may name as `git_credential`.
 
@@ -375,6 +375,9 @@ the local catalog.
     workflows/ automations/ queues/ repositories/ components/
     set.json                                     name, description, URL, ref, commit, fetch time
 {state}/narsor-server/catalog-sets/<prefix>.json the status: last attempt, next attempt, problems
+{state}/narsor-server/catalog-sets/known_hosts   the SSH host keys of set fetches (first use)
+{state}/narsor-server/catalog-sets/git-home/     the HOME of the fetch git, none of the user's setup
+{state}/narsor-server/catalog-sets/ssh-keys/     the private copy of an SSH key, during a fetch only
 ```
 
 - An update builds a new generation and renames a new link over

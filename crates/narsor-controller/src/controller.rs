@@ -43,6 +43,7 @@ use clap::Args;
 
 use crate::kubernetes::client::{ClusterAccess, TokenSource};
 use crate::kubernetes::{KubernetesBackend, KubernetesBackendConfig};
+use crate::ssh_host_keys::SshHostKeys;
 use narsor_controller_client::controller_runtime::load_or_enroll as load_controller_identity;
 use narsor_controller_client::ControllerClient;
 use narsor_controller_runtime::{
@@ -212,6 +213,77 @@ pub struct KubernetesArgs {
     pub cluster: ClusterArgs,
 }
 
+/// The helper commands of `narsor-controller kubernetes`, which take none
+/// of the controller's arguments. An operator runs them in the controller
+/// Pod (`kubectl exec`).
+#[derive(Debug, Clone, clap::Subcommand)]
+pub enum KubernetesCommand {
+    /// Forgets an SSH host key the controller recorded for its tasks.
+    SshHostKey {
+        /// What to do with the recorded keys.
+        #[command(subcommand)]
+        command: KubernetesSshHostKeyCommand,
+    },
+}
+
+/// What `narsor-controller kubernetes ssh-host-key` can do.
+#[derive(Debug, Clone, clap::Subcommand)]
+pub enum KubernetesSshHostKeyCommand {
+    /// Forgets every recorded key of HOST, so the next launch records the
+    /// key the host has now.
+    Forget(KubernetesForgetArgs),
+}
+
+/// Arguments of `narsor-controller kubernetes ssh-host-key forget`.
+#[derive(Debug, Clone, Args)]
+pub struct KubernetesForgetArgs {
+    /// The host: `host`, or `[host]:port` for another port than 22.
+    #[arg(value_name = "HOST")]
+    pub host: String,
+
+    /// The controller credential file; the recorded keys are in
+    /// `ssh/known_hosts` beside it.
+    #[arg(long, env = "NARSOR_CONTROLLER_CREDENTIAL_FILE", value_name = "FILE")]
+    pub credential_file: Option<PathBuf>,
+}
+
+/// The command a person runs in the controller Pod, followed by a host, to
+/// forget a recorded SSH host key.
+pub const KUBERNETES_FORGET_COMMAND: &str = "narsor-controller kubernetes ssh-host-key forget";
+
+/// Where a Kubernetes controller records the SSH host keys of its tasks'
+/// repository hosts: `ssh/known_hosts` beside its credential, on the
+/// controller's state volume, so they survive a restart.
+pub fn kubernetes_known_hosts_file(credential_file: &Path) -> PathBuf {
+    credential_file
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join("ssh")
+        .join("known_hosts")
+}
+
+/// Runs a helper command of `narsor-controller kubernetes`.
+pub fn kubernetes_helper_command(command: KubernetesCommand) -> i32 {
+    exit_code(match command {
+        KubernetesCommand::SshHostKey {
+            command: KubernetesSshHostKeyCommand::Forget(args),
+        } => args
+            .credential_file
+            .ok_or_else(|| {
+                missing_argument(
+                    "--credential-file <FILE>",
+                    "NARSOR_CONTROLLER_CREDENTIAL_FILE",
+                )
+            })
+            .and_then(|credential| {
+                crate::local::forget_ssh_host_key(
+                    &kubernetes_known_hosts_file(&credential),
+                    &args.host,
+                )
+            }),
+    })
+}
+
 /// How a `narsor-controller` command reaches the cluster.
 #[derive(Debug, Clone, Args)]
 pub struct ClusterArgs {
@@ -292,7 +364,12 @@ async fn run_kubernetes(args: KubernetesArgs) -> Result<(), ControllerError> {
         config.runtime_bundle = Some(bundle);
     }
     let access = cluster_access(&args.cluster, config.namespace.clone())?;
-    let backend = KubernetesBackend::new(&access, config).map_err(ControllerError::usage)?;
+    let backend = KubernetesBackend::new(&access, config)
+        .map_err(ControllerError::usage)?
+        .with_ssh_host_keys(SshHostKeys::new(
+            kubernetes_known_hosts_file(&connection.credential_file),
+            KUBERNETES_FORGET_COMMAND,
+        ));
 
     let client = load_or_enroll(
         &connection.control_plane,

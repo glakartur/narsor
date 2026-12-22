@@ -8,13 +8,16 @@
 //! * a host directory to copy as the workspace must lie inside the
 //!   controller's storage once symlinks and `..` are resolved — the server
 //!   picks no directory of the user's;
-//! * a Git workspace is cloned over `https://` only — never a path or a
-//!   `file://`, `ssh://` or `git@host:` remote, which would clone a
-//!   repository of the user's disk or one their SSH keys open; the runner
+//! * a Git workspace is cloned over `https://` or SSH only — never a path,
+//!   a `file://` remote or a `<transport>::` form, which would clone a
+//!   repository of the user's disk or make git run a command; the runner
 //!   is also started so that the clone uses none of the user's own git
-//!   configuration and credentials, only the pinned one; nor may it name
-//!   this machine or an address of a private network, which the server
-//!   could probe through git's errors;
+//!   configuration and credentials, only the pinned one;
+//! * in the `approve` mode ([`AddressMode`]) a repository address is cloned
+//!   only once it is approved on this computer ([`AddressApprovals`]): the
+//!   launch waits until then ([`UntrustedServer::addresses`]), and an
+//!   `https` address with a user name or password is refused. The `trust`
+//!   mode turns off only this rule, none of the others;
 //! * a secret goes only into an environment variable a harness or tool the
 //!   runner supports reads ([`ALLOWED_SECRET_ENVS`]), or one the user allowed
 //!   with `--allow-env` — never `PATH`, `LD_PRELOAD` or the like;
@@ -32,8 +35,11 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use narsor_controller_runtime::backend::PreLaunch;
 use narsor_model::domain::{GitIdentity, SecretDelivery, TaskLaunchSpec, TaskRepositorySource};
-use narsor_shared::git::{check_https_remote, RemoteWording};
+use narsor_shared::git::{check_git_remote, RemoteWording};
+
+use super::address_approvals::{approval_problem, describe, shell_quoted, AddressApprovals};
 
 /// The variables a secret may be delivered as without `--allow-env`: the
 /// credentials of the harnesses and tools the runner supports.
@@ -46,17 +52,34 @@ pub const ALLOWED_SECRET_ENVS: [&str; 6] = [
     "GITHUB_TOKEN",
 ];
 
+/// What the controller does with a repository address the server sends
+/// (`controller.local.remote_repositories`).
+#[derive(Debug, Clone)]
+pub enum AddressMode {
+    /// Every address the shared remote policy accepts is cloned.
+    Trust,
+    /// An address is cloned once it is approved here; until then the
+    /// launch waits.
+    Approve(AddressApprovals),
+}
+
 /// The checks for one controller's storage and allowed variables.
 #[derive(Debug, Clone)]
 pub struct UntrustedServer {
     storage: PathBuf,
     allowed_envs: BTreeSet<String>,
+    addresses: AddressMode,
 }
 
 impl UntrustedServer {
     /// Checks against `storage` (which must exist) and the built-in
-    /// variables plus `extra_envs`.
-    pub fn new(storage: &Path, extra_envs: &[String]) -> std::io::Result<Self> {
+    /// variables plus `extra_envs`, with the repository addresses treated
+    /// as `addresses` says.
+    pub fn new(
+        storage: &Path,
+        extra_envs: &[String],
+        addresses: AddressMode,
+    ) -> std::io::Result<Self> {
         Ok(Self {
             storage: storage.canonicalize()?,
             allowed_envs: ALLOWED_SECRET_ENVS
@@ -64,7 +87,77 @@ impl UntrustedServer {
                 .map(|name| name.to_string())
                 .chain(extra_envs.iter().cloned())
                 .collect(),
+            addresses,
         })
+    }
+
+    /// Whether the working runner of `spec` may clone its repositories:
+    /// the shared remote policy first (a refusal), then, in the `approve`
+    /// mode, an `https` address with a user-info part is refused and every
+    /// address not approved makes the launch wait. Unapproved addresses are
+    /// recorded as pending, and each new one is announced once on stderr
+    /// with the command that approves it.
+    ///
+    /// Called before the runner credential is issued and again before the
+    /// workload is created; the approvals are read each time, so a withdrawn
+    /// approval stops the next launch.
+    pub fn addresses(&self, spec: &TaskLaunchSpec) -> PreLaunch {
+        let remotes: Vec<&GitIdentity> = git_identities(spec).collect();
+        for identity in &remotes {
+            if let Err(reason) = check_remote(identity) {
+                return PreLaunch::Refuse { reason };
+            }
+        }
+        let AddressMode::Approve(approvals) = &self.addresses else {
+            return PreLaunch::Proceed;
+        };
+        for identity in &remotes {
+            if let Some(reason) = approval_problem(&identity.remote_url) {
+                return PreLaunch::Refuse { reason };
+            }
+        }
+        let addresses: Vec<String> = remotes
+            .iter()
+            .map(|identity| identity.remote_url.clone())
+            .collect();
+        if addresses.is_empty() {
+            return PreLaunch::Proceed;
+        }
+        let unapproved = match approvals.record_pending(&addresses) {
+            Ok(unapproved) => unapproved,
+            Err(problem) => {
+                return PreLaunch::Wait {
+                    detail: format!(
+                        "waiting for the repository address approvals on the controller's \
+                         computer, which cannot be read: {problem}"
+                    ),
+                }
+            }
+        };
+        for address in &unapproved.new {
+            eprintln!(
+                "narsor-controller: a task needs repository address {} ({}), which is not \
+                 approved on this computer; the task waits. Approve it with: narsor-cli \
+                 repository-address approve {}",
+                shell_quoted(address),
+                describe(address),
+                shell_quoted(address)
+            );
+        }
+        if unapproved.all.is_empty() {
+            return PreLaunch::Proceed;
+        }
+        let listed: Vec<String> = unapproved
+            .all
+            .iter()
+            .map(|address| shell_quoted(address))
+            .collect();
+        PreLaunch::Wait {
+            detail: format!(
+                "waiting for approval of {} on the controller's computer",
+                listed.join(", ")
+            ),
+        }
     }
 
     /// Why `spec` is refused, if it is.
@@ -135,15 +228,26 @@ impl UntrustedServer {
     }
 }
 
-/// Refuses a Git remote other than an `https://` URL naming a host beyond
-/// this machine and its private network.
+/// The Git repositories of `spec`'s workspace.
+fn git_identities(spec: &TaskLaunchSpec) -> impl Iterator<Item = &GitIdentity> {
+    spec.workspace
+        .repositories
+        .iter()
+        .filter_map(|repository| match &repository.source {
+            TaskRepositorySource::Git(identity) => Some(identity.as_ref()),
+            TaskRepositorySource::Local { .. } => None,
+        })
+}
+
+/// Refuses a Git remote other than an `https://` URL or an SSH remote.
 fn check_remote(identity: &GitIdentity) -> Result<(), String> {
-    check_https_remote(&identity.remote_url, &RemoteWording::UNTRUSTED_SERVER)
+    check_git_remote(&identity.remote_url, &RemoteWording::UNTRUSTED_SERVER).map(|_| ())
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+    use crate::local::paths::ControllerStatePaths;
     use narsor_model::domain::{
         ResolvedEnvironment, ResourceProfile, SecretReference, TaskRepository, TaskWorkspace,
     };
@@ -188,7 +292,144 @@ mod tests {
 
     fn server(dir: &Dir, extra: &[&str]) -> UntrustedServer {
         let extra: Vec<String> = extra.iter().map(|name| name.to_string()).collect();
-        UntrustedServer::new(&dir.0.join("storage"), &extra).unwrap()
+        UntrustedServer::new(&dir.0.join("storage"), &extra, AddressMode::Trust).unwrap()
+    }
+
+    fn approvals(dir: &Dir) -> AddressApprovals {
+        AddressApprovals::of(&ControllerStatePaths::new(dir.0.join("state")))
+    }
+
+    /// A controller in the `approve` mode over `dir`; a new one over the
+    /// same directory is a restarted controller.
+    fn approving(dir: &Dir) -> UntrustedServer {
+        UntrustedServer::new(
+            &dir.0.join("storage"),
+            &[],
+            AddressMode::Approve(approvals(dir)),
+        )
+        .unwrap()
+    }
+
+    /// A launch spec cloning `remote`.
+    pub(in crate::local) fn git_spec(remote: &str) -> TaskLaunchSpec {
+        spec(git(remote), vec![])
+    }
+
+    fn waits(decision: &PreLaunch) -> bool {
+        matches!(decision, PreLaunch::Wait { .. })
+    }
+
+    /// Covers AE5, AE6 and R15: a new address waits and is pending; once
+    /// approved it passes, also after a restart; another address, or the
+    /// same one written differently, waits; a withdrawn one waits again.
+    #[test]
+    fn an_address_is_cloned_only_once_it_is_approved_as_written() {
+        let dir = Dir::new();
+        let a = "https://git.example.com/a.git";
+
+        let first = approving(&dir).addresses(&git_spec(a));
+        let PreLaunch::Wait { detail } = &first else {
+            panic!("{first:?}");
+        };
+        assert!(
+            detail.contains(a) && detail.contains("controller's computer"),
+            "{detail}"
+        );
+        let pending = approvals(&dir).list().unwrap().pending;
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].address, a);
+
+        approvals(&dir).approve(a).unwrap();
+        assert_eq!(approving(&dir).addresses(&git_spec(a)), PreLaunch::Proceed);
+        assert_eq!(
+            approving(&dir).addresses(&git_spec(a)),
+            PreLaunch::Proceed,
+            "a later launch, after a restart, passes without waiting"
+        );
+        for other in [
+            "https://git.example.com/b.git",
+            "https://git.example.com/a.git/",
+            "ssh://git.example.com/a.git",
+        ] {
+            assert!(
+                waits(&approving(&dir).addresses(&git_spec(other))),
+                "{other}"
+            );
+        }
+        assert!(matches!(
+            approving(&dir).addresses(&git_spec("HTTPS://git.example.com/a.git")),
+            PreLaunch::Refuse { .. }
+        ));
+
+        approvals(&dir).withdraw(a).unwrap();
+        assert!(waits(&approving(&dir).addresses(&git_spec(a))));
+    }
+
+    #[test]
+    fn every_unapproved_address_of_a_task_is_named_and_recorded_together() {
+        let dir = Dir::new();
+        let mut workspace = git("https://git.example.com/a.git");
+        workspace
+            .repositories
+            .extend(git("git@git.internal:team/b.git").repositories);
+
+        let decision = approving(&dir).addresses(&spec(workspace, vec![]));
+
+        let PreLaunch::Wait { detail } = decision else {
+            panic!("{decision:?}");
+        };
+        assert!(
+            detail.contains("a.git") && detail.contains("team/b.git"),
+            "{detail}"
+        );
+        assert_eq!(approvals(&dir).list().unwrap().pending.len(), 2);
+    }
+
+    #[test]
+    fn an_https_address_with_user_information_is_refused_without_showing_it() {
+        let dir = Dir::new();
+        for remote in [
+            "https://u:secret@git.example.com/a.git",
+            "https://secret@git.example.com/a.git",
+            "https://github.com@evil.example/a.git",
+        ] {
+            let decision = approving(&dir).addresses(&git_spec(remote));
+            let PreLaunch::Refuse { reason } = decision else {
+                panic!("{remote}: {decision:?}");
+            };
+            assert!(
+                !reason.contains("secret") && !reason.contains("github.com@"),
+                "{reason}"
+            );
+        }
+        assert!(
+            approvals(&dir).list().unwrap().pending.is_empty(),
+            "nothing that could hold a credential is stored"
+        );
+    }
+
+    /// Covers AE7: the `trust` mode clones any address the shared policy
+    /// accepts, and records nothing; it turns off none of the other checks.
+    #[test]
+    fn the_trust_mode_lifts_only_the_address_approval() {
+        let dir = Dir::new();
+        let server = server(&dir, &[]);
+        assert_eq!(
+            server.addresses(&git_spec("ssh://git@10.0.0.5:2222/team/app.git")),
+            PreLaunch::Proceed
+        );
+        assert!(matches!(
+            server.addresses(&git_spec("file:///home/me/repo")),
+            PreLaunch::Refuse { .. }
+        ));
+        assert!(!approvals(&dir).file().exists());
+        assert!(server
+            .check(&spec(
+                TaskWorkspace::none(),
+                vec![SecretDelivery::Env("LD_PRELOAD".into())]
+            ))
+            .is_err());
+        assert!(server.check(&spec(local("/etc".into()), vec![])).is_err());
     }
 
     #[test]
@@ -241,25 +482,26 @@ mod tests {
     }
 
     #[test]
-    fn a_git_workspace_is_cloned_over_https_only() {
+    fn a_git_workspace_is_cloned_over_https_or_ssh_only() {
         let dir = Dir::new();
         let server = server(&dir, &[]);
-        assert!(server
-            .check(&spec(git("https://github.com/acme/app.git"), vec![]))
-            .is_ok());
+        for remote in [
+            "https://github.com/acme/app.git",
+            "https://10.1.2.3/acme/app.git",
+            "ssh://git@git.internal:2222/acme/app.git",
+            "git@github.com:acme/private.git",
+        ] {
+            assert!(server.check(&spec(git(remote), vec![])).is_ok(), "{remote}");
+        }
         for remote in [
             "/home/me/secret-repo",
             "../secret-repo",
             "file:///home/me/secret-repo",
-            "ssh://git@github.com/acme/private.git",
-            "git@github.com:acme/private.git",
             "http://github.com/acme/app.git",
             "ext::sh -c touch% /tmp/pwned",
-            "https:github.com/acme/app.git",
-            "https:/github.com/acme/app.git",
             "HTTPS://github.com/acme/app.git",
             " https://github.com/acme/app.git",
-            "https://github.com\\@evil.example/app.git",
+            "ssh://-oProxyCommand=touch/acme/app.git",
         ] {
             let error = server.check(&spec(git(remote), vec![])).expect_err(remote);
             assert!(error.contains("https://"), "the refusal names https://");
@@ -279,45 +521,13 @@ mod tests {
     }
 
     #[test]
-    fn a_git_workspace_on_this_machine_or_its_network_is_refused() {
-        let dir = Dir::new();
-        let server = server(&dir, &[]);
-        for remote in [
-            "https://localhost/acme/app.git",
-            "https://git.localhost./acme/app.git",
-            "https://127.0.0.1:8443/acme/app.git",
-            "https://2130706433/acme/app.git",
-            "https://10.1.2.3/acme/app.git",
-            "https://172.16.0.1/acme/app.git",
-            "https://192.168.1.10/acme/app.git",
-            "https://169.254.169.254/latest/meta-data",
-            "https://100.64.0.1/acme/app.git",
-            "https://0.0.0.0/acme/app.git",
-            "https://[::1]/acme/app.git",
-            "https://[fd00::1]/acme/app.git",
-            "https://[fe80::1]/acme/app.git",
-            "https://[::ffff:10.0.0.1]/acme/app.git",
-        ] {
-            let error = server.check(&spec(git(remote), vec![])).expect_err(remote);
-            assert!(
-                error.contains("private network"),
-                "the refusal names the private network"
-            );
-        }
-        assert!(server
-            .check(&spec(git("https://140.82.112.3/acme/app.git"), vec![]))
-            .is_ok());
-    }
-
-    #[test]
     fn a_refusal_does_not_show_the_remotes_credentials() {
         let dir = Dir::new();
         let server = server(&dir, &[]);
         for remote in [
             "http://user:s3cret@github.com/acme/app.git",
-            "https://user:s3cret@10.0.0.1/acme/app.git",
-            "https:user:s3cret@github.com/acme/app.git",
-            "user:s3cret@github.com:acme/app.git",
+            "ssh://user:s3cret@github.com/acme/app.git",
+            "file://user:s3cret@github.com/acme/app.git",
         ] {
             let error = server.check(&spec(git(remote), vec![])).expect_err(remote);
             assert!(

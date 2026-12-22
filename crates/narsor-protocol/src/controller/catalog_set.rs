@@ -65,3 +65,24 @@ pub struct CatalogSetUpdateRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prefix: Option<String>,
 }
+
+/// `POST /control/v1/catalog-sets/forget-host-key`: forget the SSH host key
+/// that the server recorded for a host of a set fetch, so the next fetch
+/// records the key the host has now.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogSetForgetHostKeyRequest {
+    /// The host as `ssh` names it: `host` for port 22, `[host]:port` for
+    /// another port.
+    pub host: String,
+}
+
+/// The answer of `POST /control/v1/catalog-sets/forget-host-key`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CatalogSetForgetHostKeyResponse {
+    /// The host as `ssh` names it.
+    pub host: String,
+    /// Whether a key was recorded and is now forgotten; `false`: no key
+    /// was recorded, and nothing changed.
+    pub forgotten: bool,
+}

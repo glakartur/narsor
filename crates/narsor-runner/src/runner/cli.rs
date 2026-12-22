@@ -12,6 +12,7 @@
 //!               [--home-source <source>=<target>]...
 //!               [--deliver-secret <name>=env:<VAR>|file:<path>]...
 //!               [--pinned-git-credential-only] [--read-only]
+//!               [--ssh-forget-command <text> [--ssh-known-host <line>]...]
 //! ```
 //!
 //! * `--task-storage` — the task's persistent volume (R9). Holds the Engine
@@ -53,6 +54,14 @@
 //!   the user's own git configuration, SSH keys or agent, over `https`
 //!   only; the pinned credential is the only one (a local controller of a
 //!   control plane it does not trust sets it, R17).
+//!
+//! * `--ssh-forget-command`, `--ssh-known-host` — the controller owns the
+//!   SSH host keys of the clone (Docker, Kubernetes, a control plane beyond
+//!   this machine): each `--ssh-known-host` is one known-hosts line it
+//!   recorded for a host of the task's repositories, and `ssh` accepts no
+//!   other host key (`StrictHostKeyChecking=yes`). The forget command text
+//!   (followed by the host) goes into a host key problem. Without them the
+//!   user's own SSH setup checks host keys.
 //!
 //! * `--read-only` — the runner only answers reads of the storage and
 //!   changes nothing on it; see [`super::reader`]. It takes the same lock, so
@@ -194,6 +203,21 @@ pub struct RunnerArgs {
     #[arg(long)]
     pub pinned_git_credential_only: bool,
 
+    /// The command, followed by the host, that forgets an SSH host key the
+    /// controller recorded. Given by a controller that owns the host keys:
+    /// the clone then accepts only the `--ssh-known-host` keys.
+    #[arg(long, value_name = "TEXT")]
+    pub ssh_forget_command: Option<String>,
+
+    /// One known-hosts line the controller recorded for a host of the
+    /// task's repositories; repeatable.
+    #[arg(
+        long = "ssh-known-host",
+        value_name = "LINE",
+        requires = "ssh_forget_command"
+    )]
+    pub ssh_known_hosts: Vec<String>,
+
     /// Long-poll wait in seconds (the control plane caps it).
     #[arg(long, value_name = "SECONDS", default_value_t = 25, hide = true)]
     pub poll_wait_secs: u64,
@@ -313,6 +337,12 @@ pub fn runner_config(args: RunnerArgs) -> Result<RunnerConfig, String> {
         contract: BaseImageContract::default(),
         read_only: args.read_only,
         pinned_git_credential_only: args.pinned_git_credential_only,
+        ssh_host_keys: args
+            .ssh_forget_command
+            .map(|forget_command| super::SshHostKeys {
+                lines: args.ssh_known_hosts,
+                forget_command,
+            }),
     })
 }
 
@@ -393,6 +423,29 @@ mod tests {
     #[test]
     fn a_controller_can_keep_the_clone_from_the_users_git_credentials() {
         assert!(config(&["--pinned-git-credential-only"]).pinned_git_credential_only);
+    }
+
+    #[test]
+    fn host_keys_come_only_with_the_controllers_forget_command() {
+        assert_eq!(config(&[]).ssh_host_keys, None);
+        assert_eq!(
+            config(&[
+                "--ssh-forget-command",
+                "narsor-cli ssh-host-key forget",
+                "--ssh-known-host",
+                "a.example ssh-ed25519 AAAAa",
+                "--ssh-known-host",
+                "[b.example]:2222 ssh-ed25519 AAAAb",
+            ])
+            .ssh_host_keys,
+            Some(super::super::SshHostKeys {
+                lines: vec![
+                    "a.example ssh-ed25519 AAAAa".to_string(),
+                    "[b.example]:2222 ssh-ed25519 AAAAb".to_string(),
+                ],
+                forget_command: "narsor-cli ssh-host-key forget".to_string(),
+            })
+        );
     }
 
     #[test]

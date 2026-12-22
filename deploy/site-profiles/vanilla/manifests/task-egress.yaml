@@ -46,7 +46,8 @@ spec:
               - 192.168.0.0/16
               - 100.64.0.0/10
     # Your Git hosts and other internal services tasks need, when they sit
-    # in a blocked range. Uncomment and replace the CIDR and ports.
+    # in a blocked range. Uncomment and replace the CIDR and ports: 443 for
+    # https:// remotes, 22 (or the host's SSH port) for SSH remotes.
     # - to:
     #     - ipBlock:
     #         cidr: 10.20.30.40/32

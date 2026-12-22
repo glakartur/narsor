@@ -19,6 +19,11 @@
 //!
 //! Every path that ends an attempt writes the set's status with its next
 //! attempt: success, failure, and a panic caught here.
+//!
+//! The handle also owns the server's SSH host keys of the set fetch: the
+//! owner forgets one with [`CatalogSets::forget_host_key`], and the branch
+//! listing of a set's repository entry uses them
+//! ([`CatalogSets::listing_access`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -26,8 +31,12 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use narsor_engine::catalog_sets::{ReadRegistrations, SetStatus, SetSync, SyncTrigger};
+use narsor_engine::catalog_sets::{
+    ReadRegistrations, SetGitFiles, SetStatus, SetSync, SyncTrigger,
+};
 use narsor_engine::domain::display::{without_unsafe_chars, without_unsafe_chars_multiline};
+use narsor_engine::registry::ListingAccess;
+use narsor_engine::workspace::known_hosts;
 use narsor_protocol::controller::{CatalogSetListResponse, CatalogSetView};
 use narsor_shared::git::without_credentials;
 use tokio::sync::Notify;
@@ -69,6 +78,24 @@ impl std::fmt::Display for UpdateRefusal {
     }
 }
 
+/// Why a host key could not be forgotten.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ForgetHostKeyError {
+    /// The text names no host.
+    InvalidHost(String),
+    /// The known-hosts file could not be read or written.
+    Store(String),
+}
+
+impl std::fmt::Display for ForgetHostKeyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidHost(reason) => f.write_str(reason),
+            Self::Store(reason) => write!(f, "could not change the known-hosts file: {reason}"),
+        }
+    }
+}
+
 #[derive(Default)]
 struct Requests {
     /// The sequence number the next request gets.
@@ -85,6 +112,7 @@ struct Requests {
 /// share.
 pub struct CatalogSets {
     sync: SetSync,
+    git: SetGitFiles,
     wake: Notify,
     /// Held for a whole pass: one sync at a time.
     pass: Mutex<()>,
@@ -92,9 +120,11 @@ pub struct CatalogSets {
 }
 
 impl CatalogSets {
-    pub fn new(sync: SetSync) -> Arc<Self> {
+    /// The handle over `sync`, whose fetcher keeps its git files in `git`.
+    pub fn new(sync: SetSync, git: SetGitFiles) -> Arc<Self> {
         Arc::new(Self {
             sync,
+            git,
             wake: Notify::new(),
             pass: Mutex::new(()),
             requests: Mutex::new(Requests::default()),
@@ -150,6 +180,35 @@ impl CatalogSets {
         }
         self.wake.notify_one();
         Ok(())
+    }
+
+    /// Forgets every recorded SSH host key of the host `named` (`host` for
+    /// port 22, `[host]:port` for another port), so the next fetch records
+    /// the key the host has now. Returns the host as `ssh` names it and
+    /// whether a key was recorded; the file is left as it is when none was.
+    pub fn forget_host_key(&self, named: &str) -> Result<(String, bool), ForgetHostKeyError> {
+        let (host, port) = known_hosts::parse_host(named).ok_or_else(|| {
+            ForgetHostKeyError::InvalidHost(format!(
+                "'{}' is not a host name: give 'host' or '[host]:port'",
+                without_unsafe_chars(named)
+            ))
+        })?;
+        let forgotten = known_hosts::remove_host(&self.git.known_hosts, &host, port)
+            .map_err(|error| ForgetHostKeyError::Store(error.to_string()))?;
+        if forgotten {
+            tracing::info!(host = %host, port, "catalog sets: a recorded SSH host key was forgotten");
+        }
+        Ok((known_hosts::host_pattern(&host, port), forgotten))
+    }
+
+    /// The git access of a branch listing of a repository entry that a set
+    /// named: none of the server user's own setup, and the host keys of the
+    /// set fetch.
+    pub fn listing_access(&self) -> ListingAccess {
+        ListingAccess::Pinned {
+            home: self.git.home.clone(),
+            known_hosts: self.git.known_hosts.clone(),
+        }
     }
 
     /// Wakes the loop for a local check now: it reads `catalog-sets.yaml`,
@@ -353,7 +412,14 @@ fn panic_text(panic: &Box<dyn std::any::Any + Send>) -> String {
 pub fn spawn_loop(sets: Arc<CatalogSets>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let sweep = Arc::clone(&sets);
-        match tokio::task::spawn_blocking(move || sweep.sync.store().sweep()).await {
+        match tokio::task::spawn_blocking(move || {
+            if let Err(error) = sweep.git.sweep_key_copies() {
+                tracing::warn!(%error, "catalog sets: could not remove old SSH key copies");
+            }
+            sweep.sync.store().sweep()
+        })
+        .await
+        {
             Ok(Ok(())) => {}
             Ok(Err(error)) => {
                 tracing::warn!(error = %error, "catalog sets: could not sweep old copies")
@@ -511,12 +577,10 @@ pub(crate) mod test_support {
         scratch.register(&format!(
             "sets:\n  - prefix: team\n    url: {URL}\n    file: narsor-set.yaml\n"
         ));
-        CatalogSets::new(SetSync::new(
-            scratch.catalog(),
-            fetcher,
-            None,
-            scratch.0.join("status"),
-        ))
+        CatalogSets::new(
+            SetSync::new(scratch.catalog(), fetcher, None, scratch.0.join("status")),
+            narsor_engine::catalog_sets::SetGitFiles::under(&scratch.0.join("status")),
+        )
     }
 }
 

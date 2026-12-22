@@ -3,45 +3,55 @@
 //!
 //! [`GitSetFetcher`] runs `git` with none of the server user's own git setup
 //! ([`GitAccess::PinnedOnly`]): no global or system configuration, no SSH
-//! agent or askpass helper, `https` only and no redirect. The fetch secret
-//! reaches git only through the one-shot credential helper on a file path,
-//! never as an argument or a variable. The URL must be `https://` and must
-//! not name this machine or its private network.
+//! config, agent or askpass helper, `https` and `ssh` only and no redirect.
+//! The URL must be `https://` or an SSH remote, to any host
+//! ([`check_git_remote`]).
 //!
-//! Each git command ends within a time limit, and the size of the temporary
-//! folder is checked every second while git runs: above the size limit git
-//! is stopped, so a large repository cannot fill the server volume before
-//! the copy limits apply. No message carries the credentials of the URL.
+//! The fetch secret is a token, a user name and password, or an SSH key
+//! ([`PreparedSecret`]). A token or a password reaches git only through the
+//! one-shot credential helper on a file path, never as an argument or a
+//! variable. An SSH key is copied to a private file below
+//! [`SetGitFiles::key_dir`] for the fetch step and removed after it.
+//!
+//! SSH checks host keys against the server's own known-hosts file
+//! ([`SetGitFiles::known_hosts`]): the first connection to a host records
+//! its key (`accept-new`), and a later different key stops the fetch with
+//! [`FetchError::HostKey`], which names the command that forgets the key.
+//!
+//! A fetch has no size limit. Each git command ends within a time limit:
+//! [`FETCH_STEP_LIMIT`] for the fetch step, [`DEFAULT_COMMAND_LIMIT`] for
+//! each other step. No message carries the credentials of the URL.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use narsor_shared::git::{check_https_remote, RemoteWording};
+use narsor_shared::git::{check_git_remote, RemoteKind, RemoteWording};
 use thiserror::Error;
 
-use crate::workspace::bounded_run::{run_bounded, Stopped, Watch};
+use crate::workspace::bounded_run::{run_bounded, Stopped};
+use crate::workspace::git_secret::PreparedSecret;
+use crate::workspace::git_ssh::{
+    registered_host_key_problem, GitSsh, HostKeyProblem, KnownHostsMode,
+};
+use crate::workspace::known_hosts::host_pattern;
 use crate::workspace::provisioner::{
-    check_ref, check_remote, git_command, pinned_credential_args, pinned_credential_helper,
-    redact_credentials, redact_remote, GitAccess, WorkspaceError,
+    check_ref, check_remote, git_command_with, redact_credentials, redact_remote, GitAccess,
+    WorkspaceError,
 };
 
-/// The time limit of each git command of a fetch.
+/// The time limit of each git command of a fetch but the fetch step.
 pub const DEFAULT_COMMAND_LIMIT: Duration = Duration::from_secs(120);
 
-/// The most the temporary folder of a fetch may hold: 100 MiB.
-pub const DEFAULT_SIZE_LIMIT: u64 = 100 * MIB;
-
-const MIB: u64 = 1024 * 1024;
-
-/// How often the size of the temporary folder is checked while git runs.
-const SIZE_CHECK_INTERVAL: Duration = Duration::from_secs(1);
+/// The time limit of the fetch step, which downloads the commit.
+pub const FETCH_STEP_LIMIT: Duration = Duration::from_secs(10 * 60);
 
 /// Why a fetch did not give a commit. No message carries credentials.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum FetchError {
-    /// The URL or the ref is not one this server fetches; git did not run.
+    /// The URL, the ref or the secret is not one this server fetches with;
+    /// git did not run.
     #[error("{0}")]
     Refused(String),
     /// A git command passed its time limit and was stopped.
@@ -52,22 +62,44 @@ pub enum FetchError {
         /// The time limit it passed.
         limit: Duration,
     },
-    /// The temporary folder passed the size limit and git was stopped.
-    #[error("the fetched repository is larger than {} MiB; the fetch was stopped", .limit / MIB)]
-    TooLarge {
-        /// The size limit in bytes.
-        limit: u64,
-    },
+    /// `ssh` refused the host key of the remote.
+    #[error("{}", host_key_text(.0))]
+    HostKey(HostKeyProblem),
     /// Git ran and failed, or could not be run.
     #[error("{0}")]
     Failed(String),
+}
+
+/// The command that makes the server forget the recorded key of `host` and
+/// `port`, as a person types it.
+pub fn forget_host_key_command(host: &str, port: u16) -> String {
+    let pattern = host_pattern(host, port);
+    if pattern.starts_with('[') {
+        // A shell reads `[...]` as a file pattern.
+        format!("narsor-cli catalog-set forget-host-key '{pattern}'")
+    } else {
+        format!("narsor-cli catalog-set forget-host-key {pattern}")
+    }
+}
+
+fn host_key_text(problem: &HostKeyProblem) -> String {
+    match problem {
+        HostKeyProblem::Changed { host, port } => format!(
+            "{problem}. If the key changed on purpose, forget the recorded key with `{}` and \
+             update the set again",
+            forget_host_key_command(host, *port)
+        ),
+        HostKeyProblem::Unknown { .. } => {
+            format!("{problem}, and the server could not record it in its known-hosts file")
+        }
+    }
 }
 
 /// Fetches one commit of a set repository into a folder.
 pub trait SetFetcher: Send + Sync {
     /// Fetches `git_ref` (`None`: the default branch) of `url` into the
     /// empty folder `target` and checks it out. `credential_file` holds the
-    /// fetch token. Returns the full id of the commit that is checked out.
+    /// fetch secret. Returns the full id of the commit that is checked out.
     fn fetch(
         &self,
         url: &str,
@@ -80,124 +112,186 @@ pub trait SetFetcher: Send + Sync {
 /// The URLs a [`GitSetFetcher`] fetches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RemotePolicy {
-    /// Only an `https://` URL that names a host beyond this machine and its
-    /// private network. The policy of a server.
-    HttpsOnly,
+    /// Only an `https://` URL or an SSH remote, to any host. The policy of
+    /// a server.
+    HttpsOrSsh,
     /// Also a path on this disk, for tests against a local bare repository.
     /// Git still runs with none of the user's own git setup.
     LocalPathsForTests,
 }
 
+/// The files the set fetch keeps in the server's state, beside the set
+/// statuses. None of the names ends in `.json`, so none is read as a
+/// status.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetGitFiles {
+    /// The HOME git runs with: a folder that holds nothing of the user's.
+    pub home: PathBuf,
+    /// The SSH host keys the server recorded.
+    pub known_hosts: PathBuf,
+    /// Where the private copy of an SSH key secret lives during a fetch.
+    pub key_dir: PathBuf,
+}
+
+impl SetGitFiles {
+    /// Removes SSH key copies that a stopped server left behind. Run it
+    /// before the first fetch, while no fetch runs.
+    pub fn sweep_key_copies(&self) -> std::io::Result<()> {
+        match fs::remove_dir_all(&self.key_dir) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        }
+    }
+
+    /// The files below `dir`: `git-home/`, `known_hosts` and `ssh-keys/`.
+    pub fn under(dir: &Path) -> Self {
+        Self {
+            home: dir.join("git-home"),
+            known_hosts: dir.join("known_hosts"),
+            key_dir: dir.join("ssh-keys"),
+        }
+    }
+}
+
 /// The [`SetFetcher`] that runs `git`.
 #[derive(Debug, Clone)]
 pub struct GitSetFetcher {
-    home: PathBuf,
+    files: SetGitFiles,
     policy: RemotePolicy,
-    command_limit: Duration,
-    size_limit: u64,
 }
 
 impl GitSetFetcher {
-    /// A fetcher for a server: `https` URLs to external hosts only. `home`
-    /// is the HOME git runs with, a folder that holds nothing of the user's;
-    /// it is made when missing.
-    pub fn new(home: impl Into<PathBuf>) -> Self {
+    /// A fetcher for a server: `https://` and SSH remotes only. The folders
+    /// of `files` are made when missing.
+    pub fn new(files: SetGitFiles) -> Self {
         Self {
-            home: home.into(),
-            policy: RemotePolicy::HttpsOnly,
-            command_limit: DEFAULT_COMMAND_LIMIT,
-            size_limit: DEFAULT_SIZE_LIMIT,
+            files,
+            policy: RemotePolicy::HttpsOrSsh,
         }
     }
 
     /// A fetcher that also reads a repository at a path on this disk, for
     /// tests. Never use it for a server.
-    pub fn for_local_tests(home: impl Into<PathBuf>) -> Self {
+    pub fn for_local_tests(files: SetGitFiles) -> Self {
         Self {
             policy: RemotePolicy::LocalPathsForTests,
-            ..Self::new(home)
+            ..Self::new(files)
         }
     }
 
-    /// The same fetcher with another size limit of the temporary folder.
-    pub fn with_size_limit(mut self, bytes: u64) -> Self {
-        self.size_limit = bytes;
-        self
-    }
-
-    fn check(&self, url: &str, git_ref: Option<&str>) -> Result<(), FetchError> {
+    /// The kind of the remote `url`, when the shared policy knows it (a
+    /// local path of a test has none), or the refusal.
+    fn check(&self, url: &str, git_ref: Option<&str>) -> Result<Option<RemoteKind>, FetchError> {
         check_remote("", url).map_err(refusal)?;
-        if self.policy == RemotePolicy::HttpsOnly {
-            check_https_remote(url, &RemoteWording::CATALOG_SET).map_err(FetchError::Refused)?;
-        }
+        let kind = match self.policy {
+            RemotePolicy::HttpsOrSsh => Some(
+                check_git_remote(url, &RemoteWording::CATALOG_SET).map_err(FetchError::Refused)?,
+            ),
+            RemotePolicy::LocalPathsForTests => {
+                check_git_remote(url, &RemoteWording::CATALOG_SET).ok()
+            }
+        };
         if let Some(git_ref) = git_ref {
             check_ref("", git_ref).map_err(refusal)?;
         }
-        Ok(())
+        Ok(kind)
     }
 
-    fn command(&self, target: &Path, args: &[&str]) -> Command {
+    fn command(
+        &self,
+        target: &Path,
+        args: &[&str],
+        key: Option<&Path>,
+    ) -> Result<Command, FetchError> {
         let target = target.to_string_lossy();
         let mut all = vec!["-C", target.as_ref()];
         all.extend_from_slice(args);
-        let mut command = git_command(
-            &all,
-            &GitAccess::PinnedOnly {
-                home: self.home.clone(),
-            },
-        );
+        let ssh = GitSsh {
+            known_hosts: Some(KnownHostsMode::AcceptNew {
+                file: self.files.known_hosts.clone(),
+            }),
+            isolate_user_ssh: true,
+        };
+        let access = GitAccess::PinnedOnly {
+            home: self.files.home.clone(),
+        };
+        let mut command = git_command_with(&all, &access, &ssh, key)
+            .map_err(|error| FetchError::Refused(error.to_string()))?;
         // English messages, whatever the server's locale.
         command.env("LC_ALL", "C");
         if self.policy == RemotePolicy::LocalPathsForTests {
             command.env("GIT_ALLOW_PROTOCOL", "file");
         }
-        command
+        Ok(command)
     }
 
-    /// Runs one git command in `target` within the limits; its stdout.
-    fn run(
-        &self,
-        step: &'static str,
-        target: &Path,
-        args: &[&str],
-        url: &str,
-    ) -> Result<String, FetchError> {
-        let limit = self.size_limit;
-        let mut over_limit = || (folder_size(target) > limit).then(String::new);
-        let watch = Watch {
-            every: SIZE_CHECK_INTERVAL,
-            check: &mut over_limit,
-        };
-        let finished = run_bounded(self.command(target, args), self.command_limit, Some(watch))
-            .map_err(|stopped| match stopped {
-                Stopped::TimedOut => FetchError::TimedOut {
-                    step,
-                    limit: self.command_limit,
-                },
-                Stopped::Watch(_) => FetchError::TooLarge { limit },
-                Stopped::Spawn(error) => FetchError::Failed(format!("could not run git: {error}")),
-                Stopped::Wait(error) => {
-                    FetchError::Failed(format!("could not wait for git: {error}"))
-                }
-            })?;
-        // A command that writes the folder (fetch, checkout) can end between
-        // two checks with the folder already too large. The other steps
-        // write nothing that counts.
-        if matches!(step, "fetch" | "checkout") && folder_size(target) > limit {
-            return Err(FetchError::TooLarge { limit });
-        }
+    /// Runs one git command in `target` within `limit`; its stdout.
+    fn run(&self, step: &'static str, target: &Path, git: Step<'_>) -> Result<String, FetchError> {
+        let command = self.command(target, git.args, git.key)?;
+        let finished = run_bounded(command, git.limit).map_err(|stopped| match stopped {
+            Stopped::TimedOut => FetchError::TimedOut {
+                step,
+                limit: git.limit,
+            },
+            Stopped::Spawn(error) => FetchError::Failed(format!("could not run git: {error}")),
+            Stopped::Wait(error) => FetchError::Failed(format!("could not wait for git: {error}")),
+        })?;
         if !finished.success {
+            if let Some(problem) = registered_host_key_problem(&finished.stderr, git.ssh_host) {
+                return Err(FetchError::HostKey(problem));
+            }
             return Err(FetchError::Failed(redact_remote(
                 &finished.failure_text(Some(step)),
-                url,
+                git.url,
             )));
         }
-        // Only a listing has long output: one that reached the cap of the
-        // runner may be cut, so it is refused rather than counted short.
+        // No step of a fetch prints much; a cut answer is not trusted.
         if finished.stdout_cut {
-            return Err(FetchError::TooLarge { limit });
+            return Err(FetchError::Failed(format!(
+                "the output of git {step} was too long"
+            )));
         }
         Ok(finished.stdout.trim().to_string())
+    }
+
+    /// Makes the folders git and `ssh` write to.
+    fn make_folders(&self) -> Result<(), FetchError> {
+        let known_hosts_dir = self.files.known_hosts.parent();
+        for dir in [Some(self.files.home.as_path()), known_hosts_dir]
+            .into_iter()
+            .flatten()
+        {
+            fs::create_dir_all(dir).map_err(|error| {
+                FetchError::Failed(format!(
+                    "could not make the folder '{}': {error}",
+                    dir.display()
+                ))
+            })?;
+        }
+        Ok(())
+    }
+}
+
+/// One git command of a fetch: its arguments, the SSH key it may use and
+/// its time limit.
+struct Step<'a> {
+    args: &'a [&'a str],
+    url: &'a str,
+    key: Option<&'a Path>,
+    limit: Duration,
+    /// The host and port of the registered SSH URL, if any.
+    ssh_host: Option<(&'a str, u16)>,
+}
+
+impl<'a> Step<'a> {
+    fn local(args: &'a [&'a str], url: &'a str) -> Self {
+        Self {
+            args,
+            url,
+            key: None,
+            limit: DEFAULT_COMMAND_LIMIT,
+            ssh_host: None,
+        }
     }
 }
 
@@ -209,25 +303,17 @@ impl SetFetcher for GitSetFetcher {
         credential_file: Option<&Path>,
         target: &Path,
     ) -> Result<String, FetchError> {
-        self.check(url, git_ref)?;
-        let helper = credential_file
-            .map(pinned_credential_helper)
-            .transpose()
-            .map_err(|error| FetchError::Refused(format!("the fetch secret: {error}")))?;
-        fs::create_dir_all(&self.home).map_err(|error| {
-            FetchError::Failed(format!(
-                "could not make the git home '{}': {error}",
-                self.home.display()
-            ))
-        })?;
+        let kind = self.check(url, git_ref)?;
+        self.make_folders()?;
+        // Dropped when the fetch returns: the SSH key copy goes with it.
+        let secret =
+            PreparedSecret::prepare(credential_file, kind.as_ref(), Some(&self.files.key_dir))
+                .map_err(|error| FetchError::Refused(format!("the fetch secret: {error}")))?;
 
-        self.run("init", target, &["init", "--quiet"], url)?;
+        self.run("init", target, Step::local(&["init", "--quiet"], url))?;
 
         let wanted = git_ref.unwrap_or("HEAD");
-        let mut fetch: Vec<&str> = Vec::new();
-        if let Some(helper) = &helper {
-            fetch.extend(pinned_credential_args(helper));
-        }
+        let mut fetch: Vec<&str> = secret.config_args();
         fetch.extend([
             "fetch",
             "--depth",
@@ -238,55 +324,31 @@ impl SetFetcher for GitSetFetcher {
             url,
             wanted,
         ]);
-        self.run("fetch", target, &fetch, url)
-            .map_err(|error| with_commit_advice(error, git_ref))?;
-
-        // A pack is compressed: a small fetch can expand to far more than
-        // the limit at checkout, faster than the size watch sees it. The
-        // tree's own sizes are known before anything is written.
-        let tree = self.run(
-            "ls-tree",
-            target,
-            &["ls-tree", "-r", "-l", "FETCH_HEAD"],
+        let fetch_step = Step {
+            args: &fetch,
             url,
-        )?;
-        let (entries, bytes) = tree_size(&tree);
-        if entries > MAX_TREE_ENTRIES || folder_size(target).saturating_add(bytes) > self.size_limit
-        {
-            return Err(FetchError::TooLarge {
-                limit: self.size_limit,
-            });
-        }
+            key: secret.key(),
+            limit: FETCH_STEP_LIMIT,
+            ssh_host: match &kind {
+                Some(RemoteKind::Ssh { host, port }) => Some((host.as_str(), *port)),
+                _ => None,
+            },
+        };
+        self.run("fetch", target, fetch_step)
+            .map_err(|error| with_commit_advice(error, git_ref))?;
+        drop(secret);
 
         self.run(
             "checkout",
             target,
-            &["checkout", "--quiet", "--detach", "FETCH_HEAD"],
-            url,
+            Step::local(&["checkout", "--quiet", "--detach", "FETCH_HEAD"], url),
         )?;
-        self.run("rev-parse", target, &["rev-parse", "HEAD"], url)
+        self.run(
+            "rev-parse",
+            target,
+            Step::local(&["rev-parse", "HEAD"], url),
+        )
     }
-}
-
-/// The most entries a fetched tree may have; more is refused before
-/// checkout, as a tree too large.
-const MAX_TREE_ENTRIES: usize = 20_000;
-
-/// The number of entries and the sum of the blob sizes in the output of
-/// `git ls-tree -r -l` (`<mode> <type> <object> <size>\t<path>`). Entries
-/// without a size (a submodule) count as entries only.
-fn tree_size(listing: &str) -> (usize, u64) {
-    listing
-        .lines()
-        .filter_map(|line| line.split('\t').next())
-        .fold((0, 0), |(entries, bytes), head| {
-            let size = head
-                .split_whitespace()
-                .nth(3)
-                .and_then(|size| size.parse::<u64>().ok())
-                .unwrap_or(0);
-            (entries + 1, bytes.saturating_add(size))
-        })
 }
 
 fn refusal(error: WorkspaceError) -> FetchError {
@@ -318,42 +380,93 @@ fn is_full_commit_id(value: &str) -> bool {
     matches!(value.len(), 40 | 64) && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// The bytes of the regular files under `dir`; what cannot be read counts
-/// as nothing (git creates and removes files while this runs).
-fn folder_size(dir: &Path) -> u64 {
-    let mut total = 0;
-    let mut pending = vec![dir.to_path_buf()];
-    while let Some(dir) = pending.pop() {
-        let Ok(entries) = fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            // The type of the entry itself: a link is neither followed nor
-            // counted.
-            let Ok(file_type) = entry.file_type() else {
-                continue;
-            };
-            if file_type.is_dir() {
-                pending.push(entry.path());
-            } else if file_type.is_file() {
-                total += entry.metadata().map_or(0, |metadata| metadata.len());
-            }
-        }
-    }
-    total
-}
-
 #[cfg(test)]
 mod tests {
+    use std::io::Write as _;
+    use std::process::Stdio;
+
     use super::*;
 
     #[test]
-    fn the_tree_size_sums_blobs_and_counts_every_entry() {
-        let listing = "100644 blob 1111111111111111111111111111111111111111    2097152\tflows/large.bin\n\
-                       100755 blob 2222222222222222222222222222222222222222         12\tcheck sh.sh\n\
-                       160000 commit 3333333333333333333333333333333333333333       -\tvendor/lib\n";
+    fn a_host_key_problem_names_only_the_registered_host() {
+        let changed =
+            "Host key for git.example.com has changed and you have requested strict checking.\n";
+        let forged = "Host key for evil.example;rm -rf ~ has changed and you have requested strict checking.\n";
 
-        assert_eq!(tree_size(listing), (3, 2_097_164));
-        assert_eq!(tree_size(""), (0, 0));
+        assert_eq!(
+            registered_host_key_problem(changed, Some(("Git.Example.com", 22))),
+            Some(HostKeyProblem::Changed {
+                host: "Git.Example.com".to_string(),
+                port: 22
+            })
+        );
+        // Another host in the text, or no SSH remote at all: a plain failure.
+        assert_eq!(
+            registered_host_key_problem(forged, Some(("git.example.com", 22))),
+            None
+        );
+        assert_eq!(
+            registered_host_key_problem(changed, Some(("git.example.com", 2222))),
+            None
+        );
+        assert_eq!(registered_host_key_problem(changed, None), None);
+    }
+
+    #[test]
+    fn the_sweep_removes_key_copies_a_stopped_server_left() {
+        let dir = std::env::temp_dir().join(format!("narsor-set-sweep-{}", uuid::Uuid::new_v4()));
+        let files = SetGitFiles::under(&dir);
+        fs::create_dir_all(files.key_dir.join("ssh-key-old")).unwrap();
+        fs::write(files.key_dir.join("ssh-key-old/id"), "key").unwrap();
+
+        files.sweep_key_copies().unwrap();
+        files.sweep_key_copies().unwrap();
+
+        assert!(!files.key_dir.exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_token_and_a_user_name_and_password_reach_git_through_the_credential_helper() {
+        let dir = std::env::temp_dir().join(format!("narsor-set-fetch-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let fetcher = GitSetFetcher::new(SetGitFiles::under(&dir));
+        fetcher.make_folders().unwrap();
+        // A token file from before (R6) and a user name and password.
+        let cases = [
+            ("t0ken\n", ["username=x-access-token", "password=t0ken"]),
+            (
+                "username=ann\npassword=s3cret\n",
+                ["username=ann", "password=s3cret"],
+            ),
+        ];
+        for (value, expected) in cases {
+            let file = dir.join("secret");
+            fs::write(&file, value).unwrap();
+            let secret =
+                PreparedSecret::prepare(Some(&file), Some(&RemoteKind::Https), None).unwrap();
+            let mut args = secret.config_args();
+            args.extend(["credential", "fill"]);
+
+            let mut command = fetcher.command(&dir, &args, None).unwrap();
+            let mut child = command
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(b"protocol=https\nhost=git.example.com\n\n")
+                .unwrap();
+            let output = child.wait_with_output().unwrap();
+
+            let answer = String::from_utf8_lossy(&output.stdout);
+            for line in expected {
+                assert!(answer.lines().any(|got| got == line), "{line} in {answer}");
+            }
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 }
