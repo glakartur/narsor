@@ -24,9 +24,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use narsor_model::domain::runtime_catalog::component_name_problem;
-use narsor_model::domain::{
-    ComponentSecret, ImageReference, SecretDelivery, TaskImage, TaskImageComponent,
-};
+use narsor_model::domain::{record_secret, ImageReference, TaskImage, TaskImageComponent};
 use narsor_protocol::controller::{
     ImageUser, TaskImageBase, TaskImageComponentRecord, TaskImageHomeSource, TaskImageRecord,
     TaskImageReference, TaskImageSecret, TASK_IMAGE_RECORD_VERSION,
@@ -829,19 +827,11 @@ pub fn published_record(definition: &TaskImage, built: BuiltTaskImage) -> TaskIm
 
 /// The secrets of `component` as its published record names them.
 pub fn record_secrets(component: &TaskImageComponent) -> Vec<TaskImageSecret> {
-    component.secrets.iter().map(record_secret).collect()
-}
-
-fn record_secret(secret: &ComponentSecret) -> TaskImageSecret {
-    let (env, file) = match &secret.delivery {
-        SecretDelivery::Env(name) => (Some(name.clone()), None),
-        SecretDelivery::File(path) => (None, Some(path.clone())),
-    };
-    TaskImageSecret {
-        name: secret.name.clone(),
-        env,
-        file,
-    }
+    component
+        .secrets
+        .iter()
+        .map(|secret| record_secret(&secret.name, &secret.delivery))
+        .collect()
 }
 
 #[cfg(test)]

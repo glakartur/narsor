@@ -2,6 +2,7 @@ import { html, useEffect, useRef, useState } from '../lib.js';
 import { counters, slots } from '../model.js';
 import { VIEWS, connectionText, hashOf, staleLabel } from '../store.js';
 import { harnessText, usageGroups } from '../text.js';
+import { shownImages } from './task_image.js';
 
 export function Header({ state, now, onHelp, onSignOut, onDialog }) {
   const { connection, tasks } = state;
@@ -101,7 +102,7 @@ function ViewMenu({ state, onDialog, onHelp }) {
       <li role="separator"></li>
       <li role="none"><button role="menuitem" onClick=${choose(() => onDialog('harness'))}>Harness</button></li>
       <li role="none"><button role="menuitem" onClick=${choose(() => onDialog('limit'))}>Limit</button></li>
-      ${state.taskImage && !state.taskImageOff && html`<li role="none"><button role="menuitem" onClick=${choose(() => onDialog('task-image'))}>Task image</button></li>`}
+      ${shownImages(state).length > 0 && html`<li role="none"><button role="menuitem" onClick=${choose(() => onDialog('task-image'))}>Runtime images</button></li>`}
       <li role="none"><button role="menuitem" onClick=${choose(onHelp)}>Help</button></li>
     </ul>`}
   </div>`;

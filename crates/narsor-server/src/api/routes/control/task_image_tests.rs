@@ -1,4 +1,4 @@
-//! The owner routes of the published task image, sent in process through
+//! The owner routes of the published image of each runtime, sent in process through
 //! the daemon's router.
 
 use std::sync::Arc;
@@ -13,6 +13,7 @@ use narsor_engine::controller_protocol::{
 };
 use narsor_engine::orchestration::ControlPlane;
 use narsor_engine::persistence::ServerStatePaths;
+use narsor_protocol::controller::RuntimeKind;
 use serde_json::{json, Value};
 use tower::ServiceExt as _;
 
@@ -23,6 +24,7 @@ use crate::controller_protocol::test_support::NoLaunches;
 
 const TOKEN: &str = "owner-token";
 const URI: &str = "/control/v1/task-image";
+const AUTOMATION_URI: &str = "/control/v1/automation-image";
 const DIGEST: &str = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 fn service(scratch: &Scratch) -> Arc<ProtocolService> {
@@ -105,7 +107,17 @@ async fn send(
     token: Option<&str>,
     body: String,
 ) -> (StatusCode, Value) {
-    let mut request = Request::builder().method(method).uri(URI);
+    send_to(router, URI, method, token, body).await
+}
+
+async fn send_to(
+    router: &Router,
+    uri: &str,
+    method: &str,
+    token: Option<&str>,
+    body: String,
+) -> (StatusCode, Value) {
+    let mut request = Request::builder().method(method).uri(uri);
     if let Some(token) = token {
         request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
     }
@@ -165,13 +177,18 @@ async fn only_the_owner_reads_and_publishes_the_task_image() {
     let router = router(&scratch, &service);
     let body = publication(None, &format!("ghcr.io/acme/task@{DIGEST}"));
 
-    for method in ["GET", "PUT"] {
-        for token in [None, Some("wrong")] {
-            let (status, _) = send(&router, method, token, body.clone()).await;
-            assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {token:?}");
+    for uri in [URI, AUTOMATION_URI] {
+        for method in ["GET", "PUT"] {
+            for token in [None, Some("wrong")] {
+                let (status, _) = send_to(&router, uri, method, token, body.clone()).await;
+                assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {uri} {token:?}");
+            }
         }
     }
-    assert_eq!(service.published_task_image().unwrap(), None);
+    assert_eq!(
+        service.published_task_image(RuntimeKind::Runner).unwrap(),
+        None
+    );
 }
 
 #[tokio::test]
@@ -210,7 +227,10 @@ async fn a_refused_publication_names_its_reason_and_stores_nothing() {
     let (status, body) = send(&router, "PUT", Some(TOKEN), publication(Some(1), &good)).await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(body["code"], TASK_IMAGE_GENERATION_CONFLICT_CODE, "{body}");
-    assert_eq!(service.published_task_image().unwrap(), None);
+    assert_eq!(
+        service.published_task_image(RuntimeKind::Runner).unwrap(),
+        None
+    );
 
     // A first publication, then one built against no record.
     send(&router, "PUT", Some(TOKEN), publication(None, &good)).await;
@@ -218,7 +238,141 @@ async fn a_refused_publication_names_its_reason_and_stores_nothing() {
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(body["code"], TASK_IMAGE_GENERATION_CONFLICT_CODE, "{body}");
     assert_eq!(
-        service.published_task_image().unwrap().unwrap().generation,
+        service
+            .published_task_image(RuntimeKind::Runner)
+            .unwrap()
+            .unwrap()
+            .generation,
         1
     );
+}
+
+/// R14: each runtime has its own record and generation.
+#[tokio::test]
+async fn a_publication_for_one_runtime_leaves_the_other_unchanged() {
+    let scratch = Scratch::new();
+    let service = service(&scratch);
+    let router = router(&scratch, &service);
+    let image = |name: &str| format!("ghcr.io/acme/{name}@{DIGEST}");
+    let put = |uri, generation, name| {
+        let body = publication(generation, &image(name));
+        send_to(&router, uri, "PUT", Some(TOKEN), body)
+    };
+
+    put(URI, None, "runner").await;
+    let (status, _) = put(AUTOMATION_URI, Some(1), "automation").await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "the generation is the runner's"
+    );
+    for (generation, name) in [(None, "automation"), (Some(1), "automation-next")] {
+        let (status, body) = put(AUTOMATION_URI, generation, name).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    for (uri, generation, name) in [(URI, 1, "runner"), (AUTOMATION_URI, 2, "automation-next")] {
+        let (_, body) = send_to(&router, uri, "GET", Some(TOKEN), String::new()).await;
+        assert_eq!(body["record"]["generation"], generation, "{uri}");
+        assert_eq!(body["record"]["record"], record(&image(name)), "{uri}");
+    }
+}
+
+/// A new record may not have what a definition cannot say, and the
+/// automations' record may not hand the token that fetches a set to that
+/// set. What an older version stored is still read.
+#[tokio::test]
+async fn a_publication_with_a_forbidden_field_is_refused_and_a_stored_one_is_read() {
+    let scratch = Scratch::new();
+    let service = service(&scratch);
+    let router = router(&scratch, &service);
+    let sets = scratch.catalog().join("catalog-sets.yaml");
+    std::fs::create_dir_all(scratch.catalog()).unwrap();
+    let registered =
+        "sets: [{ prefix: team, url: https://x, file: set.yaml, secret: fetch-token }]";
+    let component = |name: &str, secret: Value| json!([{ "name": name, "script_hash": DIGEST, "secrets": [secret] }]);
+    let fetch = json!({ "name": "fetch-token", "env": "TOKEN" });
+    let other = json!({ "name": "other", "env": "TOKEN" });
+    let home = json!([{
+        "name": "team/glab", "script_hash": DIGEST, "home": [{ "from": "~/.ssh", "to": ".ssh" }],
+    }]);
+    let local = json!({ "kind": "local", "id": DIGEST, "daemon_id": "D" });
+    let tools = json!({ "gh": format!("ghcr.io/narsor/tools/gh@{DIGEST}") });
+    let lower_case = json!({ "name": "t", "env": "token" });
+    let cases = [
+        (URI, registered, "tools", tools.clone(), Some("tools:")),
+        (URI, registered, "secrets", json!([other]), Some("secrets:")),
+        (
+            URI,
+            registered,
+            "components",
+            home,
+            Some("components[0].home"),
+        ),
+        (
+            URI,
+            registered,
+            "components",
+            component("glab", lower_case.clone()),
+            None,
+        ),
+        (
+            AUTOMATION_URI,
+            registered,
+            "components",
+            component("glab", lower_case),
+            Some("[A-Z_][A-Z0-9_]*"),
+        ),
+        (
+            AUTOMATION_URI,
+            registered,
+            "components",
+            component("team/glab", fetch.clone()),
+            Some("'fetch-token' is the fetch secret"),
+        ),
+        (
+            AUTOMATION_URI,
+            "sets: broken",
+            "components",
+            component("team/glab", other),
+            Some("cannot be read"),
+        ),
+        // The owner's own component may use it.
+        (
+            AUTOMATION_URI,
+            registered,
+            "components",
+            component("glab", fetch),
+            None,
+        ),
+    ];
+    for (uri, registrations, field, value, refusal) in cases {
+        std::fs::write(&sets, registrations).unwrap();
+        let mut record = record(&format!("ghcr.io/acme/task@{DIGEST}"));
+        record["image"] = local.clone();
+        record[field] = value;
+        let body = json!({ "record": record }).to_string();
+
+        let (status, answer) = send_to(&router, uri, "PUT", Some(TOKEN), body).await;
+
+        match refusal {
+            None => assert_eq!(status, StatusCode::OK, "{answer}"),
+            Some(reason) => {
+                assert_eq!(status, StatusCode::BAD_REQUEST, "{reason}: {answer}");
+                assert_eq!(answer["code"], TASK_IMAGE_INVALID_CODE, "{answer}");
+                let message = answer["message"].as_str().unwrap();
+                assert!(message.contains(reason), "{reason}: {message}");
+            }
+        }
+    }
+
+    let paths = ServerStatePaths::new(scratch.0.join("state"));
+    let file = paths.published_image_file(RuntimeKind::Runner);
+    let mut stored: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    stored["record"]["tools"] = tools;
+    stored["record"]["secrets"] = json!([{ "name": "db", "env": "DB_PASSWORD" }]);
+    std::fs::write(&file, stored.to_string()).unwrap();
+    let (status, answer) = send(&router, "GET", Some(TOKEN), String::new()).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["record"], stored);
 }

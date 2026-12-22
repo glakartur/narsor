@@ -19,7 +19,7 @@ use narsor_engine::controller_protocol::{
 use narsor_engine::domain::TaskId;
 use narsor_engine::orchestration::{ControlPlane, QueueReason};
 use narsor_engine::persistence::ServerStatePaths;
-use narsor_protocol::controller::{CreateTaskRequest, LaunchRequest};
+use narsor_protocol::controller::{CreateTaskRequest, LaunchRequest, RuntimeKind};
 use narsor_server::api::{start_with_services, ApiHandle, ApiServices};
 
 const DIGEST: &str = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -160,17 +160,39 @@ async fn a_task_waits_for_the_first_publication_and_starts_with_it() {
         fixture.reason("task-waits"),
         Some(QueueReason::TaskImageMissing)
     );
-    let status = fixture.owner.task_image().await.expect("the status");
+    let status = fixture
+        .owner
+        .task_image(RuntimeKind::Runner)
+        .await
+        .expect("the status");
     assert_eq!(status.record, None);
     assert_eq!(status.target, Some(ImageCapability::Registry { user }));
     assert_eq!(fixture.controller.task_image().await.unwrap(), None);
 
+    // The automations' image is another record: the task still waits.
+    let for_automations = PublishTaskImageRequest {
+        expected_generation: None,
+        record: record(),
+    };
+    fixture
+        .owner
+        .publish_task_image(RuntimeKind::Automation, &for_automations)
+        .await
+        .expect("publish for the automations");
+    assert_eq!(
+        fixture.reason("task-waits"),
+        Some(QueueReason::TaskImageMissing)
+    );
+
     let published = fixture
         .owner
-        .publish_task_image(&PublishTaskImageRequest {
-            expected_generation: None,
-            record: record(),
-        })
+        .publish_task_image(
+            RuntimeKind::Runner,
+            &PublishTaskImageRequest {
+                expected_generation: None,
+                record: record(),
+            },
+        )
         .await
         .expect("publish");
 
@@ -189,5 +211,11 @@ async fn a_controller_that_runs_no_images_starts_tasks_without_a_record() {
     fixture.create("task-process").await;
 
     assert_eq!(fixture.reason("task-process"), Some(QueueReason::Admitted));
-    assert_eq!(fixture.service.published_task_image().unwrap(), None);
+    assert_eq!(
+        fixture
+            .service
+            .published_task_image(RuntimeKind::Runner)
+            .unwrap(),
+        None
+    );
 }

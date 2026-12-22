@@ -36,6 +36,7 @@ use thiserror::Error;
 
 use super::BackendId;
 pub use narsor_protocol::controller::{EnvironmentDiff, NamedChanges, ValueChange};
+use narsor_protocol::controller::{TaskImageAccess, TaskImageHomeSource, TaskImageSecret};
 
 /// Prefix of every SHA-256 digest this crate writes.
 pub const SHA256_PREFIX: &str = "sha256:";
@@ -622,6 +623,21 @@ impl SecretReference {
     }
 }
 
+/// The [`SecretReference::tool`] of the image's own secrets, which only a
+/// record of an older version has.
+pub const IMAGE_SECRET_TOOL: &str = "task-image";
+
+/// The start of the [`SecretReference::tool`] of a component's secret. A
+/// profile cannot write a tool with a `/` ([`is_reference_name`]), so its
+/// secret never looks like one of a component of the same name.
+const COMPONENT_TOOL_PREFIX: &str = "component/";
+
+/// The [`SecretReference::tool`] of a secret that the image component
+/// `component` declares.
+pub fn component_secret_tool(component: &str) -> String {
+    format!("{COMPONENT_TOOL_PREFIX}{component}")
+}
+
 /// Whether `name` is usable as a secret, tool or skill reference: the same
 /// conservative character set identifiers use.
 pub fn is_reference_name(name: &str) -> bool {
@@ -903,6 +919,19 @@ pub struct ComponentSecret {
     pub delivery: SecretDelivery,
 }
 
+/// The secret `name` with `delivery` as a published record writes it.
+pub fn record_secret(name: &str, delivery: &SecretDelivery) -> TaskImageSecret {
+    let (env, file) = match delivery {
+        SecretDelivery::Env(variable) => (Some(variable.clone()), None),
+        SecretDelivery::File(path) => (None, Some(path.clone())),
+    };
+    TaskImageSecret {
+        name: name.to_string(),
+        env,
+        file,
+    }
+}
+
 /// Host configuration copied into the task's private HOME.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HomeSource {
@@ -1048,6 +1077,35 @@ impl ResolvedEnvironment {
             object.remove("identity");
         }
         canonical_sha256(&value)
+    }
+
+    /// The secrets and host files of the environment, as the published
+    /// record of an image names them. An environment from before the
+    /// component secrets were marked ([`component_secret_tool`]) has them in
+    /// `other_secrets`.
+    pub fn task_image_access(&self) -> TaskImageAccess {
+        let (secrets, other_secrets): (Vec<_>, Vec<_>) = self.secrets.iter().partition(|secret| {
+            secret.tool == IMAGE_SECRET_TOOL || secret.tool.starts_with(COMPONENT_TOOL_PREFIX)
+        });
+        let named = |secrets: Vec<&SecretReference>| {
+            secrets
+                .into_iter()
+                .map(|secret| record_secret(&secret.name, &secret.delivery))
+                .collect()
+        };
+        TaskImageAccess {
+            secrets: named(secrets),
+            other_secrets: named(other_secrets),
+            home: self
+                .image_components
+                .iter()
+                .flat_map(|component| &component.home)
+                .map(|home| TaskImageHomeSource {
+                    from: home.from.clone(),
+                    to: home.to.clone(),
+                })
+                .collect(),
+        }
     }
 
     /// Whether the stored identity matches the content.

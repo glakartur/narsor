@@ -42,9 +42,9 @@ use std::path::{Path, PathBuf};
 
 use narsor_model::domain::task_image_record::record_problems;
 use narsor_model::domain::{
-    HomeSource, ImageSource, ImageSpec, PinnedImageComponent, ProfileRequest, ResolvedEnvironment,
-    ResolvedImage, ResourceProfile, SecretDelivery, SecretReference, TaskLaunchSpec,
-    TaskRepositorySource,
+    component_secret_tool, HomeSource, ImageSource, ImageSpec, PinnedImageComponent,
+    ProfileRequest, ResolvedEnvironment, ResolvedImage, ResourceProfile, SecretDelivery,
+    SecretReference, TaskLaunchSpec, TaskRepositorySource, IMAGE_SECRET_TOOL,
 };
 use narsor_protocol::controller::{
     ImageCapability, ImageUser, TaskImageRecord, TaskImageReference, TaskImageSecret,
@@ -291,7 +291,7 @@ fn base_image(
     let Some(record) = record else {
         return Err(EnvironmentProblem::new(
             "no task image is published, and this controller runs tasks in an image: build and \
-             publish one with `narsor-cli image build`",
+             publish one with `narsor-cli image build --runtime runner`",
         ));
     };
     if let TaskImageReference::Local { daemon_id, .. } = &record.image {
@@ -304,7 +304,7 @@ fn base_image(
                 "the published task image is a local image of the Docker daemon {daemon_id}, \
                  which this controller cannot run: only a local controller of that daemon \
                  can, and a Kubernetes controller cannot pull it. Push it to a registry with \
-                 `narsor-cli image build --push <registry-prefix>` (or, on a local Docker \
+                 `narsor-cli image build --runtime runner --push <registry-prefix>` (or, on a local Docker \
                  controller, build it on its computer) and publish it"
             )));
         }
@@ -347,7 +347,7 @@ fn base_image(
 fn user_mismatch(built: ImageUser, expected: ImageUser) -> String {
     format!(
         "the published task image was built for the user {built}, but this controller runs \
-         tasks as {expected}: build and publish it again with `narsor-cli image build`, \
+         tasks as {expected}: build and publish it again with `narsor-cli image build --runtime runner`, \
          which builds for the user this controller reports"
     )
 }
@@ -356,7 +356,8 @@ fn user_mismatch(built: ImageUser, expected: ImageUser) -> String {
 struct DeclaredSecret {
     name: String,
     delivery: SecretDelivery,
-    /// The component's name, `task-image` for the image's own secrets.
+    /// [`component_secret_tool`], or [`IMAGE_SECRET_TOOL`] for the image's
+    /// own secrets.
     tool: String,
 }
 
@@ -379,12 +380,12 @@ fn record_secrets(record: &TaskImageRecord) -> Vec<DeclaredSecret> {
     let image = record
         .secrets
         .iter()
-        .filter_map(|secret| declared(secret, "task-image"));
+        .filter_map(|secret| declared(secret, IMAGE_SECRET_TOOL));
     let components = record.components.iter().flat_map(|component| {
         component
             .secrets
             .iter()
-            .filter_map(|secret| declared(secret, &component.name))
+            .filter_map(|secret| declared(secret, &component_secret_tool(&component.name)))
     });
     image.chain(components).collect()
 }

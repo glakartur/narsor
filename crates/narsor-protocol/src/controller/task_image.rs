@@ -1,7 +1,8 @@
-//! The published task image (`/control/v1/task-image`,
-//! `/controller/v1/task-image`): the record a client publishes after a
-//! build, the image capability a controller reports in its heartbeat, and
-//! the publication target the server derives from that report.
+//! The published image of each runtime (`/control/v1/task-image` and
+//! `/control/v1/automation-image`; the controllers read the runner's at
+//! `/controller/v1/task-image`): the record a client publishes after a build,
+//! the image capability a controller reports in its heartbeat, and the
+//! publication target the server derives from that report.
 //!
 //! The record is input from a remote party for whoever reads it (the server
 //! on `PUT`, a controller before it runs the image). Its syntax rules live
@@ -47,6 +48,16 @@ impl RuntimeKind {
             Self::Automation => "runtime-automation",
         }
     }
+
+    /// The owner route of the runtime's published record. Each runtime has
+    /// its own path: an older server answers `404` for the automations'
+    /// instead of storing their image as the runner's.
+    pub fn control_route(self) -> &'static str {
+        match self {
+            Self::Runner => "/control/v1/task-image",
+            Self::Automation => "/control/v1/automation-image",
+        }
+    }
 }
 
 impl fmt::Display for RuntimeKind {
@@ -69,12 +80,11 @@ impl FromStr for RuntimeKind {
 /// The only format of [`TaskImageRecord`] this build reads and writes.
 pub const TASK_IMAGE_RECORD_VERSION: u32 = 1;
 
-/// The error code of a `PUT /control/v1/task-image` whose
+/// The error code of a `PUT` of a record ([`RuntimeKind::control_route`]) whose
 /// `expected_generation` is not the generation of the stored record.
 pub const TASK_IMAGE_GENERATION_CONFLICT_CODE: &str = "task_image_generation_conflict";
 
-/// The error code of a `PUT /control/v1/task-image` whose record is
-/// refused by the validation.
+/// The error code of a `PUT` whose record is refused by the validation.
 pub const TASK_IMAGE_INVALID_CODE: &str = "task_image_invalid";
 
 /// The task image as a build produced it: what a client publishes and what
@@ -121,7 +131,7 @@ pub struct PublishedTaskImage {
     pub record: TaskImageRecord,
 }
 
-/// `PUT /control/v1/task-image`: publish a record. The server refuses it
+/// `PUT` of a runtime's record: publish it. The server refuses it
 /// with [`TASK_IMAGE_GENERATION_CONFLICT_CODE`] when the stored record's
 /// generation is not `expected_generation` (`None`: no record is stored
 /// yet), so a build based on an older record never replaces a newer one.
@@ -135,8 +145,8 @@ pub struct PublishTaskImageRequest {
     pub record: TaskImageRecord,
 }
 
-/// `GET /control/v1/task-image`: the published record and where a new
-/// build must go.
+/// `GET` of a runtime's record: the published record and where a new build
+/// must go.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskImageStatus {
     /// The published record; `None` before the first publication.
@@ -271,6 +281,45 @@ pub struct TaskImageHomeSource {
     pub from: String,
     /// The target, relative to the private HOME.
     pub to: String,
+}
+
+/// The secrets and host files a task runs with, to compare with those of
+/// the published record ([`Self::is_outdated`]): the image reference alone
+/// does not show a change of them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskImageAccess {
+    /// The secrets the task gets because the image declares them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secrets: Vec<TaskImageSecret>,
+    /// Every other secret of the task: of its profile, or of a task whose
+    /// environment does not say where a secret comes from.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_secrets: Vec<TaskImageSecret>,
+    /// The host files copied into its HOME.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub home: Vec<TaskImageHomeSource>,
+}
+
+impl TaskImageAccess {
+    /// Whether a task started from `record` would get other secrets or host
+    /// files because of the image. A secret of the profile never makes a
+    /// difference, also when a component declares the same one.
+    pub fn is_outdated(&self, record: &TaskImageRecord) -> bool {
+        let published: Vec<&TaskImageSecret> = record
+            .secrets
+            .iter()
+            .chain(record.components.iter().flat_map(|c| &c.secrets))
+            .collect();
+        let home: Vec<&TaskImageHomeSource> =
+            record.components.iter().flat_map(|c| &c.home).collect();
+        let lost = self.secrets.iter().any(|own| !published.contains(&own));
+        let gained = published
+            .iter()
+            .any(|new| !self.secrets.contains(new) && !self.other_secrets.contains(new));
+        let same_home = self.home.iter().all(|own| home.contains(&own))
+            && home.iter().all(|new| self.home.contains(new));
+        lost || gained || !same_home
+    }
 }
 
 /// What image a controller can run, from its heartbeat. The server keeps

@@ -260,8 +260,8 @@ impl TaskImages {
             return ImageState::Failed(format!(
                 "the published task image {reference} is a local image that is not in this \
                  controller's Docker daemon (it was removed, or built on another computer): \
-                 build and publish the task image again (`narsor-cli image build`), then run \
-                 `narsor-cli task refresh-env`"
+                 build and publish the task image again (`narsor-cli image build --runtime \
+                 runner`), then run `narsor-cli task refresh-env`"
             ));
         }
         let mut pulls = inner.lock_pulls();

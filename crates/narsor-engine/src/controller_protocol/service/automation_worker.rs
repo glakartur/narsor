@@ -14,7 +14,7 @@
 use std::sync::{MutexGuard, PoisonError};
 
 use chrono::{DateTime, Duration, Utc};
-use narsor_protocol::controller::{AutomationWorkerReport, WantedAutomationWorker};
+use narsor_protocol::controller::{AutomationWorkerReport, RuntimeKind, WantedAutomationWorker};
 use narsor_protocol::display::without_unsafe_chars;
 
 use crate::controller_protocol::credentials::{BearerToken, ControllerRecord};
@@ -237,7 +237,7 @@ impl ProtocolService {
             return Ok(None);
         }
         Ok(self
-            .published_task_image()?
+            .published_task_image(RuntimeKind::Runner)?
             .map(|published| WantedAutomationWorker {
                 image: published.record.image,
             }))

@@ -31,8 +31,8 @@
 //! # Routes of `narsor-web` itself
 //!
 //! `GET /gateway/v1/info`, and in the server mode with `web.image_check`
-//! on, the task image routes of [`crate::task_image`]
-//! (`/gateway/v1/task-image…`, session token required). They are answered
+//! on, the image routes of [`crate::task_image`] (`/gateway/v1/task-image…`
+//! and `/gateway/v1/automation-image…`, session token required). They are answered
 //! here and never sent to the server.
 
 use std::future::Future;
@@ -153,8 +153,8 @@ pub struct Gateway {
     session: Option<String>,
     /// `Host` values accepted in the server mode.
     hosts: Vec<String>,
-    /// The task image check, when `web.image_check` is on.
-    task_image: Option<Arc<TaskImageService>>,
+    /// The image check of each runtime, when `web.image_check` is on.
+    task_images: Vec<Arc<TaskImageService>>,
 }
 
 impl Gateway {
@@ -175,36 +175,35 @@ impl Gateway {
             mode,
             session,
             hosts,
-            task_image: None,
+            task_images: Vec::new(),
         }
     }
 
-    /// The same gateway with the task image routes (server mode only).
+    /// The same gateway with the routes of the runtime of `service` (server
+    /// mode only).
     pub fn with_task_image(mut self, service: Arc<TaskImageService>) -> Self {
-        self.task_image = Some(service);
+        self.task_images.push(service);
         self
     }
 
     /// The routes: the interface, its mode, the task image routes, the
     /// proxy.
     pub fn router(self) -> Router {
-        let task_image_routes = self.mode == TokenMode::Server && self.task_image.is_some();
-        let state = Arc::new(self);
+        let mut state = self;
+        let task_images = std::mem::take(&mut state.task_images);
+        let state = Arc::new(state);
         let mut router = Router::new()
             .merge(crate::routes::<Arc<Gateway>>())
             .route("/gateway/v1/info", get(info));
-        if task_image_routes {
-            router = router.merge(crate::task_image::routes(Arc::clone(&state)));
+        if state.mode == TokenMode::Server {
+            for service in task_images {
+                router = router.merge(crate::task_image::routes(service, Arc::clone(&state)));
+            }
         }
         router
             .fallback(proxy)
             .layer(middleware::from_fn_with_state(Arc::clone(&state), guard))
             .with_state(state)
-    }
-
-    /// The task image check, when it is on.
-    pub(crate) fn task_image(&self) -> Option<&Arc<TaskImageService>> {
-        self.task_image.as_ref()
     }
 
     fn allows_host(&self, headers: &HeaderMap) -> bool {

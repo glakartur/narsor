@@ -1,18 +1,20 @@
-//! The words `narsor-cli`, the TUI and `narsor-web` use for the task image.
+//! The words `narsor-cli`, the TUI and `narsor-web` use for the image of a
+//! runtime.
 //! Component names, versions, digests and warnings come from scripts,
 //! registries and the state file: every one is made safe
 //! ([`without_unsafe_chars`]) here, so a frontend only lays the lines out.
-//! Each frontend passes its own way to run "Check now" (`check_now_hint`).
+//! Each frontend passes its own way to run "Check now" (`check_now`), such as
+//! `choose Check now`.
 
-use narsor_protocol::controller::{PublishedTaskImage, TaskImageSecret};
+use narsor_protocol::controller::{PublishedTaskImage, RuntimeKind, TaskImageSecret};
 use narsor_protocol::display::without_unsafe_chars;
-use narsor_shared::task_image_state::{Finding, TaskImageState};
+use narsor_shared::task_image_state::{BuildBlocker, Finding, TaskImageState};
 
 use super::PublicationTarget;
 
 /// Why a build was dropped at publication (KTD10); each frontend adds its
 /// next step.
-pub const STALE_BUILD: &str = "Another task image was published after this build was based on \
+pub const STALE_BUILD: &str = "Another image was published after this build was based on \
      the previous one, so the build was dropped.";
 
 /// A `sha256:` digest cut to its first 12 hex digits.
@@ -64,8 +66,7 @@ pub fn change_line(finding: &Finding) -> Option<String> {
             removed,
         } => {
             let list = |verb: &str, secrets: &[TaskImageSecret]| {
-                let names: Vec<String> = secrets.iter().map(|s| text(&s.to_string())).collect();
-                (!names.is_empty()).then(|| format!("{verb} {}", names.join(", ")))
+                (!secrets.is_empty()).then(|| format!("{verb} {}", secret_names(secrets)))
             };
             let changes: Vec<String> = [list("new", added), list("removed", removed)]
                 .into_iter()
@@ -77,18 +78,42 @@ pub fn change_line(finding: &Finding) -> Option<String> {
                 changes.join("; ")
             )
         }
-        Finding::DefinitionChanged => "the task image definition changed".to_string(),
-        Finding::NotPublished => "no task image is published yet".to_string(),
+        Finding::DefinitionChanged => "the definition changed".to_string(),
+        Finding::NotPublished => "no image is published yet".to_string(),
         Finding::ComponentUnknown { .. }
         | Finding::ScriptNotAccepted { .. }
+        | Finding::SetSecretsNotAccepted { .. }
         | Finding::BaseSkipped
         | Finding::Unrecognized => return None,
     })
 }
 
+/// The secrets with their deliveries, in one safe line.
+fn secret_names(secrets: &[TaskImageSecret]) -> String {
+    let names: Vec<String> = secrets
+        .iter()
+        .map(|secret| without_unsafe_chars(&secret.to_string()))
+        .collect();
+    names.join(", ")
+}
+
+/// Why a proposed build is refused now, and the next step.
+pub fn blocker_line(blocker: BuildBlocker, check_now: &str) -> String {
+    match blocker {
+        BuildBlocker::SetSecretsNotAccepted => format!(
+            "A catalog set asks for secrets that you have not accepted yet. To see and accept \
+             them, {check_now}; then build."
+        ),
+        BuildBlocker::DockerUnavailable => format!(
+            "Docker is not available: nothing can be built on this computer. Start Docker, then \
+             {check_now}."
+        ),
+    }
+}
+
 /// One line of the "Warnings" list; `None` for a finding that is not a
-/// warning. `check_now_hint` says how to run and accept a changed script.
-pub fn warning_line(finding: &Finding, check_now_hint: &str) -> Option<String> {
+/// warning. `check_now` says how to accept a change of a catalog set.
+pub fn warning_line(finding: &Finding, check_now: &str) -> Option<String> {
     match finding {
         Finding::ComponentUnknown { component, warning } => Some(format!(
             "{}: version unknown ({})",
@@ -96,8 +121,14 @@ pub fn warning_line(finding: &Finding, check_now_hint: &str) -> Option<String> {
             without_unsafe_chars(warning)
         )),
         Finding::ScriptNotAccepted { component, .. } => Some(format!(
-            "{}: its version script changed in a catalog set and was not run. {check_now_hint}",
+            "{}: its version script changed in a catalog set and was not run. To run and accept \
+             it, {check_now}.",
             without_unsafe_chars(component)
+        )),
+        Finding::SetSecretsNotAccepted { component, secrets } => Some(format!(
+            "{}: the catalog set asks for {}. To accept this, {check_now}.",
+            without_unsafe_chars(component),
+            secret_names(secrets)
         )),
         _ => None,
     }
@@ -105,12 +136,12 @@ pub fn warning_line(finding: &Finding, check_now_hint: &str) -> Option<String> {
 
 /// The changes and the warnings of the last check: its visible findings,
 /// then the warnings of the check itself.
-pub fn finding_lines(state: &TaskImageState, check_now_hint: &str) -> (Vec<String>, Vec<String>) {
+pub fn finding_lines(state: &TaskImageState, check_now: &str) -> (Vec<String>, Vec<String>) {
     let visible = state.visible_findings();
     let changes = visible.iter().filter_map(|f| change_line(f)).collect();
     let warnings = visible
         .iter()
-        .filter_map(|f| warning_line(f, check_now_hint))
+        .filter_map(|f| warning_line(f, check_now))
         .chain(
             state
                 .last_check
@@ -122,12 +153,13 @@ pub fn finding_lines(state: &TaskImageState, check_now_hint: &str) -> (Vec<Strin
     (changes, warnings)
 }
 
-/// The published record in one line.
-pub fn record_line(record: Option<&PublishedTaskImage>) -> String {
+/// The published record of `runtime` in one line.
+pub fn record_line(runtime: RuntimeKind, record: Option<&PublishedTaskImage>) -> String {
+    let runtime = runtime.definition_name();
     match record {
-        None => "No task image is published yet.".to_string(),
+        None => format!("{runtime}: no image is published yet."),
         Some(published) => format!(
-            "Published task image: {} (generation {}, {})",
+            "{runtime}: published {} (generation {}, {})",
             published
                 .record
                 .image
@@ -140,10 +172,27 @@ pub fn record_line(record: Option<&PublishedTaskImage>) -> String {
     }
 }
 
+/// The name of the image of `runtime` in the menus and headings of the TUI
+/// and the web UI.
+pub fn title(runtime: RuntimeKind) -> &'static str {
+    match runtime {
+        RuntimeKind::Runner => "Runner image",
+        RuntimeKind::Automation => "Automation image",
+    }
+}
+
+/// Who uses a new image of `runtime`, after its publication.
+pub fn users_line(runtime: RuntimeKind) -> &'static str {
+    match runtime {
+        RuntimeKind::Runner => "New tasks use it.",
+        RuntimeKind::Automation => "Automation scripts use it.",
+    }
+}
+
 /// Where a new build goes, in words.
 pub fn target_text(target: &PublicationTarget) -> String {
     match target {
-        PublicationTarget::None => "none: the controller runs no task image".to_string(),
+        PublicationTarget::None => "none: the controller runs no image".to_string(),
         PublicationTarget::Unknown => {
             "unknown: the controller of the instance has not reported yet".to_string()
         }

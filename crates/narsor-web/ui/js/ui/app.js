@@ -13,7 +13,7 @@ import { Details, TABS } from './details.js';
 import { Header } from './header.js';
 import { NewTask, hasTypedNewTask } from './newtask.js';
 import { Harness, Limit, Repositories, TaskImage } from './settings.js';
-import { TaskImageBanner, readTaskImage } from './task_image.js';
+import { TaskImageBanners, readTaskImages } from './task_image.js';
 import { History, focusHistoryRow } from './history.js';
 import { Help } from './help.js';
 import { useNow, useStore } from './hooks.js';
@@ -116,7 +116,7 @@ export function App({ store, onSignOut }) {
   };
 
   // The task image check of a local narsor-web: read once, then polled.
-  useEffect(() => { readTaskImage(store); }, [store]);
+  useEffect(() => { readTaskImages(store); }, [store]);
 
   // Ask before the tab closes while a form has text that was not sent.
   useEffect(() => {
@@ -207,7 +207,7 @@ export function App({ store, onSignOut }) {
     <div class=${`shell${(state.page === 'history' ? historyDetailsOpen : detailsOpen) ? ' details-open' : ''}`}>
       <${Header} state=${state} now=${now} onHelp=${() => setHelp(true)} onSignOut=${onSignOut} onDialog=${(kind) => setDialog({ kind })} />
       ${pages[state.page]()}
-      <${TaskImageBanner} store=${store} state=${state} />
+      <${TaskImageBanners} store=${store} state=${state} />
       <${Toast} notification=${state.notification} />
       ${help && html`<${Help} onClose=${() => setHelp(false)} />`}
       ${newOpen && html`<${NewTask} store=${store} clone=${cloneDraft} onClose=${closeNew}

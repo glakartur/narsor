@@ -1,6 +1,7 @@
-//! The task image of this computer (U9): a check at start, the proposal, the
-//! build and its publication, and the refresh of the stopped tasks that
-//! still run an older image.
+//! The images of the runtimes (U9): a check at start, the proposal, the
+//! build and its publication, and the refresh of the stopped tasks that the
+//! runner's new image makes outdated. Each runtime has its own state, menu
+//! item and dialog ("Runner image", "Automation image").
 //!
 //! All the work goes through the shared flow of
 //! [`narsor_api_client::task_image`]; this module only starts it as jobs and
@@ -8,22 +9,23 @@
 //!
 //! ```text
 //! start ── ImageCheck: publish a waiting build, then check (the interval decides)
-//!            └─ proposal → notification; "Task image" in the view menu
+//!            └─ proposal → notification; the image in the view menu
 //! dialog ── Build / Publish new version ── ImageBuild: build, publish, list stale tasks
 //!        ── Skip these versions ────────── ImageSkip
 //!        ── Later                          (closes; nothing changes)
 //!        ── Check now ──────────────────── ImageCheck (manual: ignores the interval)
-//!        ── Refresh environment ────────── one refresh per stopped task on an older image
+//!        ── Refresh environment ────────── one refresh per outdated stopped task
 //! ```
 //!
 //! | Overview | The dialog shows |
 //! | --- | --- |
 //! | target `none` | nothing: no check runs, no menu item |
-//! | a proposal, Docker reachable | the changes, **Build** (or **Publish new version**), **Skip these versions**, **Later**, **Check now** |
-//! | a proposal, no Docker | the changes and "Docker is not available"; no **Build** |
+//! | runtime not defined | nothing: no menu item |
+//! | a proposal that can be built | the changes, **Build** (or **Publish new version**), **Skip these versions**, **Later**, **Check now** |
+//! | a proposal, but [`BuildBlocker`] | the changes and what to do first; no **Build** |
 //! | only warnings | the warnings, **Later**, **Check now** |
 //! | a build waits for publication | **Publish** |
-//! | published, stopped tasks on an older image | the tasks and **Refresh environment** |
+//! | published, outdated stopped tasks | the tasks and **Refresh environment** |
 //!
 //! Every text that comes from a script, the server or the state file is
 //! made safe ([`narsor_api_client::task_image::text`]) before it is drawn.
@@ -31,14 +33,16 @@
 use std::future::Future;
 
 use crossterm::event::KeyEvent;
-use narsor_api_client::task_image::text::{finding_lines, record_line, STALE_BUILD};
+use narsor_api_client::task_image::text::{
+    blocker_line, finding_lines, record_line, title, users_line, STALE_BUILD,
+};
 use narsor_api_client::task_image::{
     self, CheckOutcome, PublicationTarget, PublishOutcome, TaskImageError, TaskImageFlow,
     TaskImageOverview,
 };
-use narsor_protocol::controller::TaskSummary;
+use narsor_protocol::controller::{RuntimeKind, TaskSummary};
 use narsor_protocol::display::without_unsafe_chars_multiline;
-use narsor_shared::task_image_state::{Finding, TaskImageState};
+use narsor_shared::task_image_state::{BuildBlocker, Finding, TaskImageState};
 
 use super::super::chooser::{Chooser, ChooserAction, ChooserItem};
 use super::actions::{ActionRequest, ActionSend, Overlay};
@@ -47,7 +51,30 @@ use super::list::title_of;
 use super::notify::Severity;
 use super::{Request, TaskApp};
 
-/// What the TUI knows about the task image.
+/// What the TUI knows about the image of each runtime.
+#[derive(Default)]
+pub(super) struct TaskImages {
+    runner: TaskImage,
+    automation: TaskImage,
+}
+
+impl TaskImages {
+    fn of(&self, runtime: RuntimeKind) -> &TaskImage {
+        match runtime {
+            RuntimeKind::Runner => &self.runner,
+            RuntimeKind::Automation => &self.automation,
+        }
+    }
+
+    fn of_mut(&mut self, runtime: RuntimeKind) -> &mut TaskImage {
+        match runtime {
+            RuntimeKind::Runner => &mut self.runner,
+            RuntimeKind::Automation => &mut self.automation,
+        }
+    }
+}
+
+/// What the TUI knows about the image of one runtime.
 #[derive(Default)]
 pub struct TaskImage {
     /// The flow; `None` when the TUI does not check (no controller next to
@@ -57,7 +84,7 @@ pub struct TaskImage {
     overview: Option<TaskImageOverview>,
     /// The last failure of a check, a build or a publication, whole.
     error: Option<String>,
-    /// The stopped tasks that run an older image than the one published.
+    /// The stopped tasks that the published image makes outdated.
     stale: Vec<TaskSummary>,
 }
 
@@ -77,14 +104,18 @@ impl TaskImage {
         self.error.as_deref()
     }
 
-    /// Whether the TUI checks the task image at all: it has a flow and the
-    /// controller of the instance runs images (or has not said yet).
+    /// Whether the TUI shows the image at all: it has a flow, the
+    /// controller of the instance runs images (or has not said yet), and the
+    /// instance uses the runtime. Before the first answer only the runner's
+    /// is shown: an instance need not have automations.
     pub fn is_available(&self) -> bool {
-        self.flow.is_some()
-            && self
-                .overview
-                .as_ref()
-                .is_none_or(|overview| overview.target != PublicationTarget::None)
+        self.flow.as_ref().is_some_and(|flow| match &self.overview {
+            Some(overview) => {
+                overview.target != PublicationTarget::None
+                    && (overview.is_defined() || self.error.is_some())
+            }
+            None => flow.runtime() == RuntimeKind::Runner || self.error.is_some(),
+        })
     }
 
     /// Whether the user has something to decide or do.
@@ -101,11 +132,11 @@ impl TaskImage {
 /// One entry of the dialog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageChoice {
-    /// Refresh the environment of every stopped task on an older image.
+    /// Refresh the environment of every outdated stopped task.
     RefreshStale,
     /// Build the image and publish it.
     Build,
-    /// The same for a ready image: publish its new digest.
+    /// The same when no image must be built: publish a record only.
     PublishNewVersion,
     /// Send the build that waits for publication.
     Publish,
@@ -131,40 +162,55 @@ impl ImageChoice {
         }
     }
 
-    fn description(self) -> &'static str {
+    fn description(self, runtime: RuntimeKind) -> String {
+        let published = |what: &str| match runtime {
+            RuntimeKind::Runner => format!(
+                "{what} {} Running tasks keep their image.",
+                users_line(runtime)
+            ),
+            RuntimeKind::Automation => format!("{what} {}", users_line(runtime)),
+        };
         match self {
             Self::RefreshStale => {
                 "Refreshes the environment of each stopped task listed above, so it uses the \
-                 new task image when it starts again."
+                 new image, secrets and files when it starts again."
             }
             Self::Build => {
-                "Builds the task image on this computer with Docker and publishes it on the \
-                 server. New tasks use it; running tasks keep their image."
+                return published(
+                    "Builds the image on this computer with Docker and publishes it on the \
+                     server.",
+                )
             }
             Self::PublishNewVersion => {
-                "Publishes the new digest of the ready image on the server. New tasks use it; \
-                 running tasks keep their image."
+                return published(
+                    "Publishes the change on the server. No image is built on this computer.",
+                )
             }
             Self::Publish => "Sends the build that waits for publication to the server.",
             Self::Skip => "Hides these versions. Any other version shows the proposal again.",
             Self::Later => "Closes this window. Nothing changes; the proposal stays.",
             Self::CheckNow => {
-                "Checks again now, whatever the interval says. It also runs version scripts \
-                 of catalog sets that changed, and accepts them."
+                "Checks again now, whatever the interval says. It also accepts what catalog \
+                 sets changed: it runs their version scripts, and a build may use their new \
+                 secrets."
             }
         }
+        .to_string()
     }
 }
 
-/// The "Task image" dialog: what can be done now.
+/// The dialog of the image of one runtime: what can be done now.
 #[derive(Debug, Clone)]
 pub struct TaskImageDialog {
+    runtime: RuntimeKind,
     choices: Vec<ImageChoice>,
     chooser: Chooser,
 }
 
 impl TaskImageDialog {
-    fn new(choices: Vec<ImageChoice>, stale: usize, keep: Option<ImageChoice>) -> Self {
+    fn new(runtime: RuntimeKind, image: &TaskImage, keep: Option<ImageChoice>) -> Self {
+        let choices = choices_of(image);
+        let stale = image.stale.len();
         let items = choices
             .iter()
             .map(|choice| {
@@ -176,16 +222,22 @@ impl TaskImageDialog {
                     ),
                     _ => format!("  {}", choice.label()),
                 };
-                ChooserItem::new(label, choice.description())
+                ChooserItem::new(label, choice.description(runtime))
             })
             .collect();
         let at = keep
             .and_then(|keep| choices.iter().position(|choice| *choice == keep))
             .unwrap_or(0);
         Self {
+            runtime,
             choices,
             chooser: Chooser::new(items).selecting(at),
         }
+    }
+
+    /// The runtime the dialog is about.
+    pub fn runtime(&self) -> RuntimeKind {
+        self.runtime
     }
 
     /// The entries, top to bottom.
@@ -217,9 +269,9 @@ fn choices_of(image: &TaskImage) -> Vec<ImageChoice> {
         let state = &overview.state;
         if state.pending_publication.is_some() {
             choices.push(ImageChoice::Publish);
-        } else if state.needs_proposal() && !state.docker_unavailable() {
-            // Without Docker nothing can be built here: the dialog says so
-            // in place of Build.
+        } else if state.needs_proposal() && state.build_blocker().is_none() {
+            // Of a build that would be refused the dialog says why, in place
+            // of Build.
             choices.push(if state.publishes_only() {
                 ImageChoice::PublishNewVersion
             } else {
@@ -230,9 +282,21 @@ fn choices_of(image: &TaskImage) -> Vec<ImageChoice> {
             }
         }
     }
-    choices.push(ImageChoice::Later);
-    choices.push(ImageChoice::CheckNow);
+    choices.extend([ImageChoice::Later, ImageChoice::CheckNow]);
+    if secrets_wait(image) {
+        // The step that leads on comes first.
+        choices.rotate_right(1);
+    }
     choices
+}
+
+/// Whether "Check now" must show and accept the secrets of a catalog set
+/// before a build can run.
+fn secrets_wait(image: &TaskImage) -> bool {
+    image.overview.as_ref().is_some_and(|overview| {
+        overview.state.needs_proposal()
+            && overview.state.build_blocker() == Some(BuildBlocker::SetSecretsNotAccepted)
+    })
 }
 
 /// What a line of the dialog means.
@@ -249,7 +313,7 @@ pub enum LineKind {
 }
 
 /// How the dialog names "Check now" in a warning.
-const CHECK_NOW: &str = "Choose Check now to run and accept it.";
+const CHECK_NOW: &str = "choose Check now";
 
 /// A short summary of a proposal for the bar: the first change and how many
 /// more there are.
@@ -263,18 +327,34 @@ fn proposal_summary(state: &TaskImageState) -> Option<String> {
 }
 
 impl TaskApp {
-    /// Lets the TUI check, build and publish the task image through `flow`.
+    /// Lets the TUI check, build and publish the image of the runtime of
+    /// `flow` through it.
     pub fn with_task_image(mut self, flow: TaskImageFlow) -> Self {
-        self.task_image.flow = Some(flow);
+        let runtime = flow.runtime();
+        self.image_mut(runtime).flow = Some(flow);
         self
     }
 
-    /// What the TUI knows about the task image.
-    pub fn task_image(&self) -> &TaskImage {
-        &self.task_image
+    /// What the TUI knows about the image of `runtime`.
+    pub fn task_image(&self, runtime: RuntimeKind) -> &TaskImage {
+        self.task_images.of(runtime)
     }
 
-    /// The "Task image" dialog, while it is open.
+    fn image_mut(&mut self, runtime: RuntimeKind) -> &mut TaskImage {
+        self.task_images.of_mut(runtime)
+    }
+
+    /// Says `text` about the image of `runtime` on the bar.
+    fn notify_image(
+        &mut self,
+        runtime: RuntimeKind,
+        severity: Severity,
+        text: impl std::fmt::Display,
+    ) {
+        self.notify(severity, format!("{}: {text}", title(runtime)));
+    }
+
+    /// The dialog of an image, while it is open.
     pub fn task_image_dialog(&self) -> Option<&TaskImageDialog> {
         match &self.overlay {
             Some(Overlay::TaskImage(dialog)) => Some(dialog),
@@ -282,101 +362,107 @@ impl TaskApp {
         }
     }
 
-    /// Starts `job` over the flow as `key`, and says `busy` on the bar
+    /// Starts `job` over the flow of `runtime` as `key`, and says `busy` on the bar
     /// when one runs already. Nothing runs without a flow.
     fn start_image_job<Job>(
         &mut self,
-        key: JobKey,
+        runtime: RuntimeKind,
+        key: fn(RuntimeKind) -> JobKey,
         busy: Option<&str>,
         job: impl FnOnce(TaskImageFlow) -> Job,
     ) where
         Job: Future<Output = Outcome> + Send + 'static,
     {
-        let Some(flow) = self.task_image.flow.clone() else {
+        let Some(flow) = self.task_image(runtime).flow.clone() else {
             return;
         };
-        if !self.background.start(key, job(flow)) {
+        if !self.background.start(key(runtime), job(flow)) {
             if let Some(busy) = busy {
-                self.notify(Severity::Warning, format!("task image: {busy}"));
+                self.notify_image(runtime, Severity::Warning, busy);
             }
         }
         self.rebuild_task_image_dialog();
     }
 
-    /// At start: publishes a build that waits for publication, then checks
-    /// the task image (the interval decides whether the check runs).
-    pub fn start_task_image_check(&mut self) {
-        self.start_image_job(JobKey::ImageCheck, None, |flow| async move {
-            let publication = flow.publish_pending_at_start().await;
-            let checked = flow.check(false).await;
-            Outcome::new(move |app: &mut TaskApp| {
-                let told = publication.is_some_and(|publication| app.on_publication(publication));
-                app.on_image_checked(checked, false, told);
-            })
-        });
+    /// At start, for each runtime: publishes a build that waits for
+    /// publication, then checks the image (the interval decides whether the
+    /// check runs).
+    pub fn start_task_image_checks(&mut self) {
+        for runtime in RuntimeKind::ALL {
+            self.start_image_job(runtime, JobKey::ImageCheck, None, |flow| async move {
+                let publication = flow.publish_pending_at_start().await;
+                let checked = flow.check(false).await;
+                Outcome::new(move |app: &mut TaskApp| {
+                    let told = publication
+                        .is_some_and(|publication| app.on_publication(runtime, publication));
+                    app.on_image_checked(runtime, checked, false, told);
+                })
+            });
+        }
     }
 
     /// "Check now": checks at once, whatever the interval says.
-    fn start_manual_check(&mut self) {
+    fn start_manual_check(&mut self, runtime: RuntimeKind) {
         let busy = Some("a check is already running");
-        self.start_image_job(JobKey::ImageCheck, busy, |flow| async move {
+        self.start_image_job(runtime, JobKey::ImageCheck, busy, |flow| async move {
             let checked = flow.check(true).await;
-            Outcome::new(move |app: &mut TaskApp| app.on_image_checked(checked, true, false))
+            Outcome::new(move |app: &mut TaskApp| {
+                app.on_image_checked(runtime, checked, true, false)
+            })
         });
     }
 
     /// **Build** / **Publish new version**: builds and publishes in the
     /// background. A second one while a build runs starts nothing.
-    fn start_image_build(&mut self) {
+    fn start_image_build(&mut self, runtime: RuntimeKind) {
         let busy = Some("a build is already running");
-        self.start_image_job(JobKey::ImageBuild, busy, |flow| async move {
+        self.start_image_job(runtime, JobKey::ImageBuild, busy, |flow| async move {
             let built = flow.build(None).await.map(|built| built.publication);
             let overview = flow.status().await;
-            Outcome::new(move |app: &mut TaskApp| app.on_image_built(built, overview))
+            Outcome::new(move |app: &mut TaskApp| app.on_image_built(runtime, built, overview))
         });
     }
 
     /// **Publish**: sends the build that waits for publication.
-    fn start_image_publication(&mut self) {
+    fn start_image_publication(&mut self, runtime: RuntimeKind) {
         let busy = Some("a build is already running");
-        self.start_image_job(JobKey::ImageBuild, busy, |flow| async move {
+        self.start_image_job(runtime, JobKey::ImageBuild, busy, |flow| async move {
             let publication = flow.publish_pending().await;
             let overview = flow.status().await;
             Outcome::new(move |app: &mut TaskApp| {
-                app.on_publication(publication);
-                app.take_overview(overview);
+                app.on_publication(runtime, publication);
+                app.take_overview(runtime, overview);
             })
         });
     }
 
     /// **Skip these versions**.
-    fn start_image_skip(&mut self) {
-        self.start_image_job(JobKey::ImageSkip, None, |flow| async move {
-            let skipped = task_image::skip(flow.store()).await;
-            Outcome::new(move |app: &mut TaskApp| app.on_image_skipped(skipped))
+    fn start_image_skip(&mut self, runtime: RuntimeKind) {
+        self.start_image_job(runtime, JobKey::ImageSkip, None, |flow| async move {
+            let skipped = task_image::skip(flow.store(), runtime).await;
+            Outcome::new(move |app: &mut TaskApp| app.on_image_skipped(runtime, skipped))
         });
     }
 
     /// Shows that `what` failed, in the dialog and on the bar.
-    fn image_failed(&mut self, what: &str, error: &TaskImageError) {
+    fn image_failed(&mut self, runtime: RuntimeKind, what: &str, error: &TaskImageError) {
         let text = error.message.trim();
         let (first, rest) = what.split_at(1);
-        self.task_image.error = Some(format!("{}{rest} failed: {text}", first.to_uppercase()));
-        self.notify(
-            Severity::Error,
-            format!("task image: {what} failed — {text}"),
-        );
+        self.image_mut(runtime).error =
+            Some(format!("{}{rest} failed: {text}", first.to_uppercase()));
+        self.notify_image(runtime, Severity::Error, format!("{what} failed — {text}"));
     }
 
     fn on_image_checked(
         &mut self,
+        runtime: RuntimeKind,
         checked: Result<CheckOutcome, TaskImageError>,
         manual: bool,
         told: bool,
     ) {
         match checked {
             Ok(outcome) => {
-                self.task_image.error = None;
+                self.image_mut(runtime).error = None;
                 let state = &outcome.overview.state;
                 let script_waits = state
                     .visible_findings()
@@ -389,87 +475,115 @@ impl TaskApp {
                 } else if state.pending_publication.is_some() {
                     Some((
                         Severity::Warning,
-                        "task image: a build waits for publication — open Task image in the \
-                         menu"
-                            .to_string(),
+                        format!(
+                            "a build waits for publication — open {} in the menu",
+                            title(runtime)
+                        ),
+                    ))
+                } else if attention
+                    && state.build_blocker() == Some(BuildBlocker::SetSecretsNotAccepted)
+                {
+                    Some((
+                        Severity::Warning,
+                        format!(
+                            "a catalog set asks for new secrets — open {} in the menu and choose \
+                             Check now",
+                            title(runtime)
+                        ),
                     ))
                 } else if attention {
                     let summary = proposal_summary(state).unwrap_or_default();
                     Some((
                         Severity::Warning,
-                        format!("task image: {summary} — open Task image in the menu"),
+                        format!("{summary} — open {} in the menu", title(runtime)),
                     ))
                 } else if script_waits {
                     Some((
                         Severity::Warning,
-                        "task image: a version script changed — open Task image in the menu \
-                         and choose Check now"
-                            .to_string(),
+                        format!(
+                            "a version script changed — open {} in the menu and choose Check now",
+                            title(runtime)
+                        ),
                     ))
                 } else if manual {
-                    Some((Severity::Success, "task image: up to date".to_string()))
+                    let text = if outcome.overview.is_defined() {
+                        "up to date"
+                    } else {
+                        "not defined"
+                    };
+                    Some((Severity::Success, text.to_string()))
                 } else {
                     None
                 };
-                self.task_image.overview = Some(outcome.overview);
+                self.image_mut(runtime).overview = Some(outcome.overview);
                 if let Some((severity, text)) = text.filter(|_| !told || manual) {
-                    self.notify(severity, text);
+                    self.notify_image(runtime, severity, text);
                 }
                 if target_none {
                     // Process mode: no image, so no dialog either.
-                    if matches!(self.overlay, Some(Overlay::TaskImage(_))) {
+                    if self
+                        .task_image_dialog()
+                        .is_some_and(|dialog| dialog.runtime == runtime)
+                    {
                         self.overlay = None;
                     }
                 }
             }
-            Err(error) => self.image_failed("the check", &error),
+            Err(error) => self.image_failed(runtime, "the check", &error),
         }
         self.rebuild_task_image_dialog();
     }
 
     /// Takes a publication in. Returns whether it told the bar something.
-    fn on_publication(&mut self, publication: Result<PublishOutcome, TaskImageError>) -> bool {
+    fn on_publication(
+        &mut self,
+        runtime: RuntimeKind,
+        publication: Result<PublishOutcome, TaskImageError>,
+    ) -> bool {
         let (severity, text) = match publication {
             Ok(PublishOutcome::NothingWaiting) => return false,
             Ok(PublishOutcome::Published {
                 record,
                 stale_tasks,
             }) => {
-                self.task_image.error = None;
-                self.task_image.stale = stale_tasks.unwrap_or_else(|error| {
-                    self.task_image.error = Some(format!(
+                self.image_mut(runtime).error = None;
+                let image = self.image_mut(runtime);
+                image.stale = stale_tasks.unwrap_or_else(|error| {
+                    image.error = Some(format!(
                         "The stopped tasks could not be listed: {}",
                         error.message.trim()
                     ));
                     Vec::new()
                 });
                 let mut text = format!(
-                    "task image published (generation {}); new tasks use it",
-                    record.generation
+                    "published (generation {}). {}",
+                    record.generation,
+                    users_line(runtime)
                 );
-                let count = self.task_image.stale.len();
+                let count = image.stale.len();
                 if count > 0 {
                     text.push_str(&format!(
-                        " — {count} stopped {} an older image: open Task image to refresh",
-                        crate::tui::plural(count, ["task runs", "tasks run"])
+                        " {count} stopped {} the older runtime: open {} to refresh",
+                        crate::tui::plural(count, ["task still uses", "tasks still use"]),
+                        title(runtime)
                     ));
                 }
-                if let Some(overview) = self.task_image.overview.as_mut() {
+                if let Some(overview) = image.overview.as_mut() {
                     overview.record = Some(*record);
                 }
                 (Severity::Success, text)
             }
             Ok(PublishOutcome::Stale) => {
                 let text = format!("{STALE_BUILD} Choose Check now to compare with the new one.");
-                self.task_image.error = Some(text.clone());
-                (Severity::Warning, format!("task image: {text}"))
+                self.image_mut(runtime).error = Some(text.clone());
+                (Severity::Warning, text)
             }
             Err(error) => {
-                self.image_failed("the publication", &error);
+                self.image_failed(runtime, "the publication", &error);
                 return true;
             }
         };
-        self.notify(severity, text);
+        self.notify_image(runtime, severity, text);
         self.rebuild_task_image_dialog();
         true
     }
@@ -477,83 +591,86 @@ impl TaskApp {
     /// Takes a finished build in: its publication, or why it failed.
     fn on_image_built(
         &mut self,
+        runtime: RuntimeKind,
         built: Result<Result<PublishOutcome, TaskImageError>, TaskImageError>,
         overview: Result<TaskImageOverview, TaskImageError>,
     ) {
-        self.take_overview(overview);
+        self.take_overview(runtime, overview);
         match built {
             Ok(publication) => {
-                self.on_publication(publication);
+                self.on_publication(runtime, publication);
             }
-            Err(error) => self.image_failed("the build", &error),
+            Err(error) => self.image_failed(runtime, "the build", &error),
         }
         self.rebuild_task_image_dialog();
     }
 
-    fn take_overview(&mut self, overview: Result<TaskImageOverview, TaskImageError>) {
+    fn take_overview(
+        &mut self,
+        runtime: RuntimeKind,
+        overview: Result<TaskImageOverview, TaskImageError>,
+    ) {
         // A failed read keeps what was known; the build's own outcome says
         // what matters.
         if let Ok(overview) = overview {
-            self.task_image.overview = Some(overview);
+            self.image_mut(runtime).overview = Some(overview);
         }
         self.rebuild_task_image_dialog();
     }
 
-    fn on_image_skipped(&mut self, skipped: Result<TaskImageState, TaskImageError>) {
+    fn on_image_skipped(
+        &mut self,
+        runtime: RuntimeKind,
+        skipped: Result<TaskImageState, TaskImageError>,
+    ) {
         match skipped {
             Ok(state) => {
-                if let Some(overview) = self.task_image.overview.as_mut() {
+                if let Some(overview) = self.image_mut(runtime).overview.as_mut() {
                     overview.state = state;
                 }
-                self.notify(
+                self.notify_image(
+                    runtime,
                     Severity::Success,
-                    "task image: these versions are skipped; any other version is proposed again",
+                    "these versions are skipped; any other version is proposed again",
                 );
             }
-            Err(error) => self.image_failed("skipping", &error),
+            Err(error) => self.image_failed(runtime, "skipping", &error),
         }
         self.rebuild_task_image_dialog();
     }
 
-    /// Task image of the view menu: opens the dialog.
-    pub fn open_task_image(&mut self) {
-        if !self.task_image.is_available() {
+    /// The image of `runtime` in the view menu: opens the dialog.
+    pub fn open_task_image(&mut self, runtime: RuntimeKind) {
+        let image = self.task_image(runtime);
+        if !image.is_available() {
             return;
         }
-        let dialog = TaskImageDialog::new(
-            choices_of(&self.task_image),
-            self.task_image.stale.len(),
-            None,
-        );
+        let dialog = TaskImageDialog::new(runtime, image, None);
         self.overlay = Some(Overlay::TaskImage(dialog));
     }
 
     /// Builds the open dialog again over what is known now, keeping the
     /// entry under the cursor where it is still offered.
     fn rebuild_task_image_dialog(&mut self) {
-        let Some(Overlay::TaskImage(dialog)) = &self.overlay else {
+        let Some(dialog) = self.task_image_dialog() else {
             return;
         };
-        let keep = dialog.selected();
-        let dialog = TaskImageDialog::new(
-            choices_of(&self.task_image),
-            self.task_image.stale.len(),
-            keep,
-        );
+        let (runtime, keep) = (dialog.runtime, dialog.selected());
+        let dialog = TaskImageDialog::new(runtime, self.task_image(runtime), keep);
         self.overlay = Some(Overlay::TaskImage(dialog));
     }
 
-    /// The lines over the entries of the dialog.
-    pub fn task_image_lines(&self) -> Vec<(LineKind, String)> {
-        let image = &self.task_image;
+    /// The lines over the entries of the dialog of `runtime`.
+    pub fn task_image_lines(&self, runtime: RuntimeKind) -> Vec<(LineKind, String)> {
+        let image = self.task_image(runtime);
         let mut lines = Vec::new();
-        if self.background.is_running(&JobKey::ImageBuild) {
+        if self.background.is_running(&JobKey::ImageBuild(runtime)) {
             lines.push((
                 LineKind::Warning,
                 self.loading_label("Building and publishing…"),
             ));
         }
-        if self.background.is_running(&JobKey::ImageCheck) {
+        if self.background.is_running(&JobKey::ImageCheck(runtime)) {
             lines.push((LineKind::Warning, self.loading_label("Checking…")));
         }
         if let Some(error) = &image.error {
@@ -569,7 +686,10 @@ impl TaskApp {
             }
             return lines;
         };
-        lines.push((LineKind::Fact, record_line(overview.record.as_ref())));
+        lines.push((
+            LineKind::Fact,
+            record_line(runtime, overview.record.as_ref()),
+        ));
         let state = &overview.state;
         match &state.last_check {
             Some(check) => lines.push((
@@ -586,10 +706,7 @@ impl TaskApp {
             .iter()
             .any(|finding| matches!(finding, Finding::NotPublished))
         {
-            lines.push((
-                LineKind::Warning,
-                "The task image is not built.".to_string(),
-            ));
+            lines.push((LineKind::Warning, "The image is not built.".to_string()));
         }
         let (changes, warnings) = finding_lines(state, CHECK_NOW);
         for (heading, kind, items) in [
@@ -601,13 +718,8 @@ impl TaskApp {
                 lines.extend(items.into_iter().map(|line| (kind, format!("  {line}"))));
             }
         }
-        if state.needs_proposal() && state.docker_unavailable() {
-            lines.push((
-                LineKind::Warning,
-                "Docker is not available: nothing can be built on this computer. Start \
-                 Docker, then choose Check now."
-                    .to_string(),
-            ));
+        if let Some(blocker) = state.build_blocker().filter(|_| state.needs_proposal()) {
+            lines.push((LineKind::Warning, blocker_line(blocker, CHECK_NOW)));
         }
         if state.pending_publication.is_some() {
             lines.push((
@@ -625,7 +737,7 @@ impl TaskApp {
         if !image.stale.is_empty() {
             lines.push((
                 LineKind::Heading,
-                "These stopped tasks run an older image:".to_string(),
+                "These stopped tasks still use the older runtime:".to_string(),
             ));
             lines.extend(
                 image
@@ -642,6 +754,7 @@ impl TaskApp {
         let Some(Overlay::TaskImage(dialog)) = &mut self.overlay else {
             return Request::None;
         };
+        let runtime = dialog.runtime;
         match dialog.chooser.on_key(key) {
             ChooserAction::None | ChooserAction::Cleared => Request::None,
             ChooserAction::Cancel => {
@@ -649,39 +762,41 @@ impl TaskApp {
                 Request::None
             }
             ChooserAction::Blocked(reason) => {
-                self.notify(Severity::Warning, format!("task image: {reason}"));
+                self.notify_image(runtime, Severity::Warning, reason);
                 Request::None
             }
             ChooserAction::Submit(submission) => {
                 let choice = dialog.choices.get(submission.index).copied();
-                choice.map_or(Request::None, |choice| self.choose_task_image(choice))
+                choice.map_or(Request::None, |choice| {
+                    self.choose_task_image(runtime, choice)
+                })
             }
         }
     }
 
-    /// Does what `choice` stands for.
-    pub fn choose_task_image(&mut self, choice: ImageChoice) -> Request {
+    /// Does what `choice` stands for in the dialog of `runtime`.
+    pub fn choose_task_image(&mut self, runtime: RuntimeKind, choice: ImageChoice) -> Request {
         match choice {
-            ImageChoice::Build | ImageChoice::PublishNewVersion => self.start_image_build(),
-            ImageChoice::Publish => self.start_image_publication(),
-            ImageChoice::CheckNow => self.start_manual_check(),
+            ImageChoice::Build | ImageChoice::PublishNewVersion => self.start_image_build(runtime),
+            ImageChoice::Publish => self.start_image_publication(runtime),
+            ImageChoice::CheckNow => self.start_manual_check(runtime),
             ImageChoice::Skip => {
                 self.overlay = None;
-                self.start_image_skip();
+                self.start_image_skip(runtime);
             }
             ImageChoice::Later => self.overlay = None,
-            ImageChoice::RefreshStale => return self.refresh_stale_tasks(),
+            ImageChoice::RefreshStale => return self.refresh_stale_tasks(runtime),
         }
         Request::None
     }
 
-    /// **Refresh environment**: one refresh per stopped task on an older
-    /// image. The list is offered once; each task answers for itself.
-    fn refresh_stale_tasks(&mut self) -> Request {
-        if self.task_image.stale.is_empty() || !self.mutation_allowed() {
+    /// **Refresh environment**: one refresh per outdated stopped
+    /// task. The list is offered once; each task answers for itself.
+    fn refresh_stale_tasks(&mut self, runtime: RuntimeKind) -> Request {
+        if self.task_image(runtime).stale.is_empty() || !self.mutation_allowed() {
             return Request::None;
         }
-        let stale = std::mem::take(&mut self.task_image.stale);
+        let stale = std::mem::take(&mut self.image_mut(runtime).stale);
         let requests: Vec<ActionRequest> = stale
             .iter()
             .map(|task| {
@@ -719,6 +834,7 @@ mod tests {
 
     use super::*;
     use crate::api::ApiClient;
+    use crate::tui::task_app::view_menu::MenuItem;
 
     struct Fixture {
         harness: FlowHarness,
@@ -740,7 +856,11 @@ mod tests {
         let harness = FlowHarness::new(Some(docker("daemon-a", user)), local_daemon, settings);
         harness.finds(findings);
         let client = ApiClient::new(SocketAddr::from(([127, 0, 0, 1], 9)), "token");
-        let app = TaskApp::new(client, "local", None).with_task_image(harness.flow.clone());
+        let app = RuntimeKind::ALL
+            .into_iter()
+            .fold(TaskApp::new(client, "local", None), |app, runtime| {
+                app.with_task_image(harness.flow.for_runtime(runtime))
+            });
         Fixture { harness, app }
     }
 
@@ -749,16 +869,16 @@ mod tests {
     }
 
     fn text(app: &TaskApp) -> String {
-        app.task_image_lines()
+        app.task_image_lines(RuntimeKind::Runner)
             .into_iter()
             .map(|(_, line)| line + "\n")
             .collect()
     }
 
     async fn checked_and_open(fx: &mut Fixture) {
-        fx.app.start_task_image_check();
+        fx.app.start_task_image_checks();
         fx.app.drain_jobs().await;
-        fx.app.open_task_image();
+        fx.app.open_task_image(RuntimeKind::Runner);
     }
 
     #[tokio::test]
@@ -787,8 +907,10 @@ mod tests {
         );
         assert!(text(&fx.app).contains("  glab 1.52.0 → 1.53.0\n"));
 
-        fx.app.choose_task_image(ImageChoice::Build);
-        fx.app.choose_task_image(ImageChoice::Build);
+        fx.app
+            .choose_task_image(RuntimeKind::Runner, ImageChoice::Build);
+        fx.app
+            .choose_task_image(RuntimeKind::Runner, ImageChoice::Build);
         fx.app.drain_jobs().await;
 
         assert_eq!(fx.harness.controller.builds().len(), 1);
@@ -796,18 +918,85 @@ mod tests {
             fx.harness.server.record().is_some(),
             "the build is published"
         );
-        assert!(!fx.app.task_image().needs_attention());
+        assert!(!fx.app.task_image(RuntimeKind::Runner).needs_attention());
     }
 
+    /// The dialog offers no build that would be refused, and says what to do
+    /// first; without Docker a change that builds no image is still offered.
     #[tokio::test]
-    async fn without_docker_the_dialog_says_so_and_offers_no_build() {
-        let mut fx = fixture(vec![glab_change(), Finding::BaseSkipped], None);
+    async fn a_change_offers_the_step_that_works_now() {
+        let new_secrets = Finding::SetSecretsNotAccepted {
+            component: "team/glab".into(),
+            secrets: Vec::new(),
+        };
+        for (finding, needs_no_image_build, first, said) in [
+            (
+                Finding::BaseSkipped,
+                false,
+                ImageChoice::Later,
+                "Docker is not available",
+            ),
+            (
+                Finding::BaseSkipped,
+                true,
+                ImageChoice::PublishNewVersion,
+                "Changes:",
+            ),
+            (
+                new_secrets,
+                true,
+                ImageChoice::CheckNow,
+                "asks for secrets that you have not accepted",
+            ),
+        ] {
+            let mut fx = fixture(vec![glab_change(), finding], None);
+            fx.harness
+                .controller
+                .needs_no_image_build(needs_no_image_build);
 
-        checked_and_open(&mut fx).await;
+            checked_and_open(&mut fx).await;
 
-        let choices = fx.app.task_image_dialog().unwrap().choices().to_vec();
-        assert!(!choices.contains(&ImageChoice::Build), "{choices:?}");
-        assert!(text(&fx.app).contains("Docker is not available"));
+            let choices = fx.app.task_image_dialog().unwrap().choices().to_vec();
+            assert_eq!(choices[0], first, "{choices:?}");
+            assert!(!choices.contains(&ImageChoice::Build), "{choices:?}");
+            assert!(text(&fx.app).contains(said), "{}", text(&fx.app));
+        }
+    }
+
+    /// An instance without automations sees nothing about their image; one
+    /// with them gets a build of that image only.
+    #[tokio::test]
+    async fn the_automation_image_is_offered_only_when_it_is_defined() {
+        for defined in [false, true] {
+            let mut fx = fixture(Vec::new(), Some("daemon-a"));
+            if defined {
+                fx.harness
+                    .finds_for(RuntimeKind::Automation, vec![glab_change()]);
+            }
+            fx.app.start_task_image_checks();
+            fx.app.drain_jobs().await;
+
+            fx.app.open_view_menu(MenuItem::Help);
+            let listed = |kind| {
+                let items = fx.app.view_menu().items();
+                items.contains(&MenuItem::TaskImage(kind))
+            };
+            assert!(listed(RuntimeKind::Runner));
+            assert_eq!(listed(RuntimeKind::Automation), defined);
+            let note = fx.app.notifier().latest().map(|note| note.text.clone());
+            assert_eq!(
+                note.is_some_and(|note| note.starts_with("Automation image: glab")),
+                defined
+            );
+        }
+
+        let mut fx = fixture(Vec::new(), Some("daemon-a"));
+        fx.app
+            .choose_task_image(RuntimeKind::Automation, ImageChoice::Build);
+        fx.app.drain_jobs().await;
+        let server = &fx.harness.server;
+        assert!(server.record_of(RuntimeKind::Automation).is_some());
+        assert_eq!(server.record(), None);
     }
 
     #[tokio::test]
@@ -815,17 +1004,19 @@ mod tests {
         let mut fx = fixture(vec![glab_change()], Some("daemon-a"));
         checked_and_open(&mut fx).await;
 
-        fx.app.choose_task_image(ImageChoice::Later);
+        fx.app
+            .choose_task_image(RuntimeKind::Runner, ImageChoice::Later);
         fx.app.drain_jobs().await;
 
         assert!(fx.app.task_image_dialog().is_none());
-        assert!(fx.app.task_image().needs_attention());
+        assert!(fx.app.task_image(RuntimeKind::Runner).needs_attention());
 
-        fx.app.open_task_image();
-        fx.app.choose_task_image(ImageChoice::Skip);
+        fx.app.open_task_image(RuntimeKind::Runner);
+        fx.app
+            .choose_task_image(RuntimeKind::Runner, ImageChoice::Skip);
         fx.app.drain_jobs().await;
 
-        assert!(!fx.app.task_image().needs_attention());
+        assert!(!fx.app.task_image(RuntimeKind::Runner).needs_attention());
         let stored = fx.harness.store().read().unwrap();
         assert_eq!(
             stored.skipped.components.get("glab").map(String::as_str),
@@ -846,12 +1037,13 @@ mod tests {
         ];
         checked_and_open(&mut fx).await;
 
-        fx.app.choose_task_image(ImageChoice::Build);
+        fx.app
+            .choose_task_image(RuntimeKind::Runner, ImageChoice::Build);
         fx.app.drain_jobs().await;
 
         let offered: Vec<String> = fx
             .app
-            .task_image()
+            .task_image(RuntimeKind::Runner)
             .stale_tasks()
             .iter()
             .map(|task| task.task_id.to_string())
@@ -861,8 +1053,9 @@ mod tests {
         assert_eq!(dialog.choices()[0], ImageChoice::RefreshStale);
 
         fx.app.connection.on_data(std::time::Instant::now());
-        let Request::RefreshEnvironments(requests) =
-            fx.app.choose_task_image(ImageChoice::RefreshStale)
+        let Request::RefreshEnvironments(requests) = fx
+            .app
+            .choose_task_image(RuntimeKind::Runner, ImageChoice::RefreshStale)
         else {
             panic!("no refresh requested");
         };
@@ -887,13 +1080,13 @@ mod tests {
             })
             .unwrap();
 
-        fx.app.start_task_image_check();
+        fx.app.start_task_image_checks();
         fx.app.drain_jobs().await;
 
         assert!(fx.harness.controller.builds().is_empty());
         assert_eq!(fx.harness.server.publications.lock().unwrap().len(), 1);
         assert!(fx.harness.server.record().is_some());
-        let overview = fx.app.task_image().overview().unwrap();
+        let overview = fx.app.task_image(RuntimeKind::Runner).overview().unwrap();
         assert_eq!(overview.state.pending_publication, None);
     }
 }

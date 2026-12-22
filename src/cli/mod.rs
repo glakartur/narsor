@@ -50,6 +50,7 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand};
 
 use crate::config::{Flags, Resolved, SettingKey};
+use narsor_protocol::controller::RuntimeKind;
 
 /// The command did what it was asked.
 pub const EXIT_SUCCESS: i32 = 0;
@@ -387,23 +388,33 @@ pub enum Command {
 /// What `image` can do.
 #[derive(Debug, Subcommand)]
 pub enum ImageCommand {
-    /// Compares the task image with the published one and shows what
+    /// Compares the image of a runtime with the published one and shows what
     /// changed. Exit code 0: nothing to do; 3: a build or a publication
     /// waits; 1: a failure.
     Check {
         /// Check now, even when the last check is younger than
-        /// `client.image.check_interval`, and run a version script that
-        /// changed in a catalog set.
+        /// `client.image.check_interval`, and accept what a catalog set
+        /// changed: run its version scripts, let a build use its new
+        /// secrets.
         #[arg(long)]
         force: bool,
+        /// The runtime to check: `runner` (tasks) or `automation`
+        /// (automation scripts). Default: both.
+        #[arg(long, value_name = RUNTIMES)]
+        runtime: Option<RuntimeKind>,
         /// The definition file to check (default:
-        /// `{catalog}/runtime/runtime-runner.yaml`).
-        #[arg(long, value_name = "FILE")]
-        runtime: Option<PathBuf>,
+        /// `{catalog}/runtime/runtime-<runtime>.yaml`).
+        #[arg(long, value_name = "FILE", requires = "runtime")]
+        definition: Option<PathBuf>,
     },
-    /// Builds the task image for the controller of the instance and
-    /// publishes it, then lists the stopped tasks on an older image.
+    /// Builds the image of a runtime for the controller of the instance and
+    /// publishes it. For the runner, it then lists the stopped tasks that
+    /// still use the older one.
     Build {
+        /// The runtime to build: `runner` (tasks) or `automation`
+        /// (automation scripts).
+        #[arg(long, value_name = RUNTIMES)]
+        runtime: RuntimeKind,
         /// Push to this registry prefix (`registry.example/team`). Default:
         /// the prefix of the last pushed build, else
         /// `client.image.registry`; needed only when the controller runs
@@ -411,15 +422,26 @@ pub enum ImageCommand {
         #[arg(long, value_name = "PREFIX")]
         push: Option<String>,
         /// The definition file to build (default:
-        /// `{catalog}/runtime/runtime-runner.yaml`).
+        /// `{catalog}/runtime/runtime-<runtime>.yaml`).
         #[arg(long, value_name = "FILE")]
-        runtime: Option<PathBuf>,
+        definition: Option<PathBuf>,
     },
     /// Publishes a build that waits for publication.
-    Publish,
+    Publish {
+        /// The runtime of the build: `runner` or `automation`.
+        #[arg(long, value_name = RUNTIMES)]
+        runtime: RuntimeKind,
+    },
     /// Hides the proposed versions until another value shows up.
-    Skip,
+    Skip {
+        /// The runtime of the versions: `runner` or `automation`.
+        #[arg(long, value_name = RUNTIMES)]
+        runtime: RuntimeKind,
+    },
 }
+
+/// The values of `--runtime`, as the help and a usage error name them.
+const RUNTIMES: &str = "runner|automation";
 
 /// What `repository-address` can do.
 #[derive(Debug, Subcommand)]

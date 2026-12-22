@@ -619,6 +619,10 @@ impl LaunchResolver for CatalogLaunchResolver {
         AutomationCatalog::new(&self.catalog_root).load()
     }
 
+    fn set_fetch_secrets(&self) -> Option<BTreeSet<String>> {
+        AutomationCatalog::new(&self.catalog_root).fetch_secrets()
+    }
+
     fn automation_script(
         &self,
         automation: &str,

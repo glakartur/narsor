@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { Api } from '../ui/js/api.js';
-import { BuildResult, Proposal, showsProposal } from '../ui/js/ui/task_image.js';
+import { BuildResult, Proposal, RUNTIMES, TaskImageBanners, showsProposal } from '../ui/js/ui/task_image.js';
 
 /** Every text of a vnode tree (with labels), spaces collapsed. */
 function textOf(node) {
@@ -42,12 +42,14 @@ const proposal = (patch = {}) => ({
   warnings: ['claude: version unknown (the script ran longer than 60 s)'],
   proposal: true,
   publishes_only: false,
-  docker_unavailable: false,
+  defined: true,
+  build_blocker: null,
   running: null,
   ...patch,
 });
 
-const handlers = { onBuild: () => {}, onSkip: () => {}, onLater: () => {} };
+const handlers = { onBuild: () => {}, onSkip: () => {}, onLater: () => {}, onCheck: () => {} };
+const [runner, automation] = RUNTIMES;
 
 test('a proposal lists the changes and warnings and offers Build, Skip and Later', () => {
   const node = Proposal({ overview: proposal(), ...handlers });
@@ -58,11 +60,33 @@ test('a proposal lists the changes and warnings and offers Build, Skip and Later
   assert.deepEqual(buttonLabels(node), ['Build', 'Skip these versions', 'Later']);
 });
 
-test('without Docker the proposal says so instead of offering Build', () => {
-  const node = Proposal({ overview: proposal({ docker_unavailable: true }), ...handlers });
+test('a proposal that cannot be built now says why and offers Check now instead of Build', () => {
+  const blocker = 'A catalog set asks for secrets that you have not accepted yet.';
+  const node = Proposal({ overview: proposal({ build_blocker: blocker }), ...handlers });
 
-  assert.match(textOf(node), /Docker is not available/);
-  assert.deepEqual(buttonLabels(node), ['Skip these versions', 'Later']);
+  assert.ok(textOf(node).includes(blocker));
+  assert.deepEqual(buttonLabels(node), ['Check now', 'Skip these versions', 'Later']);
+});
+
+test('each defined runtime has its own proposal, and its buttons act on it only', async () => {
+  const sent = [];
+  const api = { buildTaskImage: async (route) => { sent.push(route); } };
+  const store = { mutate: (run) => run(api) };
+  const banners = (automationDefined) => TaskImageBanners({
+    store,
+    state: {
+      taskImages: {
+        runner: { overview: proposal() },
+        automation: { overview: proposal({ defined: automationDefined }) },
+      },
+    },
+  });
+
+  assert.doesNotMatch(textOf(banners(false)), /Automation image/);
+  assert.match(textOf(banners(true)), /Runner image: .*Automation image: /);
+  const builds = elementsOf(banners(true)).filter((item) => item.props?.['aria-label'] === 'Build');
+  await builds[1].props.onClick();
+  assert.deepEqual(sent, [automation.route]);
 });
 
 test('a ready image is offered as a new version to publish', () => {
@@ -79,6 +103,7 @@ test('markup in a version or a task title is rendered as text', () => {
   });
   const result = BuildResult({
     result: { outcome: 'published', image: 'id', stale_tasks: [{ task_id: 't1', title: evil, generation: 2 }], finished_at: 'x' },
+    runtime: runner,
     onRefresh: () => {},
   });
 
@@ -90,10 +115,11 @@ test('markup in a version or a task title is rendered as text', () => {
   }
 });
 
-test('after a publication each stopped task on an older image can refresh its environment', () => {
+test('after a publication each outdated stopped task can refresh its environment', () => {
   const refreshed = [];
   const node = BuildResult({
     result: { outcome: 'published', image: 'sha256:abc', stale_tasks: [{ task_id: 't1', title: 'Fix login', generation: 7 }], finished_at: 'x' },
+    runtime: runner,
     onRefresh: (task) => refreshed.push(task.task_id),
   });
   const button = elementsOf(node).find((item) => item.type === 'button');
@@ -119,13 +145,13 @@ test('the actions post to the gateway routes without a body', async () => {
   };
   const api = new Api('http://127.0.0.1:8484/', 'session', fetch);
 
-  await api.checkTaskImage();
-  await api.buildTaskImage();
-  await api.skipTaskImage();
+  await api.checkTaskImage(runner.route);
+  await api.buildTaskImage(automation.route);
+  await api.skipTaskImage(runner.route);
 
   assert.deepEqual(sent, [
     { path: '/gateway/v1/task-image/check', method: 'POST', body: undefined },
-    { path: '/gateway/v1/task-image/build', method: 'POST', body: undefined },
+    { path: '/gateway/v1/automation-image/build', method: 'POST', body: undefined },
     { path: '/gateway/v1/task-image/skip', method: 'POST', body: undefined },
   ]);
 });

@@ -272,10 +272,13 @@ impl<T: ContractTarget> Harness<T> {
         });
         if let Some(record) = target.task_image() {
             service
-                .publish_task_image(narsor_protocol::controller::PublishTaskImageRequest {
-                    expected_generation: None,
-                    record,
-                })
+                .publish_task_image(
+                    narsor_protocol::controller::RuntimeKind::Runner,
+                    narsor_protocol::controller::PublishTaskImageRequest {
+                        expected_generation: None,
+                        record,
+                    },
+                )
                 .expect("publish the task image");
         }
         let policy = auto_resume.then(|| spawn_policy(Arc::clone(&service)));

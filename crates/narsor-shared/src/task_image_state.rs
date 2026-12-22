@@ -105,6 +105,16 @@ pub struct TaskImageState {
     /// (KTD11): an automatic check runs only these.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub accepted_set_scripts: BTreeSet<String>,
+    /// The secrets that components of catalog sets ask for and the user
+    /// accepted, by component: "Check now" showed them. A build gives a
+    /// component of a set no other new secret.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub accepted_set_secrets: BTreeMap<String, Vec<TaskImageSecret>>,
+    /// Whether the last call of the one-shot controller found neither a
+    /// definition file nor a published record: the instance does not use
+    /// this runtime, and there is nothing to propose.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub not_defined: bool,
     /// A build that is done but not published yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_publication: Option<PendingPublication>,
@@ -170,6 +180,13 @@ pub enum Finding {
         from: Option<String>,
         to: String,
     },
+    /// Secrets a component of a catalog set asks for that the user has not
+    /// accepted yet ([`TaskImageState::accepted_set_secrets`]): a build
+    /// refuses them. Only an automatic check gives it.
+    SetSecretsNotAccepted {
+        component: String,
+        secrets: Vec<TaskImageSecret>,
+    },
     /// The base was not checked: Docker is not available.
     BaseSkipped,
     /// The definition differs from the one the published image was built
@@ -212,6 +229,7 @@ impl Finding {
             | Finding::PublishNewVersion { .. } => true,
             Finding::ComponentUnknown { .. }
             | Finding::ScriptNotAccepted { .. }
+            | Finding::SetSecretsNotAccepted { .. }
             | Finding::BaseSkipped
             | Finding::Unrecognized => false,
         }
@@ -280,6 +298,17 @@ pub struct PendingPublication {
     pub record: TaskImageRecord,
 }
 
+/// Why a proposed build would be refused now
+/// ([`TaskImageState::build_blocker`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuildBlocker {
+    /// A catalog set asks for secrets the user has not accepted; "Check
+    /// now" shows and accepts them.
+    SetSecretsNotAccepted,
+    /// The build needs Docker, which is not available.
+    DockerUnavailable,
+}
+
 impl TaskImageState {
     /// The findings of the last check that are not skipped.
     pub fn visible_findings(&self) -> Vec<&Finding> {
@@ -298,8 +327,25 @@ impl TaskImageState {
         self.visible_findings().into_iter().any(Finding::proposes)
     }
 
-    /// Whether the last check found Docker unavailable: a frontend shows
-    /// "Docker is not available" in place of **Build**.
+    /// What a frontend shows in place of **Build**, `None` when a build can
+    /// run. The one rule of every frontend. Without Docker a build still
+    /// runs when it needs no image build ([`Self::needs_no_image_build`]).
+    pub fn build_blocker(&self) -> Option<BuildBlocker> {
+        let secrets_wait = self
+            .last_check
+            .iter()
+            .flat_map(|check| &check.findings)
+            .any(|finding| matches!(finding, Finding::SetSecretsNotAccepted { .. }));
+        if secrets_wait {
+            Some(BuildBlocker::SetSecretsNotAccepted)
+        } else if self.docker_unavailable() && !self.needs_no_image_build() {
+            Some(BuildBlocker::DockerUnavailable)
+        } else {
+            None
+        }
+    }
+
+    /// Whether the last check found Docker unavailable.
     pub fn docker_unavailable(&self) -> bool {
         self.last_check
             .iter()
@@ -320,12 +366,16 @@ impl TaskImageState {
         self.visible_findings().into_iter().any(Finding::skippable)
     }
 
-    /// Whether the proposal only publishes a new digest of a ready image
-    /// ("Publish new version" in place of **Build**).
+    /// Whether the proposal only publishes a record and builds no image
+    /// ("Publish new version" in place of **Build**): a new digest of a
+    /// ready image, or a change that keeps the published image.
     pub fn publishes_only(&self) -> bool {
-        self.visible_findings()
-            .into_iter()
-            .any(|finding| matches!(finding, Finding::PublishNewVersion { .. }))
+        self.needs_proposal()
+            && (self.needs_no_image_build()
+                || self
+                    .visible_findings()
+                    .into_iter()
+                    .any(|finding| matches!(finding, Finding::PublishNewVersion { .. })))
     }
 
     /// "Skip these versions": records the value of every visible

@@ -8,7 +8,7 @@
 //! above this module so the configuration does not depend on the engine or
 //! the workspace provisioner.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 use thiserror::Error;
@@ -197,6 +197,13 @@ pub trait LaunchResolver: Send + Sync {
     /// catalogue has none.
     fn automation_catalog(&self) -> AutomationCatalogLoad {
         AutomationCatalogLoad::default()
+    }
+
+    /// The names of the secrets that fetch the registered catalog sets,
+    /// read now; `None` when they cannot be told. A resolver without a
+    /// catalogue has no sets.
+    fn set_fetch_secrets(&self) -> Option<BTreeSet<String>> {
+        Some(BTreeSet::new())
     }
 
     /// The text of `automation`'s `phase` script as the catalogue holds it

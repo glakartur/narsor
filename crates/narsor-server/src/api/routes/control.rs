@@ -41,7 +41,7 @@ use narsor_engine::tasks::{self, TaskError};
 use narsor_engine::workflows::{WorkflowEntry, WorkflowOrigin, WorkflowResolver};
 use narsor_protocol::controller::{
     CatalogSetForgetHostKeyRequest, CatalogSetForgetHostKeyResponse, CatalogSetListResponse,
-    CatalogSetUpdateRequest,
+    CatalogSetUpdateRequest, RuntimeKind,
 };
 
 /// The largest workflow source validation parses. A definition is a few
@@ -84,8 +84,12 @@ pub(super) fn routes() -> Router<AppState> {
             post(post_catalog_sets_forget_host_key),
         )
         .route(
-            "/control/v1/task-image",
-            get(task_image::get_task_image).put(task_image::put_task_image),
+            RuntimeKind::Runner.control_route(),
+            task_image::routes(RuntimeKind::Runner),
+        )
+        .route(
+            RuntimeKind::Automation.control_route(),
+            task_image::routes(RuntimeKind::Automation),
         )
 }
 

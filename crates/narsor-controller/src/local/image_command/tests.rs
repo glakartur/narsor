@@ -4,6 +4,7 @@ use std::sync::{mpsc, Arc, Mutex};
 
 use narsor_docker::docker_fake::{FakeDocker, DAEMON_ID};
 use narsor_docker::task_image::ScriptError;
+use narsor_shared::task_image_state::BuildBlocker;
 
 use super::*;
 
@@ -63,6 +64,7 @@ impl Scratch {
             kind,
             store: TaskImageStateStore::new(self.root.join("state"), kind),
             definition: CatalogPaths::new(&catalog).runtime_file(kind),
+            definition_named: false,
             catalog,
             baseline: None,
         }
@@ -526,43 +528,100 @@ fn an_image_that_changed_or_is_not_in_its_place_is_built() {
     }
 }
 
-/// The definition names only the component, so a new secret that others push
-/// into the set must be shown to the owner before a build takes it.
+/// The definition names only the component, so a secret that others push
+/// into the set needs the owner's consent: a check that a person asked for.
 #[test]
-fn a_build_refuses_a_secret_of_a_set_that_no_check_has_shown() {
-    let with = |secret: &str| {
-        format!("install: {{ inline: x }}\nsecrets: [{{ name: {secret}, env: TEAM_TOKEN }}]\n")
-    };
-    let first = with("gitlab-token");
-    let scratch = Scratch::new(&[("team/glab", &first)]);
+fn a_build_gives_a_set_a_new_secret_only_after_a_manual_check() {
+    let scratch = Scratch::new(&[]);
     let sources = scratch.sources();
     let docker = docker();
-    let check = || {
-        let manual = CheckRequest {
-            mode: CheckMode::Manual,
+    let check = |mode| {
+        let request = CheckRequest {
+            mode,
+            interval: Some(Duration::ZERO),
             ..automatic("2026-12-20T10:00:00Z")
         };
-        run_check(&sources, &docker, &prints_version, &manual, &mut no_wait).unwrap();
+        run_check(&sources, &docker, &prints_version, &request, &mut no_wait)
+            .unwrap()
+            .state
     };
     let build = || {
         let request = build_request(None);
         run_build(&sources, &docker, &prints_version, &request, &mut no_wait)
     };
-    check();
-    build().expect("the check showed the secret");
-    build().expect("the waiting build already has it");
+    for (case, secret, shown) in [
+        (
+            "a first secret",
+            "{ name: gitlab-token, env: TEAM_TOKEN }",
+            "gitlab-token (env TEAM_TOKEN)",
+        ),
+        (
+            "another secret",
+            "{ name: deploy-key, env: TEAM_TOKEN }",
+            "deploy-key (env TEAM_TOKEN)",
+        ),
+        (
+            "another delivery",
+            "{ name: deploy-key, file: .ssh/key }",
+            "deploy-key (file ~/.ssh/key)",
+        ),
+    ] {
+        let component = format!("install: {{ inline: x }}\nsecrets: [{secret}]\n");
+        scratch.define(&[("team/glab", &component)]);
 
-    let second = with("deploy-key");
-    scratch.define(&[("team/glab", &second)]);
-    let refused = build().expect_err("the set added a secret after the check");
+        let unattended = check(CheckMode::Automatic);
+        assert_eq!(
+            unattended.build_blocker(),
+            Some(BuildBlocker::SetSecretsNotAccepted),
+            "{case}"
+        );
+        for _ in 0..2 {
+            let refused = build().expect_err(case).message;
+            for part in ["'team/glab'", shown, "image check --runtime runner --force"] {
+                assert!(refused.contains(part), "{case}: {refused}");
+            }
+        }
 
+        assert_eq!(check(CheckMode::Manual).build_blocker(), None, "{case}");
+        build().expect(case);
+    }
+}
+
+/// R16: an instance without automations sees neither an error nor a
+/// proposal, also after it had a definition.
+#[test]
+fn a_runtime_without_a_definition_and_a_record_is_not_in_use() {
+    let scratch = Scratch::new(&[GLAB]);
+    let sources = scratch.sources_of(RuntimeKind::Automation);
+    let docker = docker();
+    let check = |sources: &Sources| {
+        let request = automatic("2026-12-20T10:00:00Z");
+        run_check(sources, &docker, &prints_version, &request, &mut no_wait)
+    };
+    assert!(check(&sources).unwrap().state.needs_proposal());
+    let text = fs::read_to_string(&sources.definition).unwrap();
+    fs::remove_file(&sources.definition).unwrap();
+
+    let unused = check(&sources).unwrap().state;
+    assert!(unused.not_defined && !unused.needs_proposal());
+    let named = Sources {
+        definition_named: true,
+        ..sources.clone()
+    };
+    assert!(check(&named).is_err(), "the user named the missing file");
+
+    fs::write(&sources.definition, text).unwrap();
+    let defined = check(&sources).unwrap().state;
+    assert!(!defined.not_defined && defined.needs_proposal());
+
+    publish(&sources, 1);
+    fs::remove_file(&sources.definition).unwrap();
+    let error = check(&sources).expect_err("the published runtime lost its definition");
     assert!(
-        refused.message.contains("deploy-key") && refused.message.contains("'team/glab'"),
+        error.message.contains("runtime-automation is not defined"),
         "{}",
-        refused.message
+        error.message
     );
-    check();
-    build().expect("the owner has seen it now");
 }
 
 /// R13: each runtime has its own last check, waiting build and baseline.

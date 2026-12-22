@@ -32,8 +32,8 @@ use crate::orchestration::{
 use crate::persistence::ServerStatePaths;
 use narsor_protocol::controller::{
     AutomationWorkerReport, HeartbeatRequest, ImageCapability, ImageUser,
-    ObserverWorkerCredentialRequest, PublishTaskImageRequest, ReportedGate, TaskImageBase,
-    TaskImageRecord, TaskImageReference, TASK_IMAGE_RECORD_VERSION,
+    ObserverWorkerCredentialRequest, PublishTaskImageRequest, ReportedGate, RuntimeKind,
+    TaskImageBase, TaskImageRecord, TaskImageReference, TASK_IMAGE_RECORD_VERSION,
 };
 
 /// A clock the test moves by hand.
@@ -147,25 +147,28 @@ impl Fixture {
             reference: format!("registry.test/task@{digest}"),
         };
         self.service
-            .publish_task_image(PublishTaskImageRequest {
-                expected_generation: None,
-                record: TaskImageRecord {
-                    version: TASK_IMAGE_RECORD_VERSION,
-                    image: image.clone(),
-                    user: ImageUser {
-                        uid: 1000,
-                        gid: 1000,
+            .publish_task_image(
+                RuntimeKind::Runner,
+                PublishTaskImageRequest {
+                    expected_generation: None,
+                    record: TaskImageRecord {
+                        version: TASK_IMAGE_RECORD_VERSION,
+                        image: image.clone(),
+                        user: ImageUser {
+                            uid: 1000,
+                            gid: 1000,
+                        },
+                        base: TaskImageBase {
+                            reference: "debian:trixie-slim".into(),
+                            digest: None,
+                        },
+                        tools: Default::default(),
+                        secrets: Vec::new(),
+                        components: Vec::new(),
+                        definition_hash: "b".repeat(64),
                     },
-                    base: TaskImageBase {
-                        reference: "debian:trixie-slim".into(),
-                        digest: None,
-                    },
-                    tools: Default::default(),
-                    secrets: Vec::new(),
-                    components: Vec::new(),
-                    definition_hash: "b".repeat(64),
                 },
-            })
+            )
             .unwrap();
         image
     }

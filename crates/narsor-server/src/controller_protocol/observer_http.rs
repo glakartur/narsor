@@ -305,7 +305,7 @@ mod tests {
     use narsor_engine::observers::AutomationKey;
     use narsor_engine::orchestration::{Clock, ControlPlane, OwnerRef};
     use narsor_engine::persistence::ServerStatePaths;
-    use narsor_protocol::controller::AutomationWorkerReport;
+    use narsor_protocol::controller::{AutomationWorkerReport, RuntimeKind};
     use serde_json::{json, Value};
     use tower::ServiceExt;
 
@@ -501,7 +501,10 @@ mod tests {
             "definition_hash": "ab".repeat(32),
         }});
         fx.service
-            .publish_task_image(serde_json::from_value(publication).unwrap())
+            .publish_task_image(
+                RuntimeKind::Runner,
+                serde_json::from_value(publication).unwrap(),
+            )
             .unwrap();
         fx.service
             .heartbeat(

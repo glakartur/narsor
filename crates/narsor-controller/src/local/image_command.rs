@@ -244,6 +244,8 @@ pub(super) struct Sources {
     pub store: TaskImageStateStore,
     /// The runtime file with the definition.
     pub definition: PathBuf,
+    /// Whether `--definition` named the file: it must then exist.
+    pub definition_named: bool,
     /// The catalogue, for the files of catalog sets.
     pub catalog: PathBuf,
     /// The baseline file a frontend named; `None` reads the state's own.
@@ -259,6 +261,7 @@ impl Sources {
             store: TaskImageStateStore::new(root, args.runtime),
             definition: (args.definition.clone())
                 .unwrap_or_else(|| CatalogPaths::new(&catalog).runtime_file(args.runtime)),
+            definition_named: args.definition.is_some(),
             catalog,
             baseline: args.baseline.clone(),
         }
@@ -306,6 +309,13 @@ pub(super) struct CheckRun {
 /// and was made against the same published record: a record published
 /// since then makes its proposals stale, so it checks at once. A
 /// `runtime.yaml` of an older version is refused at every call.
+///
+/// A runtime with neither a definition file nor a published record is not in
+/// use: that is no error and leaves no proposal
+/// ([`TaskImageState::not_defined`]).
+///
+/// Only [`CheckMode::Manual`] accepts the scripts and the secrets of catalog
+/// sets: a person asked for it and reads what it shows.
 pub(super) fn run_check(
     sources: &Sources,
     docker: &dyn DockerTransport,
@@ -318,6 +328,25 @@ pub(super) fn run_check(
     }
     let lock = lock_state(&sources.store, waiting)?;
     let mut state = sources.store.read().map_err(state_error)?;
+    let baseline = sources.baseline()?;
+    let not_defined = baseline.is_none()
+        && !sources.definition_named
+        && matches!(sources.definition.try_exists(), Ok(false));
+    if not_defined || state.not_defined {
+        let before = state.clone();
+        state.not_defined = not_defined;
+        // What an earlier definition proposed is gone with it.
+        state.last_check = None;
+        if state != before {
+            sources.store.write(&lock, &state).map_err(state_error)?;
+        }
+    }
+    if not_defined {
+        return Ok(CheckRun {
+            checked: false,
+            state,
+        });
+    }
     let last = state.last_check.as_ref();
     let due = request.mode == CheckMode::Manual
         || is_due(
@@ -325,7 +354,6 @@ pub(super) fn run_check(
             last.map(|check| check.checked_at),
             request.interval,
         );
-    let baseline = sources.baseline()?;
     let baseline_generation = baseline.as_ref().map(|published| published.generation);
     let record_changed = last.is_some_and(|check| check.baseline_generation != baseline_generation);
     if !due && !record_changed {
@@ -336,7 +364,7 @@ pub(super) fn run_check(
     }
     let definition = sources.load()?;
     let available = docker.check_available();
-    let outcome = check_against(
+    let mut outcome = check_against(
         &definition,
         baseline.as_ref(),
         request.mode,
@@ -345,6 +373,18 @@ pub(super) fn run_check(
         &available,
         run_script,
     );
+    for (component, secrets) in unaccepted_set_secrets(&definition, baseline.as_ref(), &state) {
+        match request.mode {
+            CheckMode::Manual => state
+                .accepted_set_secrets
+                .entry(component)
+                .or_default()
+                .extend(secrets),
+            CheckMode::Automatic => outcome
+                .findings
+                .push(Finding::SetSecretsNotAccepted { component, secrets }),
+        }
+    }
     let image = &definition.image;
     let needs_no_image_build = (is_ready_image(image) && outcome.base_digest.is_some())
         || reusable_record(
@@ -401,8 +441,9 @@ pub(super) struct BuildSummary {
 /// work without Docker.
 ///
 /// A secret that a component of a catalog set asks for must be one the owner
-/// has seen: the definition names only the component, and others can push a
-/// new secret into it.
+/// accepted in a manual check: the definition names only the component, and
+/// others can push a new secret into it. A build shows no secret, so it
+/// accepts none.
 ///
 /// The build replaces the last check with one without proposals: the
 /// record waiting for publication answers its findings. Unknown versions
@@ -421,7 +462,7 @@ pub(super) fn run_build(
     let lock = lock_state(&sources.store, waiting)?;
     let mut state = sources.store.read().map_err(state_error)?;
     let baseline = sources.baseline()?;
-    refuse_unseen_set_secrets(&definition, baseline.as_ref(), &state)?;
+    refuse_unaccepted_set_secrets(&definition, baseline.as_ref(), &state)?;
     let available = docker.check_available();
     let outcome = check_against(
         &definition,
@@ -501,6 +542,7 @@ pub(super) fn run_build(
         state.registry_prefix = prefix.clone();
     }
     state.build_user = Some(request.user);
+    state.not_defined = false;
     state.accepted_set_scripts.extend(outcome.newly_accepted);
     state.last_check = Some(LastCheck {
         checked_at: request.now,
@@ -517,53 +559,68 @@ pub(super) fn run_build(
     Ok(summary)
 }
 
-/// Refuses a secret of a catalog set component that the owner has not seen:
-/// neither the published record nor the last check nor a build that waits
-/// for publication names it for this component.
-fn refuse_unseen_set_secrets(
+/// The secrets that the catalog set components of `definition` ask for and
+/// that need the owner's consent, by component: neither the published record
+/// nor a build that waits for publication has them for this component, and
+/// no manual check accepted them. Another delivery is another secret. What an
+/// automatic check found is not consent: nobody may have read it.
+fn unaccepted_set_secrets(
     definition: &RuntimeDefinition,
     baseline: Option<&PublishedTaskImage>,
     state: &TaskImageState,
-) -> Result<(), ControllerError> {
+) -> Vec<(String, Vec<TaskImageSecret>)> {
     let records = baseline
         .map(|published| &published.record)
         .into_iter()
         .chain(state.pending_publication.iter().map(|build| &build.record));
-    let mut seen: BTreeMap<&str, Vec<&TaskImageSecret>> = BTreeMap::new();
-    for component in records.flat_map(|record| &record.components) {
-        seen.entry(&component.name)
-            .or_default()
-            .extend(&component.secrets);
+    let mut accepted: BTreeMap<&str, Vec<&TaskImageSecret>> = BTreeMap::new();
+    for (component, secrets) in records
+        .flat_map(|record| &record.components)
+        .map(|component| (&component.name, &component.secrets))
+        .chain(&state.accepted_set_secrets)
+    {
+        accepted.entry(component).or_default().extend(secrets);
     }
-    for finding in state.last_check.iter().flat_map(|check| &check.findings) {
-        if let Finding::SecretsChanged {
-            component, added, ..
-        } = finding
-        {
-            seen.entry(component).or_default().extend(added);
-        }
-    }
-    let unseen: Vec<String> = definition
+    definition
         .image
         .components
         .iter()
         .filter(|component| definition.set_components.contains(&component.name))
-        .flat_map(|component| {
-            let seen = seen.get(component.name.as_str());
-            record_secrets(component)
+        .filter_map(|component| {
+            let accepted = accepted.get(component.name.as_str());
+            let new: Vec<_> = record_secrets(component)
                 .into_iter()
-                .filter(move |secret| !seen.is_some_and(|seen| seen.contains(&secret)))
-                .map(|secret| format!("component '{}' asks for {secret}", component.name))
+                .filter(|secret| !accepted.is_some_and(|accepted| accepted.contains(&secret)))
+                .collect();
+            (!new.is_empty()).then(|| (component.name.clone(), new))
+        })
+        .collect()
+}
+
+/// Refuses the [`unaccepted_set_secrets`] and says how to accept them.
+fn refuse_unaccepted_set_secrets(
+    definition: &RuntimeDefinition,
+    baseline: Option<&PublishedTaskImage>,
+    state: &TaskImageState,
+) -> Result<(), ControllerError> {
+    let unaccepted: Vec<String> = unaccepted_set_secrets(definition, baseline, state)
+        .into_iter()
+        .flat_map(|(component, secrets)| {
+            secrets
+                .into_iter()
+                .map(move |secret| format!("component '{component}' asks for {secret}"))
         })
         .collect();
-    if unseen.is_empty() {
+    if unaccepted.is_empty() {
         return Ok(());
     }
     Err(ControllerError::failure(format!(
-        "a catalog set asks for secrets that no check of {} has shown yet:\n  {}\nRun \
-         `narsor-cli image check --force`, read the changes, then build again",
+        "a catalog set asks for secrets of {} that you have not accepted yet:\n  {}\nRun \
+         `narsor-cli image check --runtime {} --force`, or use Check now in the TUI or the web \
+         UI, and read the changes: this accepts them. Then build again",
         definition.kind.definition_name(),
-        unseen.join("\n  ")
+        unaccepted.join("\n  "),
+        definition.kind
     )))
 }
 

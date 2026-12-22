@@ -10,7 +10,8 @@
 //!                       │ ────────────────── │
 //!                       │   Harness          │
 //!                       │   Limit            │
-//!                       │   Task image       │
+//!                       │   Runner image     │
+//!                       │   Automation image │
 //!                       │   Help             │
 //!                       │   Quit             │
 //!                       ╰────────────────────╯
@@ -26,15 +27,17 @@
 //!
 //! The items reuse the entry points the keys had: a view goes through
 //! [`super::TaskApp::switch_view`] (by [`Request::SwitchView`]), Harness and
-//! Limit through [`Request::OpenHarness`] and [`Request::OpenLimit`], Task
+//! Limit through [`Request::OpenHarness`] and [`Request::OpenLimit`], an
 //! image opens its dialog ([`super::task_image`]) and is listed only while the
-//! TUI checks the task image, Help opens the help.
+//! TUI checks it and the instance uses its runtime, Help opens the help.
 //!
 //! The geometry of the last frame is kept for the mouse: where the header
 //! drew the view name ([`ViewMenu::name_area`]) and where each item was drawn
 //! ([`ViewMenu::item_at`]).
 
 use crossterm::event::KeyEvent;
+use narsor_api_client::task_image::text::title;
+use narsor_protocol::controller::RuntimeKind;
 use ratatui::layout::{Position, Rect};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
@@ -53,9 +56,9 @@ pub enum MenuItem {
     Harness,
     /// Change the limit of tasks processed at once.
     Limit,
-    /// The task image of this computer: the proposal, the build. Only
-    /// while the TUI checks it ([`super::task_image`]).
-    TaskImage,
+    /// The image of a runtime: the proposal, the build. Only while it is
+    /// available ([`super::task_image::TaskImage::is_available`]).
+    TaskImage(RuntimeKind),
     /// The help of the view below.
     Help,
     /// Leave the interface.
@@ -65,14 +68,15 @@ pub enum MenuItem {
 impl MenuItem {
     /// Every item, top to bottom (R6): the views, then — below a separator —
     /// the installation items.
-    pub const ALL: [MenuItem; 9] = [
+    pub const ALL: [MenuItem; 10] = [
         MenuItem::View(MainView::Tasks),
         MenuItem::View(MainView::History),
         MenuItem::View(MainView::Queues),
         MenuItem::View(MainView::Repositories),
         MenuItem::Harness,
         MenuItem::Limit,
-        MenuItem::TaskImage,
+        MenuItem::TaskImage(RuntimeKind::Runner),
+        MenuItem::TaskImage(RuntimeKind::Automation),
         MenuItem::Help,
         MenuItem::Quit,
     ];
@@ -83,7 +87,7 @@ impl MenuItem {
             Self::View(view) => view.title(),
             Self::Harness => "Harness",
             Self::Limit => "Limit",
-            Self::TaskImage => "Task image",
+            Self::TaskImage(runtime) => title(runtime),
             Self::Help => "Help",
             Self::Quit => "Quit",
         }
@@ -105,8 +109,8 @@ pub struct ViewMenu {
     /// The items of the open menu: [`MenuItem::ALL`] without the ones that
     /// do not apply now.
     items: Vec<MenuItem>,
-    /// The task image needs the user: its item carries a marker.
-    attention: bool,
+    /// The images that need the user: their items carry a marker.
+    attention: Vec<RuntimeKind>,
     name_area: Option<Rect>,
     area: Option<Rect>,
     item_areas: Vec<(Rect, MenuItem)>,
@@ -186,12 +190,17 @@ impl TaskApp {
 
     /// Opens the view menu with the cursor on `item`.
     pub fn open_view_menu(&mut self, item: MenuItem) {
-        let image = self.task_image().is_available();
         self.view_menu.items = MenuItem::ALL
             .into_iter()
-            .filter(|item| *item != MenuItem::TaskImage || image)
+            .filter(|item| match item {
+                MenuItem::TaskImage(runtime) => self.task_image(*runtime).is_available(),
+                _ => true,
+            })
             .collect();
-        self.view_menu.attention = self.task_image().needs_attention();
+        self.view_menu.attention = RuntimeKind::ALL
+            .into_iter()
+            .filter(|runtime| self.task_image(*runtime).needs_attention())
+            .collect();
         self.view_menu.open_on(item);
     }
 
@@ -267,8 +276,8 @@ impl TaskApp {
             MenuItem::View(view) => Request::SwitchView(view),
             MenuItem::Harness => Request::OpenHarness,
             MenuItem::Limit => Request::OpenLimit,
-            MenuItem::TaskImage => {
-                self.open_task_image();
+            MenuItem::TaskImage(runtime) => {
+                self.open_task_image(runtime);
                 Request::None
             }
             MenuItem::Help => {
@@ -299,7 +308,7 @@ pub(super) fn render(frame: &mut Frame, screen: Rect, app: &mut TaskApp, styles:
     let warn = app.detail().has_drafts();
     let rows = menu_rows(
         &app.view_menu.items,
-        app.view_menu.attention,
+        &app.view_menu.attention,
         cursor,
         current,
         warn,
@@ -351,7 +360,7 @@ pub(super) fn render(frame: &mut Frame, screen: Rect, app: &mut TaskApp, styles:
 /// separator and the warning).
 fn menu_rows(
     items: &[MenuItem],
-    attention: bool,
+    attention: &[RuntimeKind],
     cursor: MenuItem,
     current: MainView,
     warn: bool,
@@ -400,7 +409,7 @@ fn menu_rows(
             Span::styled(format!("{:<label_width$}", item.label()), label_role),
             Span::styled(format!(" {}", keys[index]), styles.of(Role::Done)),
         ];
-        if item == MenuItem::TaskImage && attention {
+        if matches!(item, MenuItem::TaskImage(runtime) if attention.contains(&runtime)) {
             spans.push(Span::styled("!", styles.of(Role::Attention)));
         }
         let mut line = Line::from(spans);
