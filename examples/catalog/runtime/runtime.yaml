@@ -24,6 +24,8 @@ task_image:
     # task starts: remove the components you do not use.
     - name: base-tools
       install: components/base-tools.sh
+    # Supplied by Narsor, without a script: the scripts of automations call it.
+    - name: narsor-cli
     - name: claude-code
       install: components/claude-code/install.sh
       version: components/claude-code/version.sh

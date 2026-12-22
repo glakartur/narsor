@@ -874,13 +874,19 @@ impl TaskImage {
     }
 }
 
+/// The component Narsor itself supplies: `narsor-cli` of the build's own
+/// release. It is the only one without an install script.
+pub const NARSOR_CLI_COMPONENT: &str = "narsor-cli";
+
 /// One component of a [`TaskImage`]: one layer of the built image.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskImageComponent {
     /// Name, unique in the definition (`[a-z0-9][a-z0-9-]*`).
     pub name: String,
-    /// The text of the install script.
-    pub install: String,
+    /// The text of the install script; `None` for
+    /// [`NARSOR_CLI_COMPONENT`], a program the build copies into the image.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install: Option<String>,
     /// The text of the script that prints the version to install, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
@@ -1356,7 +1362,7 @@ mod tests {
             base: ImageSpec::pinned("debian:trixie-slim"),
             components: vec![TaskImageComponent {
                 name: "glab".to_string(),
-                install: "apt-get install -y glab\n".to_string(),
+                install: Some("apt-get install -y glab\n".to_string()),
                 version: None,
                 secrets: Vec::new(),
                 home: Vec::new(),
@@ -1371,7 +1377,7 @@ mod tests {
             "an image without image-level secrets keeps the identity it had before them"
         );
         let mut edited = with_image.clone();
-        edited.task_image.as_mut().unwrap().components[0].install = "other\n".to_string();
+        edited.task_image.as_mut().unwrap().components[0].install = Some("other\n".to_string());
         assert_ne!(edited.sealed().identity, with_image.identity);
         let mut with_secret = with_image.clone();
         with_secret.task_image.as_mut().unwrap().secrets = vec![ComponentSecret {
@@ -1395,7 +1401,7 @@ mod tests {
     fn component(name: &str, install: &str) -> TaskImageComponent {
         TaskImageComponent {
             name: name.to_string(),
-            install: install.to_string(),
+            install: Some(install.to_string()),
             version: None,
             secrets: Vec::new(),
             home: Vec::new(),
@@ -1473,7 +1479,7 @@ mod tests {
         // A component whose script changed is changed, not added again; a
         // profile edited without a version bump still reads as two values.
         let mut edited = new.clone();
-        edited.task_image.as_mut().unwrap().components[0].install = "other\n".into();
+        edited.task_image.as_mut().unwrap().components[0].install = Some("other\n".into());
         edited.profile.digest = canonical_sha256(&serde_json::json!("edited"));
         let diff = new.diff(&edited.sealed());
         assert_eq!(diff.task_image_components, names(&[], &[], &["glab"]));

@@ -2220,7 +2220,7 @@ mod tests {
                 .iter()
                 .map(|component| component.name.as_str())
                 .collect();
-            assert_eq!(names, ["base-tools", "claude-code"], "{case}");
+            assert_eq!(names, ["base-tools", "narsor-cli", "claude-code"], "{case}");
             assert!(
                 task_image
                     .seal(&catalog.join("runtime"), Some(&catalog.join("sets")))

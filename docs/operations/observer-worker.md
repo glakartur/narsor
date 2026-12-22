@@ -27,14 +27,16 @@ that (it was revoked, or does not answer), the server waits 6 minutes, longer
 than a script can run.
 `server.observer.placement` overrides the table: `server`, or `task_image`.
 Set `server` when a Kubernetes controller reaches the server only at its
-public port: the routes of the worker are on the internal port.
+public port: with `server.internal.bind`, the routes of the worker are only on
+the internal port. A worker that finds no routes stops, and the queue views
+show this reason.
 
 The instance has one worker at most. The controller starts a new one, with a
 new credential, when you publish a task image, when the controller restarts,
 and when the worker ends. After a failure it waits 5 seconds, then twice as
 long after each further failure, up to 5 minutes. Runs that were in progress
-are recorded as lost: a lost `check` is not a failure, and a lost `in` or
-`out` starts again without using an attempt.
+are recorded as lost (see
+[Runs lost with their worker](../user/automations.md#8-states-failures-and-changes)).
 
 The queue views show why scripts wait:
 
@@ -89,10 +91,16 @@ anything, and `narsor-cli config show` reports them too.
 The server, or the local controller in the Docker mode, finds
 `narsor-observer-worker` in its own directory. In a container both
 programs need glibc 2.39 or newer, as the runner does, and in every image
-they need a CA bundle (`ca-certificates`). Scripts call `narsor-cli` for their effects (task
-create, `task decide`), from the same directory: on a `server` install add
-`--with-frontend`, or copy `narsor-cli` next to `narsor-server`. The server's
-own worker runs as the server's user. When it stops,
+they need a CA bundle (`ca-certificates`). Scripts call `narsor-cli` for their
+effects (`task create`, `task decide`):
+
+| Worker | Where `narsor-cli` comes from |
+| --- | --- |
+| The server's own | The directory of `narsor-server`: on a `server` install add `--with-frontend`, or copy `narsor-cli` there |
+| Local, Docker mode | The component [`narsor-cli`](../user/local-docker.md#the-narsor-cli-component) of the task image |
+| Kubernetes | The runtime bundle of the controller |
+
+The server's own worker runs as the server's user. When it stops,
 the server starts it again after a pause that doubles up to 30 seconds. When
 the server stops, it stops its worker first. A run that the worker did not
 report is recorded as lost at the run's deadline (script limit plus one
@@ -230,7 +238,7 @@ exactly these variables:
 
 | variable | value |
 | --- | --- |
-| `PATH` | the directory of `narsor-observer-worker` (and of `narsor-cli`), then `/usr/local/bin:/usr/bin:/bin` |
+| `PATH` | the directory of `narsor-observer-worker` (for the server's own worker also of `narsor-cli`), then `/usr/local/bin:/usr/bin:/bin` |
 | `HOME` | the run directory |
 | `NARSOR_SERVER` | the control plane's URL |
 | `NARSOR_TOKEN` | the run's token: valid on this run's effect routes only, until its result or deadline |
@@ -238,7 +246,7 @@ exactly these variables:
 | one per secret | the value of a secret that the automation declares |
 
 In a container or a Pod, a script also gets the environment of the image,
-`NARSOR_*` variables excepted. Its `PATH` is the directory of `narsor-cli`, the
+`NARSOR_*` variables excepted. Its `PATH` is the directory of the worker, the
 system directories, then the `PATH` of the image. Its `HOME` is an empty
 directory in memory that all scripts share until the worker is replaced, so a
 tool can write its configuration there. Write a tool's login from a declared

@@ -6670,7 +6670,7 @@ fn environment_with_task_image(
         base: ImageSpec::pinned("debian:trixie-slim"),
         components: vec![TaskImageComponent {
             name: "glab".to_string(),
-            install: "apt-get install -y glab\n".to_string(),
+            install: Some("apt-get install -y glab\n".to_string()),
             version: None,
             secrets: Vec::new(),
             home: Vec::new(),

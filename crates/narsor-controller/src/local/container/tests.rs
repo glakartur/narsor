@@ -256,7 +256,7 @@ mod containers {
                 base: ImageSpec::pinned("debian:trixie-slim"),
                 components: vec![TaskImageComponent {
                     name: "claude-code".into(),
-                    install: "echo claude\n".into(),
+                    install: Some("echo claude\n".into()),
                     version: None,
                     secrets: vec![ComponentSecret {
                         name: "claude-token".into(),
@@ -470,15 +470,14 @@ mod containers {
         let worker = worker_run(&fixture).expect("the worker's container");
         assert_eq!(worker.image, fixture.published);
         assert_eq!(arg_after(&worker, "--server"), ["http://127.0.0.1:4100"]);
-        for program in ["narsor-observer-worker", "narsor-cli"] {
-            let mount = worker
-                .mounts
-                .iter()
-                .find(|mount| mount.target.ends_with(program))
-                .unwrap_or_else(|| panic!("{program} is not mounted"));
-            assert!(mount.read_only);
-            assert_eq!(mount.source.file_name().unwrap(), program);
-        }
+        let programs: Vec<_> = worker
+            .mounts
+            .iter()
+            .filter(|mount| mount.target.starts_with("/opt/narsor/bin"))
+            .collect();
+        assert_eq!(programs.len(), 1, "narsor-cli comes from the image");
+        assert!(programs[0].read_only);
+        assert!(programs[0].source.ends_with("narsor-observer-worker"));
         let given = worker
             .mounts
             .iter()

@@ -1,9 +1,9 @@
 //! The automation worker in the Docker work mode: one container that runs
 //! the automations' scripts from the published task image.
 //!
-//! The worker and `narsor-cli` are the host's, installed next to the
-//! controller and mounted read-only, as the runner is for a task. The
-//! container reaches the server at the controller's own loopback URL: it
+//! The worker is the host's, installed next to the controller and mounted
+//! read-only, as the runner is for a task. `narsor-cli` is part of the image
+//! (its component `narsor-cli`). The container reaches the server at the controller's own loopback URL: it
 //! uses the host network, like a task's.
 //!
 //! What it needs is one directory of the controller's state
@@ -47,10 +47,7 @@ use crate::local::workload::{io_error, write_credential};
 /// The program of the worker, next to the runner on the host.
 const WORKER: &str = "narsor-observer-worker";
 
-/// The program the scripts act with, next to the runner on the host.
-const CLI: &str = "narsor-cli";
-
-/// Where both are mounted; the worker puts it first on the scripts' `PATH`.
+/// Where it is mounted.
 const PROGRAMS_IN_CONTAINER: &str = "/opt/narsor/bin";
 
 /// Where the worker's directory is mounted.
@@ -238,11 +235,6 @@ impl ContainerRunners {
         files: &WorkerFiles,
         image: String,
     ) -> RunRequest {
-        let program = |name: &str| Mount {
-            source: self.config.program.with_file_name(name),
-            target: Path::new(PROGRAMS_IN_CONTAINER).join(name),
-            read_only: true,
-        };
         let mut args = vec![
             "--server".to_string(),
             launch.control_plane_url.clone(),
@@ -265,8 +257,11 @@ impl ContainerRunners {
             ]),
             user: mode.user,
             mounts: vec![
-                program(WORKER),
-                program(CLI),
+                Mount {
+                    source: self.config.program.with_file_name(WORKER),
+                    target: Path::new(PROGRAMS_IN_CONTAINER).join(WORKER),
+                    read_only: true,
+                },
                 Mount {
                     source: files.mount(),
                     target: DIR_IN_CONTAINER.into(),

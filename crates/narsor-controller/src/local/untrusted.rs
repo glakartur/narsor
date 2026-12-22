@@ -603,7 +603,7 @@ pub(super) mod tests {
             base: ImageSpec::pinned("debian:trixie-slim"),
             components: vec![TaskImageComponent {
                 name: "glab".into(),
-                install: "true\n".into(),
+                install: Some("true\n".into()),
                 version: None,
                 secrets: secret
                     .map(|delivery| ComponentSecret {

@@ -38,6 +38,7 @@ impl Scratch {
         Sources {
             store: TaskImageStateStore::new(self.root.join("state")),
             runtime: catalog.join("runtime").join("runtime.yaml"),
+            narsor_cli: self.root.join("narsor-cli"),
             catalog,
             baseline: None,
         }

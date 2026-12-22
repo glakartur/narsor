@@ -20,6 +20,7 @@
 //!       home: [{ from: ~/.config/glab-cli, to: .config/glab-cli }]
 //!     - name: team-glab
 //!       install: { set: team/glab/install.sh } # a file of a set component
+//!     - name: narsor-cli                     # no script: Narsor supplies it
 //! ```
 //!
 //! `{ set: <prefix>/<component>/<file> }` names a file of the component
@@ -39,7 +40,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use crate::domain::catalog_set::{set_prefix_problem, SetItemKind};
 use crate::domain::{
     is_reference_name, ComponentSecret, HomeSource, ImageReference, ImageSpec, SecretDelivery,
-    TaskImage, TaskImageComponent,
+    TaskImage, TaskImageComponent, NARSOR_CLI_COMPONENT,
 };
 
 /// The tool packages (R20) and the global task image (KTD8).
@@ -173,8 +174,9 @@ impl From<TaskImageConfigFile> for TaskImageConfig {
 pub struct ComponentConfig {
     /// Name, `[a-z0-9][a-z0-9-]*`, unique in the definition.
     pub name: String,
-    /// The install script.
-    pub install: ScriptSource,
+    /// The install script; only [`NARSOR_CLI_COMPONENT`] may leave it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install: Option<ScriptSource>,
     /// The script that prints the version to install.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<ScriptSource>,
@@ -353,11 +355,24 @@ impl TaskImageConfig {
                     component.name
                 ));
             }
-            let scripts = std::iter::once(("install", Some(&component.install)))
+            let scripts = std::iter::once(("install", component.install.as_ref()))
                 .chain(std::iter::once(("version", component.version.as_ref())));
             for (script_field, script) in scripts {
                 if let Some(problem) = script.and_then(ScriptSource::problem) {
                     problems.push(format!("{field}.{script_field}: {problem}"));
+                }
+            }
+            if component.install.is_none() {
+                if component.name != NARSOR_CLI_COMPONENT {
+                    problems.push(format!(
+                        "{field}.install: missing; only the component '{NARSOR_CLI_COMPONENT}' \
+                         needs no script"
+                    ));
+                } else if component.version.is_some() {
+                    problems.push(format!(
+                        "{field}.version: delete it, or add 'install': Narsor supplies \
+                         '{NARSOR_CLI_COMPONENT}' and knows its version"
+                    ));
                 }
             }
             for (secret_index, secret) in component.secrets.iter().enumerate() {
@@ -416,13 +431,15 @@ impl TaskImageConfig {
                     .map_err(|problem| problems.push(format!("{field}.{script_field}: {problem}")))
                     .ok()
             };
-            let install = load("install", &component.install);
             // `None` when the script failed to load; `Some(None)` when the
-            // component has no version script.
-            let version = match &component.version {
-                Some(script) => load("version", script).map(Some),
+            // component has no such script.
+            let mut load_optional = |script_field: &str, script: &Option<ScriptSource>| match script
+            {
+                Some(script) => load(script_field, script).map(Some),
                 None => Some(None),
             };
+            let install = load_optional("install", &component.install);
+            let version = load_optional("version", &component.version);
             let secrets = component
                 .secrets
                 .iter()
@@ -640,6 +657,11 @@ mod tests {
                 "components[0].install",
             ),
             ("components: [{ name: Glab, install: a.sh }]", "components[0].name"),
+            ("components: [{ name: glab }]", "components[0].install"),
+            (
+                "components: [{ name: narsor-cli, version: a.sh }]",
+                "components[0].version",
+            ),
             (
                 "components: [{ name: one, install: a.sh, secrets: [{ name: t, env: PATH }] }]",
                 "components[0].secrets[0]",
@@ -788,7 +810,10 @@ mod tests {
         let sealed = definition
             .seal(&root.join("runtime"), Some(&root.join("sets")))
             .expect("the set script loads");
-        assert_eq!(sealed.components[0].install, "apt-get install -y glab\n");
+        assert_eq!(
+            sealed.components[0].install.as_deref(),
+            Some("apt-get install -y glab\n")
+        );
 
         let without_sets = definition.seal(&root.join("runtime"), None).unwrap_err();
         assert!(
