@@ -128,7 +128,9 @@ graph TD
 
   server[["narsor-server (daemon, control plane)"]]
   server -- "starts, enrolls, supervises" --> local[narsor-controller local]
-  server -- "starts, supervises (when enabled)" --> obs[narsor-observer-worker]
+  server -- "starts, supervises (when no controller runs it)" --> obs[narsor-observer-worker]
+  local -- "one container (Docker mode)" --> obs
+  k8s -- "one Pod" --> obs
 
   local -. "/controller/v1: enroll, lease, heartbeat, commands, acks, reports" .-> server
   k8s[narsor-controller kubernetes] -. "/controller/v1" .-> server
@@ -158,8 +160,9 @@ graph TD
 | Browser | `narsor-web` | Application files and the API proxy | HTTP, loopback only |
 | `narsor-server` | `narsor-controller local` | Start as a child with the state and work roots (`--state-root`, `--work-root`), a short-lived enrollment code, the server's configuration file (or `--no-config`) and only its `NARSOR_GLOBAL__*` / `NARSOR_CONTROLLER__*` variables; enroll, supervise | process (`server/src/local_controller.rs`, `shared/src/config/local_controller.rs`) |
 | `narsor-cli` | `narsor-server`, `narsor-web`, `narsor`, `narsor-runner`, `narsor-controller` | `config show`: run each sibling binary with `--check-config` and merge the JSON reports | process (`src/cli/commands/config.rs`) |
-| `narsor-server` | `narsor-observer-worker` | Start and supervise when `server.observer.enabled` is `true` | process (`server/src/observer_worker.rs`) |
-| `narsor-controller` (local, kubernetes) | `narsor-server` | Enroll, lease, heartbeat (with the image capability: `none`, `docker`, `registry`; and, in the local Docker mode, `docker_answers` from the `docker-check` thread, sent at once on a change), commands, acks, reports; read the published task image at assembly | HTTP, `/controller/v1` (`GET /controller/v1/task-image`) |
+| `narsor-server` | `narsor-observer-worker` | Start and supervise when `server.observer.enabled` is `true` and no controller runs the worker | process (`server/src/observer_worker.rs`) |
+| `narsor-controller` (local Docker mode, kubernetes) | `narsor-observer-worker` | Keep one worker from the published task image while the heartbeat answer asks for it; one credential per incarnation | `docker` CLI, Kubernetes API (`controller-runtime/src/automation_worker.rs`, `automation_worker.rs` of each backend) |
+| `narsor-controller` (local, kubernetes) | `narsor-server` | Enroll, lease, heartbeat (with the image capability: `none`, `docker`, `registry`; and, in the local Docker mode, `docker_answers` from the `docker-check` thread, sent at once on a change; whether it can run the automation worker and why that worker does not run; the answer names the worker it must run), commands, acks, reports; read the published task image at assembly | HTTP, `/controller/v1` (`GET /controller/v1/task-image`) |
 | `narsor-controller local` | `narsor-runner` | One runner per task: a host process, or a container in the Docker work mode | process (`narsor-controller/src/local/process.rs`), `docker` CLI (`narsor-controller/src/local/container/`, `narsor-docker`) |
 | `narsor-cli`, `narsor`, `narsor-web` | `narsor-controller local image` | Start the one-shot check or build with `--state-root` (and the baseline record, the runtime file, the push prefix, the task user); read the result from `state/narsor-image/state.json` | process (`narsor-api-client/src/task_image.rs`) |
 | `narsor-controller local image` | `docker` | Read the digest of the base, build the task image, push it with the user's `docker login` | `docker` CLI (`narsor-controller/src/local/image_command.rs`, `narsor-docker`) |

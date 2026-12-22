@@ -894,7 +894,12 @@ const OPTIONAL_SETTINGS: &[(SettingKey, &str, &str)] = &[
     (
         SettingKey::ObserverEnabled,
         "false",
-        "When true, the server starts the observer worker (needs server.observer.script_user; see the installation guide).",
+        "When true, automations run (a worker of the server's own needs server.observer.script_user; see the installation guide).",
+    ),
+    (
+        SettingKey::ObserverPlacement,
+        "\"\"",
+        "Who runs the observer worker: server, or task_image (the controller, from the published task image); empty follows the controller.",
     ),
     (
         SettingKey::ObserverServerUrl,
@@ -909,7 +914,7 @@ const OPTIONAL_SETTINGS: &[(SettingKey, &str, &str)] = &[
     (
         SettingKey::ObserverScriptUser,
         "\"\"",
-        "System user observer scripts run as; must not be the server's.",
+        "System user the scripts of the server's own worker run as; must not be the server's.",
     ),
     (
         SettingKey::ObserverInsecureSameUser,

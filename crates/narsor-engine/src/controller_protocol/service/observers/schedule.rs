@@ -514,13 +514,13 @@ impl ProtocolService {
             };
         let now = self.control.now();
         let mut pass = ObserverPass::default();
-        let task_image_missing = self.task_image_missing();
+        let held = self.automation_hold().is_some();
         // The entries of the `on_episodes` queues whose tick came are tidied
         // once per queue, before any pair's lock.
         let ticking: BTreeSet<String> = pairs
             .iter()
             .filter(|(key, queue)| {
-                !task_image_missing
+                !held
                     && queue.mode == ObserverMode::OnEpisodes
                     && records.get(*key).is_none_or(|record| {
                         !has_lost_run(record, now) && scheduled_run_due(record, now)
@@ -539,7 +539,7 @@ impl ProtocolService {
         };
         for (key, queue) in &pairs {
             let result = match records.get(key) {
-                None if task_image_missing => Ok(()),
+                None if held => Ok(()),
                 None => self.mark_run_due(key, queue, &tidied, now, &mut pass),
                 Some(record) => {
                     if has_lost_run(record, now) {
@@ -552,8 +552,8 @@ impl ProtocolService {
                             ),
                             None => Ok(()),
                         }
-                    } else if task_image_missing {
-                        self.clear_run_due_without_image(key)
+                    } else if held {
+                        self.clear_held_run_due(key)
                     } else if tick_while_busy(record, now) {
                         self.skip_busy_tick(key, &queue.schedule, now, &mut pass)
                     } else if scheduled_run_due(record, now) {
@@ -612,7 +612,7 @@ impl ProtocolService {
                 candidates.push((since, record.key.clone()));
             }
         }
-        if self.task_image_missing() {
+        if self.automation_hold().is_some() {
             return Ok(None);
         }
         // Entry scripts first: a gate waits on them (R8).
@@ -638,10 +638,24 @@ impl ProtocolService {
         Ok(None)
     }
 
-    /// Clears a queued run when the controller needs a task image that has
-    /// not yet been published. The schedule remains due and can be marked
-    /// again immediately after publication; this is not a failed run.
-    fn clear_run_due_without_image(&self, key: &AutomationKey) -> Result<(), ObserverError> {
+    /// [`Self::claim_observer_run`] for the worker that holds `bearer`,
+    /// refused once another worker or none took its place: the check and the
+    /// claim are one step.
+    pub(super) fn claim_observer_run_as(
+        &self,
+        bearer: &str,
+    ) -> ProtocolResult<Option<ClaimedObserverRun>> {
+        let _gate = self.lock_worker_gate();
+        if !self.authenticate_observer_worker(bearer) {
+            return Err(ProtocolError::Unauthorized);
+        }
+        self.claim_observer_run()
+    }
+
+    /// Clears a queued run while scripts may not run
+    /// ([`Self::automation_hold`]). The schedule remains due and is marked
+    /// again as soon as they may; this is not a failed run.
+    fn clear_held_run_due(&self, key: &AutomationKey) -> Result<(), ObserverError> {
         let lock = self.observers.lock(key)?;
         let Some(mut record) = self.observers.load(key)? else {
             return Ok(());
@@ -762,35 +776,31 @@ impl ProtocolService {
         Ok(last_run)
     }
 
-    /// A new key for the server's observer worker, shown this once (D5).
-    /// The key issued before stops working: the server calls this at every
-    /// start of its child worker.
-    pub fn issue_observer_worker_key(&self) -> BearerToken {
-        if let Err(error) = self.credentials.clear_observer_worker_session() {
-            tracing::warn!(%error, "automations: cannot clear the controller worker credential");
-        }
-        if let Err(error) = self.lose_worker_runs() {
-            tracing::warn!(%error, "automations: cannot end runs of the replaced worker");
-        }
-        self.observer_worker_key.issue()
-    }
-
     /// Whether `bearer` is the observer worker's current key: it may claim
     /// runs of every pair and report their results, nothing else.
     pub fn authenticate_observer_worker(&self, bearer: &str) -> bool {
         if self.observer_worker_key.is_active() {
             return self.observer_worker_key.matches(bearer);
         }
-        self.credentials
-            .authenticate_observer_worker(bearer)
-            .unwrap_or_else(|error| {
-                tracing::warn!(%error, "automations: cannot check the worker credential");
-                false
-            })
+        // The credential outlives neither its controller nor that
+        // controller's right to run the worker.
+        let current = || -> ProtocolResult<bool> {
+            if !self.credentials.authenticate_observer_worker(bearer)? {
+                return Ok(false);
+            }
+            match self.credentials.observer_worker_session_controller()? {
+                Some(controller) => self.controller_runs_automation_worker(&controller),
+                None => Ok(false),
+            }
+        };
+        current().unwrap_or_else(|error| {
+            tracing::warn!(%error, "automations: cannot check the worker credential");
+            false
+        })
     }
 
-    /// Issues a persistent credential to an enrolled controller for one
-    /// worker incarnation.
+    /// Issues a persistent credential for one worker incarnation to the
+    /// controller that must run the worker; any other is refused.
     pub fn issue_controller_observer_worker_credential(
         &self,
         identity: &ControllerIdentity,
@@ -803,17 +813,28 @@ impl ProtocolService {
                 "an incarnation is a non-empty identifier of at most 256 characters",
             ));
         }
-        let controller = self
-            .credentials
+        // Until the credential is written: a revocation waits, and then ends
+        // it too.
+        let mut gate = self.lock_worker_gate();
+        self.credentials
             .controller(&identity.controller_id)?
             .filter(|controller| controller.revoked_at.is_none())
             .ok_or(ProtocolError::Unauthorized)?;
-        let _ = controller;
-        self.lose_worker_runs()?;
+        if self.observer_worker_key.is_active()
+            || !self.controller_runs_automation_worker(&identity.controller_id)?
+        {
+            return Err(ProtocolError::conflict(
+                "automation_worker_not_wanted",
+                "this controller must not run the automation worker",
+            ));
+        }
+        // The new credential first: the runs lost below may fall due at
+        // once, and the old one must not claim them.
         let credential = self
             .credentials
             .issue_observer_worker_session(&identity.controller_id, incarnation)?;
-        self.observer_worker_key.revoke();
+        gate.left_at = None;
+        self.lose_worker_runs()?;
         Ok(ObserverWorkerCredentialResponse {
             incarnation: incarnation.to_string(),
             credential: credential.expose().to_string(),
@@ -827,10 +848,12 @@ impl ProtocolService {
         identity: &ControllerIdentity,
         request: ObserverWorkerCredentialRequest,
     ) -> ProtocolResult<()> {
+        let mut gate = self.lock_worker_gate();
         let revoked = self
             .credentials
             .revoke_observer_worker_session(&identity.controller_id, request.incarnation.trim())?;
         if revoked {
+            gate.left_at = None;
             self.lose_worker_runs()?;
         }
         Ok(())

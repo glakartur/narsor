@@ -4,6 +4,45 @@ This page tells you what to do before and after an update that changes the
 protocol between the processes or the stored data. Updates that are not
 listed here need no special order.
 
+## Update to automations in the task image
+
+On Kubernetes and in the local Docker mode, automation scripts run in the
+published task image, in a Pod or a container of their own (see
+[Where the worker runs](observer-worker.md#where-the-worker-runs)). In the
+local process mode nothing changes. Nothing is migrated: the Secret
+`narsor-observer-secrets`, `server.observer.secrets_dir` and the scripts stay.
+
+### What changes
+
+| Area | Before | After |
+|---|---|---|
+| Where scripts run | In the server's process tree, on Kubernetes in the server's container | On Kubernetes and in the Docker mode: in the Pod `narsor-automation-worker` or one container, from the published task image |
+| Tools of a script | The server image (`curl`, `jq`, `git`), or the host | The task image |
+| No published task image | Scripts ran | Scripts wait; the queue views show the reason |
+| Instance chart | `server.observer.insecure_same_user: true` | `server.observer.placement: task_image` |
+| Controller Deployment | — | `NARSOR_POD_NAME` and `NARSOR_POD_UID` from the downward API |
+| Admission rules of the cluster | `narsor.dev/component`: `workload`, `reader` | Also `automation-worker`, for the exact Pod name (see [the cluster contract](cluster-contract.md)) |
+
+### Update order
+
+1. Make sure that the task image has the tools that your scripts call
+   (`curl`, `jq`, `glab`, …), and publish it.
+2. On a cluster with admission rules for the controller's Pods, add the rules
+   for `narsor-automation-worker` from [the cluster contract](cluster-contract.md).
+3. Update the server.
+4. Update the controllers. `narsor-admin upgrade` and `helm upgrade` update
+   both. With the plain manifests, add the two variables of
+   `deploy/kubernetes/controller.yaml`. While the server is newer than its
+   controller, the server runs the scripts itself, but not with the chart's
+   `placement: task_image`: then they wait.
+
+### Rollback
+
+An older server runs the scripts itself again. It refuses a configuration with
+`server.observer.placement`: remove the setting, and set
+`server.observer.script_user` or `insecure_same_user`. Delete a Pod
+`narsor-automation-worker` that is left; an older controller does not know it.
+
 ## Update to Git access to any host
 
 Catalog sets and task clones accept `https://` and SSH remotes to any host,

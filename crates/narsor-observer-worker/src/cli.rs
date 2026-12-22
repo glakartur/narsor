@@ -13,8 +13,8 @@ use narsor_api_client::api::{ApiClient, ClientError, TokenSource};
 use narsor_protocol::controller::OBSERVER_WORKER_KEY_ENV;
 
 use crate::worker::{
-    check_secrets_dir, current_uid, inheritable_environment, ProcessRunner, ScriptUser, Worker,
-    WorkerOptions, CLAIM_PAUSE,
+    check_secrets_dir, copy_secrets, current_uid, inheritable_environment, ProcessRunner,
+    ScriptUser, Worker, WorkerOptions, CLAIM_PAUSE,
 };
 
 /// The program's exit code on success.
@@ -23,9 +23,7 @@ pub const EXIT_SUCCESS: i32 = 0;
 pub const EXIT_FAILURE: i32 = 1;
 /// The exit code of a wrong call (flags, a missing key).
 pub const EXIT_USAGE: i32 = 2;
-/// The worker credential was revoked or replaced; a supervisor should
-/// replace this worker incarnation rather than restart it unchanged.
-pub const EXIT_CREDENTIAL_REFUSED: i32 = 3;
+pub use narsor_protocol::controller::EXIT_CREDENTIAL_REFUSED;
 
 /// `narsor-observer-worker`.
 #[derive(Debug, Parser)]
@@ -49,6 +47,13 @@ pub struct WorkerArgs {
     /// flat. Must be accessible to its owner only.
     #[arg(long, value_name = "DIRECTORY")]
     pub secrets_dir: Option<PathBuf>,
+
+    /// Copy the files of this directory into `--secrets-dir` at start,
+    /// which is made for the worker alone: for a mounted Kubernetes Secret,
+    /// whose directory cannot be closed to other users. A Secret changed
+    /// later is not copied again.
+    #[arg(long, value_name = "DIRECTORY", requires = "secrets_dir")]
+    pub secrets_source: Option<PathBuf>,
 
     /// Run scripts as this system user, which must not be able to read the
     /// secrets directory or the worker's environment. Required unless
@@ -150,6 +155,15 @@ async fn serve(args: WorkerArgs) -> Result<(), StartError> {
 /// The worker's options from its flags: checks the secrets directory and
 /// the script user before anything runs.
 pub fn worker_options(args: &WorkerArgs) -> Result<WorkerOptions, StartError> {
+    if let (Some(source), Some(dir)) = (&args.secrets_source, &args.secrets_dir) {
+        copy_secrets(source, dir).map_err(|error| {
+            StartError::Failure(format!(
+                "Cannot copy the secrets of {} to {}: {error}",
+                source.display(),
+                dir.display()
+            ))
+        })?;
+    }
     if let Some(dir) = &args.secrets_dir {
         check_secrets_dir(dir).map_err(StartError::Failure)?;
     }

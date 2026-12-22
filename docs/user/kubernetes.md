@@ -65,8 +65,8 @@ bundle (the runner of the task Pods): you never set it.
 
 Edit these objects with `kubectl`, then restart the Deployment that reads
 them: `kubectl rollout restart deploy/narsor-server` for the workflows,
-automations and queues of the catalogue and for the automation secrets,
-`deploy/narsor-controller` for `backend.yaml`. The controller reads the
+automations and queues of the catalogue,
+`deploy/narsor-controller` for the automation secrets and `backend.yaml`. The controller reads the
 profiles from its own read-only mount of `narsor-catalog`, so an edit of
 them needs no restart. A new key of the task
 Secret is used at the next start of a task. An

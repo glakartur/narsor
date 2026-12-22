@@ -930,6 +930,33 @@ pub fn check_secrets_dir(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Copies every secret file of `source` into `dir`, which is made (or
+/// narrowed to be) accessible to its owner only. Hidden entries are not
+/// secrets: a mounted Secret keeps its versions in them.
+pub fn copy_secrets(source: &Path, dir: &Path) -> io::Result<()> {
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        // The key of a mounted Secret is a link to its file.
+        if name.as_encoded_bytes().starts_with(b".") || !fs::metadata(entry.path())?.is_file() {
+            continue;
+        }
+        let mut copy = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(dir.join(name))?;
+        io::copy(&mut fs::File::open(entry.path())?, &mut copy)?;
+    }
+    Ok(())
+}
+
 /// The user `name` of the user database.
 fn lookup_user(name: &str) -> io::Result<ScriptUser> {
     let not_found = || {

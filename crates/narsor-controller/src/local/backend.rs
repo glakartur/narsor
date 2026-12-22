@@ -45,7 +45,7 @@ use std::sync::{Arc, Once};
 use narsor_controller_runtime::backend::{
     ArchiveProgress, BackendError, BackendResult, ExecutionBackend, PreLaunch, Provisioned,
     ReaderStart, Removal, StorageState, TaskObservation, TaskResources, WakeListener, WakeSignal,
-    WorkloadLaunch, WorkloadState,
+    WorkerInstance, WorkerLaunch, WorkloadLaunch, WorkloadState,
 };
 use narsor_controller_runtime::environment::{assemble, EnvironmentConfig};
 use narsor_controller_runtime::LaunchSpecs;
@@ -896,6 +896,33 @@ impl ExecutionBackend for LocalBackend {
     async fn stop_reader(&self, task: &TaskResources) -> BackendResult<Removal> {
         let task = task.clone();
         self.off_thread(move |backend| backend.remove_workload(&task, Role::Read))
+            .await
+    }
+
+    /// In the Docker mode; the process mode runs no task image.
+    fn runs_automation_worker(&self) -> bool {
+        self.config.container_mode.is_some()
+    }
+
+    async fn prepare_automation_worker(&self, image: &str) -> BackendResult<()> {
+        let image = image.to_string();
+        self.off_thread(move |backend| backend.containers.prepare_worker(&image))
+            .await
+    }
+
+    async fn observe_automation_worker(&self) -> BackendResult<Option<WorkerInstance>> {
+        self.off_thread(|backend| backend.containers.observe_worker())
+            .await
+    }
+
+    async fn create_automation_worker(&self, launch: &WorkerLaunch) -> BackendResult<()> {
+        let launch = launch.clone();
+        self.off_thread(move |backend| backend.containers.create_worker(&launch))
+            .await
+    }
+
+    async fn remove_automation_worker(&self) -> BackendResult<Removal> {
+        self.off_thread(|backend| backend.containers.remove_worker())
             .await
     }
 }

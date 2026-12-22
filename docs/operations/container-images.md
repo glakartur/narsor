@@ -29,7 +29,7 @@ images by digest only, so the release also has an asset `images.json`:
 
 | Image | Holds | Runs as |
 | --- | --- | --- |
-| `narsor-server` | `narsor-server`, `narsor-observer-worker`, `narsor-cli` on `PATH`, `curl`, `jq`, `git` for automation scripts, and `ssh` for catalog sets over SSH | 65532 |
+| `narsor-server` | `narsor-server`, `narsor-observer-worker`, `narsor-cli` on `PATH`, `git` and `ssh` for catalog sets, and `curl` and `jq` for automation scripts when the server runs the [observer worker](observer-worker.md#where-the-worker-runs) itself | 65532 |
 | `narsor-controller` | `narsor-controller`, a CA bundle and `ssh-keyscan` (records the SSH host keys of task clones) | 65532 |
 | `narsor-runtime` | the runtime bundle: statically linked `narsor-runner`, `narsor-observer-worker` and `narsor-cli` at `/narsor/bin/` (see [The runtime bundle image](#the-runtime-bundle-image)) | the task Pod's user |
 | `narsor-task-base` | optional: a minimal base for your task image (`/bin/sh`, `git`, `ssh`, a CA bundle, user 1000 with a home). No chart and no Narsor program uses it. | 1000 |

@@ -110,8 +110,8 @@ pub use credentials::{
 };
 pub use error::{ProtocolError, ProtocolResult};
 pub use service::{
-    task_actions, task_panel, AutoResumePass, BootstrapOutcome, BusyReason, ClaimedObserverRun,
-    ObserverPass, ProtocolConfig, ProtocolService, RunOutcome, RunReport, SleepVerdict,
-    SlotReleasePass, SlotReleaseTimings, LOCAL_OWNER,
+    task_actions, task_panel, AutoResumePass, AutomationWorkerPolicy, BootstrapOutcome, BusyReason,
+    ClaimedObserverRun, ObserverPass, ProtocolConfig, ProtocolService, RunOutcome, RunReport,
+    SleepVerdict, SlotReleasePass, SlotReleaseTimings, WorkerPlacement, LOCAL_OWNER,
 };
 pub use wire::*;

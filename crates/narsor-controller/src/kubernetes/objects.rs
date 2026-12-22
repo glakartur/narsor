@@ -41,8 +41,29 @@ pub struct Pod {
 pub struct PodStatus {
     /// `Pending`, `Running`, `Succeeded`, `Failed` or `Unknown`.
     pub phase: Option<String>,
+    /// Why the Pod is in this phase, as one word.
+    pub reason: Option<String>,
+    /// Why the Pod is in this phase.
+    pub message: Option<String>,
+    /// What the Pod has reached.
+    pub conditions: Vec<PodCondition>,
+    /// Init containers.
+    pub init_container_statuses: Vec<ContainerStatus>,
     /// Main containers.
     pub container_statuses: Vec<ContainerStatus>,
+}
+
+/// One entry of `status.conditions`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct PodCondition {
+    /// `PodScheduled`, `Ready`, …
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// `True`, `False` or `Unknown`.
+    pub status: String,
+    /// What keeps it from being `True`.
+    pub message: Option<String>,
 }
 
 /// One container's status.
@@ -59,8 +80,20 @@ pub struct ContainerStatus {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct ContainerState {
+    /// Set while it does not run yet.
+    pub waiting: Option<Waiting>,
     /// Set once it terminated.
     pub terminated: Option<Terminated>,
+}
+
+/// `state.waiting`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Waiting {
+    /// What it waits for, as one word.
+    pub reason: Option<String>,
+    /// What it waits for.
+    pub message: Option<String>,
 }
 
 /// `state.terminated`.
@@ -69,6 +102,10 @@ pub struct ContainerState {
 pub struct Terminated {
     /// Exit code.
     pub exit_code: Option<i32>,
+    /// Why it ended, as one word.
+    pub reason: Option<String>,
+    /// Its termination message.
+    pub message: Option<String>,
 }
 
 /// A PVC, as far as the adapter reads it.

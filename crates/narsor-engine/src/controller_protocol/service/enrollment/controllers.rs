@@ -4,6 +4,7 @@ use chrono::{DateTime, Utc};
 
 use crate::controller_protocol::credentials::{ControllerIdentity, ControllerRecord};
 use crate::controller_protocol::error::{ProtocolError, ProtocolResult};
+use crate::controller_protocol::service::automation_worker::stored_worker_report;
 use crate::controller_protocol::service::lease::lease_view;
 use crate::controller_protocol::service::ProtocolService;
 use crate::controller_protocol::wire::*;
@@ -22,18 +23,23 @@ impl ProtocolService {
 
     /// Revokes a controller identity and fences its lease (R37).
     pub fn revoke_controller(&self, controller_id: &str) -> ProtocolResult<ControllerView> {
-        let owns_worker = self
-            .credentials
-            .observer_worker_session_controller()?
-            .as_deref()
-            == Some(controller_id);
-        if owns_worker {
-            self.lose_worker_runs()?;
-        }
-        let record = self
-            .credentials
-            .revoke_controller(controller_id)?
-            .ok_or(ProtocolError::NotFound)?;
+        let record = {
+            let mut gate = self.lock_worker_gate();
+            let owns_worker = !matches!(
+                self.credentials.observer_worker_session_controller(),
+                Ok(owner) if owner.as_deref() != Some(controller_id)
+            );
+            let record = self
+                .credentials
+                .revoke_controller(controller_id)?
+                .ok_or(ProtocolError::NotFound)?;
+            if owns_worker {
+                // Nobody removes its worker now: the scripts end by themselves.
+                gate.left_at = Some(self.control.now());
+                self.lose_runs_of_ended_worker();
+            }
+            record
+        };
         // Its lease expired with it: new starts are withheld until another
         // controller holds the lease, and the waiting tasks say so.
         self.reschedule();
@@ -67,10 +73,10 @@ impl ProtocolService {
 
     /// Records a heartbeat and answers with the server's view.
     ///
-    /// The image capability and the Docker state it reports are kept with
-    /// the controller. A change of either re-runs admission: tasks may now
-    /// wait for, or no longer wait for, a published task image or the
-    /// controller's Docker.
+    /// What it reports is kept with the controller. A change of it re-runs
+    /// admission: tasks may now wait for, or no longer wait for, a published
+    /// task image or the controller's Docker. The answer names the
+    /// automation worker this controller must keep running.
     pub fn heartbeat(
         &self,
         identity: &ControllerIdentity,
@@ -80,18 +86,22 @@ impl ProtocolService {
             .credentials
             .record_heartbeat_reporting(
                 &identity.controller_id,
-                request.image_capability,
-                request.docker_answers,
+                HeartbeatRequest {
+                    automation_worker: request.automation_worker.map(stored_worker_report),
+                    ..request
+                },
             )?
             .ok_or(ProtocolError::Unauthorized)?;
         if changed {
             self.reschedule();
         }
         let lease = self.control.held_lease(&identity.controller_id)?;
+        let automation_worker = self.wanted_automation_worker(&identity.controller_id);
         Ok(HeartbeatResponse {
             controller_id: identity.controller_id.clone(),
             server_time: self.control.now(),
             lease: lease.map(lease_view),
+            automation_worker,
         })
     }
 

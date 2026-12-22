@@ -93,6 +93,8 @@ struct Fixture {
     root: PathBuf,
     clock: Arc<ManualClock>,
     service: Arc<ProtocolService>,
+    /// The key of the server's worker.
+    worker_key: String,
 }
 
 impl Drop for Fixture {
@@ -121,10 +123,15 @@ impl Fixture {
             Utc.with_ymd_and_hms(2026, 11, 18, 12, 0, 0).unwrap(),
         )));
         let service = Self::service_over(&root, &clock);
+        let key = service.issue_observer_worker_key();
         Self {
             root,
             clock,
             service,
+            worker_key: key
+                .expect("the server runs the worker")
+                .expose()
+                .to_string(),
         }
     }
 
@@ -588,7 +595,8 @@ async fn a_waiting_claim_returns_the_entry_script_run_once_the_gate_is_entered()
     let fx = Fixture::new(&[(LABEL, &[HookPhase::In])]);
     let task = queued_task(&fx.service, "task-1", &owner());
     running(&fx.service, &task);
-    let mut claim = tokio::spawn(Arc::clone(&fx.service).claim_observer_run_waiting());
+    let mut claim =
+        tokio::spawn(Arc::clone(&fx.service).claim_observer_run_waiting(fx.worker_key.clone()));
     let waits = tokio::time::timeout(StdDuration::from_millis(200), &mut claim).await;
     assert!(waits.is_err(), "nothing is due before the gate");
 
@@ -1129,7 +1137,8 @@ async fn a_waiting_claim_returns_a_run_as_soon_as_it_becomes_due() {
     ];
     for (trigger, expected) in cases {
         let (fx, fire) = trigger_setup(trigger);
-        let mut claim = tokio::spawn(Arc::clone(&fx.service).claim_observer_run_waiting());
+        let mut claim =
+            tokio::spawn(Arc::clone(&fx.service).claim_observer_run_waiting(fx.worker_key.clone()));
         let waits = tokio::time::timeout(StdDuration::from_millis(200), &mut claim).await;
         assert!(
             waits.is_err(),

@@ -179,6 +179,8 @@ pub struct RunRequest {
     pub labels: BTreeMap<String, String>,
     pub user: UserIds,
     pub mounts: Vec<Mount>,
+    /// Empty directories in memory, private to [`Self::user`].
+    pub memory_dirs: Vec<PathBuf>,
     /// The complete environment of the container, as `KEY`/`VALUE` pairs.
     ///
     /// The values travel in the `docker` argv, which other local users can
@@ -636,6 +638,15 @@ pub(crate) fn run_args(request: &RunRequest) -> Vec<OsString> {
     for mount in &request.mounts {
         args.push("--mount".into());
         args.push(mount_spec(mount));
+    }
+    for dir in &request.memory_dirs {
+        let mut spec = dir.clone().into_os_string();
+        spec.push(format!(
+            ":rw,exec,nosuid,nodev,mode=0700,uid={},gid={}",
+            request.user.uid, request.user.gid
+        ));
+        args.push("--tmpfs".into());
+        args.push(spec);
     }
     for (key, value) in &request.env {
         args.push("--env".into());
@@ -1154,6 +1165,7 @@ mod tests {
                     read_only: true,
                 },
             ],
+            memory_dirs: vec!["/run/home".into()],
             env: vec![("TERM".into(), "xterm".into())],
             workdir: Some("/srv/tasks/t1".into()),
             program: "/opt/narsor/narsor-runner".into(),
@@ -1186,6 +1198,8 @@ mod tests {
                 "type=bind,source=/srv/tasks/t1,target=/srv/tasks/t1",
                 "--mount",
                 "type=bind,\"source=/home/u/odd,dir\",\"target=/opt/odd,dir\",readonly",
+                "--tmpfs",
+                "/run/home:rw,exec,nosuid,nodev,mode=0700,uid=1000,gid=100",
                 "--env",
                 "TERM=xterm",
                 "--workdir",

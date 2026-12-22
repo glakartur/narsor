@@ -127,7 +127,11 @@ pub const DEFAULT_REMOTE_REPOSITORIES: &str = "approve";
 pub const REMOTE_REPOSITORY_MODES: [&str; 2] = ["approve", "trust"];
 
 /// The observer worker placements that may be explicitly selected.
-pub const OBSERVER_PLACEMENTS: [&str; 2] = ["server", "task_image"];
+pub const OBSERVER_PLACEMENTS: [&str; 2] = ["server", PLACEMENT_TASK_IMAGE];
+
+/// The placement in which a controller runs the observer worker from the
+/// published task image.
+pub const PLACEMENT_TASK_IMAGE: &str = "task_image";
 
 /// How often the task image is checked for updates when nothing says
 /// otherwise (`client.image.check_interval`): one day.

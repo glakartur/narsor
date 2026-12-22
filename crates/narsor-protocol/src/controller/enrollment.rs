@@ -3,7 +3,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::controller::{ImageCapability, LeaseView};
+use crate::controller::{ImageCapability, LeaseView, TaskImageReference};
 use crate::identifier::TaskId;
 
 /// A controller's protocol-visible identity after enrollment.
@@ -57,6 +57,27 @@ pub struct HeartbeatRequest {
     /// controller never makes a task wait for Docker.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub docker_answers: Option<bool>,
+    /// Set by a controller that can run the automation worker from the
+    /// published task image. `None` from a controller that cannot, or is
+    /// older than the report.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automation_worker: Option<AutomationWorkerReport>,
+}
+
+/// What a controller that can run the automation worker says of it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AutomationWorkerReport {
+    /// Why the worker does not run although it is wanted; `None` when
+    /// nothing is wrong. The server shows it on the queues.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+}
+
+/// The automation worker the server wants a controller to run.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WantedAutomationWorker {
+    /// The published task image it runs from.
+    pub image: TaskImageReference,
 }
 
 impl HeartbeatRequest {
@@ -78,6 +99,10 @@ pub struct HeartbeatResponse {
     pub controller_id: String,
     pub server_time: DateTime<Utc>,
     pub lease: Option<LeaseView>,
+    /// The automation worker this controller must keep running; `None`
+    /// (also from an older server) when it must run none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automation_worker: Option<WantedAutomationWorker>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -142,6 +167,7 @@ mod tests {
     fn docker(daemon_id: &str) -> HeartbeatRequest {
         HeartbeatRequest {
             docker_answers: None,
+            automation_worker: None,
             image_capability: Some(ImageCapability::Docker {
                 daemon_id: daemon_id.to_string(),
                 user: ImageUser {

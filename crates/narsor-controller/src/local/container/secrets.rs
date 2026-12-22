@@ -186,7 +186,7 @@ fn check_name(name: &str) -> Result<(), SecretError> {
 
 /// Creates `dir` (and its missing parents) with mode 0700, and narrows an
 /// existing one to it.
-fn create_private_dir(dir: &Path) -> Result<(), SecretError> {
+pub(super) fn create_private_dir(dir: &Path) -> Result<(), SecretError> {
     let io_error = |source| SecretError::Io {
         path: dir.to_path_buf(),
         source,
@@ -202,7 +202,7 @@ fn create_private_dir(dir: &Path) -> Result<(), SecretError> {
 /// Writes `contents` to `dir/name` (mode 0600) through a temporary file
 /// renamed over it. A valid name never starts with '.', so the temporary
 /// name cannot be an entry.
-fn write_atomically(dir: &Path, name: &str, contents: &[u8]) -> Result<(), SecretError> {
+pub(super) fn write_atomically(dir: &Path, name: &str, contents: &[u8]) -> Result<(), SecretError> {
     let target = dir.join(name);
     let temporary = dir.join(format!(".{name}.{}.tmp", std::process::id()));
     let written = (|| {

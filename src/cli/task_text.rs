@@ -632,7 +632,10 @@ pub fn gate_lines(task: &TaskSummary) -> Vec<ToneLine> {
     )];
     if let Some(problem) = &gate.problem {
         lines.push(ToneLine::new(
-            format!("  automation scripts waiting: {}", clean(problem)),
+            format!(
+                "  automation scripts waiting: {}",
+                without_unsafe_chars(problem)
+            ),
             Tone::Error,
         ));
     }

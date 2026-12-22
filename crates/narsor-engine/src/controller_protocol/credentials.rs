@@ -40,7 +40,7 @@ use crate::auth::pop::{self, Proof, ReplayGuard, SignedRequest};
 use crate::domain::TaskId;
 use crate::orchestration::{ControlPlane, OrchestrationError, Result, RunnerState};
 use crate::persistence::{read_json, write_json_atomic_with_mode};
-use narsor_protocol::controller::ImageCapability;
+use narsor_protocol::controller::{AutomationWorkerReport, HeartbeatRequest, ImageCapability};
 
 /// Current schema version of [`ControllerRecord`]. Version 1 identities
 /// held a bearer secret; they no longer authenticate and must re-enroll.
@@ -282,6 +282,10 @@ pub struct ControllerRecord {
     /// ([`narsor_protocol::controller::docker_does_not_answer`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub docker_answers: Option<bool>,
+    /// What it said of the automation worker in its last heartbeat; `None`
+    /// when it cannot run the worker or is older than the report.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automation_worker: Option<AutomationWorkerReport>,
 }
 
 /// A one-time enrollment code's record.
@@ -599,6 +603,7 @@ impl CredentialStore {
             acknowledged: BTreeMap::new(),
             image_capability: None,
             docker_answers: None,
+            automation_worker: None,
         };
         // The identity first, then the redemption mark: a crash in between
         // leaves an identity nobody knows the id of and a code that still
@@ -665,13 +670,16 @@ impl CredentialStore {
         else {
             return Ok(None);
         };
-        if self
-            .observer_worker_session()?
-            .is_some_and(|session| session.controller_id == controller_id)
-        {
+        self.control.revoke_lease(&record.controller_id)?;
+        // Last: no state of the worker may keep the identity alive. A session
+        // that cannot be read may be this controller's.
+        let keep = matches!(
+            self.observer_worker_session(),
+            Ok(Some(session)) if session.controller_id != controller_id
+        );
+        if !keep {
             self.clear_observer_worker_session()?;
         }
-        self.control.revoke_lease(&record.controller_id)?;
         Ok(Some(record))
     }
 
@@ -808,26 +816,27 @@ impl CredentialStore {
     }
 
     /// [`Self::record_heartbeat`] of `POST /controller/v1/heartbeat`, with
-    /// the image capability and the Docker state it reported. A heartbeat
+    /// what it reported. A heartbeat
     /// without a report clears the stored one: the controller that sends it
     /// does not report (an older version), and must not be judged by an
     /// earlier one.
     ///
-    /// Whether the report changed the stored capability or Docker state;
+    /// Whether the report changed what is stored;
     /// `None` for an unknown controller.
     pub fn record_heartbeat_reporting(
         &self,
         controller_id: &str,
-        image_capability: Option<ImageCapability>,
-        docker_answers: Option<bool>,
+        report: HeartbeatRequest,
     ) -> Result<Option<bool>> {
         let mut changed = false;
         let record = self.update_controller(controller_id, |record, now| {
             record.last_heartbeat_at = Some(now);
-            changed = record.image_capability != image_capability
-                || record.docker_answers != docker_answers;
-            record.image_capability = image_capability;
-            record.docker_answers = docker_answers;
+            changed = record.image_capability != report.image_capability
+                || record.docker_answers != report.docker_answers
+                || record.automation_worker != report.automation_worker;
+            record.image_capability = report.image_capability;
+            record.docker_answers = report.docker_answers;
+            record.automation_worker = report.automation_worker;
         })?;
         Ok(record.map(|_| changed))
     }

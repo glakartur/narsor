@@ -168,7 +168,7 @@ names another one. Its work mode depends on the server's mode:
   (`controller.local.mode`); `docker` is allowed.
 * **Network server:** the `docker` mode by default. The server gives its
   controller a listener of its own on `127.0.0.1` (a port the system
-  chooses, with only the controller and runner routes), so the controller
+  chooses, with only the controller, runner and observer worker routes), so the controller
   trusts it as a local daemon. The `process` mode needs the consent
   `controller.local.insecure_process_mode: true`: a task then runs as the
   server's account and can read the server's state, other tasks and the

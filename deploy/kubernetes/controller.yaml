@@ -121,6 +121,16 @@ spec:
               value: /var/lib/narsor-controller/controller.credential
             - name: NARSOR_KUBERNETES_CONFIG
               value: /etc/narsor/controller/backend.yaml
+            # The controller's own Pod owns the automation worker's Pod, so
+            # Kubernetes removes the worker when this Pod goes.
+            - name: NARSOR_POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: NARSOR_POD_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.uid
             # The "runtime" image of the release's images.json (by digest):
             # the runtime bundle every task Pod mounts.
             - name: NARSOR_RUNTIME_BUNDLE

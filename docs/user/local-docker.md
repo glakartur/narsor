@@ -371,6 +371,10 @@ Each working runner is one container, named after its workload and labelled
 The read-only runner that reads a stopped task (D63) stays a host process in
 both modes; it runs no tools.
 
+One more container, `narsor-automation-worker-<controller id>`, runs the
+scripts of the automations when they are on (see
+[Where the worker runs](../operations/observer-worker.md#where-the-worker-runs)).
+
 When a task that last ran in a container starts in `process` mode, the
 controller logs a warning: the task then runs as a host process with your
 HOME settings, and tools installed only in the image are missing.

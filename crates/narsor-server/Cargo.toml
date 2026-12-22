@@ -26,6 +26,8 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 libc = "0.2"
 
 [dev-dependencies]
+# Paused tokio time for the test that follows the observer worker's placement.
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "test-util"] }
 tower = { version = "0.5", features = ["util"] }
 # Signed tokens of an in-process issuer for the owner gate tests.
 narsor-auth = { path = "../narsor-auth", features = ["test-support"] }

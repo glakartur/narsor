@@ -55,6 +55,47 @@ spec:
                   allowPrivilegeEscalation: "false"
                 =(ports):
                   - =(hostPort): 0
+    # Only the automation worker's Pod, known by its exact name, mounts the
+    # automations' secrets and the worker's credential.
+    - name: automation-secrets-only-in-the-worker
+      match:
+        any:
+          - resources:
+              kinds: [Pod]
+              operations: [CREATE, UPDATE]
+      preconditions:
+        all:
+          - key: "{{ request.userInfo.username }}"
+            operator: Equals
+            value: "system:serviceaccount:{{ request.namespace }}:narsor-controller"
+          - key: "{{ request.object.metadata.name || '' }}"
+            operator: NotEquals
+            value: narsor-automation-worker
+      validate:
+        message: >-
+          only the Pod narsor-automation-worker is the automation worker and
+          uses its Secrets
+        deny:
+          conditions:
+            any:
+              - key: "{{ request.object.metadata.labels.\"narsor.dev/component\" || '' }}"
+                operator: Equals
+                value: automation-worker
+              - key: "{{ request.object.metadata.name || '' }}"
+                operator: Equals
+                value: narsor-automation-worker-reader
+              - key: "{{ request.object.spec.volumes[].secret.secretName || `[]` }}"
+                operator: AnyIn
+                value: &automation-secrets [narsor-observer-secrets, "narsor-automation-worker-launch-*"]
+              - key: "{{ request.object.spec.volumes[].projected.sources[].secret.name || `[]` }}"
+                operator: AnyIn
+                value: *automation-secrets
+              - key: "{{ request.object.spec.[containers, initContainers][].env[].valueFrom.secretKeyRef.name || `[]` }}"
+                operator: AnyIn
+                value: *automation-secrets
+              - key: "{{ request.object.spec.[containers, initContainers][].envFrom[].secretRef.name || `[]` }}"
+                operator: AnyIn
+                value: *automation-secrets
     - name: task-storage-uses-the-task-class
       match:
         any:
@@ -89,13 +130,18 @@ spec:
             operator: Equals
             value: "system:serviceaccount:{{ request.namespace }}:narsor-controller"
       validate:
-        message: "the controller may delete only Narsor task Pods"
+        message: "the controller may delete only Narsor task Pods and the automation worker"
         deny:
           conditions:
             any:
               - key: "{{ request.oldObject.metadata.labels.\"narsor.dev/component\" || '' }}"
                 operator: AnyNotIn
-                value: [workload, reader]
+                value: [workload, reader, automation-worker]
+              # The component of the automation worker counts only for the
+              # Pod of that exact name.
+              - key: "{{ request.oldObject.metadata.labels.\"narsor.dev/component\" == 'automation-worker' && request.oldObject.metadata.name != 'narsor-automation-worker' }}"
+                operator: Equals
+                value: true
     - name: controller-deletes-only-task-storage
       match:
         any:

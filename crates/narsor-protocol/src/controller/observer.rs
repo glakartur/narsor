@@ -83,6 +83,11 @@ pub struct ObserverEffectResponse {
 /// it. The worker passes it on to no script.
 pub const OBSERVER_WORKER_KEY_ENV: &str = "NARSOR_OBSERVER_WORKER_KEY";
 
+/// The exit code of `narsor-observer-worker` when its credential was
+/// revoked or replaced: a supervisor should replace this worker incarnation
+/// rather than restart it unchanged.
+pub const EXIT_CREDENTIAL_REFUSED: i32 = 3;
+
 /// Request a fresh credential for one automation worker incarnation.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]

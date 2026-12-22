@@ -103,6 +103,7 @@ use std::time::Duration;
 use chrono::Utc;
 use tokio::time::Instant;
 
+use crate::automation_worker::AutomationWorker;
 use crate::backend::{
     BackendError, BackendErrorKind, ExecutionBackend, PreLaunch, Removal, RunnerCredential,
     TaskObservation, TaskResources, WorkloadLaunch, WorkloadPhase, WorkloadState,
@@ -112,8 +113,9 @@ use narsor_model::domain::TaskLaunchSpec;
 use narsor_protocol::controller::{
     AckResponse, CommandAck, CommandsResponse, DesiredAction, DesiredCommand, EnvironmentReport,
     EnvironmentReportResponse, HeartbeatRequest, HeartbeatResponse, LeaseView, Observation,
-    ObservedSummary, PublishedTaskImage, ReportRequest, ReportResponse, ResourceIdentity,
-    RunnerCredentialRequest, RunnerCredentialResponse, RunnerState,
+    ObservedSummary, ObserverWorkerCredentialRequest, ObserverWorkerCredentialResponse,
+    PublishedTaskImage, ReportRequest, ReportResponse, ResourceIdentity, RunnerCredentialRequest,
+    RunnerCredentialResponse, RunnerState,
 };
 use narsor_protocol::identifier::TaskId;
 use narsor_protocol::launch::unrunnable_launch_spec_version;
@@ -212,7 +214,25 @@ pub trait ControllerLink: Send + Sync + 'static {
         task_id: &str,
         report: &EnvironmentReport,
     ) -> impl Future<Output = Result<EnvironmentReportResponse, ClientError>> + Send;
+    /// `POST /controller/v1/observer-worker-credentials`: the credential of
+    /// one automation worker incarnation; it replaces the one before.
+    /// Refused unless this controller must run the worker.
+    fn issue_observer_worker_credential(
+        &self,
+        request: &ObserverWorkerCredentialRequest,
+    ) -> impl Future<Output = Result<ObserverWorkerCredentialResponse, ClientError>> + Send;
+    /// `POST /controller/v1/observer-worker-credentials/revoke`: ends the
+    /// credential of an incarnation; one already replaced is no error.
+    fn revoke_observer_worker_credential(
+        &self,
+        request: &ObserverWorkerCredentialRequest,
+    ) -> impl Future<Output = Result<(), ClientError>> + Send;
 }
+
+/// Longest time a stopping controller spends on removing its automation
+/// worker: with the lease release after it, inside a supervisor's stop
+/// timeout of ten seconds.
+const WORKER_STOP_TIMEOUT: Duration = Duration::from_secs(4);
 
 /// Timing and policy of a controller.
 #[derive(Debug, Clone)]
@@ -310,7 +330,7 @@ pub enum ControllerStatus {
 
 /// Why a step stopped early. Neither says anything about workloads.
 #[derive(Debug)]
-enum Interrupt {
+pub(crate) enum Interrupt {
     /// The control plane is unreachable.
     Disconnected(String),
     /// The lease is gone (taken over, expired and fenced, revoked).
@@ -349,6 +369,18 @@ impl From<ClientError> for CallError {
     }
 }
 
+/// Splits a call's failure: a refusal is the inner `Err`; losing the
+/// control plane or the lease ends the pass.
+pub(crate) fn refusal_of<T>(
+    result: Result<T, ClientError>,
+) -> Result<Result<T, String>, Interrupt> {
+    match result.map_err(CallError::from) {
+        Ok(value) => Ok(Ok(value)),
+        Err(CallError::Refused(reason)) => Ok(Err(reason)),
+        Err(CallError::Interrupt(interrupt)) => Err(interrupt),
+    }
+}
+
 /// Whether an environment the controller assembles is pinned as the task's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Pin {
@@ -383,7 +415,7 @@ enum SpecMissing {
 
 /// How one task's reconciliation ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Progress {
+pub(crate) enum Progress {
     Settled,
     Settling,
     /// A launch waits for the backend's computer.
@@ -437,6 +469,8 @@ pub struct Controller<B, L> {
     /// The report the last heartbeat sent: a different one is sent at
     /// once, without waiting for the heartbeat interval.
     last_report: Option<HeartbeatRequest>,
+    /// The instance's automation worker, for a backend that runs it.
+    automation_worker: AutomationWorker,
 }
 
 /// The cached desired state and where it was read.
@@ -513,6 +547,7 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
             launch_specs,
             desired: DesiredCache::default(),
             last_report: None,
+            automation_worker: AutomationWorker::default(),
         }
     }
 
@@ -543,6 +578,13 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
                 _ = &mut shutdown => break,
                 _ = self.pause(outcome) => {}
             }
+        }
+        let stopped = tokio::time::timeout(
+            WORKER_STOP_TIMEOUT,
+            self.automation_worker.stop(&self.backend, &self.link),
+        );
+        if stopped.await.is_err() {
+            tracing::warn!("controller: removing the automation worker took too long");
         }
         if let Some(lease) = self.lease.take() {
             if let Err(error) = self.link.release_lease(lease.epoch).await {
@@ -682,7 +724,39 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
                 _ => {}
             }
         }
+        // Also for a backend that runs none: an earlier run of this
+        // controller, in another mode, may have left one.
+        let worker = self
+            .automation_worker
+            .reconcile(
+                &self.backend,
+                &self.link,
+                &self.config.runner_control_plane_url,
+                Instant::now(),
+            )
+            .await?;
+        if worker == Progress::Settling {
+            progress = Progress::Settling;
+        }
         Ok(progress)
+    }
+
+    /// The report of the next heartbeat.
+    fn heartbeat_report(&self) -> HeartbeatRequest {
+        let mut report = self.backend.heartbeat_report();
+        if report.automation_worker.is_some() {
+            report.automation_worker = Some(self.automation_worker.report());
+        }
+        report
+    }
+
+    /// Sends `report` and takes in which automation worker the server wants.
+    async fn heartbeat(&mut self, report: HeartbeatRequest) -> Result<(), Interrupt> {
+        if let Ok(answer) = self.call(self.link.heartbeat(&report)).await? {
+            self.automation_worker.want(answer.automation_worker);
+        }
+        self.last_report = Some(report);
+        Ok(())
     }
 
     /// Applies a read of the desired state to the cache. Tasks that left it
@@ -715,14 +789,13 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
         let now = Instant::now();
         if let Some(mut lease) = self.lease {
             if now.duration_since(lease.renewed_at) < self.config.renew_after() {
-                let report = self.backend.heartbeat_report();
+                let report = self.heartbeat_report();
                 if now.duration_since(lease.heartbeat_at) >= self.config.heartbeat_interval
                     || self.last_report.as_ref() != Some(&report)
                 {
-                    self.call(self.link.heartbeat(&report)).await?.ok();
+                    self.heartbeat(report).await?;
                     lease.heartbeat_at = now;
                     self.lease = Some(lease);
-                    self.last_report = Some(report);
                 }
                 return Ok(lease.epoch);
             }
@@ -732,7 +805,9 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
                     self.lease = Some(HeldLease {
                         epoch: view.epoch,
                         renewed_at: now,
-                        heartbeat_at: now,
+                        // A renewal is no heartbeat: only a heartbeat's
+                        // answer says which automation worker is wanted.
+                        heartbeat_at: lease.heartbeat_at,
                     });
                     return Ok(view.epoch);
                 }
@@ -751,11 +826,10 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
         // The report goes first: the server admits tasks when it grants the
         // lease, and it must not admit them on what an earlier run of this
         // controller reported (a Docker that answered then and does not now).
-        let report = self.backend.heartbeat_report();
+        let report = self.heartbeat_report();
         let reported = self.last_report.as_ref() != Some(&report);
         if reported {
-            self.call(self.link.heartbeat(&report)).await?.ok();
-            self.last_report = Some(report);
+            self.heartbeat(report).await?;
         }
         let view = match self
             .link
@@ -1852,13 +1926,7 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
         &self,
         call: impl Future<Output = Result<T, ClientError>>,
     ) -> Result<Result<T, String>, Interrupt> {
-        match call.await {
-            Ok(value) => Ok(Ok(value)),
-            Err(error) => match CallError::from(error) {
-                CallError::Interrupt(interrupt) => Err(interrupt),
-                CallError::Refused(reason) => Ok(Err(reason)),
-            },
-        }
+        refusal_of(call.await)
     }
 
     /// Forgets everything remembered between steps: after a lease change the
@@ -1948,10 +2016,11 @@ mod tests {
     use super::*;
     use crate::backend::{
         ArchiveProgress, BackendResult, Provisioned, ReaderStart, StorageState, WakeListener,
-        WakeSignal,
+        WakeSignal, WorkerInstance, WorkerLaunch, WorkerPhase,
     };
     use narsor_protocol::controller::{
-        ImageCapability, ReportResponse, RunnerProgress, TaskImageRecord,
+        AutomationWorkerReport, ImageCapability, ReportResponse, RunnerProgress, TaskImageRecord,
+        TaskImageReference, WantedAutomationWorker,
     };
     use std::collections::VecDeque;
     use std::sync::{Arc, Mutex};
@@ -2013,6 +2082,16 @@ mod tests {
         pre_launch: Option<PreLaunch>,
         /// What the next provision fails with, once.
         provision_error: Option<BackendError>,
+        /// Whether the platform runs the automation worker.
+        runs_worker: bool,
+        /// The automation worker on the platform.
+        worker: Option<WorkerInstance>,
+        /// What each creation of an automation worker fails with.
+        worker_error: Option<BackendError>,
+        /// Whether the platform cannot tell about the worker.
+        worker_unknown: bool,
+        /// Whether the creation of a worker never answers.
+        worker_creation_hangs: bool,
     }
 
     impl StubBackend {
@@ -2034,6 +2113,11 @@ mod tests {
                     docker_answers: None,
                     pre_launch: None,
                     provision_error: None,
+                    runs_worker: false,
+                    worker: None,
+                    worker_error: None,
+                    worker_unknown: false,
+                    worker_creation_hangs: false,
                 })),
                 specs: LaunchSpecs::default(),
             }
@@ -2079,6 +2163,37 @@ mod tests {
         }
         fn docker_answers(&self) -> Option<bool> {
             self.state().docker_answers
+        }
+        fn runs_automation_worker(&self) -> bool {
+            self.state().runs_worker
+        }
+        async fn observe_automation_worker(&self) -> BackendResult<Option<WorkerInstance>> {
+            if self.state().worker_unknown {
+                return Err(BackendError::transient("no answer"));
+            }
+            Ok(self.state().worker.clone())
+        }
+        async fn create_automation_worker(&self, launch: &WorkerLaunch) -> BackendResult<()> {
+            self.say("create_worker");
+            if self.state().worker_creation_hangs {
+                std::future::pending::<()>().await;
+            }
+            let mut state = self.state();
+            assert_eq!(state.worker, None, "never two workers");
+            state.worker = Some(WorkerInstance {
+                incarnation: launch.incarnation.clone(),
+                image: launch.image.clone(),
+                phase: WorkerPhase::Starting,
+            });
+            state.worker_error.clone().map_or(Ok(()), Err)
+        }
+        /// Like a Pod: deletion is asked for, and the test ends it.
+        async fn remove_automation_worker(&self) -> BackendResult<Removal> {
+            self.say("remove_worker");
+            if let Some(worker) = &mut self.state().worker {
+                worker.phase = WorkerPhase::Removing;
+            }
+            Ok(Removal::Initiated)
         }
         fn resources(&self, task_id: &TaskId, key: &str) -> BackendResult<TaskResources> {
             Ok(TaskResources {
@@ -2211,6 +2326,10 @@ mod tests {
         heartbeats: Arc<Mutex<Vec<HeartbeatRequest>>>,
         /// The published task image the control plane serves.
         published: Arc<Mutex<Option<PublishedTaskImage>>>,
+        /// The automation worker the control plane wants of this controller.
+        wanted_worker: Arc<Mutex<Option<WantedAutomationWorker>>>,
+        /// Whether it refuses the credential of an automation worker.
+        refuse_worker: Arc<Mutex<bool>>,
     }
 
     impl StubLink {
@@ -2281,6 +2400,7 @@ mod tests {
         ) -> Result<HeartbeatResponse, ClientError> {
             self.heartbeats.lock().unwrap().push(report.clone());
             Ok(HeartbeatResponse {
+                automation_worker: self.wanted_worker.lock().unwrap().clone(),
                 controller_id: "c".into(),
                 server_time: Utc::now(),
                 lease: Some(self.lease()),
@@ -2400,6 +2520,29 @@ mod tests {
                     .to_string(),
             })
         }
+        async fn issue_observer_worker_credential(
+            &self,
+            request: &ObserverWorkerCredentialRequest,
+        ) -> Result<ObserverWorkerCredentialResponse, ClientError> {
+            if *self.refuse_worker.lock().unwrap() {
+                return Err(ClientError::Refused {
+                    code: "automation_worker_not_wanted".into(),
+                    message: "no worker of yours".into(),
+                });
+            }
+            self.say("issue_worker_credential");
+            Ok(ObserverWorkerCredentialResponse {
+                incarnation: request.incarnation.clone(),
+                credential: "nsw.test".into(),
+            })
+        }
+        async fn revoke_observer_worker_credential(
+            &self,
+            _request: &ObserverWorkerCredentialRequest,
+        ) -> Result<(), ClientError> {
+            self.say("revoke_worker_credential");
+            Ok(())
+        }
     }
 
     fn credential(task_id: &str, request: &RunnerCredentialRequest) -> RunnerCredentialResponse {
@@ -2506,6 +2649,8 @@ mod tests {
                 heartbeats_at_acquire: Arc::default(),
                 heartbeats: Arc::default(),
                 published: Arc::default(),
+                wanted_worker: Arc::default(),
+                refuse_worker: Arc::default(),
             };
             let mut config = ControllerConfig::new("http://cp.test");
             config.reader_restart_interval = Duration::from_secs(60);
@@ -2538,6 +2683,251 @@ mod tests {
                 .iter()
                 .any(|line| line.starts_with(&format!("report {observation}")))
         }
+    }
+
+    /// The rig of a platform that runs the automation worker, wanted from
+    /// the image `digit`; nothing else to do.
+    fn worker_rig(digit: char) -> Rig {
+        let rig = Rig::new(desired(RunnerState::Stopped, DesiredAction::Hold, false));
+        rig.backend.state().runs_worker = true;
+        rig.want_worker(digit);
+        rig
+    }
+
+    impl Rig {
+        fn want_worker(&self, digit: char) {
+            *self.link.wanted_worker.lock().unwrap() = Some(WantedAutomationWorker {
+                image: TaskImageReference::Registry {
+                    reference: format!(
+                        "registry.test/task@sha256:{}",
+                        digit.to_string().repeat(64)
+                    ),
+                },
+            });
+        }
+
+        /// Steps through `duration`, a second at a time.
+        async fn steps_for(&mut self, duration: Duration) {
+            for _ in 0..duration.as_secs() {
+                self.controller.step().await;
+                tokio::time::advance(Duration::from_secs(1)).await;
+            }
+        }
+
+        fn worker_phase(&self, phase: WorkerPhase) {
+            self.backend
+                .state()
+                .worker
+                .as_mut()
+                .expect("a worker")
+                .phase = phase;
+        }
+
+        fn worker_image(&self) -> Option<String> {
+            self.backend
+                .state()
+                .worker
+                .as_ref()
+                .map(|w| w.image.clone())
+        }
+
+        fn worker_said(&self) -> Vec<String> {
+            said(&self.log)
+                .into_iter()
+                .filter(|line| line.contains("worker"))
+                .collect()
+        }
+
+        fn reported_worker(&self) -> Option<AutomationWorkerReport> {
+            let heartbeats = self.link.heartbeats.lock().unwrap();
+            heartbeats.last().unwrap().automation_worker.clone()
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_new_image_replaces_the_worker_only_once_the_old_one_is_gone() {
+        let mut rig = worker_rig('a');
+        rig.steps_for(Duration::from_secs(2)).await;
+        rig.worker_phase(WorkerPhase::Running);
+        rig.steps_for(Duration::from_secs(30)).await;
+        assert_eq!(
+            rig.worker_said(),
+            ["issue_worker_credential", "create_worker"],
+            "one worker, left alone"
+        );
+        assert_eq!(
+            rig.reported_worker(),
+            Some(AutomationWorkerReport::default())
+        );
+
+        rig.want_worker('b');
+        rig.steps_for(Duration::from_secs(30)).await;
+        assert!(rig.worker_image().unwrap().contains("aaa"), "still going");
+        rig.backend.state().worker = None;
+        rig.steps_for(Duration::from_secs(1)).await;
+
+        assert!(rig.worker_image().unwrap().contains("bbb"));
+        assert_eq!(
+            rig.worker_said()[2..],
+            [
+                "remove_worker",
+                "revoke_worker_credential",
+                "issue_worker_credential",
+                "create_worker"
+            ]
+        );
+
+        // Nothing is wanted any more (automations off, say).
+        *rig.link.wanted_worker.lock().unwrap() = None;
+        rig.steps_for(Duration::from_secs(30)).await;
+        rig.backend.state().worker = None;
+        rig.steps_for(Duration::from_secs(30)).await;
+        assert_eq!(rig.worker_image(), None);
+        assert_eq!(
+            rig.worker_said()[6..],
+            ["remove_worker", "revoke_worker_credential"]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_worker_of_an_earlier_controller_is_removed_before_a_new_one_is_created() {
+        let mut rig = worker_rig('a');
+        rig.backend.state().worker = Some(WorkerInstance {
+            incarnation: "left-behind".into(),
+            image: format!("registry.test/task@sha256:{}", "a".repeat(64)),
+            phase: WorkerPhase::Running,
+        });
+
+        rig.steps_for(Duration::from_secs(3)).await;
+        assert_eq!(count(&rig.log, "create_worker"), 0);
+        rig.backend.state().worker = None;
+        rig.steps_for(Duration::from_secs(1)).await;
+
+        assert_eq!(count(&rig.log, "create_worker"), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_worker_that_keeps_ending_is_replaced_after_growing_pauses_with_its_reason_reported()
+    {
+        let mut rig = worker_rig('a');
+        let mut replaced_after = Vec::new();
+        for attempt in 1..=3 {
+            let started = Instant::now();
+            while count(&rig.log, "create_worker") < attempt {
+                rig.steps_for(Duration::from_secs(1)).await;
+            }
+            replaced_after.push(started.elapsed().as_secs());
+            rig.worker_phase(WorkerPhase::Ended {
+                problem: "needs glibc 2.39".into(),
+            });
+            rig.steps_for(Duration::from_secs(1)).await;
+            rig.backend.state().worker = None;
+        }
+
+        assert!(
+            replaced_after[1] >= 4 && replaced_after[2] >= 2 * replaced_after[1],
+            "{replaced_after:?}"
+        );
+        rig.steps_for(Duration::from_secs(1)).await;
+        assert_eq!(
+            rig.reported_worker().unwrap().problem.as_deref(),
+            Some("needs glibc 2.39")
+        );
+
+        // A worker that stays up clears the reason.
+        rig.steps_for(Duration::from_secs(30)).await;
+        rig.worker_phase(WorkerPhase::Running);
+        rig.steps_for(Duration::from_secs(90)).await;
+        assert_eq!(
+            rig.reported_worker(),
+            Some(AutomationWorkerReport::default())
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_credential_or_a_failed_creation_leaves_no_worker_and_is_reported() {
+        let mut rig = worker_rig('a');
+        *rig.link.refuse_worker.lock().unwrap() = true;
+        rig.steps_for(Duration::from_secs(20)).await;
+        assert_eq!(count(&rig.log, "create_worker"), 0);
+        let problem = rig.reported_worker().unwrap().problem.unwrap();
+        assert!(problem.contains("credential"), "{problem}");
+
+        *rig.link.refuse_worker.lock().unwrap() = false;
+        rig.backend.state().worker_error = Some(BackendError::transient("quota exceeded"));
+        while count(&rig.log, "create_worker") == 0 {
+            rig.steps_for(Duration::from_secs(1)).await;
+        }
+        rig.steps_for(Duration::from_secs(1)).await;
+        rig.backend.state().worker = None;
+        rig.steps_for(Duration::from_secs(1)).await;
+        assert_eq!(
+            rig.worker_said()[1..],
+            ["create_worker", "remove_worker", "revoke_worker_credential"]
+        );
+        let problem = rig.reported_worker().unwrap().problem.unwrap();
+        assert!(problem.contains("quota exceeded"), "{problem}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn no_worker_is_created_while_the_platform_cannot_tell_whether_one_lives() {
+        let mut rig = worker_rig('a');
+        rig.backend.state().worker_unknown = true;
+        rig.steps_for(Duration::from_secs(30)).await;
+        assert_eq!(rig.worker_said(), Vec::<String>::new());
+
+        rig.backend.state().worker_unknown = false;
+        rig.steps_for(Duration::from_secs(1)).await;
+        assert_eq!(count(&rig.log, "create_worker"), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_controller_stopped_while_it_creates_the_worker_still_removes_and_revokes_it() {
+        let rig = worker_rig('a');
+        rig.backend.state().worker_creation_hangs = true;
+        let running = rig.run();
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert_eq!(count(&running.log, "create_worker"), 1);
+        let log = Arc::clone(&running.log);
+
+        drop(running);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+
+        assert_eq!(count(&log, "remove_worker"), 1);
+        assert_eq!(count(&log, "revoke_worker_credential"), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_short_lease_still_learns_which_worker_is_wanted() {
+        let mut rig = Rig::with_config(
+            desired(RunnerState::Stopped, DesiredAction::Hold, false),
+            |config| config.lease_ttl = Duration::from_secs(30),
+        );
+        rig.backend.state().runs_worker = true;
+        rig.steps_for(Duration::from_secs(12)).await;
+        rig.want_worker('a');
+
+        rig.steps_for(Duration::from_secs(30)).await;
+
+        assert_eq!(count(&rig.log, "create_worker"), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_controller_that_stops_takes_its_worker_and_the_credential_along() {
+        let rig = worker_rig('a');
+        let running = rig.run();
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert_eq!(count(&running.log, "create_worker"), 1);
+        let (log, backend) = (Arc::clone(&running.log), running.backend.clone());
+
+        drop(running);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+
+        assert_eq!(
+            backend.state().worker.as_ref().map(|w| w.phase.clone()),
+            Some(WorkerPhase::Removing)
+        );
+        assert_eq!(count(&log, "revoke_worker_credential"), 1);
     }
 
     /// R4: a runner that exits is reported lost at the event, not at the

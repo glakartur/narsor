@@ -97,6 +97,7 @@ impl ContractTarget for LocalDockerTarget {
             host_home: None,
             config_file: None,
             runner_args: Vec::new(),
+            automation_secrets: None,
             start_window: DEFAULT_START_WINDOW,
         });
         LocalBackend::new(config)

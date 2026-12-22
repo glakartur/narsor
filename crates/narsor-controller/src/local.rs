@@ -222,6 +222,12 @@ pub struct LocalArgs {
     /// server's `server.catalog`).
     #[arg(long = "default-catalog", hide = true, value_name = "DIRECTORY")]
     pub default_catalog: Option<PathBuf>,
+
+    /// The secrets of the automations, one file per name (the server's
+    /// `server.observer.secrets_dir`): in the Docker mode the automation
+    /// worker gets a copy, no task does.
+    #[arg(long, hide = true, value_name = "DIRECTORY")]
+    pub automation_secrets_dir: Option<PathBuf>,
 }
 
 /// The hidden helper commands of `narsor-controller local`, which
@@ -912,6 +918,7 @@ async fn run(args: LocalArgs) -> Result<(), ControllerError> {
             &state,
             state_root,
             config.file().path().map(Path::to_path_buf),
+            args.automation_secrets_dir.clone(),
         ));
     }
     // Narsor owns the host keys of a clone it sets SSH up for: in a
@@ -987,6 +994,7 @@ fn container_mode(
     state: &ControllerStatePaths,
     state_root: PathBuf,
     config_file: Option<PathBuf>,
+    automation_secrets: Option<PathBuf>,
 ) -> ContainerMode {
     ContainerMode {
         images: image::TaskImages::new(docker, state, Some(&state_root)),
@@ -998,6 +1006,7 @@ fn container_mode(
             .map(PathBuf::from),
         config_file,
         runner_args: Vec::new(),
+        automation_secrets,
         start_window: container::DEFAULT_START_WINDOW,
     }
 }
@@ -1272,6 +1281,7 @@ mod tests {
             network_server: false,
             default_workspace_roots: Vec::new(),
             default_catalog: None,
+            automation_secrets_dir: None,
         }
     }
 
@@ -1456,8 +1466,12 @@ mod tests {
             local: LocalArgs,
         }
         // The arguments exactly as the server hands them over.
-        let given =
-            local_controller::default_args(true, &["/srv/repos".into()], Path::new("/srv/catalog"));
+        let given = local_controller::default_args(
+            true,
+            &["/srv/repos".into()],
+            Path::new("/srv/catalog"),
+            Some(Path::new("/srv/secrets")),
+        );
         let started =
             <Command as clap::Parser>::try_parse_from(std::iter::once("local".into()).chain(given))
                 .unwrap()
@@ -1475,6 +1489,10 @@ mod tests {
         assert_eq!(setup.home.mode, HomeMode::Private);
         assert_eq!(setup.workspace_roots, ["/srv/repos"]);
         assert_eq!(setup.catalog, Some(PathBuf::from("/srv/catalog")));
+        assert_eq!(
+            started.automation_secrets_dir,
+            Some(PathBuf::from("/srv/secrets"))
+        );
 
         let set = "    mode: process\n    insecure_process_mode: true\n    workspace_roots: []\n";
         let setup = configure(Some(set)).unwrap();

@@ -164,13 +164,20 @@ impl ProtocolService {
             Ok(tasks) => tasks,
             Err(error) => return SleepVerdict::Busy(BusyReason::Unreadable(error.to_string())),
         };
+        // While scripts may not run, no timer of theirs is worth staying
+        // awake for.
+        let held = observers_enabled && self.automation_hold().is_some();
         let mut activities: Vec<Activity> = tasks
             .iter()
-            .map(|task| task_activity(task, now, observers_enabled))
+            .map(|task| task_activity(task, now, observers_enabled && !held))
             .collect();
         if observers_enabled {
             match self.automation_activities(now) {
-                Ok(automations) => activities.extend(automations),
+                Ok(automations) => activities.extend(
+                    automations
+                        .into_iter()
+                        .filter(|activity| !held || matches!(activity, Activity::Busy(_))),
+                ),
                 Err(error) => return SleepVerdict::Busy(BusyReason::Unreadable(error)),
             }
         }

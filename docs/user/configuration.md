@@ -99,7 +99,8 @@ server:
     termination: proxy
     trusted_proxies: [10.0.0.12]
   observer:
-    enabled: false             # true starts the observer worker
+    enabled: false             # true runs the automations
+    placement: ""              # server or task_image; empty follows the controller
     server_url: ""
     secrets_dir: ""
     script_user: ""
@@ -191,6 +192,7 @@ its new one; the program still starts on the values it found.
 | `server.bootstrap_enrollment.code_file` | `NARSOR_SERVER__BOOTSTRAP_ENROLLMENT__CODE_FILE` | empty (no bootstrap enrollment; network mode only). The file with the pre-shared code the server's first controller enrolls with; read at start only while the server has no controller. |
 | `server.gateway_secret_file` | `NARSOR_SERVER__GATEWAY_SECRET_FILE` | empty (no internal status routes). The file with the secret the platform gateway and `narsor-admin` send to `/internal/v1/bootstrap-status` and `/internal/v1/sleep-status`; read on every request. |
 | `server.observer.enabled` | `NARSOR_SERVER__OBSERVER__ENABLED` (`false` or `true`) | `false` |
+| `server.observer.placement` | `NARSOR_SERVER__OBSERVER__PLACEMENT` (`server` or `task_image`) | empty: the controller runs the worker if it can, else the server (see [Where the worker runs](../operations/observer-worker.md#where-the-worker-runs)) |
 | `server.observer.server_url` | `NARSOR_SERVER__OBSERVER__SERVER_URL` | empty (the server's own address) |
 | `server.observer.secrets_dir` | `NARSOR_SERVER__OBSERVER__SECRETS_DIR` | empty |
 | `server.observer.script_user` | `NARSOR_SERVER__OBSERVER__SCRIPT_USER` | empty |
@@ -377,6 +379,7 @@ for the upgrade steps.
 | `server.bootstrap_enrollment.code_file` | (new) | server |
 | `server.gateway_secret_file` | (new) | server |
 | `server.observer.enabled` | `observer_worker` (`on`/`off`, now `true`/`false`) | server |
+| `server.observer.placement` | (new) | server |
 | `server.observer.server_url` | `observer_worker_server` | server |
 | `server.observer.secrets_dir` | `observer_secrets_dir` | server |
 | `server.observer.script_user` | `observer_script_user` | server |
@@ -468,10 +471,9 @@ narsor-server --config /etc/narsor/config.yaml --check-config
 Each program checks `global` and its own sections when it starts: values out
 of range, an unknown key inside one of its sections, a section or a group
 written as a single value, and the rules between settings (network mode
-needs `server.oidc.*` and `server.tls.*`, and trusted mode refuses them; an
-enabled observer worker needs exactly one of `server.observer.script_user`
-and `server.observer.insecure_same_user`, and in network mode
-`server.observer.server_url`). A file that exists but is unreadable or
+needs `server.oidc.*` and `server.tls.*`, and trusted mode refuses them; the
+settings that a [worker of the server's own](../operations/observer-worker.md#enable-the-worker)
+needs). A file that exists but is unreadable or
 malformed, or a problem in the program's own sections, stops that program
 with exit code 1, with every fault reported at once with its full path. The
 server runs these checks before it binds its API.
