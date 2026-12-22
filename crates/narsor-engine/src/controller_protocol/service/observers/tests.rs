@@ -10,7 +10,7 @@ use serde_json::json;
 
 use super::*;
 use crate::automations::HookPhase;
-use crate::controller_protocol::credentials::{RunnerIdentity, RunnerRole};
+use crate::controller_protocol::credentials::{ControllerIdentity, RunnerIdentity, RunnerRole};
 use crate::controller_protocol::error::ProtocolError;
 use crate::controller_protocol::service::test_launches::NoLaunches;
 use crate::controller_protocol::service::ProtocolService;
@@ -93,6 +93,31 @@ impl Fixture {
 
     pub(in crate::controller_protocol::service) fn advance(&self, secs: i64) {
         *self.clock.0.lock().unwrap() += Duration::seconds(secs);
+    }
+
+    fn enrolled_controller(&self) -> ControllerIdentity {
+        let (_, code) = self
+            .service
+            .credentials
+            .create_enrollment(None, Duration::minutes(10))
+            .unwrap();
+        let request = crate::auth::pop::signed_enrollment_request(
+            code.expose(),
+            &crate::auth::pop::ControllerKey::generate(),
+        );
+        let record = self
+            .service
+            .credentials
+            .redeem_enrollment(
+                &request.enrollment_code,
+                &request.public_key,
+                &request.proof,
+            )
+            .unwrap()
+            .unwrap();
+        ControllerIdentity {
+            controller_id: record.controller_id,
+        }
     }
 
     fn catalog(&self) -> PathBuf {
@@ -441,6 +466,40 @@ fn a_pair_that_left_the_catalogue_loses_its_record_once_no_run_is_active() {
 }
 
 #[test]
+fn an_unpublished_task_image_holds_automation_runs_without_counting_a_failure() {
+    let fx = Fixture::new();
+    fx.queue("jira-intake", "jira-new", ObserverMode::Always);
+    let pair = key("jira-intake", "jira-new");
+    let controller = fx.enrolled_controller();
+    fx.service
+        .heartbeat(
+            &controller,
+            narsor_protocol::controller::HeartbeatRequest {
+                image_capability: Some(narsor_protocol::controller::ImageCapability::Registry {
+                    user: narsor_protocol::controller::ImageUser {
+                        uid: 1000,
+                        gid: 1000,
+                    },
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    fx.service.observer_pass();
+    assert!(fx.service.observers().load(&pair).unwrap().is_none());
+    assert!(fx.claim().is_none());
+    assert!(fx.service.observer_queues_of(&owner()).unwrap().queues[0]
+        .problem
+        .as_deref()
+        .is_some_and(|problem| problem.contains("publish a task image")));
+
+    std::fs::write(fx.service.control.store().paths().task_image_file(), "{}").unwrap();
+    assert_eq!(fx.service.observer_pass().due, vec![pair]);
+    assert!(fx.claim().is_some(), "publishing an image releases the run");
+}
+
+#[test]
 fn an_always_run_is_claimed_once_with_contract_three_and_the_declared_secrets() {
     let fx = Fixture::new();
     fx.queue("jira-intake", "jira-new", ObserverMode::Always);
@@ -479,6 +538,95 @@ fn an_always_run_is_claimed_once_with_contract_three_and_the_declared_secrets() 
     let record = fx.record(&pair);
     assert_eq!(record.script_state, Some(json!({"cursor": 5})));
     assert!(record.first_run_done);
+}
+
+#[test]
+fn replacing_a_worker_loses_check_without_counting_a_failure_and_retries_at_the_next_tick() {
+    let fx = Fixture::new();
+    fx.queue("jira-intake", "jira-new", ObserverMode::Always);
+    let pair = key("jira-intake", "jira-new");
+    let controller = fx.enrolled_controller();
+    let first = fx
+        .service
+        .issue_controller_observer_worker_credential(
+            &controller,
+            narsor_protocol::controller::ObserverWorkerCredentialRequest {
+                incarnation: "worker-1".into(),
+            },
+        )
+        .unwrap();
+    fx.service.observer_pass();
+    let run = fx.claim().expect("the worker claimed a due check");
+
+    let second = fx
+        .service
+        .issue_controller_observer_worker_credential(
+            &controller,
+            narsor_protocol::controller::ObserverWorkerCredentialRequest {
+                incarnation: "worker-2".into(),
+            },
+        )
+        .unwrap();
+
+    let record = fx.record(&pair);
+    assert_eq!(record.consecutive_failures, 0);
+    assert!(record.active_run.is_none());
+    assert_eq!(record.last_run.unwrap().status, RunStatus::Lost);
+    assert_eq!(
+        fx.failures(&pair)[0].error,
+        "lost by the worker: its incarnation was replaced"
+    );
+    assert!(!fx.service.authenticate_observer_worker(&first.credential));
+    assert!(fx.service.authenticate_observer_worker(&second.credential));
+    fx.service
+        .revoke_controller_observer_worker_credential(
+            &controller,
+            narsor_protocol::controller::ObserverWorkerCredentialRequest {
+                incarnation: "worker-1".into(),
+            },
+        )
+        .unwrap();
+    assert!(fx.service.authenticate_observer_worker(&second.credential));
+    assert!(fx
+        .service
+        .finish_observer_run(&run.run_id, exited(0, r#"{"state": {}}"#))
+        .is_err());
+
+    fx.advance(INTERVAL as i64);
+    fx.service.observer_pass();
+    assert!(fx.claim().is_some(), "the lost check is eligible next tick");
+    fx.service
+        .revoke_controller(&controller.controller_id)
+        .unwrap();
+    assert!(!fx.service.authenticate_observer_worker(&second.credential));
+}
+
+#[test]
+fn a_replaced_worker_hook_retries_without_consuming_an_attempt() {
+    let fx = Fixture::new();
+    fx.queue("mr-review", "gitlab-mr-label", ObserverMode::OnEpisodes);
+    fx.write("automations/gitlab-mr-label/in.sh", "true\n");
+    let task = fx.task("task-worker-replaced-hook");
+    fx.entry(&task, "input-1");
+    fx.service.observer_pass();
+    let first = fx.claim().expect("the entry hook is due");
+    assert_eq!(first.phase, HookPhase::In);
+
+    let controller = fx.enrolled_controller();
+    let credential = fx
+        .service
+        .issue_controller_observer_worker_credential(
+            &controller,
+            narsor_protocol::controller::ObserverWorkerCredentialRequest {
+                incarnation: "worker-hook-replacement".into(),
+            },
+        )
+        .unwrap();
+
+    assert!(fx.claim().is_some_and(|retry| retry.phase == HookPhase::In));
+    assert!(fx
+        .service
+        .authenticate_observer_worker(&credential.credential));
 }
 
 #[test]

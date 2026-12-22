@@ -22,6 +22,14 @@ impl ProtocolService {
 
     /// Revokes a controller identity and fences its lease (R37).
     pub fn revoke_controller(&self, controller_id: &str) -> ProtocolResult<ControllerView> {
+        let owns_worker = self
+            .credentials
+            .observer_worker_session_controller()?
+            .as_deref()
+            == Some(controller_id);
+        if owns_worker {
+            self.lose_worker_runs()?;
+        }
         let record = self
             .credentials
             .revoke_controller(controller_id)?

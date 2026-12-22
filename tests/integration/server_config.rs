@@ -129,6 +129,17 @@ fn an_observer_worker_needs_no_url_when_the_internal_listener_serves_it() {
 }
 
 #[test]
+fn task_image_observer_placement_needs_no_server_script_user_or_url() {
+    let file = ConfigFile::new(
+        "server:\n  mode: network\n  oidc:\n    issuer: https://issuer.example\n    \
+         audience: narsor\n  tls:\n    termination: proxy\n    trusted_proxies: \
+         [10.0.0.0/8]\n  controller: external\n  observer:\n    enabled: true\n    \
+         placement: task_image\n",
+    );
+    assert_eq!(file.server_problems(&[]), Vec::<String>::new());
+}
+
+#[test]
 fn a_broken_section_stops_its_own_binary_and_the_server_that_starts_its_controller() {
     // AE3: the CLI and the runner do not read either section; the server
     // reads its own and checks the controller's before it binds (R21).

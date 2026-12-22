@@ -76,8 +76,9 @@ pub use narsor_protocol::controller::{
     CatalogProblemView, ObserverClaimResponse, ObserverLastRunView, ObserverMode,
     ObserverQueueListResponse, ObserverQueueSummary, ObserverQueueView, ObserverRunErrorView,
     ObserverRunOutcome, ObserverRunReport, ObserverRunResultResponse, ObserverSecretRef,
-    ObserverWorkerRun, QueueAutomationView, QueueEntryAutomationView, QueueEntryErrorView,
-    QueueEntryView, OBSERVER_WORKER_KEY_ENV,
+    ObserverWorkerCredentialRequest, ObserverWorkerCredentialResponse, ObserverWorkerRun,
+    QueueAutomationView, QueueEntryAutomationView, QueueEntryErrorView, QueueEntryView,
+    OBSERVER_WORKER_KEY_ENV,
 };
 pub use narsor_protocol::controller::{
     HeartbeatRequest, ImageCapability, ImageUser, PublishTaskImageRequest, PublishedTaskImage,

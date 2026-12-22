@@ -99,6 +99,12 @@ pub fn lines(gate: &TaskGateAutomationView, styles: &Styles) -> Vec<Line<'static
         head.push_str(&format!(" · exit {choice} ({})", author_word(&exit.author)));
     }
     let mut lines = vec![Line::styled(head, styles.of(role))];
+    if let Some(problem) = &gate.problem {
+        lines.push(Line::styled(
+            format!("  automation scripts waiting: {}", one_line(problem)),
+            styles.of(Role::Attention),
+        ));
+    }
     for hook in &gate.hooks {
         lines.extend(hook_lines(hook, styles));
     }

@@ -1,9 +1,10 @@
 //! The observer worker's loop: claim, run the script, report (U6).
 //!
-//! `narsor-server` starts `narsor-observer-worker` and supervises it when its configuration enables
-//! the worker, and hands it a key it makes at every start of the worker in
-//! [`OBSERVER_WORKER_KEY_ENV`] (D5). The key claims the runs of every
-//! (queue, automation) pair and reports their results, nothing else.
+//! `narsor-server` starts `narsor-observer-worker` and supervises it when its
+//! configuration enables the worker, and hands it a key in
+//! [`OBSERVER_WORKER_KEY_ENV`] or through `--credential-file`. The key claims
+//! the runs of every (queue, automation) pair and reports their results,
+//! nothing else.
 //!
 //! The control plane decides when an automation's script runs; the worker
 //! only takes what is due and runs it:

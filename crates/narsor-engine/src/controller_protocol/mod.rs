@@ -58,6 +58,9 @@
 //!    * issue each new runner incarnation its own credential
 //!      (`POST /controller/v1/tasks/:id/runner-credentials`) and mount it
 //!      read-only; never use exec or port-forward into the workload.
+//!    * issue each automation worker incarnation its own credential
+//!      (`POST /controller/v1/observer-worker-credentials`), and revoke it
+//!      when that worker is torn down.
 //!
 //! # Runner contract
 //!

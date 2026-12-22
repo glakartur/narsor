@@ -512,6 +512,26 @@ impl ControllerClient {
             .await
     }
 
+    /// `POST /controller/v1/observer-worker-credentials`.
+    pub async fn issue_observer_worker_credential(
+        &self,
+        request: &ObserverWorkerCredentialRequest,
+    ) -> Result<ObserverWorkerCredentialResponse, ClientError> {
+        self.transport
+            .post("/controller/v1/observer-worker-credentials", request)
+            .await
+    }
+
+    /// `POST /controller/v1/observer-worker-credentials/revoke`.
+    pub async fn revoke_observer_worker_credential(
+        &self,
+        request: &ObserverWorkerCredentialRequest,
+    ) -> Result<(), ClientError> {
+        self.transport
+            .post_no_content("/controller/v1/observer-worker-credentials/revoke", request)
+            .await
+    }
+
     /// `GET /controller/v1/tasks/:task_id/launch-spec`: the task's sealed
     /// launch spec for `generation`, as JSON. The caller checks its digest.
     pub async fn fetch_launch_spec(

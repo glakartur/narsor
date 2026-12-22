@@ -49,7 +49,7 @@ jobs:
           done
 
       - name: Test the statically linked runner
-        run: bash dist/test-runner-static.sh dist/release/narsor-runner-linux-x86_64-musl.tar.gz
+        run: bash dist/test-runtime-bundle.sh dist/release/narsor-runtime-linux-x86_64-musl.tar.gz
 
       - name: Test the image manifest script
         run: bash dist/images/test-images-json.sh

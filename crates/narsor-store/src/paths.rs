@@ -27,6 +27,8 @@
 //!     task-image.json                 -- the published task image record
 //!     orchestration/…                 -- control-plane task records, leases,
 //!                                        controller identities, runner sessions
+//!     observer-worker-session.json    -- digest of the latest controller-
+//!                                        issued worker credential
 //!     materials/…                     -- bounded task materials (U9): manifests
 //!                                        and blobs, outside any workspace
 //!     catalog-sets/{prefix}.json      -- status of each shared catalog set
@@ -98,6 +100,9 @@ pub const AGENT_HARNESS_SELECTION_FILE: &str = "agent-harness.json";
 /// The published task image record with its generation
 /// (`PUT /control/v1/task-image`), written atomically.
 pub const TASK_IMAGE_FILE: &str = "task-image.json";
+
+/// Digest of the latest controller-issued automation worker credential.
+pub const OBSERVER_WORKER_SESSION_FILE: &str = "observer-worker-session.json";
 
 /// Directory holding every execution, directly under the root.
 pub const EXECUTIONS_DIR: &str = "executions";
@@ -630,6 +635,11 @@ impl ServerStatePaths {
     /// `{state}/narsor-server/task-image.json`
     pub fn task_image_file(&self) -> PathBuf {
         self.dir.join(TASK_IMAGE_FILE)
+    }
+
+    /// `{state}/narsor-server/observer-worker-session.json`
+    pub fn observer_worker_session_file(&self) -> PathBuf {
+        self.dir.join(OBSERVER_WORKER_SESSION_FILE)
     }
 
     /// `{state}/narsor-server/orchestration`

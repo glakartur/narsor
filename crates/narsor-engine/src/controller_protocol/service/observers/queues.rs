@@ -33,6 +33,8 @@ use crate::automations::{problem_names_queue, problem_queue_name, queue_file};
 
 /// Why a queue name that only waiting gates name does not run.
 const NOT_IN_CATALOGUE: &str = "the catalogue has no such queue; its gates wait for a person";
+const TASK_IMAGE_MISSING: &str =
+    "publish a task image before automation scripts can run in task-image mode";
 
 /// What the views know of one automation of a queue: the catalogue's
 /// definition (absent when it went meanwhile), the pair's runtime record
@@ -74,6 +76,9 @@ impl ProtocolService {
                         .map(|queue| queue.automations.clone())
                         .unwrap_or_default(),
                     problem: match queue {
+                        Some(_) if self.task_image_missing() => {
+                            Some(TASK_IMAGE_MISSING.to_string())
+                        }
                         Some(_) => None,
                         None => Some(queue_problems(&catalog, &name).first().map_or_else(
                             || NOT_IN_CATALOGUE.to_string(),
@@ -106,6 +111,12 @@ impl ProtocolService {
             .into_iter()
             .map(problem_view)
             .collect();
+        if self.task_image_missing() {
+            problems.push(CatalogProblemView {
+                file: "task-image".to_string(),
+                reason: TASK_IMAGE_MISSING.to_string(),
+            });
+        }
         let entries = self.observers.queue_entries(owner, queue)?;
         if found.is_none() && problems.is_empty() {
             if entries.is_empty() {

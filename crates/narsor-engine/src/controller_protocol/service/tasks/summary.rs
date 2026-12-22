@@ -45,6 +45,14 @@ impl ProtocolService {
                 episode: entry.episode,
                 since: entry.created_at,
             });
+        if self.task_image_missing() {
+            if let Some(gate) = &mut summary.gate_automation {
+                gate.problem = Some(
+                    "publish a task image before automation scripts can run in task-image mode"
+                        .to_string(),
+                );
+            }
+        }
         // Last: the offer reads the rest of the summary.
         let mut actions = super::actions::offer(&summary);
         // One comment waits on a pause at a time: another is refused until a

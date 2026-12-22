@@ -451,6 +451,14 @@ where
             post(post_runner_credential),
         )
         .route(
+            "/controller/v1/observer-worker-credentials",
+            post(post_observer_worker_credential),
+        )
+        .route(
+            "/controller/v1/observer-worker-credentials/revoke",
+            post(post_revoke_observer_worker_credential),
+        )
+        .route(
             "/controller/v1/tasks/{task_id}/reader-credentials",
             post(post_reader_credential),
         )
@@ -1249,6 +1257,30 @@ async fn post_reader_credential(
     })
     .await?;
     Ok((StatusCode::CREATED, Json(response)))
+}
+
+async fn post_observer_worker_credential(
+    State(service): State<Service>,
+    Extension(identity): Extension<ControllerIdentity>,
+    Json(request): Json<ObserverWorkerCredentialRequest>,
+) -> ProtocolResult<(StatusCode, Json<ObserverWorkerCredentialResponse>)> {
+    let response = blocking(&service, move |s| {
+        s.issue_controller_observer_worker_credential(&identity, request)
+    })
+    .await?;
+    Ok((StatusCode::CREATED, Json(response)))
+}
+
+async fn post_revoke_observer_worker_credential(
+    State(service): State<Service>,
+    Extension(identity): Extension<ControllerIdentity>,
+    Json(request): Json<ObserverWorkerCredentialRequest>,
+) -> ProtocolResult<StatusCode> {
+    blocking(&service, move |s| {
+        s.revoke_controller_observer_worker_credential(&identity, request)
+    })
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// The task's sealed launch spec, to the lease holder, for the task's

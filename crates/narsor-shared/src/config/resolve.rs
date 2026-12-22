@@ -297,6 +297,7 @@ impl Resolved {
         Some(ObserverWorkerConfig {
             server: self.text(SettingKey::ObserverServerUrl).map(str::to_string),
             secrets_dir: self.secrets_dir(),
+            placement: self.text(SettingKey::ObserverPlacement).map(str::to_string),
             script_user: self
                 .text(SettingKey::ObserverScriptUser)
                 .map(str::to_string),
@@ -387,6 +388,8 @@ pub struct ObserverWorkerConfig {
     pub server: Option<String>,
     /// The secrets directory, `None` for none.
     pub secrets_dir: Option<PathBuf>,
+    /// Where to run scripts, `None` to derive from the controller capability.
+    pub placement: Option<String>,
     /// The system user scripts run as.
     pub script_user: Option<String>,
     /// Scripts run as the server's own user (a trial only).

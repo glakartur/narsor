@@ -67,29 +67,47 @@ mv "$checksum_tmp" "$output_dir/$archive_name.sha256"
 
 printf 'Packaged %s (version %s) and checksum in %s\n' "$archive_name" "$version" "$output_dir"
 
-# The runtime bundle's runner runs inside the task's base image, whatever its
-# libc, so it is built a second time as a statically linked musl executable.
+# The task runtime bundle runs inside the task's base image, whatever its
+# libc, so its binaries are built as statically linked musl executables.
 musl_target="x86_64-unknown-linux-musl"
 musl_dir="${CARGO_TARGET_DIR:-"$repo_root/target"}/$musl_target/release"
-musl_archive="narsor-runner-linux-x86_64-musl.tar.gz"
+musl_binaries=(narsor-runner narsor-observer-worker narsor-cli)
+musl_archive="narsor-runtime-linux-x86_64-musl.tar.gz"
 # aws-lc-sys and zstd-sys compile C code; musl-gcc is musl-tools' compiler.
 export CC_x86_64_unknown_linux_musl="${CC_x86_64_unknown_linux_musl:-musl-gcc}"
-cargo build -p narsor-runner --release --locked --target "$musl_target"
-musl_runner="$musl_dir/narsor-runner"
-[[ -x "$musl_runner" ]] || fail "required executable is missing: $musl_runner"
-musl_headers="$(readelf -l "$musl_runner")" || fail "cannot inspect ELF program headers: $musl_runner"
-[[ "$musl_headers" != *INTERP* ]] || fail "the musl narsor-runner is not statically linked"
-[[ "$("$musl_runner" --version)" == "narsor-runner $version" ]] \
-    || fail "the musl narsor-runner does not report version $version"
+cargo build \
+    -p narsor --bin narsor-cli \
+    -p narsor-observer-worker --bin narsor-observer-worker \
+    -p narsor-runner --bin narsor-runner \
+    --release --locked --target "$musl_target"
+for name in "${musl_binaries[@]}"; do
+    binary="$musl_dir/$name"
+    [[ -x "$binary" ]] || fail "required executable is missing: $binary"
+    program_headers="$(readelf -l "$binary")" || fail "cannot inspect ELF program headers: $name"
+    [[ "$program_headers" != *INTERP* ]] || fail "the musl $name is not statically linked"
+    dynamic_section="$(readelf -d "$binary")" || fail "cannot inspect ELF dynamic section: $name"
+    [[ "$dynamic_section" != *NEEDED* ]] || fail "the musl $name needs a shared library"
+    [[ "$("$binary" --version)" == "$name $version" ]] \
+        || fail "the musl $name does not report version $version"
+done
 
 musl_staging="$(mktemp -d)"
 musl_archive_tmp="$output_dir/.$musl_archive.tmp.$$"
 musl_checksum_tmp="$output_dir/.$musl_archive.sha256.tmp.$$"
 trap 'rm -rf "$staging_dir" "$musl_staging"; rm -f "$archive_tmp" "$checksum_tmp" "$musl_archive_tmp" "$musl_checksum_tmp"' EXIT
-install -m 0755 "$musl_runner" "$musl_staging/narsor-runner"
-printf '{\n  "target": "%s",\n  "version": "%s",\n  "binaries": [\n    "narsor-runner"\n  ]\n}\n' \
-    "$musl_target" "$version" > "$musl_staging/manifest.json"
-tar -C "$musl_staging" -czf "$musl_archive_tmp" manifest.json narsor-runner
+for name in "${musl_binaries[@]}"; do
+    install -m 0755 "$musl_dir/$name" "$musl_staging/$name"
+done
+{
+    printf '{\n  "target": "%s",\n  "version": "%s",\n  "binaries": [\n' "$musl_target" "$version"
+    for index in "${!musl_binaries[@]}"; do
+        separator=","
+        [[ "$index" -eq "$((${#musl_binaries[@]} - 1))" ]] && separator=""
+        printf '    "%s"%s\n' "${musl_binaries[$index]}" "$separator"
+    done
+    printf '  ]\n}\n'
+} > "$musl_staging/manifest.json"
+tar -C "$musl_staging" -czf "$musl_archive_tmp" manifest.json "${musl_binaries[@]}"
 sha256sum "$musl_archive_tmp" | sed "s#  .*#  $musl_archive#" > "$musl_checksum_tmp"
 mv "$musl_archive_tmp" "$output_dir/$musl_archive"
 mv "$musl_checksum_tmp" "$output_dir/$musl_archive.sha256"

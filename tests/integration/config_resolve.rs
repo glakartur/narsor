@@ -526,9 +526,20 @@ fn the_observer_worker_is_off_unless_the_observer_group_enables_it() {
         Some(ObserverWorkerConfig {
             server: Some("https://narsor.example.com".to_string()),
             secrets_dir: Some(PathBuf::from("/etc/narsor/observer-secrets")),
+            placement: None,
             script_user: Some("narsor-observer-script".to_string()),
             insecure_same_user: false,
         })
+    );
+
+    root.user_config(
+        "server:\n  observer:\n    enabled: true\n    placement: task_image\n    insecure_same_user: true\n",
+    );
+    let resolved = root.resolve(&Flags::default(), &[], Scope::SERVER);
+    assert!(resolved.is_ok(), "{:?}", resolved.errors());
+    assert_eq!(
+        resolved.observer_worker().unwrap().placement.as_deref(),
+        Some("task_image")
     );
 
     // The switches as the variables' text.
@@ -542,9 +553,11 @@ fn the_observer_worker_is_off_unless_the_observer_group_enables_it() {
     );
     assert!(resolved.observer_worker().unwrap().insecure_same_user);
 
-    root.user_config("server:\n  observer:\n    enabled: on\n    secrets_dir: relative/dir\n");
+    root.user_config(
+        "server:\n  observer:\n    enabled: on\n    secrets_dir: relative/dir\n    placement: host\n",
+    );
     let resolved = root.resolve(&Flags::default(), &[], Scope::SERVER);
-    assert_eq!(resolved.errors().len(), 2, "{:?}", resolved.errors());
+    assert_eq!(resolved.errors().len(), 3, "{:?}", resolved.errors());
 }
 
 #[test]

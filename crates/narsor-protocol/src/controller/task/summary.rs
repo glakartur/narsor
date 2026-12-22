@@ -252,6 +252,9 @@ pub struct TaskGateAutomationView {
     pub episode: String,
     /// Where the episode stands; `entry_failed` shows the step as failed.
     pub phase: GateAutomationPhase,
+    /// Why the scripts cannot currently run, such as a missing task image.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
     /// The scripts of the episode, `in` first, in the queue file's order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hooks: Vec<GateHookView>,

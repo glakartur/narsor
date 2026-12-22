@@ -11,13 +11,13 @@
 //!
 //! # The observer worker
 //!
-//! With `server.observer.enabled: true` the daemon starts
-//! `narsor-observer-worker` once its API listens, after the local
+//! With `server.observer.enabled: true` and server placement, the daemon
+//! starts `narsor-observer-worker` once its API listens, after the local
 //! controller, and stops it first at shutdown, while the API still takes
-//! its results ([`crate::observer_worker`]). A configuration that cannot
-//! start it (no script user and no waiver, network mode without
-//! `server.observer.server_url`) is refused by the configuration step
-//! ([`crate::settings::configure`]), before anything starts.
+//! its results ([`crate::observer_worker`]). Explicit task-image placement
+//! does not start the server child. Server placement requires a script user
+//! or waiver and, in network mode without an internal listener, a configured
+//! `server.observer.server_url`.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::Path;
@@ -45,6 +45,7 @@ use narsor_engine::observers::ObserverStore;
 use narsor_engine::orchestration::ControlPlane;
 use narsor_engine::persistence::{DaemonInfo, DefaultHarnessSelector};
 use narsor_engine::workflows::WorkflowResolver;
+use narsor_protocol::controller::ImageCapability;
 
 use narsor_shared::cli_error::{CliError, Result};
 
@@ -229,9 +230,10 @@ pub async fn run_daemon(config: &Resolved, settings: ServerSettings) -> Result<(
         CliError::failure(format!("could not start the daemon's API server: {error}"))
     })?;
 
-    let observer_worker = observer
-        .map(|plan| observer_worker_settings(plan, config, &api_handle))
-        .transpose()?;
+    let observer_placement = observer
+        .as_ref()
+        .and_then(|plan| plan.placement.as_deref())
+        .map(str::to_owned);
 
     let info = DaemonInfo {
         pid: std::process::id(),
@@ -265,19 +267,51 @@ pub async fn run_daemon(config: &Resolved, settings: ServerSettings) -> Result<(
         );
         None
     };
-    let observer_worker = match observer_worker {
-        Some(settings) => {
-            let control = Arc::clone(&control);
-            match ObserverWorker::start(settings, move || control.issue_observer_worker_key()) {
-                Ok(worker) => Some(worker),
-                Err(message) => {
-                    if let Some(local_controller) = local_controller {
-                        local_controller.stop().await;
+    let observer_worker = match observer {
+        Some(plan) if observer_placement.as_deref() != Some("task_image") => {
+            let should_start = match observer_placement.as_deref() {
+                Some("server") => true,
+                Some(_) => false,
+                None => match control.task_image_target() {
+                    Ok(target) => server_worker_required(target.as_ref()),
+                    Err(error) => {
+                        if let Some(local_controller) = local_controller {
+                            local_controller.stop().await;
+                        }
+                        return Err(CliError::failure(format!(
+                            "could not determine observer worker placement: {error}"
+                        )));
                     }
-                    return Err(CliError::failure(message));
+                },
+            };
+            if !should_start {
+                tracing::info!(
+                    "daemon: the controller runs a task-image observer worker; no server worker is started"
+                );
+                None
+            } else {
+                let settings = match observer_worker_settings(plan, config, &api_handle) {
+                    Ok(settings) => settings,
+                    Err(error) => {
+                        if let Some(local_controller) = local_controller {
+                            local_controller.stop().await;
+                        }
+                        return Err(error);
+                    }
+                };
+                let control = Arc::clone(&control);
+                match ObserverWorker::start(settings, move || control.issue_observer_worker_key()) {
+                    Ok(worker) => Some(worker),
+                    Err(message) => {
+                        if let Some(local_controller) = local_controller {
+                            local_controller.stop().await;
+                        }
+                        return Err(CliError::failure(message));
+                    }
                 }
             }
         }
+        Some(_) => None,
         None => None,
     };
     if let Err(error) = info.write(&daemon_file) {
@@ -411,6 +445,13 @@ fn worker_url(
         });
     }
     format!("http://{addr}")
+}
+
+/// Existing controllers report image capability, but do not yet report that
+/// they have reconciled an automation worker. Keep the server worker until
+/// that separate readiness signal is part of the controller protocol.
+fn server_worker_required(_target: Option<&ImageCapability>) -> bool {
+    true
 }
 
 /// How often the daemon re-evaluates queue admission on its own (U10).
@@ -784,6 +825,26 @@ mod worker_url_tests {
                 want
             );
         }
+    }
+
+    #[test]
+    fn image_capability_alone_does_not_disable_the_legacy_server_worker() {
+        assert!(server_worker_required(None));
+        assert!(server_worker_required(Some(&ImageCapability::None)));
+        assert!(server_worker_required(Some(&ImageCapability::Unrecognized)));
+        assert!(server_worker_required(Some(&ImageCapability::Docker {
+            daemon_id: "docker-1".into(),
+            user: narsor_protocol::controller::ImageUser {
+                uid: 1000,
+                gid: 1000
+            },
+        })));
+        assert!(server_worker_required(Some(&ImageCapability::Registry {
+            user: narsor_protocol::controller::ImageUser {
+                uid: 1000,
+                gid: 1000
+            },
+        })));
     }
 
     #[test]

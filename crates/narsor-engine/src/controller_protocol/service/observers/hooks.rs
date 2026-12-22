@@ -354,6 +354,35 @@ impl ProtocolService {
         self.end_hook(lock, record, active, Some(failure), now)
     }
 
+    /// Ends a hook lost because the worker was replaced. Unlike a deadline
+    /// loss, this records infrastructure failure without settling an attempt
+    /// on the task, leaving the hook immediately retryable.
+    pub(super) fn lose_replaced_hook(
+        &self,
+        lock: &AutomationLock,
+        record: &mut AutomationRecord,
+        active: &ActiveRun,
+        now: DateTime<Utc>,
+    ) -> Result<(), ObserverError> {
+        let failure = RunFailure::for_run(
+            &record.key,
+            active,
+            now,
+            RunStatus::Lost,
+            None,
+            super::schedule::REPLACED_MESSAGE,
+        );
+        self.observers.record_failure(lock, &failure)?;
+        record.active_hook = None;
+        if let Some(entry) = &active.entry {
+            record.entry_last_runs.insert(entry.entry_id.clone(), now);
+        }
+        super::schedule::round_waits_from(record, now);
+        self.observers.save(lock, record, now)?;
+        self.wake_observer_claims();
+        Ok(())
+    }
+
     /// Ends the hook run `active` of `record` (its lock held): its error
     /// file when it failed, the slot cleared and the pair's record saved
     /// first, then the attempt (a success with no `failure`) goes to the

@@ -6,7 +6,8 @@
 # GitHub release. To test binaries built on this host instead:
 #
 #   mkdir -p "$T/images/bin"
-#   cp target/release/narsor-runner target/release/narsor-controller "$T/images/bin/"
+#   cp target/release/narsor-runner target/release/narsor-observer-worker \
+#     target/release/narsor-cli target/release/narsor-controller "$T/images/bin/"
 #   docker build -f deploy/kind/images.Dockerfile --target runtime    -t localhost:5001/narsor-runtime:dev    "$T/images"
 #   docker build -f deploy/kind/images.Dockerfile --target controller -t localhost:5001/narsor-controller:dev "$T/images"
 #   docker build -f deploy/kind/images.Dockerfile --target base       -t localhost:5001/narsor-base:dev       "$T/images"
@@ -18,6 +19,8 @@
 # `cp -a /narsor/. /opt/narsor/`, and busybox provides `cp`.
 FROM busybox:1.37 AS runtime
 COPY bin/narsor-runner /narsor/bin/narsor-runner
+COPY bin/narsor-observer-worker /narsor/bin/narsor-observer-worker
+COPY bin/narsor-cli /narsor/bin/narsor-cli
 
 # Controller: runs as uid 65532 (controller.yaml), command /opt/narsor/bin/narsor-controller.
 FROM debian:trixie-slim AS controller

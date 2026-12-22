@@ -630,6 +630,12 @@ pub fn gate_lines(task: &TaskSummary) -> Vec<ToneLine> {
         format!("Gate       scripts of queue {}: {phase}", gate.queue),
         tone,
     )];
+    if let Some(problem) = &gate.problem {
+        lines.push(ToneLine::new(
+            format!("  automation scripts waiting: {}", clean(problem)),
+            Tone::Error,
+        ));
+    }
     for hook in &gate.hooks {
         lines.push(gate_hook_line(hook, task.as_of));
     }

@@ -1,10 +1,10 @@
 //! The flags of `narsor-observer-worker` and its start.
 //!
 //! The worker talks to the control plane with the key the server hands it
-//! in [`OBSERVER_WORKER_KEY_ENV`] when it starts the worker, never with an
-//! owner's token (D5, PO5): the key claims runs and reports their results,
-//! nothing else. Nobody else makes or holds such a key. The worker reads no
-//! configuration file: its flags and the key are all it needs.
+//! in [`OBSERVER_WORKER_KEY_ENV`] or through `--credential-file`, never with
+//! an owner's token: the key claims runs and reports their results, nothing
+//! else. The worker reads no configuration file: its flags and the key are
+//! all it needs.
 
 use std::path::PathBuf;
 
@@ -23,6 +23,9 @@ pub const EXIT_SUCCESS: i32 = 0;
 pub const EXIT_FAILURE: i32 = 1;
 /// The exit code of a wrong call (flags, a missing key).
 pub const EXIT_USAGE: i32 = 2;
+/// The worker credential was revoked or replaced; a supervisor should
+/// replace this worker incarnation rather than restart it unchanged.
+pub const EXIT_CREDENTIAL_REFUSED: i32 = 3;
 
 /// `narsor-observer-worker`.
 #[derive(Debug, Parser)]
@@ -31,12 +34,16 @@ pub const EXIT_USAGE: i32 = 2;
     version = narsor_protocol::VERSION,
     about = "Claims the observer runs the control plane has due and executes their scripts \
              in a clean environment. narsor-server starts it, with --server and the key in \
-             NARSOR_OBSERVER_WORKER_KEY."
+             NARSOR_OBSERVER_WORKER_KEY or --credential-file."
 )]
 pub struct WorkerArgs {
     /// The control plane's URL, for the worker and its scripts.
     #[arg(long, value_name = "URL")]
     pub server: String,
+
+    /// Read the worker credential from this file instead of the environment.
+    #[arg(long, value_name = "FILE")]
+    pub credential_file: Option<PathBuf>,
 
     /// The directory of the automations' secrets: one file per secret name,
     /// flat. Must be accessible to its owner only.
@@ -84,6 +91,8 @@ pub enum StartError {
     Usage(String),
     /// A failure: [`EXIT_FAILURE`].
     Failure(String),
+    /// The worker's credential is no longer current.
+    CredentialRefused(String),
 }
 
 impl StartError {
@@ -92,12 +101,15 @@ impl StartError {
         match self {
             StartError::Usage(_) => EXIT_USAGE,
             StartError::Failure(_) => EXIT_FAILURE,
+            StartError::CredentialRefused(_) => EXIT_CREDENTIAL_REFUSED,
         }
     }
 
     fn message(&self) -> &str {
         match self {
-            StartError::Usage(message) | StartError::Failure(message) => message,
+            StartError::Usage(message)
+            | StartError::Failure(message)
+            | StartError::CredentialRefused(message) => message,
         }
     }
 }
@@ -115,7 +127,10 @@ pub async fn run(args: WorkerArgs) -> i32 {
 }
 
 async fn serve(args: WorkerArgs) -> Result<(), StartError> {
-    let key = worker_key(std::env::var(OBSERVER_WORKER_KEY_ENV).ok())?;
+    let key = worker_key(
+        std::env::var(OBSERVER_WORKER_KEY_ENV).ok(),
+        args.credential_file.as_deref(),
+    )?;
     let options = worker_options(&args)?;
     let client = ApiClient::remote(&args.server, TokenSource::Static(key))
         .map_err(|error| failure("Cannot reach the control plane", error))?;
@@ -124,7 +139,12 @@ async fn serve(args: WorkerArgs) -> Result<(), StartError> {
     worker
         .serve(args.once, CLAIM_PAUSE, shutdown_signal())
         .await
-        .map_err(|stop| StartError::Failure(stop.to_string()))
+        .map_err(|stop| match stop {
+            crate::worker::WorkerStop::CredentialRefused(error) => StartError::CredentialRefused(
+                format!("The control plane refused the worker credential: {error}"),
+            ),
+            stop => StartError::Failure(stop.to_string()),
+        })
 }
 
 /// The worker's options from its flags: checks the secrets directory and
@@ -178,17 +198,36 @@ pub fn worker_options(args: &WorkerArgs) -> Result<WorkerOptions, StartError> {
 }
 
 /// The key `narsor-server` handed the worker in [`OBSERVER_WORKER_KEY_ENV`]
-/// (`value`). A variable, not a flag: an argument would show in `ps`. The
-/// worker never passes it on, not even to a script of its own user.
-pub fn worker_key(value: Option<String>) -> Result<String, StartError> {
-    match value {
-        Some(key) if !key.trim().is_empty() => Ok(key.trim().to_string()),
-        _ => Err(StartError::Usage(format!(
-            "narsor-observer-worker needs the key narsor-server gives it in \
-             {OBSERVER_WORKER_KEY_ENV}; enable the worker in the server's configuration \
-             (server.observer.enabled: true) instead of starting it by hand"
-        ))),
+/// or the mounted credential file. The worker never passes it on, not even
+/// to a script of its own user.
+pub fn worker_key(
+    value: Option<String>,
+    credential_file: Option<&std::path::Path>,
+) -> Result<String, StartError> {
+    let key = if let Some(path) = credential_file {
+        std::fs::read_to_string(path).map_err(|error| {
+            StartError::Failure(format!(
+                "Cannot read the observer worker credential file '{}': {error}",
+                path.display()
+            ))
+        })?
+    } else {
+        value.ok_or_else(|| {
+            StartError::Usage(format!(
+                "narsor-observer-worker needs the key narsor-server gives it in \
+                 {OBSERVER_WORKER_KEY_ENV}, or --credential-file; enable the worker in the \
+                 server's configuration instead of starting it by hand"
+            ))
+        })?
+    };
+    let key = key.trim();
+    if key.is_empty() {
+        return Err(StartError::Usage(format!(
+            "narsor-observer-worker received an empty worker credential from \
+             {OBSERVER_WORKER_KEY_ENV} or --credential-file"
+        )));
     }
+    Ok(key.to_string())
 }
 
 fn failure(what: &str, error: ClientError) -> StartError {
@@ -238,6 +277,27 @@ mod tests {
     }
 
     #[test]
+    fn task_image_scripts_do_not_inherit_worker_credential_paths() {
+        let env = inheritable_environment([
+            ("HOME".to_string(), "/home/narsor".to_string()),
+            ("PATH".to_string(), "/opt/narsor/bin:/usr/bin".to_string()),
+            (
+                "NARSOR_OBSERVER_WORKER_CREDENTIAL_FILE".to_string(),
+                "/run/secrets/worker-key".to_string(),
+            ),
+            ("NARSOR_SERVER".to_string(), "http://server".to_string()),
+        ]);
+
+        assert_eq!(
+            env,
+            vec![
+                ("HOME".to_string(), "/home/narsor".to_string()),
+                ("PATH".to_string(), "/opt/narsor/bin:/usr/bin".to_string()),
+            ]
+        );
+    }
+
+    #[test]
     fn the_worker_needs_the_server_url() {
         assert!(
             WorkerArgs::try_parse_from(["narsor-observer-worker", "--insecure-same-user"]).is_err()
@@ -245,22 +305,47 @@ mod tests {
     }
 
     #[test]
-    fn the_key_comes_from_the_server_never_from_a_flag() {
-        assert!(WorkerArgs::try_parse_from(SERVER.iter().copied().chain([
+    fn the_key_comes_from_the_server_or_a_credential_file() {
+        let args = WorkerArgs::try_parse_from(SERVER.iter().copied().chain([
             "--insecure-same-user",
             "--credential-file",
             "/etc/narsor/credential",
         ]))
-        .is_err());
+        .unwrap();
         assert_eq!(
-            worker_key(Some(" nsw.server.k ".to_string())),
+            args.credential_file.as_deref(),
+            Some(std::path::Path::new("/etc/narsor/credential"))
+        );
+        assert_eq!(
+            worker_key(Some(" nsw.server.k ".to_string()), None),
             Ok("nsw.server.k".to_string())
         );
         for missing in [None, Some(String::new()), Some("  ".to_string())] {
-            let error = worker_key(missing).unwrap_err();
+            let error = worker_key(missing, None).unwrap_err();
             assert_eq!(error.exit_code(), EXIT_USAGE);
             assert!(error.message().contains(OBSERVER_WORKER_KEY_ENV));
         }
+    }
+
+    #[test]
+    fn the_credential_file_is_read_and_trimmed() {
+        let path = std::env::temp_dir().join(format!("narsor-worker-key-{}", uuid::Uuid::new_v4()));
+        std::fs::write(&path, " nsw.worker.secret \n").unwrap();
+
+        assert_eq!(
+            worker_key(None, Some(&path)),
+            Ok("nsw.worker.secret".to_string())
+        );
+
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_refused_credential_has_a_distinct_supervisor_exit_code() {
+        let error = StartError::CredentialRefused("revoked".to_string());
+
+        assert_eq!(error.exit_code(), EXIT_CREDENTIAL_REFUSED);
+        assert_eq!(error.message(), "revoked");
     }
 
     #[test]

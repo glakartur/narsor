@@ -18,9 +18,10 @@
 //! a refused effect is a coded `400` or `409` the script can print.
 //!
 //! The worker routes (U6), behind the observer worker gate
-//! ([`crate::auth_gate::require_observer_worker`]). The worker is the
-//! server's own, started with a key the server makes at each of its starts
-//! (D5); it claims the runs of every (queue, automation) pair:
+//! ([`crate::auth_gate::require_observer_worker`]). The process-mode worker
+//! uses an in-memory server key; a controller-managed worker uses its
+//! persisted per-incarnation credential. Both claim every
+//! (queue, automation) pair:
 //!
 //! | route | body | answer |
 //! | --- | --- | --- |
@@ -290,8 +291,10 @@ mod tests {
     use axum::http::header;
     use axum::response::Response;
     use chrono::{DateTime, Duration, TimeZone, Utc};
+    use narsor_engine::auth::{ControllerCredential, ControllerKey};
     use narsor_engine::controller_protocol::{
-        ClaimedObserverRun, ProtocolConfig, RunOutcome, RunReport,
+        ClaimedObserverRun, ControllerIdentity, ObserverWorkerCredentialRequest, ProtocolConfig,
+        RunOutcome, RunReport,
     };
     use narsor_engine::observers::AutomationKey;
     use narsor_engine::orchestration::{Clock, ControlPlane, OwnerRef};
@@ -301,7 +304,7 @@ mod tests {
 
     use super::*;
     use crate::auth_gate::{require_owner, OwnerAuth};
-    use crate::controller_protocol::http::owner_routes;
+    use crate::controller_protocol::http::{controller_routes, owner_routes};
     use crate::controller_protocol::test_support::NoLaunches;
 
     const OWNER_TOKEN: &str = "owner-token";
@@ -449,6 +452,64 @@ mod tests {
     /// The worker key, as the server makes it when it starts the worker.
     fn worker_key(fx: &Fixture) -> String {
         fx.service.issue_observer_worker_key().expose().to_string()
+    }
+
+    fn controller_worker_key(fx: &Fixture) -> (ControllerIdentity, String) {
+        let enrollment = fx.service.create_enrollment(Default::default()).unwrap();
+        let enrolled = fx
+            .service
+            .enroll(narsor_engine::auth::pop::signed_enrollment_request(
+                &enrollment.enrollment_code,
+                &ControllerKey::generate(),
+            ))
+            .unwrap();
+        let identity = ControllerIdentity {
+            controller_id: enrolled.controller_id,
+        };
+        let credential = fx
+            .service
+            .issue_controller_observer_worker_credential(
+                &identity,
+                ObserverWorkerCredentialRequest {
+                    incarnation: "http-worker-1".into(),
+                },
+            )
+            .unwrap();
+        (identity, credential.credential)
+    }
+
+    fn enrolled_controller(fx: &Fixture) -> ControllerCredential {
+        let enrollment = fx.service.create_enrollment(Default::default()).unwrap();
+        let key = ControllerKey::generate();
+        let enrolled = fx
+            .service
+            .enroll(narsor_engine::auth::pop::signed_enrollment_request(
+                &enrollment.enrollment_code,
+                &key,
+            ))
+            .unwrap();
+        ControllerCredential::new(enrolled.controller_id, key)
+    }
+
+    async fn controller_post(
+        fx: &Fixture,
+        credential: &ControllerCredential,
+        uri: &str,
+        body: Value,
+    ) -> Response {
+        let bytes = serde_json::to_vec(&body).unwrap();
+        let authorization = credential.authorization("POST", uri, &bytes);
+        let request = Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header(header::AUTHORIZATION, authorization)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(bytes))
+            .unwrap();
+        controller_routes(Arc::clone(&fx.service))
+            .oneshot(request)
+            .await
+            .unwrap()
     }
 
     #[tokio::test]
@@ -661,6 +722,7 @@ mod tests {
             "sets/team/queues/intake.yaml",
             "automations: [ci-green]\nmode: always\nschedule: {interval_secs: 300}\n",
         );
+        let credential = worker_key(&fx);
         fx.service.observer_pass();
         let run = fx.claim_observer_run_now();
         let encoded = run.run_id.to_string().replace('/', "%2F");
@@ -680,7 +742,7 @@ mod tests {
             .send(
                 "POST",
                 &format!("/observer/v1/worker/runs/{encoded}/result"),
-                &worker_key(&fx),
+                &credential,
                 json!({"outcome": {"kind": "exited", "exit_code": 0}, "stdout": "{\"state\": {}}"}),
             )
             .await;
@@ -754,6 +816,124 @@ mod tests {
             .send("POST", "/observer/v1/worker/claim", &current, Value::Null)
             .await;
         assert_eq!(claim.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn a_controller_worker_credential_survives_restart_but_stays_on_worker_routes() {
+        let fx = Fixture::new();
+        let (identity, credential) = controller_worker_key(&fx);
+        let run = fx.effect_run();
+
+        let accepted = fx
+            .send(
+                "POST",
+                "/observer/v1/worker/claim",
+                &credential,
+                Value::Null,
+            )
+            .await;
+        assert_eq!(accepted.status(), StatusCode::OK);
+        let refused = fx
+            .send("POST", &tasks_uri(&run), &credential, effect())
+            .await;
+        assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+
+        let restarted = Fixture {
+            root: fx.root.join("unused"),
+            clock: Arc::clone(&fx.clock),
+            service: Fixture::service(&fx.root, &fx.clock, StdDuration::ZERO),
+        };
+        let accepted_after_restart = restarted
+            .send(
+                "POST",
+                "/observer/v1/worker/claim",
+                &credential,
+                Value::Null,
+            )
+            .await;
+        assert_eq!(accepted_after_restart.status(), StatusCode::OK);
+
+        let replacement = restarted
+            .service
+            .issue_controller_observer_worker_credential(
+                &identity,
+                ObserverWorkerCredentialRequest {
+                    incarnation: "http-worker-2".into(),
+                },
+            )
+            .unwrap();
+        let refused_after_replacement = restarted
+            .send(
+                "POST",
+                "/observer/v1/worker/claim",
+                &credential,
+                Value::Null,
+            )
+            .await;
+        assert_eq!(refused_after_replacement.status(), StatusCode::UNAUTHORIZED);
+        let accepted_replacement = restarted
+            .send(
+                "POST",
+                "/observer/v1/worker/claim",
+                &replacement.credential,
+                Value::Null,
+            )
+            .await;
+        assert_eq!(accepted_replacement.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn only_an_enrolled_controller_can_issue_and_revoke_a_worker_credential() {
+        let fx = Fixture::new();
+        let controller = enrolled_controller(&fx);
+        let request = json!({"incarnation": "route-worker-1"});
+        let unregistered = ControllerCredential::new("ctl-not-enrolled", ControllerKey::generate());
+        let denied = controller_post(
+            &fx,
+            &unregistered,
+            "/controller/v1/observer-worker-credentials",
+            request.clone(),
+        )
+        .await;
+        assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+        let issued = controller_post(
+            &fx,
+            &controller,
+            "/controller/v1/observer-worker-credentials",
+            request.clone(),
+        )
+        .await;
+        assert_eq!(issued.status(), StatusCode::CREATED);
+        let response = json_body(issued).await;
+        let credential = response["credential"].as_str().unwrap();
+        let controller_token = controller.expose();
+
+        let refused_scope = fx
+            .send(
+                "POST",
+                "/observer/v1/worker/claim",
+                &controller_token,
+                Value::Null,
+            )
+            .await;
+        assert_eq!(refused_scope.status(), StatusCode::UNAUTHORIZED);
+        let claim = fx
+            .send("POST", "/observer/v1/worker/claim", credential, Value::Null)
+            .await;
+        assert_eq!(claim.status(), StatusCode::OK);
+
+        let revoked = controller_post(
+            &fx,
+            &controller,
+            "/controller/v1/observer-worker-credentials/revoke",
+            request,
+        )
+        .await;
+        assert_eq!(revoked.status(), StatusCode::NO_CONTENT);
+        let claim_after_revoke = fx
+            .send("POST", "/observer/v1/worker/claim", credential, Value::Null)
+            .await;
+        assert_eq!(claim_after_revoke.status(), StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]

@@ -104,14 +104,15 @@ pub fn internal_router(control: Option<Arc<ProtocolService>>) -> Router {
 }
 
 /// The routes of the local controller's own loopback listener
-/// ([`super::ApiServices::local_controller_listener`]): the controller and
-/// runner routes (with a control plane), nothing else.
+/// ([`super::ApiServices::local_controller_listener`]): the controller,
+/// runner and observer routes (with a control plane), nothing else.
 pub fn local_controller_router(control: Option<Arc<ProtocolService>>) -> Router {
     let mut router = Router::new();
     if let Some(control) = control {
         router = router
             .merge(protocol_http::controller_routes(Arc::clone(&control)))
-            .merge(protocol_http::runner_routes(control));
+            .merge(protocol_http::runner_routes(Arc::clone(&control)))
+            .merge(protocol_http::observer_routes(control));
     }
     router
 }

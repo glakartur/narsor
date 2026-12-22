@@ -64,7 +64,7 @@ jobs:
           done
 
       - name: Test the statically linked runner
-        run: bash dist/test-runner-static.sh dist/release/narsor-runner-linux-x86_64-musl.tar.gz
+        run: bash dist/test-runtime-bundle.sh dist/release/narsor-runtime-linux-x86_64-musl.tar.gz
 
       - name: Add installer pinned to this release
         shell: bash
@@ -216,7 +216,7 @@ jobs:
         run: |
           cd dist/release
           sha256sum --check narsor-linux-x86_64-gnu.tar.gz.sha256
-          sha256sum --check narsor-runner-linux-x86_64-musl.tar.gz.sha256
+          sha256sum --check narsor-runtime-linux-x86_64-musl.tar.gz.sha256
 
       - name: Attest release archive
         id: provenance
@@ -224,7 +224,7 @@ jobs:
         with:
           subject-path: |
             dist/release/narsor-linux-x86_64-gnu.tar.gz
-            dist/release/narsor-runner-linux-x86_64-musl.tar.gz
+            dist/release/narsor-runtime-linux-x86_64-musl.tar.gz
 
       - name: Include provenance bundle in release
         env:
@@ -240,8 +240,8 @@ jobs:
             dist/release/install.sh
             dist/release/narsor-linux-x86_64-gnu.tar.gz
             dist/release/narsor-linux-x86_64-gnu.tar.gz.sha256
-            dist/release/narsor-runner-linux-x86_64-musl.tar.gz
-            dist/release/narsor-runner-linux-x86_64-musl.tar.gz.sha256
+            dist/release/narsor-runtime-linux-x86_64-musl.tar.gz
+            dist/release/narsor-runtime-linux-x86_64-musl.tar.gz.sha256
             dist/release/provenance.jsonl
             dist/release/images.json
           )
@@ -257,14 +257,14 @@ jobs:
         run: |
           set -euo pipefail
           (cd dist/release && sha256sum --check narsor-linux-x86_64-gnu.tar.gz.sha256)
-          (cd dist/release && sha256sum --check narsor-runner-linux-x86_64-musl.tar.gz.sha256)
+          (cd dist/release && sha256sum --check narsor-runtime-linux-x86_64-musl.tar.gz.sha256)
           assets="$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
           for asset in \
             install.sh \
             narsor-linux-x86_64-gnu.tar.gz \
             narsor-linux-x86_64-gnu.tar.gz.sha256 \
-            narsor-runner-linux-x86_64-musl.tar.gz \
-            narsor-runner-linux-x86_64-musl.tar.gz.sha256 \
+            narsor-runtime-linux-x86_64-musl.tar.gz \
+            narsor-runtime-linux-x86_64-musl.tar.gz.sha256 \
             provenance.jsonl \
             images.json; do
             grep -Fxq "$asset" <<<"$assets" || {
@@ -272,7 +272,7 @@ jobs:
               exit 1
             }
           done
-          for archive in narsor-linux-x86_64-gnu.tar.gz narsor-runner-linux-x86_64-musl.tar.gz; do
+          for archive in narsor-linux-x86_64-gnu.tar.gz narsor-runtime-linux-x86_64-musl.tar.gz; do
             gh attestation verify \
               "dist/release/$archive" \
               --repo "$GITHUB_REPOSITORY" \

@@ -1,6 +1,6 @@
 //! The daemon's observer worker: `narsor-observer-worker` as a child
-//! process the daemon starts and supervises when its configuration enables
-//! it (`server.observer.enabled: true`; D5, PO5, U6).
+//! process in server placement. Task-image placement is reserved for the
+//! controller-managed worker.
 //!
 //! # The key
 //!
@@ -65,7 +65,8 @@ pub struct ObserverWorkerSettings {
     /// The secrets directory: one file per secret name, flat; a run gets
     /// only the secrets its automation declares.
     pub secrets_dir: Option<PathBuf>,
-    /// How scripts are isolated from the worker.
+    /// How scripts are isolated from a server-hosted worker. Task-image
+    /// placement does not use this setting.
     pub isolation: ScriptIsolation,
     /// The `tracing` filter of the daemon, handed on as `RUST_LOG`.
     pub log_directive: Option<String>,
@@ -84,13 +85,17 @@ pub enum ScriptIsolation {
 
 /// The observer worker as the configuration asks for it, checked before
 /// anything starts; what needs the running API (its address, when no URL
-/// is configured) is added at start.
+/// is configured) is added at start. Server-only isolation and URL
+/// requirements do not apply when placement explicitly selects the task
+/// image.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ObserverPlan {
     /// The configured URL of the API, `None` for the daemon's own address.
     pub server: Option<String>,
     /// The secrets directory, `None` for none.
     pub secrets_dir: Option<PathBuf>,
+    /// Where to run scripts, `None` to derive from the controller capability.
+    pub placement: Option<String>,
     /// How scripts are isolated from the worker.
     pub isolation: ScriptIsolation,
 }
@@ -115,30 +120,35 @@ pub fn observer_plan(
     let server_url = SettingKey::ObserverServerUrl.key();
     let internal = SettingKey::ServerInternalBind.key();
     let mut problems = Vec::new();
-    let isolation = match (worker.script_user, worker.insecure_same_user) {
-        (Some(user), false) => Some(ScriptIsolation::User(user)),
-        (None, true) => Some(ScriptIsolation::SameUser),
-        (None, false) => {
-            problems.push(Problem::at(
-                SettingKey::ObserverScriptUser,
-                format!(
-                    "{enabled}: true needs {script_user}, the system user scripts run as (or \
-                     {same_user}: true, for a trial only)"
-                ),
-            ));
-            None
-        }
-        (Some(_), true) => {
-            problems.push(Problem::at(
-                SettingKey::ObserverInsecureSameUser,
-                format!(
-                    "{script_user} and {same_user}: true contradict each other; set one of them"
-                ),
-            ));
-            None
+    let task_image_placement = worker.placement.as_deref() == Some("task_image");
+    let isolation = if task_image_placement {
+        Some(ScriptIsolation::SameUser)
+    } else {
+        match (worker.script_user, worker.insecure_same_user) {
+            (Some(user), false) => Some(ScriptIsolation::User(user)),
+            (None, true) => Some(ScriptIsolation::SameUser),
+            (None, false) => {
+                problems.push(Problem::at(
+                    SettingKey::ObserverScriptUser,
+                    format!(
+                        "{enabled}: true needs {script_user}, the system user scripts run as (or \
+                         {same_user}: true, for a trial only)"
+                    ),
+                ));
+                None
+            }
+            (Some(_), true) => {
+                problems.push(Problem::at(
+                    SettingKey::ObserverInsecureSameUser,
+                    format!(
+                        "{script_user} and {same_user}: true contradict each other; set one of them"
+                    ),
+                ));
+                None
+            }
         }
     };
-    if needs_url && worker.server.is_none() {
+    if needs_url && worker.server.is_none() && !task_image_placement {
         problems.push(Problem::at(
             SettingKey::ObserverServerUrl,
             format!(
@@ -151,6 +161,7 @@ pub fn observer_plan(
         Some(isolation) if problems.is_empty() => Ok(Some(ObserverPlan {
             server: worker.server,
             secrets_dir: worker.secrets_dir,
+            placement: worker.placement,
             isolation,
         })),
         _ => Err(problems),
@@ -285,6 +296,9 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
+    use narsor_engine::config::cascade::ConfigCascade;
+    use narsor_engine::config::resolve::{resolve_with, Environment, Flags};
+    use narsor_engine::config::Scope;
     use narsor_engine::controller_protocol::credentials::ObserverWorkerKey;
 
     use super::*;
@@ -304,6 +318,32 @@ mod tests {
                 stop_timeout: Duration::from_secs(2),
             },
         }
+    }
+
+    #[test]
+    fn task_image_placement_does_not_require_server_worker_isolation_or_url() {
+        let directory =
+            std::env::temp_dir().join(format!("narsor-observer-plan-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("config.yaml");
+        std::fs::write(
+            &path,
+            "server:\n  mode: network\n  observer:\n    enabled: true\n    \
+             placement: task_image\n",
+        )
+        .unwrap();
+        let config = ConfigCascade::with_dirs(Some(path), None, None);
+        let resolved = resolve_with(
+            &Flags::default(),
+            &Environment::new(),
+            &config,
+            Scope::SERVER,
+        );
+        let plan = observer_plan(&resolved, true).unwrap().unwrap();
+        std::fs::remove_dir_all(directory).unwrap();
+
+        assert_eq!(plan.placement.as_deref(), Some("task_image"));
+        assert_eq!(plan.isolation, ScriptIsolation::SameUser);
     }
 
     #[test]

@@ -918,6 +918,19 @@ pub fn value_from_text(setting: SettingKey, text: &str) -> Result<SettingValue, 
             Ok(SettingValue::Text(dir))
         }
 
+        SettingKey::ObserverPlacement => {
+            let written = text.trim();
+            if written.is_empty() {
+                Ok(SettingValue::Text(String::new()))
+            } else {
+                one_of(
+                    written,
+                    "observer worker placement",
+                    &settings::OBSERVER_PLACEMENTS,
+                )
+            }
+        }
+
         SettingKey::ObserverScriptUser => {
             let written = text.trim();
             if written
