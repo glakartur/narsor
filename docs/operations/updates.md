@@ -18,19 +18,30 @@ local process mode nothing changes. Nothing is migrated: the Secret
 |---|---|---|
 | Where scripts run | In the server's process tree, on Kubernetes in the server's container | On Kubernetes and in the Docker mode: in the Pod `narsor-automation-worker` or one container, from the published task image |
 | Tools of a script | The server image (`curl`, `jq`, `git`), or the host | The task image |
+| `narsor-cli` for scripts in the Docker mode | Next to the server | The component [`narsor-cli`](../user/local-docker.md#the-narsor-cli-component) of the task image |
 | No published task image | Scripts ran | Scripts wait; the queue views show the reason |
 | Instance chart | `server.observer.insecure_same_user: true` | `server.observer.placement: task_image` |
 | Controller Deployment | — | `NARSOR_POD_NAME` and `NARSOR_POD_UID` from the downward API |
+| Server URL of a Kubernetes controller, when `server.internal.bind` is set | The public or the internal URL | The internal URL, or `server.observer.placement: server` |
+| Release archive of the static programs | `narsor-runner-linux-x86_64-musl.tar.gz`, with `narsor-runner` | `narsor-runtime-linux-x86_64-musl.tar.gz`, also with `narsor-observer-worker` and `narsor-cli` |
 | Admission rules of the cluster | `narsor.dev/component`: `workload`, `reader` | Also `automation-worker`, for the exact Pod name (see [the cluster contract](cluster-contract.md)) |
 
 ### Update order
 
 1. Make sure that the task image has the tools that your scripts call
-   (`curl`, `jq`, `glab`, …), and publish it.
+   (`curl`, `jq`, `glab`, …), and publish it. In the Docker mode the scripts
+   also need the component `narsor-cli`: update the programs on the computer
+   that builds the image first, because an older `narsor-controller` refuses a
+   component without `install`. Without the component, a script that calls
+   `narsor-cli` fails.
 2. On a cluster with admission rules for the controller's Pods, add the rules
    for `narsor-automation-worker` from [the cluster contract](cluster-contract.md).
-3. Update the server.
-4. Update the controllers. `narsor-admin upgrade` and `helm upgrade` update
+3. If `server.internal.bind` is set and a Kubernetes controller uses the
+   public URL of the server, give it the internal URL, or set
+   `server.observer.placement: server`. If you download the archive of the
+   static programs yourself, use its new name.
+4. Update the server.
+5. Update the controllers. `narsor-admin upgrade` and `helm upgrade` update
    both. With the plain manifests, add the two variables of
    `deploy/kubernetes/controller.yaml`. While the server is newer than its
    controller, the server runs the scripts itself, but not with the chart's

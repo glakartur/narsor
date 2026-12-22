@@ -1393,6 +1393,12 @@ impl WatchedGate {
 /// Most attempts of one entry or exit script in one episode (R12, R15).
 pub const GATE_HOOK_MAX_ATTEMPTS: u32 = 3;
 
+/// How often one entry or exit script may lose its worker in one episode
+/// without using an attempt. A script that ends its own worker (it uses all
+/// the memory) looks like one whose worker was replaced, so the free
+/// restarts need an end.
+pub const GATE_HOOK_FREE_WORKER_LOSSES: u32 = 3;
+
 /// The wait before the second and the third attempt of a failed entry or
 /// exit script, in seconds.
 pub const GATE_HOOK_RETRY_DELAYS_SECS: [u64; 2] = [10, 30];
@@ -1518,6 +1524,7 @@ impl GateAutomation {
             hook.status = GateHookStatus::Pending;
             hook.log.clear();
             hook.waiting_for = None;
+            hook.free_worker_losses = 0;
         }
         self.phase = self.entry_outcome().unwrap_or(GateAutomationPhase::Ready);
     }
@@ -1703,6 +1710,15 @@ pub struct GateHook {
     /// an attempt of the script ends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_for: Option<String>,
+    /// Runs lost with their worker that used no attempt, at most
+    /// [`GATE_HOOK_FREE_WORKER_LOSSES`].
+    #[serde(default, skip_serializing_if = "no_losses")]
+    pub free_worker_losses: u32,
+}
+
+/// Whether [`GateHook::free_worker_losses`] is left out of the stored form.
+fn no_losses(count: &u32) -> bool {
+    *count == 0
 }
 
 /// One ended attempt of an entry or exit script, as the task view shows it.
@@ -1732,6 +1748,7 @@ impl GateHook {
             status: GateHookStatus::Pending,
             log: Vec::new(),
             waiting_for: None,
+            free_worker_losses: 0,
         }
     }
 

@@ -24,8 +24,8 @@ task and each answer came from.
 
 The words *observer* and *observer worker* are still in the names of the
 settings and of the program that runs the scripts
-(`narsor-observer-worker`). How the server starts the worker is in
-[installation](../operations/observer-worker.md). The
+(`narsor-observer-worker`). Who starts the worker, and where, is in
+[Where the worker runs](../operations/observer-worker.md#where-the-worker-runs). The
 `watch` block of a `decision` gate is in
 [the workflow schema](../dev/workflow-schema.md) (§3.3.D).
 
@@ -290,7 +290,8 @@ Each script is a POSIX `sh` script. It can use `narsor-cli` and the tools of
 the place [where the worker runs](../operations/observer-worker.md#where-the-worker-runs):
 on Kubernetes and in the local Docker mode those of your
 [task image](task-image.md), so install there what your scripts call (`curl`,
-`jq`, `glab`, …). A missing tool fails the run as any other error. The worker runs it with `sh`, so it does
+`jq`, `glab`, …). In the local Docker mode add the component
+[`narsor-cli`](local-docker.md#the-narsor-cli-component) too. A missing tool fails the run as any other error. The worker runs it with `sh`, so it does
 not have to be executable, and it cannot read the other files of its
 automation: each script must be complete in itself.
 
@@ -566,6 +567,12 @@ scripts are not part of the schedule.
   (the time limit plus 1 minute), the run is lost. Its token stops working.
   A lost `check` run keeps the state and is not a failure of the script; a
   lost `in` or `out` run is a failed attempt.
+- **Runs lost with their worker.** When the worker ends or is replaced, a lost
+  `check` is not a failure. A lost `in` or `out` script runs again at once and
+  uses no attempt, at most 3 times for each script and gate episode. Each
+  further loss is a failed attempt, because the script itself can end the
+  worker, for example when it uses all the memory. The task's history shows
+  each loss.
 - **No task image.** On Kubernetes and in the local Docker mode, no script
   runs before you publish a [task image](task-image.md). The queue views and
   the details of a task at a watched gate show the reason. Nothing counts as a

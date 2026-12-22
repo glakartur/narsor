@@ -27,7 +27,7 @@ use narsor_docker::task_image::{
 };
 use narsor_model::domain::runtime_catalog::RuntimeCatalog;
 use narsor_model::domain::task_image_record::record_problems;
-use narsor_model::domain::{ImageReference, ImageSpec, TaskImage};
+use narsor_model::domain::{ImageReference, ImageSpec, TaskImage, NARSOR_CLI_COMPONENT};
 use narsor_protocol::controller::{
     reference_credentials_problem, ImageUser, PublishedTaskImage, TaskImageReference,
 };
@@ -137,7 +137,7 @@ pub(super) fn image_check(args: &ImageCheckArgs) -> Result<(), ControllerError> 
         now: Utc::now(),
     };
     let run = run_check(
-        &Sources::of(&root, &args.source, &config),
+        &Sources::of(&root, &args.source, &config, &own_program()?),
         &DockerCli::default(),
         &run_version_script_checked,
         &request,
@@ -160,7 +160,7 @@ pub(super) fn image_build(args: &ImageBuildArgs) -> Result<(), ControllerError> 
         None => current_user(),
     };
     let push = args.push.as_deref().map(registry_prefix).transpose()?;
-    let sources = Sources::of(&root, &args.source, &read_config()?);
+    let sources = Sources::of(&root, &args.source, &read_config()?, &own_program()?);
     let request = BuildRequest {
         push,
         user,
@@ -192,10 +192,14 @@ pub(super) struct Sources {
     pub catalog: PathBuf,
     /// The baseline file a frontend named; `None` reads the state's own.
     pub baseline: Option<PathBuf>,
+    /// The `narsor-cli` of this release, for the component of that name.
+    pub narsor_cli: PathBuf,
 }
 
 impl Sources {
-    fn of(root: &Path, args: &ImageSourceArgs, config: &Resolved) -> Self {
+    /// `program` is this controller's own: the release's programs are next
+    /// to it.
+    fn of(root: &Path, args: &ImageSourceArgs, config: &Resolved, program: &Path) -> Self {
         let catalog = local_controller::catalog(config, Some(config.catalog_dir()))
             .unwrap_or_else(|| config.catalog_dir().to_path_buf());
         Self {
@@ -204,6 +208,7 @@ impl Sources {
                 .unwrap_or_else(|| CatalogPaths::new(&catalog).runtime_file()),
             catalog,
             baseline: args.baseline.clone(),
+            narsor_cli: program.with_file_name(NARSOR_CLI_COMPONENT),
         }
     }
 
@@ -562,6 +567,7 @@ fn build_image(
         &outcome.versions,
         tag.clone(),
         labels,
+        &sources.narsor_cli,
     )
     .map_err(ControllerError::failure)?;
     match &request.push {
@@ -642,6 +648,13 @@ fn lock_state(
 
 fn state_error(error: TaskImageStateError) -> ControllerError {
     ControllerError::failure(format!("task image state: {error}"))
+}
+
+/// The path of this program.
+fn own_program() -> Result<PathBuf, ControllerError> {
+    std::env::current_exe().map_err(|error| {
+        ControllerError::failure(format!("cannot read this program's path: {error}"))
+    })
 }
 
 /// The configuration the commands read, from the usual search.

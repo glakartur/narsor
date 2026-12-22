@@ -5,7 +5,8 @@
 //! The Dockerfile starts from the base, adds a passwd and group entry for
 //! the user the task runs as, then one layer per component: its install
 //! script, run with the component's `version` output as a build argument,
-//! so a new version rebuilds that layer and the ones after it.
+//! so a new version rebuilds that layer and the ones after it. The component
+//! `narsor-cli` has no script: its layer is a copy of the program.
 //!
 //! [`check`] compares a definition with the published record (KTD9) and
 //! [`published_record`] makes the record of a build.
@@ -14,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, Read as _};
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt as _};
 use std::os::unix::process::CommandExt as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -23,6 +24,7 @@ use std::time::Duration;
 
 use narsor_model::domain::{
     ComponentSecret, ImageReference, SecretDelivery, TaskImage, TaskImageComponent,
+    NARSOR_CLI_COMPONENT,
 };
 use narsor_protocol::controller::{
     ImageUser, TaskImageBase, TaskImageComponentRecord, TaskImageHomeSource, TaskImageRecord,
@@ -37,7 +39,9 @@ use crate::docker::{
 
 /// Builds `image` for `user` in the fresh directory `context` as `tag`,
 /// with `versions` as the components' build arguments and `labels` on the
-/// image; removes `context` when done.
+/// image; removes `context` when done. `narsor_cli` is the program of the
+/// component [`NARSOR_CLI_COMPONENT`].
+#[allow(clippy::too_many_arguments)]
 pub fn build(
     docker: &dyn DockerTransport,
     context: &Path,
@@ -46,8 +50,10 @@ pub fn build(
     versions: &BTreeMap<String, String>,
     tag: String,
     labels: BTreeMap<String, String>,
+    narsor_cli: &Path,
 ) -> Result<ImageInfo, String> {
-    let result = build_in(docker, context, image, user, versions, tag, labels);
+    let result = write_context(context, image, user, narsor_cli)
+        .and_then(|()| build_in(docker, context, image, versions, tag, labels));
     let _ = fs::remove_dir_all(context);
     result
 }
@@ -56,14 +62,10 @@ fn build_in(
     docker: &dyn DockerTransport,
     context: &Path,
     image: &TaskImage,
-    user: UserIds,
     versions: &BTreeMap<String, String>,
     tag: String,
     labels: BTreeMap<String, String>,
 ) -> Result<ImageInfo, String> {
-    check_definition(image)?;
-    write_context(context, image, user)
-        .map_err(|error| format!("cannot write the build context: {error}"))?;
     let request = BuildRequest {
         context: context.to_path_buf(),
         dockerfile: None,
@@ -84,6 +86,10 @@ pub const DEFINITION_LABEL: &str = "io.narsor.definition";
 
 /// The label with the build time (RFC 3339).
 pub const BUILT_AT_LABEL: &str = "io.narsor.built-at";
+
+/// Where the component [`NARSOR_CLI_COMPONENT`] puts its program: a
+/// directory every task and automation script has on its `PATH`.
+const NARSOR_CLI_IN_IMAGE: &str = "/usr/local/bin/narsor-cli";
 
 /// Where the component scripts are in the image.
 pub const SCRIPTS_IN_IMAGE: &str = "/opt/narsor/components";
@@ -135,6 +141,9 @@ pub fn check_definition(image: &TaskImage) -> Result<(), String> {
                 .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
         if !valid {
             return Err(format!("{name:?} is not a task image component name"));
+        }
+        if component.install.is_none() && name != NARSOR_CLI_COMPONENT {
+            return Err(format!("component '{name}' has no install script"));
         }
     }
     Ok(())
@@ -188,6 +197,11 @@ pub fn dockerfile(image: &TaskImage, user: UserIds) -> String {
     );
     for component in &image.components {
         let arg = version_arg(component);
+        if component.install.is_none() {
+            let _ = writeln!(file, "ARG {arg}");
+            let _ = writeln!(file, "COPY {NARSOR_CLI_COMPONENT} {NARSOR_CLI_IN_IMAGE}");
+            continue;
+        }
         let script = script_in_image(component);
         let _ = writeln!(file, "COPY {} {script}", script_file(component));
         let _ = writeln!(file, "ARG {arg}");
@@ -196,13 +210,40 @@ pub fn dockerfile(image: &TaskImage, user: UserIds) -> String {
     file
 }
 
-/// Writes the Dockerfile and one script per component into `context`.
-pub fn write_context(context: &Path, image: &TaskImage, user: UserIds) -> io::Result<()> {
-    create_private_dir(context)?;
+/// Writes the Dockerfile and what each component installs from into
+/// `context`: its script, or a copy of `narsor_cli`.
+fn write_context(
+    context: &Path,
+    image: &TaskImage,
+    user: UserIds,
+    narsor_cli: &Path,
+) -> Result<(), String> {
+    check_definition(image)?;
+    let written = |error: io::Error| format!("cannot write the build context: {error}");
+    create_private_dir(context).map_err(written)?;
     for component in &image.components {
-        fs::write(context.join(script_file(component)), &component.install)?;
+        match &component.install {
+            Some(script) => {
+                fs::write(context.join(script_file(component)), script).map_err(written)?;
+            }
+            None => {
+                copy_program(narsor_cli, &context.join(NARSOR_CLI_COMPONENT)).map_err(|error| {
+                    format!(
+                        "cannot copy {} for the component '{NARSOR_CLI_COMPONENT}': {error}. \
+                         Install narsor-cli next to narsor-controller",
+                        narsor_cli.display()
+                    )
+                })?
+            }
+        }
     }
-    fs::write(context.join("Dockerfile"), dockerfile(image, user))
+    fs::write(context.join("Dockerfile"), dockerfile(image, user)).map_err(written)
+}
+
+/// Copies a program so that every user of the image can run it.
+fn copy_program(source: &Path, target: &Path) -> io::Result<()> {
+    fs::copy(source, target)?;
+    fs::set_permissions(target, fs::Permissions::from_mode(0o755))
 }
 
 /// Why a `version` script gave no output.
@@ -439,8 +480,9 @@ fn not_accepted(input: &CheckInput<'_>, component: &TaskImageComponent) -> Optio
     })
 }
 
-/// Runs the `version` script of `component`, if it has one, and returns
-/// its finding: a changed or an unknown version.
+/// Reads the version of `component`, if it has one, and returns its
+/// finding: a changed or an unknown version. The version is the output of its
+/// `version` script; a program Narsor supplies has this release's.
 fn check_version(
     input: &CheckInput<'_>,
     component: &TaskImageComponent,
@@ -448,6 +490,15 @@ fn check_version(
     run_script: ScriptRunner<'_>,
     outcome: &mut CheckOutcome,
 ) -> Option<Finding> {
+    let from = published.and_then(|published| published.version.clone());
+    if component.install.is_none() {
+        return version_finding(
+            component,
+            from,
+            narsor_protocol::VERSION.to_string(),
+            outcome,
+        );
+    }
     let script = component.version.as_ref()?;
     let name = &component.name;
     if input.mode == CheckMode::Manual && input.set_scripts.contains(name) {
@@ -469,18 +520,29 @@ fn check_version(
     if output.chars().any(char::is_control) {
         return unknown("its version script printed more than one line".to_string());
     }
-    let from = published.and_then(|published| published.version.clone());
     if output.is_empty() {
         return match from {
             Some(_) => unknown("its version script printed nothing".to_string()),
             None => None,
         };
     }
-    outcome.versions.insert(name.clone(), output.clone());
-    (from.as_deref().map(str::trim) != Some(output.as_str())).then(|| Finding::ComponentChanged {
+    version_finding(component, from, output, outcome)
+}
+
+/// Notes the version `to` of `component` for the build, and returns the
+/// finding when it differs from the published version `from`.
+fn version_finding(
+    component: &TaskImageComponent,
+    from: Option<String>,
+    to: String,
+    outcome: &mut CheckOutcome,
+) -> Option<Finding> {
+    let name = &component.name;
+    outcome.versions.insert(name.clone(), to.clone());
+    (from.as_deref().map(str::trim) != Some(to.as_str())).then(|| Finding::ComponentChanged {
         component: name.clone(),
         from,
-        to: output,
+        to,
     })
 }
 
@@ -661,7 +723,7 @@ mod tests {
     fn component(name: &str, version: Option<&str>) -> TaskImageComponent {
         TaskImageComponent {
             name: name.into(),
-            install: format!("echo install {name}\n"),
+            install: Some(format!("echo install {name}\n")),
             version: version.map(str::to_string),
             secrets: Vec::new(),
             home: Vec::new(),
@@ -689,7 +751,14 @@ mod tests {
     fn the_dockerfile_adds_the_host_user_then_one_layer_per_component() {
         let image = TaskImage {
             base: ImageSpec::pinned(BASE),
-            components: vec![component("node-js", Some("echo 22")), component("uv", None)],
+            components: vec![
+                component("node-js", Some("echo 22")),
+                component("uv", None),
+                TaskImageComponent {
+                    install: None,
+                    ..component(NARSOR_CLI_COMPONENT, None)
+                },
+            ],
             secrets: Vec::new(),
         };
 
@@ -718,6 +787,8 @@ mod tests {
                 "COPY uv.sh /opt/narsor/components/uv.sh",
                 "ARG NARSOR_UV_VERSION",
                 "RUN NARSOR_COMPONENT_VERSION=\"$NARSOR_UV_VERSION\" sh /opt/narsor/components/uv.sh",
+                "ARG NARSOR_NARSOR_CLI_VERSION",
+                "COPY narsor-cli /usr/local/bin/narsor-cli",
             ]
         );
     }

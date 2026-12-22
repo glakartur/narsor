@@ -120,7 +120,8 @@ task_image:
   and proposes a build when the tag moves; a base pinned by digest
   (`debian:trixie-slim@sha256:…`) is not checked. A task image without
   components is a ready image: the build only resolves its digest.
-- **`install`** — a shell script, run with `sh` as root during the build, one
+- **`install`** — necessary for every component except
+  [`narsor-cli`](#the-narsor-cli-component): a shell script, run with `sh` as root during the build, one
   image layer per component. A bare string is a path relative to the
   directory of `runtime.yaml`, `{catalog}/runtime/` (it must stay inside
   it, also through symbolic links); `{ inline: "…" }` is the
@@ -154,6 +155,26 @@ task_image:
   controller accepts a `home` source of the published image only when the
   `runtime.yaml` of its own computer names it, and never for a control
   plane beyond this machine. Kubernetes refuses `home`.
+
+### The narsor-cli component
+
+The scripts of [automations](automations.md) call `narsor-cli`. In the local
+Docker mode it must be in the task image. Add a component with this name and
+without `install`:
+
+```yaml
+  components:
+    - name: narsor-cli
+```
+
+The build copies `narsor-cli` from the directory of the `narsor-controller`
+that builds the image to `/usr/local/bin/`. After an update of Narsor on your
+computer, the check shows the new version (`narsor-cli 1.4.0 → 1.5.0`). Until
+you build again, the image keeps the old one. The program needs glibc 2.39 or
+newer. On Kubernetes the component is not necessary: the runtime bundle has
+`narsor-cli`, and tasks and scripts use that one.
+
+### The image contract
 
 **The runner's contract.** The runner checks the image before any work, as
 on Kubernetes: `/bin/sh`, **`git`** and a **CA bundle** must be present (on

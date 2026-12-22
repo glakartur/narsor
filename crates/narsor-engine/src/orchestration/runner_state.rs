@@ -20,7 +20,7 @@ use super::model::{
     GateHookOutcome, GateHookStatus, GateScripts, HeldExitItem, InputOutcome, InputRequest,
     InputStatus, InputUpdate, OperatorCommandStatus, QueuedInput, RunnerObservation,
     RunnerReportOutcome, RunnerSnapshot, RunnerState, TaskEventKind, TaskOutcome, TaskProvenance,
-    TaskRecord, WatchedGate, GATE_HOOK_RETRY_DELAYS_SECS,
+    TaskRecord, WatchedGate, GATE_HOOK_FREE_WORKER_LOSSES, GATE_HOOK_RETRY_DELAYS_SECS,
 };
 use super::store::TimelineWrite;
 use crate::automations::HookPhase;
@@ -703,6 +703,59 @@ impl ControlPlane {
             Ok(Mutation::Changed(kind, true))
         })?;
         Ok(changed)
+    }
+
+    /// Records that the running `hook` script of `automation` in episode
+    /// `episode` was lost with its worker, and returns whether that used no
+    /// attempt: one [`TaskEventKind::GateQueueWarning`] for each of the first
+    /// [`GATE_HOOK_FREE_WORKER_LOSSES`] losses. After them, and when the run
+    /// no longer counts (see [`Self::record_gate_hook_attempt`]), it changes
+    /// nothing and returns `false`.
+    pub fn record_free_worker_loss(
+        &self,
+        task_id: &TaskId,
+        episode: &str,
+        automation: &str,
+        hook: HookPhase,
+        exit_generation: Option<u64>,
+    ) -> Result<bool> {
+        let (_, free) = self.mutate(task_id, |record, _| {
+            let Some(gate) = gate_of_episode(record, episode) else {
+                return Ok(Mutation::Unchanged(false));
+            };
+            let (step, queue) = (
+                bounded_name(&gate.watch.step),
+                bounded_name(&gate.watch.queue),
+            );
+            let Some(state) = gate.automation.as_mut() else {
+                return Ok(Mutation::Unchanged(false));
+            };
+            if exit_generation.is_some_and(|run| run != state.exit_generation) {
+                return Ok(Mutation::Unchanged(false));
+            }
+            let Some(script) = state.hooks.iter_mut().find(|script| {
+                script.automation == automation
+                    && script.hook == hook
+                    && script.status == GateHookStatus::Pending
+                    && script.free_worker_losses < GATE_HOOK_FREE_WORKER_LOSSES
+            }) else {
+                return Ok(Mutation::Unchanged(false));
+            };
+            script.free_worker_losses += 1;
+            let kind = TaskEventKind::GateQueueWarning {
+                step,
+                queue,
+                episode: bounded_name(episode),
+                reason: bounded_detail(&format!(
+                    "the {} script of automation '{automation}' was lost with its worker and runs \
+                     again without using an attempt ({} of {GATE_HOOK_FREE_WORKER_LOSSES} times)",
+                    hook_script_name(hook),
+                    script.free_worker_losses
+                )),
+            };
+            Ok(Mutation::Changed(kind, true))
+        })?;
+        Ok(free)
     }
 
     /// Records the end of one attempt of the `hook` script of `automation`
