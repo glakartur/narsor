@@ -28,11 +28,13 @@ pub mod cli_error {
 }
 
 pub mod api_error;
+pub mod automation_secrets;
 pub mod catalog_paths;
 pub mod claude_profile;
 pub mod config;
 pub mod dns_name;
 pub mod git;
+pub mod home_files;
 pub mod kube_access;
 pub mod kubernetes_backend;
 pub mod pkce;

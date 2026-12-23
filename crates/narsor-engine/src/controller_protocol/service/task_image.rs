@@ -1,61 +1,78 @@
-//! The published task image (KTD1–KTD3, KTD10): the record a client
-//! publishes after a build, the publication target the controllers'
+//! The published image of each runtime (KTD1–KTD3, KTD10): the record a
+//! client publishes after a build, the publication target the controllers'
 //! capability reports give, and the admission rule that holds new tasks
-//! while their controller needs an image and none is published.
+//! while their controller needs an image and none is published for the
+//! runner.
 //!
-//! The record is one file, `{state}/narsor-server/task-image.json`,
+//! A record is one file of its runtime
+//! ([`ServerStatePaths::published_image_file`]) with its own generation,
 //! written atomically. Only this daemon writes it (the instance lock keeps a
 //! second one away), so an in-process lock makes the generation check and
 //! the write one step.
+//!
+//! [`ServerStatePaths::published_image_file`]: crate::persistence::ServerStatePaths::published_image_file
 
 use narsor_protocol::controller::{
     docker_does_not_answer, ImageCapability, PublishTaskImageRequest, PublishedTaskImage,
-    TaskImageStatus, TASK_IMAGE_GENERATION_CONFLICT_CODE, TASK_IMAGE_INVALID_CODE,
+    RuntimeKind, TaskImageRecord, TaskImageStatus, TASK_IMAGE_GENERATION_CONFLICT_CODE,
+    TASK_IMAGE_INVALID_CODE,
 };
 
+use crate::automations::set_secret_problem;
 use crate::controller_protocol::credentials::ControllerRecord;
 use crate::controller_protocol::error::{ProtocolError, ProtocolResult};
 use crate::controller_protocol::service::ProtocolService;
-use crate::domain::task_image_record::record_problems;
+use crate::domain::catalog_set::split_qualified;
+use crate::domain::task_image_record::{publication_problems, record_problems};
 use crate::orchestration::OrchestrationError;
 use crate::persistence::{read_json, write_json_atomic};
 
 impl ProtocolService {
-    /// `GET /control/v1/task-image`: the published record, the
-    /// publication target and whether the Docker of the controller that
+    /// `GET` of the record of `kind`: the published record, the publication
+    /// target and whether the Docker of the controller that
     /// gives the target answers.
-    pub fn task_image_status(&self) -> ProtocolResult<TaskImageStatus> {
+    pub fn task_image_status(&self, kind: RuntimeKind) -> ProtocolResult<TaskImageStatus> {
         let target = self.target_controller()?;
         Ok(TaskImageStatus {
-            record: self.published_task_image()?,
+            record: self.published_task_image(kind)?,
             docker_answers: target.as_ref().and_then(|record| record.docker_answers),
             target: target.and_then(|record| record.image_capability),
         })
     }
 
-    /// The published record; `None` before the first publication.
-    pub fn published_task_image(&self) -> ProtocolResult<Option<PublishedTaskImage>> {
-        let path = self.control.store().paths().task_image_file();
+    /// The published record of `kind`; `None` before its first publication.
+    pub fn published_task_image(
+        &self,
+        kind: RuntimeKind,
+    ) -> ProtocolResult<Option<PublishedTaskImage>> {
+        let path = self.control.store().paths().published_image_file(kind);
         if !path.exists() {
             return Ok(None);
         }
         Ok(Some(read_json(&path).map_err(OrchestrationError::from)?))
     }
 
-    /// `PUT /control/v1/task-image`: validates the record, checks that it
-    /// was built against the stored generation (KTD10), stores it one
-    /// generation higher and re-runs admission, so tasks that waited for an
-    /// image start.
+    /// `PUT` of the record of `kind`: validates it, checks that it was built
+    /// against the stored generation of `kind` (KTD10) and stores it one
+    /// generation higher. A record of the runner re-runs admission, so tasks
+    /// that waited for an image start; one of the automations wakes the
+    /// claims that wait and touches no task.
     pub fn publish_task_image(
         &self,
+        kind: RuntimeKind,
         request: PublishTaskImageRequest,
     ) -> ProtocolResult<PublishedTaskImage> {
-        let problems = record_problems(&request.record);
+        let mut problems = record_problems(&request.record);
+        problems.extend(publication_problems(kind, &request.record));
+        if kind == RuntimeKind::Automation {
+            problems.extend(self.fetch_secret_problems(&request.record));
+        }
         if !problems.is_empty() {
             return Err(ProtocolError::bad_request(
                 TASK_IMAGE_INVALID_CODE,
                 format!(
-                    "the task image record is not valid: {}",
+                    "the record of {} is not valid: {}",
+                    kind.definition_name(),
                     problems.join("; ")
                 ),
             ));
@@ -65,11 +82,13 @@ impl ProtocolService {
                 .task_image_publication
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let stored = self.published_task_image()?.map(|stored| stored.generation);
+            let stored = self
+                .published_task_image(kind)?
+                .map(|stored| stored.generation);
             if stored != request.expected_generation {
                 return Err(ProtocolError::conflict(
                     TASK_IMAGE_GENERATION_CONFLICT_CODE,
-                    generation_conflict(stored, request.expected_generation),
+                    generation_conflict(kind, stored, request.expected_generation),
                 ));
             }
             let published = PublishedTaskImage {
@@ -77,12 +96,45 @@ impl ProtocolService {
                 published_at: self.control.now(),
                 record: request.record,
             };
-            write_json_atomic(&self.control.store().paths().task_image_file(), &published)
-                .map_err(OrchestrationError::from)?;
+            write_json_atomic(
+                &self.control.store().paths().published_image_file(kind),
+                &published,
+            )
+            .map_err(OrchestrationError::from)?;
             published
         };
-        self.reschedule();
+        match kind {
+            RuntimeKind::Runner => self.reschedule(),
+            RuntimeKind::Automation => self.wake_observer_claims(),
+        }
         Ok(published)
+    }
+
+    /// The components of catalog sets in `record` that would take the secret
+    /// that fetches a set: the automations and the fetch of the sets share
+    /// one store of values. The rule of the automations of a set.
+    fn fetch_secret_problems(&self, record: &TaskImageRecord) -> Vec<String> {
+        let of_sets: Vec<_> = record
+            .components
+            .iter()
+            .filter(|component| {
+                split_qualified(&component.name).is_some() && !component.secrets.is_empty()
+            })
+            .collect();
+        if of_sets.is_empty() {
+            return Vec::new();
+        }
+        let fetch_secrets = self.launch.set_fetch_secrets();
+        of_sets
+            .into_iter()
+            .filter_map(|component| {
+                set_secret_problem(
+                    &format!("the component '{}' of a catalog set", component.name),
+                    component.secrets.iter().map(|secret| secret.name.as_str()),
+                    fetch_secrets.as_ref(),
+                )
+            })
+            .collect()
     }
 
     /// What image the controller of the instance runs, from its last
@@ -145,9 +197,13 @@ impl ProtocolService {
         }
     }
 
-    /// Whether a record is published; it is not read.
+    /// Whether the runner's record is published; it is not read.
     pub(super) fn task_image_published(&self) -> bool {
-        self.control.store().paths().task_image_file().exists()
+        self.control
+            .store()
+            .paths()
+            .published_image_file(RuntimeKind::Runner)
+            .exists()
     }
 
     /// Whether new tasks wait for a published task image
@@ -177,7 +233,7 @@ impl ProtocolService {
 }
 
 /// Why a publication based on `expected` does not replace `stored`.
-fn generation_conflict(stored: Option<u64>, expected: Option<u64>) -> String {
+fn generation_conflict(kind: RuntimeKind, stored: Option<u64>, expected: Option<u64>) -> String {
     let describe = |generation: Option<u64>| {
         generation.map_or_else(
             || "no published record".to_string(),
@@ -185,8 +241,9 @@ fn generation_conflict(stored: Option<u64>, expected: Option<u64>) -> String {
         )
     };
     format!(
-        "the task image changed since this build: it was based on {}, the server has {}; \
+        "the image of {} changed since this build: it was based on {}, the server has {}; \
          check again and build from the current record",
+        kind.definition_name(),
         describe(expected),
         describe(stored)
     )
@@ -198,7 +255,7 @@ mod tests {
 
     use chrono::{DateTime, Duration, Utc};
     use narsor_protocol::controller::{
-        HeartbeatRequest, ImageCapability, ImageUser, TaskImageStatus,
+        HeartbeatRequest, ImageCapability, ImageUser, RuntimeKind, TaskImageStatus,
     };
 
     use crate::auth::pop;
@@ -292,7 +349,7 @@ mod tests {
                 .unwrap();
         }
         let answer = (
-            service.task_image_status().unwrap(),
+            service.task_image_status(RuntimeKind::Runner).unwrap(),
             service.task_image_missing(),
         );
         let _ = std::fs::remove_dir_all(&root);

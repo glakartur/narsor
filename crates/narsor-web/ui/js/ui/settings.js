@@ -6,7 +6,7 @@
 import { html, useEffect, useRef, useState } from '../lib.js';
 import { Field } from './fields.js';
 import { useLoad } from './read.js';
-import { TaskImageSection, readTaskImage } from './task_image.js';
+import { TaskImageSection, readTaskImages, shownImages } from './task_image.js';
 
 export function Dialog({ title, onClose, children, wide = false }) {
   const ref = useRef(null);
@@ -156,10 +156,10 @@ export function Limit({ store, onClose }) {
 
 // ---------------------------------------------------------------------------
 
-/** The task image check of this narsor-web, with **Check now**. */
+/** The image checks of this narsor-web, one section per runtime, with **Check now**. */
 export function TaskImage({ store, state, onClose }) {
-  useEffect(() => { readTaskImage(store); }, []);
-  return html`<${Dialog} title="Task image" onClose=${onClose} wide>
-    <${TaskImageSection} store=${store} overview=${state.taskImage} error=${state.taskImageError} />
+  useEffect(() => { readTaskImages(store); }, []);
+  return html`<${Dialog} title="Runtime images" onClose=${onClose} wide>
+    ${shownImages(state).map((runtime) => html`<${TaskImageSection} key=${runtime.id} store=${store} runtime=${runtime} image=${state.taskImages[runtime.id]} />`)}
   </${Dialog}>`;
 }

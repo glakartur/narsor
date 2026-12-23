@@ -42,9 +42,8 @@ avoids that).
 
 **No image contains a harness.** Narsor does not depend on Claude Code,
 Codex or any other harness. Put the harness your tasks use in your own task
-image (`task_image` in `runtime/runtime.yaml`, see
-[The task image](../user/task-image.md)) or deliver it as a tool image of
-your own.
+image, as a component of `runtime-runner` (see
+[The runtime definitions](../user/local-docker.md#the-runtime-definitions)).
 
 ## Check, mirror or build
 
@@ -65,8 +64,8 @@ skopeo copy --all --preserve-digests \
 ```
 
 Then write your own `images.json` with the mirror's names and the same
-digests. The task image is not a release image: the owner of an instance
-builds it and pushes it to a registry that the cluster can pull from. When your cluster's admission policy allows images only from
+digests. The images of the two runtimes (tasks and automation scripts) are not
+release images: the owner of an instance builds them and pushes them to a registry that the cluster can pull from. When your cluster's admission policy allows images only from
 certain registries, add the mirror there; Narsor itself has no registry
 allowlist.
 
@@ -94,7 +93,8 @@ that run in a task environment under `/narsor`: `narsor-runner`,
 `cp -a /narsor/. /opt/narsor/` as `run_as_user` of the controller's
 `backend.yaml`, so the image needs `cp` and the payload must be
 self-contained (statically linked or carrying its own loader and libraries).
-Tool images are copied the same way under `/opt/narsor-tools`.
+The tool images that an older task pins are copied the same way under
+`/opt/narsor-tools`.
 
 The Kubernetes controller takes the bundle from `NARSOR_RUNTIME_BUNDLE` (or
 `--runtime-bundle`), else from `runtime_bundle` of `backend.yaml`. The
@@ -108,12 +108,11 @@ The published bundle (`narsor-runtime`) holds **statically linked** Narsor
 binaries (musl) and no harness. Because they bring no libc dependency, any
 task base image that meets the contract below works, whether it uses glibc
 of any version or musl (Alpine). A harness (Claude Code, Codex, …) is not
-part of any published image; bring it in the task base image or as a tool
-image of your own.
+part of any published image; bring it in your task image.
 
 ## The task base image
 
-The main container runs the published task image (see [The task image](../user/task-image.md)) with its command replaced
+The main container runs the published image of `runtime-runner` (see [The runtime images](../user/task-image.md)) with its command replaced
 by `/opt/narsor/bin/narsor-runner`. The runner checks the contract before any
 work and reports a readable `base_image_contract` problem otherwise:
 

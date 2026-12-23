@@ -219,7 +219,7 @@ mod tests {
         let settings = ObserverWorkerSettings {
             program,
             server: "http://127.0.0.1:1".into(),
-            secrets_dir: None,
+            secrets_dir: dir.to_path_buf(),
             isolation,
             log_directive: None,
             supervision: narsor_controller_runtime::Supervision {

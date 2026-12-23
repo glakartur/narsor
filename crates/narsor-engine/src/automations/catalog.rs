@@ -258,6 +258,33 @@ impl AutomationCatalogLoad {
     }
 }
 
+/// Why `who`, an item of a catalog set, may not get the secrets `names`:
+/// one of them fetches a set (`fetch_secrets`, see
+/// [`AutomationCatalog::fetch_secrets`]). When those cannot be told, no
+/// secret is given.
+pub(crate) fn set_secret_problem<'a>(
+    who: &str,
+    mut names: impl Iterator<Item = &'a str>,
+    fetch_secrets: Option<&BTreeSet<String>>,
+) -> Option<String> {
+    match fetch_secrets {
+        Some(fetch_secrets) => names
+            .find(|name| fetch_secrets.contains(*name))
+            .map(|name| {
+                format!(
+                    "secret '{name}' is the fetch secret of a catalog set registration: {who} \
+                     may not declare it"
+                )
+            }),
+        None => names.next().map(|_| {
+            format!(
+                "the fetch secrets of catalog-sets.yaml cannot be read, so {who} may not \
+                 declare secrets until that file is fixed"
+            )
+        }),
+    }
+}
+
 /// The queue whose file `file` (relative to the catalogue root) is:
 /// `queues/<n>.yaml` is queue `<n>`, and `sets/<prefix>/queues/<n>.yaml` is
 /// queue `<prefix>/<n>` of a shared catalog set. `None` for any other file.
@@ -548,7 +575,7 @@ impl AutomationCatalog {
     /// its secret, so the boundary holds while the file has a typo. An
     /// absent file names none. `None` when the file is there but its
     /// secrets cannot be told: the boundary then fails closed.
-    fn fetch_secrets(&self) -> Option<BTreeSet<String>> {
+    pub fn fetch_secrets(&self) -> Option<BTreeSet<String>> {
         let text = match std::fs::read_to_string(self.paths.catalog_sets_file()) {
             Ok(text) => text,
             Err(error) if error.kind() == ErrorKind::NotFound => return Some(BTreeSet::new()),
@@ -610,25 +637,11 @@ impl AutomationCatalog {
         if let Some(prefix) = &source.prefix {
             // KTD7: a set never reads the token that fetches a set. When the
             // fetch secrets cannot be told, no secret of a set is trusted.
-            let refused = match fetch_secrets {
-                Some(fetch_secrets) => secrets
-                    .iter()
-                    .find(|secret| fetch_secrets.contains(&secret.name))
-                    .map(|secret| {
-                        format!(
-                            "secret '{}' is the fetch secret of a catalog set registration: an \
-                             automation of the set '{prefix}' may not declare it",
-                            secret.name
-                        )
-                    }),
-                None => (!secrets.is_empty()).then(|| {
-                    format!(
-                        "the fetch secrets of catalog-sets.yaml cannot be read, so an \
-                         automation of the set '{prefix}' that declares secrets does not run \
-                         until that file is fixed"
-                    )
-                }),
-            };
+            let refused = set_secret_problem(
+                &format!("an automation of the set '{prefix}'"),
+                secrets.iter().map(|secret| secret.name.as_str()),
+                fetch_secrets.as_ref(),
+            );
             if let Some(reason) = refused {
                 return Err(self.problem(source, &file, reason));
             }

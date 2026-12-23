@@ -1007,14 +1007,14 @@ fn the_details_show_where_the_gate_scripts_stand_and_what_the_owner_can_do() {
 }
 
 #[test]
-fn task_details_explain_when_gate_scripts_need_a_published_task_image() {
+fn task_details_explain_when_gate_scripts_need_a_published_runtime() {
     let mut subject = task("t-1", "running", 1);
     subject.gate_automation = serde_json::from_value(json!({
         "step": "review_work",
         "queue": "mr-review",
         "episode": "input-1",
         "phase": "entering",
-        "problem": "publish a task image before automation scripts can run in task-image mode",
+        "problem": "runtime-automation is not published",
         "hooks": [],
     }))
     .unwrap();
@@ -1025,7 +1025,7 @@ fn task_details_explain_when_gate_scripts_need_a_published_task_image() {
         .collect();
 
     assert!(text.iter().any(|line| {
-        line == "  automation scripts waiting: publish a task image before automation scripts can run in task-image mode"
+        line == "  automation scripts waiting: runtime-automation is not published"
     }));
 }
 

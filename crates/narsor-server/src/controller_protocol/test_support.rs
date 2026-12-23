@@ -47,6 +47,10 @@ impl LaunchResolver for NoLaunches {
         AutomationCatalog::new(&self.catalog).load()
     }
 
+    fn set_fetch_secrets(&self) -> Option<std::collections::BTreeSet<String>> {
+        AutomationCatalog::new(&self.catalog).fetch_secrets()
+    }
+
     fn automation_script(
         &self,
         automation: &str,

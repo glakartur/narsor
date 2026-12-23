@@ -274,7 +274,7 @@ A task's launch spec has two parts, each sealed by a digest:
   title, ticket, and the profile and harness requests by name) comes only
   from the owner's catalogue and requests. The server seals it when the task
   is created.
-* **The environment** (images, runtime bundle, tools, profile, secret names)
+* **The environment** (image, runtime bundle, profile, secret names)
   is assembled by the controller from its own configuration and the
   published task image at the task's first start (see [The catalogue](../user/catalogue.md#who-reads-what)).
   The controller seals it with its own digest and reports it; the server
@@ -332,7 +332,7 @@ environment from its own configuration and the task image that the owner
 published: the profiles of `controller.local.catalog` (required: without
 it every task stops at start with a problem that names the setting), and
 the secrets of its own token store (`narsor-controller local secret set
-<name>` on that computer, value from standard input). A task that needs a secret the store does not hold stops at
+<name> --runtime runner` on that computer, value from standard input). A task that needs a secret the store does not hold stops at
 start. The controller checks the published record again before it uses
 it, and accepts no `home` source from a server beyond this machine. The
 controller also records each environment it assembles, and

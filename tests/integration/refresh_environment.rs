@@ -12,6 +12,7 @@ use std::sync::Arc;
 use chrono::{Duration, Utc};
 use narsor_api_client::api::token::TokenSource;
 use narsor_api_client::api::{ApiClient, ClientError};
+use narsor_api_client::task_image::{stale_tasks_of, TaskImageServer};
 use narsor_engine::controller_protocol::{
     CommandsQuery, ControllerIdentity, DesiredCommand, EnvironmentRefreshResult, EnvironmentReport,
     OwnerCommandRequest, ProtocolError, ProtocolService, RefreshEnvironmentRequest,
@@ -24,8 +25,8 @@ use narsor_engine::orchestration::{
 };
 use narsor_engine::persistence::ServerStatePaths;
 use narsor_protocol::controller::{
-    CreateTaskRequest, ImageCapability, LaunchRequest, PublishTaskImageRequest, TaskActionId,
-    TaskImageRecord, TaskSummary,
+    CreateTaskRequest, ImageCapability, LaunchRequest, PublishTaskImageRequest, PublishedTaskImage,
+    RuntimeKind, TaskActionId, TaskImageRecord, TaskSummary,
 };
 use narsor_server::api::{start_with_services, ApiHandle, ApiServices};
 
@@ -80,10 +81,13 @@ impl Fixture {
         )
         .expect("a loopback client");
         service
-            .publish_task_image(PublishTaskImageRequest {
-                expected_generation: None,
-                record: record(DAEMON, &[]),
-            })
+            .publish_task_image(
+                RuntimeKind::Runner,
+                PublishTaskImageRequest {
+                    expected_generation: None,
+                    record: record(DAEMON, &[]),
+                },
+            )
             .expect("the first publication");
         Self {
             _root: TempRoot(root),
@@ -172,7 +176,7 @@ impl Fixture {
         };
         let published = self
             .service
-            .published_task_image()
+            .published_task_image(RuntimeKind::Runner)
             .expect("the published record")
             .map(|published| published.record);
         let environment = narsor_controller_runtime::environment::assemble(
@@ -257,17 +261,24 @@ impl Fixture {
     /// The owner publishes a new task image of the Docker daemon
     /// `daemon` with the components `components`.
     fn publish(&self, daemon: &str, components: &[&str]) {
+        self.publish_record(record(daemon, components));
+    }
+
+    fn publish_record(&self, record: TaskImageRecord) -> PublishedTaskImage {
         let generation = self
             .service
-            .published_task_image()
+            .published_task_image(RuntimeKind::Runner)
             .unwrap()
             .map(|published| published.generation);
         self.service
-            .publish_task_image(PublishTaskImageRequest {
-                expected_generation: generation,
-                record: record(daemon, components),
-            })
-            .expect("the publication");
+            .publish_task_image(
+                RuntimeKind::Runner,
+                PublishTaskImageRequest {
+                    expected_generation: generation,
+                    record,
+                },
+            )
+            .expect("the publication")
     }
 
     /// The controller's desired command for the task, read as it polls.
@@ -444,6 +455,37 @@ async fn a_refresh_pins_the_environment_assembled_at_the_next_start_and_names_th
             .identity,
         new_identity
     );
+    fx.server.shutdown().await;
+}
+
+/// A component with only a secret changes no image. Without it an open task
+/// still has the secret until its refresh, so the publication must list the
+/// task.
+#[tokio::test]
+async fn removing_a_secret_only_component_lists_the_task_that_still_has_the_secret() {
+    let fx = Fixture::new().await;
+    let (_, lease) = fx.interrupted_task().await;
+    let mut with_secret = record(DAEMON, &["database"]);
+    with_secret.components[0].secrets = serde_json::from_value(serde_json::json!([
+        { "name": "db-password", "env": "DB_PASSWORD" }
+    ]))
+    .unwrap();
+    let mut without = with_secret.clone();
+    without.components.clear();
+    let with_secret = fx.publish_record(with_secret);
+    fx.client
+        .control_refresh_environment(TASK, &RefreshEnvironmentRequest::default())
+        .await
+        .unwrap();
+    fx.resume(&lease, "resume-1").await.expect("assembled");
+    fx.report(&lease, Observation::WorkloadLost { state_known: true });
+    let tasks = TaskImageServer::active_tasks(&fx.client).await.unwrap();
+    assert_eq!(stale_tasks_of(tasks.clone(), &with_secret), []);
+
+    let without = fx.publish_record(without);
+
+    assert_eq!(without.record.image, with_secret.record.image);
+    assert_eq!(stale_tasks_of(tasks, &without).len(), 1);
     fx.server.shutdown().await;
 }
 

@@ -83,17 +83,17 @@ use narsor_protocol::controller::{
     CapabilitiesView, ConcurrencyLimitView, ConductorReadQuery, ControllerListResponse,
     ControllerView, ConversationPageQuery, CreateEnrollmentRequest, CreateRepositoryRequest,
     CreateTaskRequest, EnrollmentResponse, ExecutionDetailsResponse, ExecutionEventsQuery,
-    ExecutionEventsResponse, ExecutionStateResponse, HarnessUsageResponse, ObserverClaimResponse,
-    ObserverDecideRequest, ObserverEffectResponse, ObserverRunReport, ObserverRunResultResponse,
-    ObserverWorkerRun, OwnerCommandRequest, RepositoryBranchesResponse, RepositoryListResponse,
-    RepositoryView, SetConcurrencyLimitRequest, SubmitInputRequest, SubmitOperatorCommandRequest,
-    ValidateWorkflowRequest, ValidateWorkflowResponse, WorkflowListResponse, WorkflowSourceRequest,
-    WorkflowSourceResponse,
+    ExecutionEventsResponse, ExecutionStateResponse, HarnessUsageResponse, ObserverClaimRequest,
+    ObserverClaimResponse, ObserverDecideRequest, ObserverEffectResponse, ObserverRunReport,
+    ObserverRunResultResponse, ObserverWorkerRun, OwnerCommandRequest, RepositoryBranchesResponse,
+    RepositoryListResponse, RepositoryView, SetConcurrencyLimitRequest, SubmitInputRequest,
+    SubmitOperatorCommandRequest, ValidateWorkflowRequest, ValidateWorkflowResponse,
+    WorkflowListResponse, WorkflowSourceRequest, WorkflowSourceResponse,
 };
 use narsor_protocol::controller::{
     CatalogSetForgetHostKeyRequest, CatalogSetForgetHostKeyResponse, CatalogSetListResponse,
     CatalogSetUpdateRequest, ObserverQueueListResponse, ObserverQueueView, PublishTaskImageRequest,
-    PublishedTaskImage, TaskImageStatus,
+    PublishedTaskImage, RuntimeKind, TaskImageStatus,
 };
 
 use super::token::{TokenCell, TokenSource};
@@ -1055,8 +1055,12 @@ impl ApiClient {
 
     /// Claims the next due observer run, for a client holding the worker
     /// key — `POST /observer/v1/worker/claim`. `None` when no run became
-    /// due while the control plane held the request.
-    pub async fn claim_observer_run(&self) -> Result<Option<ObserverWorkerRun>, ClientError> {
+    /// due while the control plane held the request. `request` says whether
+    /// the worker can run scripts at all.
+    pub async fn claim_observer_run(
+        &self,
+        request: &ObserverClaimRequest,
+    ) -> Result<Option<ObserverWorkerRun>, ClientError> {
         let url = format!("{}/observer/v1/worker/claim", self.base_url);
         let response: ObserverClaimResponse = self
             .observed("POST", &url, async {
@@ -1064,6 +1068,7 @@ impl ApiClient {
                     .send(&self.stream_http, |http, token| {
                         http.post(url.as_str())
                             .bearer_auth(token)
+                            .json(request)
                             .timeout(OBSERVER_CLAIM_TIMEOUT)
                     })
                     .await?;
@@ -1138,22 +1143,23 @@ impl ApiClient {
 
     /// The published task image record (none before the first
     /// publication) and the capability of the instance's controller, which
-    /// says where a new build must go — `GET /control/v1/task-image`.
-    pub async fn task_image(&self) -> Result<TaskImageStatus, ClientError> {
-        let url = format!("{}/control/v1/task-image", self.base_url);
+    /// says where a new build must go — `GET` of [`RuntimeKind::control_route`].
+    pub async fn task_image(&self, kind: RuntimeKind) -> Result<TaskImageStatus, ClientError> {
+        let url = format!("{}{}", self.base_url, kind.control_route());
         self.get_json(&url).await
     }
 
-    /// Publishes a task image record — `PUT /control/v1/task-image`. The
-    /// server refuses a record whose `expected_generation` is not the
+    /// Publishes a record of the runtime `kind` — `PUT` of
+    /// [`RuntimeKind::control_route`]. The server refuses a record whose `expected_generation` is not the
     /// stored one with the code `task_image_generation_conflict`, and an
     /// invalid record with `task_image_invalid`. The answer is the stored
     /// record with its new generation.
     pub async fn publish_task_image(
         &self,
+        kind: RuntimeKind,
         request: &PublishTaskImageRequest,
     ) -> Result<PublishedTaskImage, ClientError> {
-        let url = format!("{}/control/v1/task-image", self.base_url);
+        let url = format!("{}{}", self.base_url, kind.control_route());
         self.put_json(&url, request).await
     }
 

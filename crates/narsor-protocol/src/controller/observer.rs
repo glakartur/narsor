@@ -176,6 +176,28 @@ impl std::fmt::Debug for ObserverWorkerRun {
     }
 }
 
+/// The body of `POST /observer/v1/worker/claim`: whether the worker can hand
+/// every script what `runtime-automation` declares. While it cannot, the
+/// server gives it no run and shows the reason on the queues. A worker older
+/// than the body sends none.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ObserverClaimRequest {
+    /// The component secrets without a value, by name; never a value.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_secrets: Vec<String>,
+    /// Why the secrets or the host files cannot be handed over otherwise;
+    /// holds no secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+}
+
+impl ObserverClaimRequest {
+    /// Whether the worker has all that a script needs.
+    pub fn is_ready(&self) -> bool {
+        self.missing_secrets.is_empty() && self.problem.is_none()
+    }
+}
+
 /// The answer of `POST /observer/v1/worker/claim`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct ObserverClaimResponse {
@@ -516,4 +538,19 @@ pub struct ObserverQueueView {
     /// such queue. Empty for a queue that runs.
     #[serde(default)]
     pub problems: Vec<CatalogProblemView>,
+}
+
+/// Whether the automation worker hands a secret to a script as the
+/// environment variable `env`: `[A-Z_][A-Z0-9_]*`, not a variable the worker
+/// sets itself (`PATH`, `HOME`, `NARSOR_*`). The worker and the definition
+/// of `runtime-automation` share this rule.
+pub fn is_automation_secret_env(env: &str) -> bool {
+    env.bytes()
+        .next()
+        .is_some_and(|first| first.is_ascii_uppercase() || first == b'_')
+        && env
+            .bytes()
+            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
+        && !["PATH", "HOME"].contains(&env)
+        && !env.starts_with("NARSOR_")
 }

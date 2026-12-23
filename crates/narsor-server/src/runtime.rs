@@ -13,9 +13,10 @@
 //!
 //! With `server.observer.enabled: true` the daemon runs
 //! `narsor-observer-worker` as its child while no controller runs the
-//! worker from the task image ([`crate::observer_worker`]). It starts once
-//! the API listens, after the local controller, and stops first at
-//! shutdown, while the API still takes its results.
+//! worker from the published image of `runtime-automation`
+//! ([`crate::observer_worker`]). It starts once the API listens, after the
+//! local controller, and stops first at shutdown, while the API still takes
+//! its results.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::Path;
@@ -44,6 +45,7 @@ use narsor_engine::orchestration::ControlPlane;
 use narsor_engine::persistence::{DaemonInfo, DefaultHarnessSelector};
 use narsor_engine::workflows::WorkflowResolver;
 
+use narsor_shared::automation_secrets::AutomationSecretsDir;
 use narsor_shared::cli_error::{CliError, Result};
 
 /// How many times a starting daemon tries the instance lock, and the pause
@@ -106,6 +108,7 @@ pub async fn run_daemon(config: &Resolved, settings: ServerSettings) -> Result<(
     // Refused before anything starts, not after the controller enrolled.
     run.prepare()
         .map_err(|error| CliError::failure(error.to_string()))?;
+    let automation_secrets = prepare_automation_secrets(config)?;
     let ServerSettings {
         security,
         observer,
@@ -178,7 +181,7 @@ pub async fn run_daemon(config: &Resolved, settings: ServerSettings) -> Result<(
     let _scheduler = spawn_periodic_admission(Arc::clone(&control));
     // The shared catalog sets: a loop of its own, since a fetch can take
     // minutes (KTD9).
-    let catalog_sets = catalog_sets(config, &paths);
+    let catalog_sets = catalog_sets(config, &paths, &automation_secrets);
     let _catalog_sets_loop = crate::catalog_sets::spawn_loop(Arc::clone(&catalog_sets));
     // The platform admin's status route and the gateway's sleep status, on
     // the internal listener only.
@@ -248,7 +251,7 @@ pub async fn run_daemon(config: &Resolved, settings: ServerSettings) -> Result<(
                 local_controller::PROCESS_MODE_RISK
             );
         }
-        let settings = local_controller_settings(config, &plan, &api_handle)?;
+        let settings = local_controller_settings(config, &plan, &api_handle, &automation_secrets)?;
         Some(
             LocalController::start(settings, Arc::clone(&control))
                 .await
@@ -261,7 +264,7 @@ pub async fn run_daemon(config: &Resolved, settings: ServerSettings) -> Result<(
         None
     };
     let observer_worker = match observer
-        .map(|plan| server_worker(plan, config, &api_handle, &control))
+        .map(|plan| server_worker(plan, config, &api_handle, &control, &automation_secrets))
         .transpose()
     {
         Ok(worker) => worker.flatten(),
@@ -331,6 +334,18 @@ pub async fn run_daemon(config: &Resolved, settings: ServerSettings) -> Result<(
     Ok(())
 }
 
+/// The directory with the automations' secrets, for the server's own worker,
+/// its local controller and the fetch of catalog sets. The default one is
+/// created here, before any of them starts: the worker refuses a missing
+/// directory. A configured one is the owner's to create.
+pub fn prepare_automation_secrets(config: &Resolved) -> Result<AutomationSecretsDir> {
+    let secrets = AutomationSecretsDir::new(config.state_dir(), config.secrets_dir());
+    secrets
+        .prepare_default()
+        .map_err(|error| CliError::failure(format!("the automations' secrets: {error}")))?;
+    Ok(secrets)
+}
+
 /// What the daemon hands its local controller (KTD3): the state and work
 /// roots, the launch settings it resolved and the defaults of its `plan`.
 /// The controller derives its own directories below the roots (KTD7).
@@ -338,6 +353,7 @@ fn local_controller_settings(
     config: &Resolved,
     plan: &LocalControllerPlan,
     api: &ApiHandle,
+    automation_secrets: &AutomationSecretsDir,
 ) -> Result<LocalControllerSettings> {
     let program = controller_program().map_err(CliError::failure)?;
     let mut config_args = local_controller::config_args(config.file().path());
@@ -345,7 +361,7 @@ fn local_controller_settings(
         plan.network_server,
         &config.list(SettingKey::LocalWorkspaceRoots),
         config.catalog_dir(),
-        config.secrets_dir().as_deref(),
+        automation_secrets.dir(),
     ));
     Ok(LocalControllerSettings {
         program,
@@ -415,6 +431,7 @@ fn server_worker(
     config: &Resolved,
     api: &ApiHandle,
     control: &Arc<ProtocolService>,
+    automation_secrets: &AutomationSecretsDir,
 ) -> Result<Option<ServerWorker>> {
     let Ok(isolation) = plan.isolation else {
         return Ok(None);
@@ -425,7 +442,7 @@ fn server_worker(
     let settings = ObserverWorkerSettings {
         program: worker_program().map_err(CliError::failure)?,
         server: worker_url(plan.server, api.addr(), api.internal_addr()),
-        secrets_dir: plan.secrets_dir,
+        secrets_dir: automation_secrets.dir().to_path_buf(),
         isolation,
         log_directive: config.log_directive(),
         supervision: narsor_controller_runtime::Supervision::default(),
@@ -523,12 +540,13 @@ pub fn run_periodic_pass(control: &ProtocolService) -> AutoResumePass {
 }
 
 /// The shared catalog sets of the server's catalogue: fetched with git in a
-/// HOME of their own under the server's state, with the fetch secrets of the
-/// server's secrets directory (`server.observer.secrets_dir`, read whether
-/// the observer worker is on or not, KTD7).
+/// HOME of their own under the server's state, with the fetch secrets of
+/// `automation_secrets` (read whether the observer worker is on or not,
+/// KTD7).
 fn catalog_sets(
     config: &Resolved,
     paths: &narsor_engine::persistence::ServerStatePaths,
+    automation_secrets: &AutomationSecretsDir,
 ) -> Arc<crate::catalog_sets::CatalogSets> {
     let status_dir = paths.catalog_sets_dir();
     // The git HOME, the SSH host keys and the SSH key copies live beside the
@@ -540,7 +558,7 @@ fn catalog_sets(
         narsor_engine::catalog_sets::SetSync::new(
             config.catalog_dir(),
             Arc::new(fetcher),
-            config.secrets_dir(),
+            Some(automation_secrets.dir().to_path_buf()),
             status_dir,
         ),
         git,

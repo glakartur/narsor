@@ -1,0 +1,2 @@
+# Common tools: Git, certificates, curl and jq.
+install: install.sh

@@ -245,6 +245,12 @@ impl RunnerError {
     }
 }
 
+impl From<narsor_shared::home_files::FileError> for RunnerError {
+    fn from(error: narsor_shared::home_files::FileError) -> Self {
+        Self::io(error.path, error.source)
+    }
+}
+
 /// How a runner process ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunnerExit {

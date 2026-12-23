@@ -116,8 +116,9 @@ interface does not know opens *Tasks*.
   default harness, the slots, the counters `?` (tasks that ask) and `!`
   (tasks with a problem) and the usage limits of the harnesses. The view name
   (`Tasks ▾`) is a button: it drops down a menu with the five views, a
-  separator, then *Harness*, *Limit*, *Task image* (only when the task
-  image check runs, see [The task image](#the-task-image)) and *Help*. There is no *Quit*: close
+  separator, then *Harness*, *Limit*, *Runtime images* (only when the image
+  check runs and a runtime is defined, see
+  [The runtime images](#the-runtime-images)) and *Help*. There is no *Quit*: close
   the browser tab. In the menu `↓` / `↑` / `Home` / `End` move, `Enter`
   chooses, and `Esc` or a click outside closes it.
 - **Task list:** the queue in server order, with the same state icons as the
@@ -233,18 +234,23 @@ until the update ends. **Check now** asks the server to read
 The server then gets only a new or changed set from git. Only the
 installation's owner can use the page.
 
-### The task image
+### The runtime images
 
-A local `narsor-web` checks the task image for updates: at its start and
-then periodically, at most once per `client.image.check_interval`. A
-proposal shows as a banner, *A new task image is available*, with the
-changes and **Build** (or **Publish new version**), **Skip these versions**
-and **Later**. *Task image* in the menu opens a dialog with the published
-image, the last check and **Check now**. While a build runs, the banner says
-*Building the task image…*; after it, the banner shows the result and the
-stopped tasks on an older image, each with **Refresh environment**.
+A local `narsor-web` checks the image of each
+[runtime](task-image.md) for updates: at its start and then periodically, at
+most once per `client.image.check_interval`. Each runtime has its own banner
+and its own section:
 
-| `web.image_check` | `web.token` | Banner and *Task image* | Periodic check |
+| Where | What it shows |
+| --- | --- |
+| Banner *Runner image: a new version is available* (or *Automation image: …*) | The changes, with **Build** (or **Publish new version**), **Skip these versions** and **Later**. |
+| Banner during a build | *Building the image…*, then the result. After a publication of the runner image also the stopped tasks that use the older runtime, each with **Refresh environment**. |
+| Dialog *Runtime images* (the menu) | For each runtime the published image, the last check and **Check now**. |
+
+**Check now** also accepts what catalog sets changed (see
+[Changes of catalog sets](task-image.md#changes-of-catalog-sets)).
+
+| `web.image_check` | `web.token` | Banners and *Runtime images* | Periodic check |
 | --- | --- | --- | --- |
 | `false` | any | no | no |
 | `true` (default) | `server` | yes | yes |
@@ -252,11 +258,11 @@ stopped tasks on an older image, each with **Refresh environment**.
 | `true` | `passthrough`, without such a token | no | no |
 
 An operator who runs `narsor-web` next to a server sets
-`web.image_check: false`. The routes of the check (`/gateway/v1/task-image`)
-need the session token and take no value from the browser: the registry
+`web.image_check: false`. The routes of the check (`/gateway/v1/task-image` and
+`/gateway/v1/automation-image`) need the session token and take no value from the browser: the registry
 prefix, the task user and the definition come from the settings, the state
 file and the controller. See
-[The task image: check, build and publish](task-image.md).
+[The runtime images: check, build and publish](task-image.md).
 
 ## Keyboard
 

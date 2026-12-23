@@ -289,15 +289,21 @@ fn a_spec_stored_with_a_repository_or_workflow_image_verifies_and_round_trips() 
 /// local one with the sealed `task_image` definition (components, scripts,
 /// secrets and `home`) and a Kubernetes one with the built task image as its
 /// base and the runtime bundle of `runtime.yaml`. Both are only read now.
-/// Stored tasks keep verifying and are written back byte for byte.
+/// The third one is from before profiles lost their `tools`: a local task of
+/// a published image, with its components, a secret of the image's own and a
+/// tool image. Stored tasks keep verifying and are written back byte for
+/// byte.
 #[test]
-fn a_spec_stored_before_the_published_task_image_verifies_and_round_trips() {
+fn a_spec_stored_with_an_older_form_of_the_task_image_verifies_and_round_trips() {
     let cases = [
         include_str!(
             "../fixtures/persisted/launch_spec_local_sealed_task_image_before_published_image.json"
         ),
         include_str!(
             "../fixtures/persisted/launch_spec_kubernetes_task_image_and_bundle_before_published_image.json"
+        ),
+        include_str!(
+            "../fixtures/persisted/launch_spec_local_published_image_with_components_and_tools_before_tools_removal.json"
         ),
     ];
     for stored in cases {

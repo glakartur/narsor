@@ -203,7 +203,7 @@ So:
   connection.
 - **An automation every few minutes keeps it awake.** That is correct;
   `narsor-admin instance list` shows the next wake time. Without a published
-  task image no automation run is due, so it does not keep the instance awake.
+  image of `runtime-automation` no automation run is due, so it does not keep the instance awake.
 - **The automation worker sleeps too.** Kubernetes removes its Pod with the
   controller's. After the wake the controller makes a new one; the first run
   waits until its image is pulled.

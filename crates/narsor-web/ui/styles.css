@@ -367,9 +367,11 @@ button.chip:hover { outline: 1px solid var(--accent); }
   animation: rise 0.15s ease-out;
 }
 .toast-error { border-color: var(--problem); }
-.task-image-banner {
+.task-image-banners {
   position: fixed; right: 16px; bottom: 72px; z-index: 19;
-  width: min(460px, calc(100% - 32px)); max-height: 60vh; overflow-y: auto;
+  width: min(460px, calc(100% - 32px)); max-height: 60vh; overflow-y: auto; display: grid; gap: 8px;
+}
+.task-image-banner {
   background: var(--surface); border: 1px solid var(--attention); border-radius: var(--radius);
   padding: 10px 12px; box-shadow: var(--shadow); display: grid; gap: 6px;
 }

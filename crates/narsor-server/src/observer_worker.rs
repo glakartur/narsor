@@ -1,5 +1,6 @@
 //! The daemon's observer worker: `narsor-observer-worker` as a child
-//! process, while no controller runs the worker from the task image
+//! process, while no controller runs the worker from the published image of
+//! `runtime-automation`
 //! ([`ProtocolService::server_runs_automation_worker`]). Which of the two
 //! runs it can change while the daemon runs; [`follow_placement`] starts
 //! and stops the child with it.
@@ -69,7 +70,7 @@ pub struct ObserverWorkerSettings {
     pub server: String,
     /// The secrets directory: one file per secret name, flat; a run gets
     /// only the secrets its automation declares.
-    pub secrets_dir: Option<PathBuf>,
+    pub secrets_dir: PathBuf,
     /// How scripts are isolated from the worker.
     pub isolation: ScriptIsolation,
     /// The `tracing` filter of the daemon, handed on as `RUST_LOG`.
@@ -94,8 +95,6 @@ pub enum ScriptIsolation {
 pub struct ObserverPlan {
     /// The configured URL of the API, `None` for the daemon's own address.
     pub server: Option<String>,
-    /// The secrets directory, `None` for none.
-    pub secrets_dir: Option<PathBuf>,
     /// Who must run the worker, `None` to follow the controller.
     pub placement: Option<WorkerPlacement>,
     /// How the server's own worker isolates scripts, or why the server can
@@ -192,7 +191,6 @@ pub fn observer_plan(
     };
     Ok(Some(ObserverPlan {
         server: worker.server,
-        secrets_dir: worker.secrets_dir,
         placement,
         isolation,
     }))
@@ -204,9 +202,7 @@ impl ObserverWorkerSettings {
     pub fn command(&self, key: &str) -> Command {
         let mut command = Command::new(&self.program);
         command.arg("--server").arg(&self.server);
-        if let Some(dir) = &self.secrets_dir {
-            command.arg("--secrets-dir").arg(dir);
-        }
+        command.arg("--secrets-dir").arg(&self.secrets_dir);
         match &self.isolation {
             ScriptIsolation::User(user) => command.arg("--script-user").arg(user),
             ScriptIsolation::SameUser => command.arg("--insecure-same-user"),
@@ -398,7 +394,7 @@ mod tests {
         ObserverWorkerSettings {
             program,
             server: "http://127.0.0.1:4100".to_string(),
-            secrets_dir: Some(PathBuf::from("/etc/narsor/observer-secrets")),
+            secrets_dir: PathBuf::from("/etc/narsor/observer-secrets"),
             isolation: ScriptIsolation::User("narsor-observer-script".to_string()),
             log_directive: Some("info".to_string()),
             supervision: Supervision {
@@ -521,14 +517,19 @@ mod tests {
     fn the_waiver_replaces_the_script_user() {
         let mut settings = settings(PathBuf::from("narsor-observer-worker"));
         settings.isolation = ScriptIsolation::SameUser;
-        settings.secrets_dir = None;
 
         let command = settings.command("key");
 
         let args: Vec<&OsStr> = command.get_args().collect();
         assert_eq!(
             args,
-            ["--server", "http://127.0.0.1:4100", "--insecure-same-user"]
+            [
+                "--server",
+                "http://127.0.0.1:4100",
+                "--secrets-dir",
+                "/etc/narsor/observer-secrets",
+                "--insecure-same-user",
+            ]
         );
     }
 

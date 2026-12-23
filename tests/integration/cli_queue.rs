@@ -34,9 +34,9 @@ use narsor_observer_worker::worker::{
     ScriptEnd, ScriptExit, ScriptRunner, ScriptSpec, Worker, WorkerApi, WorkerOptions,
 };
 use narsor_protocol::controller::{
-    CreateTaskRequest, ObserverDecideRequest, ObserverEffectOutcome, ObserverEffectResponse,
-    ObserverQueueListResponse, ObserverQueueView, ObserverRunReport, ObserverRunResultResponse,
-    ObserverWorkerRun,
+    CreateTaskRequest, ObserverClaimRequest, ObserverDecideRequest, ObserverEffectOutcome,
+    ObserverEffectResponse, ObserverQueueListResponse, ObserverQueueView, ObserverRunReport,
+    ObserverRunResultResponse, ObserverWorkerRun,
 };
 use serde_json::json;
 
@@ -221,7 +221,10 @@ impl QueueApi for ServiceApi {
 }
 
 impl WorkerApi for ServiceApi {
-    fn claim(&self) -> BoxFuture<'_, Result<Option<ObserverWorkerRun>, ClientError>> {
+    fn claim<'a>(
+        &'a self,
+        _request: &'a ObserverClaimRequest,
+    ) -> BoxFuture<'a, Result<Option<ObserverWorkerRun>, ClientError>> {
         ready(
             self.service
                 .claim_observer_run()

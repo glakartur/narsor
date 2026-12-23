@@ -30,8 +30,8 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::str::FromStr;
 
+pub use crate::domain::SecretGrant;
 use crate::domain::{ResolvedEnvironment, SecretDelivery, SecretReference, SecretValue};
 
 use super::home::API_KEY_ENVS;
@@ -75,44 +75,6 @@ impl ProcessEnvironment {
         API_KEY_ENVS
             .into_iter()
             .filter(|name| self.secrets.iter().all(|(secret, _)| secret != name))
-    }
-}
-
-/// A mounted secret the backend asks the runner to deliver beside the ones
-/// the task's environment names (`--deliver-secret`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SecretGrant {
-    /// The file name in the secrets directory.
-    pub name: String,
-    /// How its tool expects it.
-    pub delivery: SecretDelivery,
-}
-
-impl FromStr for SecretGrant {
-    type Err = String;
-
-    /// Parses `<name>=env:<VARIABLE>` or `<name>=file:<path relative to
-    /// HOME>`. The name is before the first `=`, so a path may hold one.
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        let malformed = || format!("'{value}' is not <name>=env:<VARIABLE> or <name>=file:<path>");
-        let (name, delivery) = value.split_once('=').ok_or_else(malformed)?;
-        let delivery = match delivery.split_once(':') {
-            Some(("env", variable)) => SecretDelivery::Env(variable.to_string()),
-            Some(("file", path)) => SecretDelivery::File(path.to_string()),
-            _ => return Err(malformed()),
-        };
-        if !is_plain_name(name) {
-            return Err(format!(
-                "'{value}': the secret name must be one plain path component"
-            ));
-        }
-        if let Some(problem) = delivery.problem() {
-            return Err(format!("'{value}': {problem}"));
-        }
-        Ok(Self {
-            name: name.to_string(),
-            delivery,
-        })
     }
 }
 

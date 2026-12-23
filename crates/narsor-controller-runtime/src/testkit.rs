@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::backend::{
     ArchiveProgress, BackendError, BackendErrorKind, BackendResult, ExecutionBackend, Provisioned,
-    ReaderStart, Removal, TaskObservation, TaskResources, WorkerInstance, WorkerLaunch,
+    ReaderStart, Removal, TaskObservation, TaskResources, WorkerInstance, WorkerLaunch, WorkerSpec,
     WorkloadLaunch, WorkloadPhase, WorkloadState,
 };
 use crate::controller::ControllerLink;
@@ -336,8 +336,8 @@ impl<B: ExecutionBackend> ExecutionBackend for Probed<B> {
         self.inner.runs_automation_worker()
     }
 
-    async fn prepare_automation_worker(&self, image: &str) -> BackendResult<()> {
-        self.inner.prepare_automation_worker(image).await
+    async fn prepare_automation_worker(&self, worker: &WorkerSpec) -> BackendResult<()> {
+        self.inner.prepare_automation_worker(worker).await
     }
 
     async fn observe_automation_worker(&self) -> BackendResult<Option<WorkerInstance>> {

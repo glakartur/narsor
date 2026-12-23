@@ -1,0 +1,14 @@
+# Claude Code, the agent of a task.
+#
+# Script paths are relative to this folder; `{ inline: "…" }` is the script
+# itself.
+install: install.sh
+version: version.sh
+secrets:
+  # The output of `claude setup-token`.
+  - { name: claude-token, env: CLAUDE_CODE_OAUTH_TOKEN }
+# Files of this computer copied into the private HOME at every start (only the
+# local Docker mode). A source that does not exist refuses the task, so this
+# is off here:
+# home:
+#   - { from: ~/.claude/skills, to: .claude/skills }

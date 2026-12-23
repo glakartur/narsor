@@ -1,0 +1,13 @@
+# The runtime of automation scripts: copy this directory, with components/, to
+# {catalog}/runtime/.
+#
+# Every automation script runs in this image in the Docker work mode and on
+# Kubernetes, and gets the secrets of all its components. Their values are
+# separate from the values of the tasks
+# (`narsor-cli secret set <name> --runtime automation`). Narsor supplies narsor-cli to the
+# scripts: do not list it. The keys are those of runtime-runner.yaml.
+base: debian:trixie-slim
+
+components:
+  - base-tools
+  - glab

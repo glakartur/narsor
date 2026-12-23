@@ -5,7 +5,7 @@
 //! | What | Where |
 //! | --- | --- |
 //! | profiles (R16) | `{catalog}/profiles/{id}.yaml` — [`ProfileRecord`] |
-//! | task image, its tools and secrets (KTD4) | the record the owner published (`GET /controller/v1/task-image`) |
+//! | task image, with the secrets and host files of its components (KTD4) | the record the owner published (`GET /controller/v1/task-image`) |
 //! | runtime bundle (R20, KTD6) | the controller's configuration ([`RUNTIME_BUNDLE_ENV`]) |
 //!
 //! [`assemble`] turns a controller spec, the controller's

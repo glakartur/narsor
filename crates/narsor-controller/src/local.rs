@@ -111,7 +111,8 @@ use narsor_controller_runtime::environment::{
     CatalogLayout, ControllerKind, EnvironmentConfig, SecretLocator,
 };
 use narsor_controller_runtime::{Controller, ControllerConfig};
-use narsor_protocol::controller::ImageUser;
+use narsor_protocol::controller::{ImageUser, RuntimeKind};
+use narsor_shared::automation_secrets::AutomationSecretsDir;
 use narsor_shared::config::local_controller::{self, LocalMode, RemoteRepositories};
 use narsor_shared::config::{Flags, HarnessHome, HomeMode, Resolved, SettingKey, Source};
 use paths::{ControllerStatePaths, ControllerWorkPaths};
@@ -223,10 +224,12 @@ pub struct LocalArgs {
     #[arg(long = "default-catalog", hide = true, value_name = "DIRECTORY")]
     pub default_catalog: Option<PathBuf>,
 
-    /// The secrets of the automations, one file per name (the server's
-    /// `server.observer.secrets_dir`): in the Docker mode the automation
-    /// worker gets a copy, no task does.
-    #[arg(long, hide = true, value_name = "DIRECTORY")]
+    /// The secrets of the automations, one file per name (what the server
+    /// uses: `server.observer.secrets_dir` or its default): in the Docker
+    /// mode the automation worker gets a copy, no task does. Without it the
+    /// worker has no secrets, and does not start when `runtime-automation`
+    /// has some: a controller never takes the default directory by itself.
+    #[arg(long, value_name = "DIRECTORY")]
     pub automation_secrets_dir: Option<PathBuf>,
 }
 
@@ -234,10 +237,10 @@ pub struct LocalArgs {
 /// `narsor-cli` runs for the operator.
 #[derive(Debug, Clone, clap::Subcommand)]
 pub enum LocalCommand {
-    /// Manages the controller's token store.
+    /// Stores a secret for the tasks or for the automations.
     #[command(hide = true)]
     Secret {
-        /// What to do with the store.
+        /// What to do with the secret.
         #[command(subcommand)]
         command: SecretCommand,
     },
@@ -339,13 +342,14 @@ pub enum DockerCommand {
 /// What `narsor-controller local image` can do.
 #[derive(Debug, Clone, clap::Subcommand)]
 pub enum ImageCommand {
-    /// Compares the task image definition with the published record and
-    /// writes the findings to the task image state; does nothing while the
+    /// Compares the definition of a runtime with its published record and
+    /// writes the findings to the state of its image; does nothing while the
     /// last check is younger than the interval, unless forced. Prints
     /// `{"checked": bool, "proposal": bool}`.
     Check(ImageCheckArgs),
-    /// Builds the task image (pushes it with `--push`) and stores the
-    /// record waiting for publication in the task image state. Prints
+    /// Builds the image of a runtime (pushes it with `--push`) and stores
+    /// the record waiting for publication in the state of its image. Keeps
+    /// the published image when nothing in it changes. Prints
     /// `{"image": "...", "pushed": bool}`.
     Build(ImageBuildArgs),
 }
@@ -361,9 +365,20 @@ pub enum SecretCommand {
 /// Arguments of `narsor-controller local secret set`.
 #[derive(Debug, Clone, Args)]
 pub struct SecretSetArgs {
-    /// The secret's name, as a component of the task image names it.
+    /// The secret's name, as a component names it.
     #[arg(value_name = "NAME")]
     pub name: String,
+
+    /// Who gets the value: `runner` for tasks, `automation` for automation
+    /// scripts.
+    #[arg(long, value_name = "runner|automation")]
+    pub runtime: RuntimeKind,
+
+    /// The directory of the automations' secrets
+    /// (`server.observer.secrets_dir`). Defaults to the server's default
+    /// below the state root.
+    #[arg(long, value_name = "DIRECTORY")]
+    pub automation_secrets_dir: Option<PathBuf>,
 
     /// The state root of the controller whose store this is. Defaults to
     /// that of a controller started by hand.
@@ -577,24 +592,36 @@ fn replaced_flag(flag: &str, replacement: &str) -> ControllerError {
     ))
 }
 
-/// `local secret set`: the value from `input`, stored in the controller's
-/// token store.
+/// `local secret set`: the value from `input`, stored for the tasks in the
+/// controller's token store or for the automations in their directory.
 fn secret_set(args: &SecretSetArgs, input: &mut impl std::io::Read) -> Result<(), ControllerError> {
     let root = state_root(args.state_root.as_deref(), args.credential_file.as_deref())?;
     let mut text = String::new();
     input.read_to_string(&mut text).map_err(|error| {
         ControllerError::failure(format!("cannot read the value from stdin: {error}"))
     })?;
-    let store = secrets::SecretStore::of(&ControllerStatePaths::new(root));
+    let store = match args.runtime {
+        RuntimeKind::Runner => secrets::SecretStore::of(&ControllerStatePaths::new(root)),
+        RuntimeKind::Automation => secrets::SecretStore::of_automations(AutomationSecretsDir::new(
+            root,
+            args.automation_secrets_dir.clone(),
+        )),
+    };
     store
         .set(&args.name, secrets::value_from_input(&text))
         .map_err(|error| match error {
-            secrets::SecretError::Io { .. } => ControllerError::failure(error.to_string()),
+            secrets::SecretError::Io { .. } | secrets::SecretError::Directory(_) => {
+                ControllerError::failure(error.to_string())
+            }
             _ => ControllerError::usage(error.to_string()),
         })?;
     eprintln!(
-        "narsor-controller: stored secret '{}' in {}",
+        "narsor-controller: stored secret '{}' for the {} in {}",
         args.name,
+        match args.runtime {
+            RuntimeKind::Runner => "tasks",
+            RuntimeKind::Automation => "automations",
+        },
         store.dir().display()
     );
     Ok(())
@@ -1470,7 +1497,7 @@ mod tests {
             true,
             &["/srv/repos".into()],
             Path::new("/srv/catalog"),
-            Some(Path::new("/srv/secrets")),
+            Path::new("/srv/secrets"),
         );
         let started =
             <Command as clap::Parser>::try_parse_from(std::iter::once("local".into()).chain(given))

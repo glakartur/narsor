@@ -48,7 +48,7 @@ pub struct LocalControllerPlan {
     /// consent: the daemon warns at start.
     pub process_mode: bool,
     /// Tasks run in Docker, so this controller can run the automation
-    /// worker from the task image.
+    /// worker from the published image of `runtime-automation`.
     pub docker_mode: bool,
 }
 

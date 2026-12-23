@@ -54,6 +54,7 @@ use crate::controller_protocol::{
     SubmitOperatorCommandRequest, TaskSummary,
 };
 use crate::domain::display::safe_link_url;
+use narsor_api_client::task_image::text::title as image_title;
 use narsor_protocol::controller::{
     OperatorCommand, OperatorCommandStatus, ResolvedActionSend, RunnerState, TaskActionFieldKind,
     TaskActionId, TaskActionKind, TaskActionOffer, TaskActionSend, TaskActionSurface, TaskState,
@@ -1651,8 +1652,9 @@ fn launch_browser(url: &str) -> std::io::Result<()> {
 /// details.
 pub fn render(frame: &mut Frame, area: Rect, app: &mut TaskApp, styles: &Styles) -> Option<Rect> {
     // The dialog's lines are read before the overlay is borrowed to draw.
-    let image_lines = matches!(app.overlay, Some(Overlay::TaskImage(_)))
-        .then(|| app.task_image_lines())
+    let image_lines = app
+        .task_image_dialog()
+        .map(|dialog| app.task_image_lines(dialog.runtime()))
         .unwrap_or_default();
     let title = app
         .overlay
@@ -1687,7 +1689,15 @@ pub fn render(frame: &mut Frame, area: Rect, app: &mut TaskApp, styles: &Styles)
         }
         Overlay::Limit(list) => render_list(frame, area, "Task limit", list.chooser_mut(), styles),
         Overlay::TaskImage(dialog) => {
-            render_task_image(frame, area, &image_lines, dialog.chooser_mut(), styles)
+            let title = image_title(dialog.runtime());
+            render_task_image(
+                frame,
+                area,
+                title,
+                &image_lines,
+                dialog.chooser_mut(),
+                styles,
+            )
         }
     };
     Some(place)
@@ -1817,10 +1827,11 @@ fn render_list(
     place
 }
 
-/// The Task image dialog: what is known, then the entries.
+/// The dialog of an image: what is known, then the entries.
 fn render_task_image(
     frame: &mut Frame,
     area: Rect,
+    title: &str,
     lines: &[(LineKind, String)],
     chooser: &mut Chooser,
     styles: &Styles,
@@ -1838,7 +1849,7 @@ fn render_task_image(
         .saturating_add(list_rows)
         .saturating_add(2);
     let place = popup(area, width, height.min(area.height.saturating_sub(2)));
-    let inner = framed(frame, place, Role::Focus, "Task image", styles);
+    let inner = framed(frame, place, Role::Focus, title, styles);
     // The list keeps at least a few rows on a low screen; the text gives way.
     let list_height = list_rows.min(inner.height).max(inner.height.min(4));
     let text_height = inner.height.saturating_sub(list_height).saturating_sub(1);

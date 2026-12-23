@@ -443,13 +443,14 @@ pub enum SettingKey {
     /// server's own listening address, which network mode cannot use (its
     /// requests must come through the TLS proxy).
     ObserverServerUrl,
-    /// The observer worker's secrets directory: one file per secret name,
-    /// flat; an automation's script gets only the secrets the automation
-    /// declares. Empty: no secrets.
+    /// The directory with the automations' secrets: one file per secret name,
+    /// flat. Empty: the default directory below `server.state`
+    /// ([`crate::automation_secrets::AutomationSecretsDir`]).
     ObserverSecretsDir,
     /// Where automation scripts run: `server` on the host/server worker, or
-    /// `task_image` in the controller's published task image. Empty selects
-    /// automatically from the controller's image capability.
+    /// `task_image` in the published image of `runtime-automation`, which the
+    /// controller runs. Empty selects automatically from the controller's
+    /// image capability.
     ObserverPlacement,
     /// The system user observer scripts run as; must not be the server's.
     ObserverScriptUser,
@@ -479,9 +480,11 @@ pub enum SettingKey {
     /// Host directories a task of this local controller may use as its
     /// workspace; not set: `server.local_workspace_roots`.
     LocalControllerWorkspaceRoots,
-    /// The catalogue this local controller reads `runtime/runtime.yaml` and
-    /// `profiles/` from when it assembles a task's environment; empty: the
-    /// catalogue of the server that starts it (`server.catalog`).
+    /// The catalogue this local controller reads `profiles/` from when it
+    /// assembles a task's environment, and `runtime/runtime-runner.yaml` and
+    /// `runtime/runtime-automation.yaml` when it confirms the host files of
+    /// tasks and of automation scripts; empty: the catalogue of the server
+    /// that starts it (`server.catalog`).
     LocalControllerCatalog,
     /// What a local controller serving a control plane beyond this machine
     /// does with a repository address that server sends: `approve` (a new

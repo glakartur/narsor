@@ -1,8 +1,10 @@
 //! Keeps the instance's one automation worker: the workload that runs the
-//! automations' scripts from the published task image.
+//! automations' scripts from the published image of `runtime-automation`.
 //!
 //! The server says in every heartbeat answer whether this controller must
-//! run a worker and from which image. The rules are the same on every
+//! run a worker, from which image, and which secrets and host files it hands
+//! to the scripts. The three together are the worker's identity
+//! ([`WorkerSpec::identity`]). The rules are the same on every
 //! platform; a backend only observes, creates and removes
 //! ([`ExecutionBackend::observe_automation_worker`] and the operations next
 //! to it).
@@ -11,8 +13,8 @@
 //! | --- | --- | --- |
 //! | nothing | no | none |
 //! | nothing | yes | issue a credential, create the worker |
-//! | a worker of this controller, from the wanted image | yes | leave it |
-//! | any other worker (another image, an earlier controller's) | any | remove it, create only once it is gone |
+//! | a worker of this controller, with the wanted identity | yes | leave it |
+//! | any other worker (another image, other secrets, an earlier controller's) | any | remove it, create only once it is gone |
 //! | a worker that ended | yes | remove it, create again after a pause |
 //!
 //! Two workers never exist at once: a worker is created only in a pass that
@@ -31,10 +33,9 @@ use narsor_protocol::controller::{
 
 use crate::backend::{
     BackendError, BackendErrorKind, ExecutionBackend, RunnerCredential, WorkerInstance,
-    WorkerLaunch, WorkerPhase,
+    WorkerLaunch, WorkerPhase, WorkerSpec,
 };
 use crate::controller::{refusal_of, ControllerLink, Interrupt, Progress};
-use crate::environment::published_image;
 
 /// Pause after the first failure of a worker.
 const FIRST_PAUSE: Duration = Duration::from_secs(5);
@@ -49,8 +50,8 @@ const HEALTHY_AFTER: Duration = Duration::from_secs(60);
 /// What a controller remembers of the automation worker between passes.
 #[derive(Debug, Default)]
 pub(crate) struct AutomationWorker {
-    /// The pinned image the wanted worker runs from; `None`: no worker.
-    wanted: Option<String>,
+    /// The wanted worker; `None`: no worker.
+    wanted: Option<WorkerSpec>,
     /// The incarnation this controller created and did not give up.
     current: Option<String>,
     /// The incarnation whose credential is revoked once the worker is gone;
@@ -73,23 +74,22 @@ impl AutomationWorker {
         }
     }
 
-    /// Takes in what the server wants. Another image is tried at once,
+    /// Takes in what the server wants. Another worker is tried at once,
     /// whatever the last one failed with.
     pub(crate) fn want(&mut self, wanted: Option<WantedAutomationWorker>) {
-        let image = match wanted.map(|worker| published_image(&worker.image)) {
-            None => None,
-            Some(Ok(image)) => Some(image.pinned),
-            Some(Err(problem)) => {
+        let wanted = match wanted.as_ref().map(WorkerSpec::of).transpose() {
+            Ok(wanted) => wanted,
+            Err(problem) => {
                 self.wanted = None;
-                self.problem = Some(problem.to_string());
+                self.problem = Some(problem);
                 return;
             }
         };
-        if self.wanted != image {
+        if self.wanted != wanted {
             self.failures = 0;
             self.retry_at = None;
             self.problem = None;
-            self.wanted = image;
+            self.wanted = wanted;
         }
     }
 
@@ -153,7 +153,7 @@ impl AutomationWorker {
         now: Instant,
     ) -> Progress {
         let keep = self.current.as_ref() == Some(&worker.incarnation)
-            && self.wanted.as_ref() == Some(&worker.image);
+            && self.wanted.as_ref().map(WorkerSpec::identity) == Some(worker.identity);
         let removing = worker.phase == WorkerPhase::Removing;
         if keep {
             match worker.phase {
@@ -201,13 +201,13 @@ impl AutomationWorker {
             }
             self.to_revoke = None;
         }
-        let Some(image) = self.wanted.clone() else {
+        let Some(worker) = self.wanted.clone() else {
             return Ok(Progress::Settled);
         };
         if self.retry_at.is_some_and(|at| now < at) {
             return Ok(Progress::Settled);
         }
-        match backend.prepare_automation_worker(&image).await {
+        match backend.prepare_automation_worker(&worker).await {
             Ok(()) => {}
             Err(BackendError {
                 kind: BackendErrorKind::Waiting,
@@ -235,14 +235,14 @@ impl AutomationWorker {
         };
         let launch = WorkerLaunch {
             incarnation: incarnation.clone(),
-            image,
+            worker,
             control_plane_url: control_plane_url.to_string(),
             credential: RunnerCredential::new(issued.credential),
         };
         self.absent = false;
         match backend.create_automation_worker(&launch).await {
             Ok(()) => {
-                tracing::info!(image = %launch.image, "controller: created the automation worker");
+                tracing::info!(image = %launch.worker.image, "controller: created the automation worker");
                 self.to_revoke = None;
                 self.current = Some(incarnation);
                 Ok(Progress::Settled)

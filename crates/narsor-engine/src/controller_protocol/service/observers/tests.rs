@@ -31,9 +31,9 @@ use crate::orchestration::{
 };
 use crate::persistence::ServerStatePaths;
 use narsor_protocol::controller::{
-    AutomationWorkerReport, HeartbeatRequest, ImageCapability, ImageUser,
-    ObserverWorkerCredentialRequest, PublishTaskImageRequest, ReportedGate, TaskImageBase,
-    TaskImageRecord, TaskImageReference, TASK_IMAGE_RECORD_VERSION,
+    AutomationWorkerReport, HeartbeatRequest, ImageCapability, ImageUser, ObserverClaimRequest,
+    ObserverWorkerCredentialRequest, PublishTaskImageRequest, ReportedGate, RuntimeKind,
+    TaskImageBase, TaskImageRecord, TaskImageReference, TASK_IMAGE_RECORD_VERSION,
 };
 
 /// A clock the test moves by hand.
@@ -126,10 +126,10 @@ impl Fixture {
         }
     }
 
-    /// An enrolled controller that runs the automation worker, with a
-    /// published task image.
+    /// An enrolled controller that runs the automation worker, with
+    /// `runtime-automation` published.
     fn worker_controller(&self) -> ControllerIdentity {
-        self.publish_task_image();
+        self.publish_runtime(RuntimeKind::Automation, json!([]));
         let controller = self.enrolled_controller();
         self.service
             .heartbeat(
@@ -140,32 +140,40 @@ impl Fixture {
         controller
     }
 
-    /// Publishes a task image; returns its reference.
-    fn publish_task_image(&self) -> TaskImageReference {
+    /// Publishes `kind` with `components` for the first time; returns its
+    /// image.
+    fn publish_runtime(
+        &self,
+        kind: RuntimeKind,
+        components: serde_json::Value,
+    ) -> TaskImageReference {
         let digest = format!("sha256:{}", "a".repeat(64));
         let image = TaskImageReference::Registry {
             reference: format!("registry.test/task@{digest}"),
         };
         self.service
-            .publish_task_image(PublishTaskImageRequest {
-                expected_generation: None,
-                record: TaskImageRecord {
-                    version: TASK_IMAGE_RECORD_VERSION,
-                    image: image.clone(),
-                    user: ImageUser {
-                        uid: 1000,
-                        gid: 1000,
+            .publish_task_image(
+                kind,
+                PublishTaskImageRequest {
+                    expected_generation: None,
+                    record: TaskImageRecord {
+                        version: TASK_IMAGE_RECORD_VERSION,
+                        image: image.clone(),
+                        user: ImageUser {
+                            uid: 1000,
+                            gid: 1000,
+                        },
+                        base: TaskImageBase {
+                            reference: "debian:trixie-slim".into(),
+                            digest: None,
+                        },
+                        tools: Default::default(),
+                        secrets: Vec::new(),
+                        components: serde_json::from_value(components).unwrap(),
+                        definition_hash: "b".repeat(64),
                     },
-                    base: TaskImageBase {
-                        reference: "debian:trixie-slim".into(),
-                        digest: None,
-                    },
-                    tools: Default::default(),
-                    secrets: Vec::new(),
-                    components: Vec::new(),
-                    definition_hash: "b".repeat(64),
                 },
-            })
+            )
             .unwrap();
         image
     }
@@ -537,32 +545,163 @@ fn worker_policy(placement: Option<WorkerPlacement>) -> AutomationWorkerPolicy {
     }
 }
 
+/// Covers AE5 and AE6: the runner's image is neither used for scripts nor
+/// does a new one touch their worker.
 #[test]
-fn an_unpublished_task_image_holds_automation_runs_without_counting_a_failure() {
+fn scripts_wait_for_their_own_runtime_whatever_is_published_for_the_runner() {
     let fx = Fixture::new();
     fx.queue("jira-intake", "jira-new", ObserverMode::Always);
     let pair = key("jira-intake", "jira-new");
     let controller = fx.enrolled_controller();
     let report = reporting(Some(AutomationWorkerReport::default()));
+    fx.publish_runtime(RuntimeKind::Runner, json!([]));
     let answer = fx.service.heartbeat(&controller, report.clone()).unwrap();
     assert_eq!(answer.automation_worker, None, "no image, no worker");
 
     fx.service.observer_pass();
     assert!(fx.service.observers().load(&pair).unwrap().is_none());
     assert!(fx.claim().is_none());
-    assert!(fx.service.observer_queues_of(&owner()).unwrap().queues[0]
-        .problem
-        .as_deref()
-        .is_some_and(|problem| problem.contains("publish a task image")));
+    let shown = queue_problem(&fx).expect("a reason");
+    assert!(
+        shown.contains("runtime-automation")
+            && shown.contains("narsor-cli image build --runtime automation"),
+        "{shown}"
+    );
 
-    let published = fx.publish_task_image();
+    let published = fx.publish_runtime(RuntimeKind::Automation, json!([]));
     assert_eq!(fx.service.observer_pass().due, vec![pair]);
-    assert!(fx.claim().is_some(), "publishing an image releases the run");
+    assert!(fx.claim().is_some(), "publishing releases the run");
     let answer = fx.service.heartbeat(&controller, report).unwrap();
     assert_eq!(
         answer.automation_worker.map(|worker| worker.image),
         Some(published)
     );
+}
+
+fn queue_problem(fx: &Fixture) -> Option<String> {
+    fx.service.observer_queues_of(&owner()).unwrap().queues[0]
+        .problem
+        .clone()
+}
+
+/// `glab` with a secret, as a published component.
+fn glab() -> serde_json::Value {
+    json!([{
+        "name": "glab",
+        "script_hash": format!("sha256:{}", "c".repeat(64)),
+        "secrets": [{ "name": "gitlab-token", "env": "GITLAB_TOKEN" }],
+    }])
+}
+
+/// Covers AE4: whatever the worker lacks, the run waits without a failure
+/// and starts once the worker has it.
+#[test]
+fn a_run_waits_for_what_the_worker_lacks_and_starts_once_it_has_it() {
+    let missing = ObserverClaimRequest {
+        missing_secrets: vec!["gitlab-token".into()],
+        problem: None,
+    };
+    let broken = ObserverClaimRequest {
+        missing_secrets: Vec::new(),
+        problem: Some(format!("no \u{1b}[31m~/.config{}", "x".repeat(5000))),
+    };
+    let many = ObserverClaimRequest {
+        missing_secrets: std::iter::once("\u{1b}[31mred".to_string())
+            .chain((1..=30).map(|index| format!("secret-{index}")))
+            .collect(),
+        problem: None,
+    };
+    let cases = [
+        (
+            "a missing value",
+            Some(missing),
+            vec!["'gitlab-token'", "'narsor-observer-secrets'"],
+            700,
+        ),
+        ("HOME", Some(broken), vec!["~/.config"], 700),
+        ("an older worker", None, vec!["older"], 700),
+        (
+            "too many names, one of them unsafe",
+            Some(many),
+            vec!["(unreadable name)", "11 more secrets have no value"],
+            3000,
+        ),
+    ];
+    for (case, lacking, expected, longest) in cases {
+        let fx = Fixture::new();
+        fx.queue("jira-intake", "jira-new", ObserverMode::Always);
+        let pair = key("jira-intake", "jira-new");
+        fx.publish_runtime(RuntimeKind::Automation, glab());
+        let controller = fx.enrolled_controller();
+        let answer = fx
+            .service
+            .heartbeat(
+                &controller,
+                reporting(Some(AutomationWorkerReport::default())),
+            )
+            .unwrap();
+        let wanted = answer.automation_worker.expect("a worker");
+        assert_eq!(wanted.components[0].secrets[0].name, "gitlab-token");
+        let worker = worker_credential(&fx, &controller, "worker-1").unwrap();
+        fx.service.observer_pass();
+
+        for _ in 0..7 {
+            let claimed = fx.service.claim_observer_run_as(&worker, lacking.as_ref());
+            assert!(claimed.unwrap().is_none(), "{case}");
+            fx.service.observer_pass();
+            fx.advance(INTERVAL as i64);
+        }
+        let shown = queue_problem(&fx).expect(case);
+        for expected in expected {
+            assert!(shown.contains(expected), "{case}: {shown}");
+        }
+        assert!(
+            !shown.contains('\u{1b}') && shown.len() < longest,
+            "{case}: {shown}"
+        );
+        assert_eq!(
+            fx.service.sleep_verdict(true),
+            SleepVerdict::Idle { until: None },
+            "{case}"
+        );
+        let record = fx.record(&pair);
+        assert_eq!(record.consecutive_failures, 0, "{case}");
+        assert_eq!(record.state, AutomationState::Active, "{case}");
+
+        let ready = ObserverClaimRequest::default();
+        let claim = || {
+            fx.service
+                .claim_observer_run_as(&worker, Some(&ready))
+                .unwrap()
+        };
+        let first = claim();
+        fx.service.observer_pass();
+        assert!(first.or_else(claim).is_some(), "{case}: the run starts");
+        assert_eq!(queue_problem(&fx), None, "{case}");
+    }
+}
+
+/// What a worker said ends with it, and a worker older than the claim's
+/// body runs scripts that need nothing of the runtime.
+#[test]
+fn only_the_current_worker_and_what_the_runtime_declares_can_hold_the_scripts() {
+    let fx = Fixture::new();
+    fx.queue("jira-intake", "jira-new", ObserverMode::Always);
+    let controller = fx.worker_controller();
+    let first = worker_credential(&fx, &controller, "worker-1").unwrap();
+    let lacking = ObserverClaimRequest {
+        missing_secrets: vec!["gitlab-token".into()],
+        problem: None,
+    };
+    let held = fx.service.claim_observer_run_as(&first, Some(&lacking));
+    assert!(held.unwrap().is_none());
+    assert!(queue_problem(&fx).is_some());
+
+    let second = worker_credential(&fx, &controller, "worker-2").unwrap();
+    assert_eq!(queue_problem(&fx), None);
+    fx.service.observer_pass();
+    let claimed = fx.service.claim_observer_run_as(&second, None);
+    assert!(claimed.unwrap().is_some());
 }
 
 #[test]
@@ -613,7 +752,7 @@ fn the_worker_runs_where_the_controller_and_the_setting_put_it() {
         let mut fx = Fixture::new();
         fx.service.automation_worker = worker_policy(case.placement);
         fx.queue("jira-intake", "jira-new", ObserverMode::Always);
-        fx.publish_task_image();
+        fx.publish_runtime(RuntimeKind::Automation, json!([]));
         let controller = fx.enrolled_controller();
         let report = reporting(case.capable.then(AutomationWorkerReport::default));
 
@@ -653,7 +792,7 @@ fn the_worker_runs_where_the_controller_and_the_setting_put_it() {
 fn the_reason_a_controllers_worker_does_not_run_is_shown_on_its_queues() {
     let fx = Fixture::new();
     fx.queue("jira-intake", "jira-new", ObserverMode::Always);
-    fx.publish_task_image();
+    fx.publish_runtime(RuntimeKind::Automation, json!([]));
     let controller = fx.enrolled_controller();
 
     fx.service
@@ -700,10 +839,14 @@ fn a_replaced_worker_never_gets_the_run_its_successor_waits_for() {
 
     // A claim the old worker still holds open looks again at every wake.
     assert!(matches!(
-        fx.service.claim_observer_run_as(&old),
+        fx.service.claim_observer_run_as(&old, None),
         Err(ProtocolError::Unauthorized)
     ));
-    assert!(fx.service.claim_observer_run_as(&new).unwrap().is_some());
+    assert!(fx
+        .service
+        .claim_observer_run_as(&new, None)
+        .unwrap()
+        .is_some());
 }
 
 #[test]
@@ -734,7 +877,7 @@ fn a_revoked_controller_loses_its_identity_and_worker_whatever_the_workers_state
 fn the_server_and_a_controller_never_run_a_worker_at_the_same_time() {
     let fx = Fixture::new();
     let controller = fx.enrolled_controller();
-    fx.publish_task_image();
+    fx.publish_runtime(RuntimeKind::Automation, json!([]));
     let capable = reporting(Some(AutomationWorkerReport::default()));
     assert!(fx.service.issue_observer_worker_key().is_some());
 
@@ -795,7 +938,7 @@ fn an_instance_whose_scripts_wait_for_an_image_may_sleep() {
         SleepVerdict::Idle { until: None }
     );
 
-    fx.publish_task_image();
+    fx.publish_runtime(RuntimeKind::Automation, json!([]));
     assert_ne!(
         fx.service.sleep_verdict(true),
         SleepVerdict::Idle { until: None }

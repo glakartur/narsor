@@ -198,6 +198,11 @@ fn stored_summary(
             .pinned_environment()
             .and_then(|environment| environment.base_image.as_ref())
             .map(|image| image.pinned.clone()),
+        task_image_access: record
+            .launch_spec
+            .pinned_environment()
+            .filter(|environment| environment.base_image.is_some())
+            .map(|environment| environment.task_image_access()),
         archive: record.archive.clone(),
         observation: record.observed.as_ref().map(|observed| ObservationView {
             observation: observed.observation,

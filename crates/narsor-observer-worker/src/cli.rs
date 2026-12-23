@@ -10,11 +10,13 @@ use std::path::PathBuf;
 
 use clap::Parser;
 use narsor_api_client::api::{ApiClient, ClientError, TokenSource};
-use narsor_protocol::controller::OBSERVER_WORKER_KEY_ENV;
+use narsor_model::domain::{SecretDelivery, SecretGrant};
+use narsor_protocol::controller::{is_automation_secret_env, OBSERVER_WORKER_KEY_ENV};
+use narsor_shared::home_files::{mirror_secrets, HomeSource};
 
 use crate::worker::{
-    check_secrets_dir, copy_secrets, current_uid, inheritable_environment, ProcessRunner,
-    ScriptUser, Worker, WorkerOptions, CLAIM_PAUSE,
+    check_secrets_dir, current_uid, inheritable_environment, ProcessRunner, ScriptUser, Worker,
+    WorkerOptions, CLAIM_PAUSE,
 };
 
 /// The program's exit code on success.
@@ -48,12 +50,23 @@ pub struct WorkerArgs {
     #[arg(long, value_name = "DIRECTORY")]
     pub secrets_dir: Option<PathBuf>,
 
-    /// Copy the files of this directory into `--secrets-dir` at start,
-    /// which is made for the worker alone: for a mounted Kubernetes Secret,
-    /// whose directory cannot be closed to other users. A Secret changed
-    /// later is not copied again.
+    /// Keep `--secrets-dir`, which is made for the worker alone, a copy of
+    /// this directory: for a mounted Kubernetes Secret, whose directory
+    /// cannot be closed to other users. Copied again before each claim.
     #[arg(long, value_name = "DIRECTORY", requires = "secrets_dir")]
     pub secrets_source: Option<PathBuf>,
+
+    /// Hand this secret of `--secrets-dir` to every script, as an
+    /// environment variable or as a file in HOME
+    /// (`<name>=env:<VARIABLE>` or `<name>=file:<path relative to HOME>`;
+    /// repeatable). While it has no value no script runs.
+    #[arg(long, value_name = "SECRET", conflicts_with = "script_user")]
+    pub deliver_secret: Vec<SecretGrant>,
+
+    /// Copy this file or directory into the scripts' HOME before each claim
+    /// (`<source>=<target relative to HOME>`; repeatable).
+    #[arg(long, value_name = "SOURCE=TARGET", conflicts_with = "script_user")]
+    pub home_source: Vec<HomeSource>,
 
     /// Run scripts as this system user, which must not be able to read the
     /// secrets directory or the worker's environment. Required unless
@@ -156,7 +169,7 @@ async fn serve(args: WorkerArgs) -> Result<(), StartError> {
 /// the script user before anything runs.
 pub fn worker_options(args: &WorkerArgs) -> Result<WorkerOptions, StartError> {
     if let (Some(source), Some(dir)) = (&args.secrets_source, &args.secrets_dir) {
-        copy_secrets(source, dir).map_err(|error| {
+        mirror_secrets(source, dir).map_err(|error| {
             StartError::Failure(format!(
                 "Cannot copy the secrets of {} to {}: {error}",
                 source.display(),
@@ -169,6 +182,9 @@ pub fn worker_options(args: &WorkerArgs) -> Result<WorkerOptions, StartError> {
     }
     let mut options = WorkerOptions::new(args.server.clone());
     options.secrets_dir = args.secrets_dir.clone();
+    options.secrets_source = args.secrets_source.clone();
+    options.component_secrets = args.deliver_secret.clone();
+    options.home_sources = args.home_source.clone();
     if let Some(name) = &args.script_user {
         let user = ScriptUser::lookup(name).map_err(|error| {
             StartError::Failure(format!("Cannot run scripts as '{name}': {error}"))
@@ -202,6 +218,7 @@ pub fn worker_options(args: &WorkerArgs) -> Result<WorkerOptions, StartError> {
                 .to_string(),
         ));
     }
+    check_deliveries(&options)?;
     if let Some(dir) = &args.work_dir {
         options.work_dir = dir.clone();
     }
@@ -209,6 +226,32 @@ pub fn worker_options(args: &WorkerArgs) -> Result<WorkerOptions, StartError> {
         options.path = path.clone();
     }
     Ok(options)
+}
+
+/// Refuses a component secret in a variable that is the worker's to set, and
+/// files for HOME without one.
+fn check_deliveries(options: &WorkerOptions) -> Result<(), StartError> {
+    let mut needs_home = !options.home_sources.is_empty();
+    for secret in &options.component_secrets {
+        match &secret.delivery {
+            SecretDelivery::Env(variable) if !is_automation_secret_env(variable) => {
+                return Err(StartError::Usage(format!(
+                    "--deliver-secret {secret}: the worker does not hand the variable \
+                     '{variable}' to a script"
+                )));
+            }
+            SecretDelivery::Env(_) => {}
+            SecretDelivery::File(_) => needs_home = true,
+        }
+    }
+    if needs_home && options.home().is_none() {
+        return Err(StartError::Usage(
+            "files for the scripts' HOME (--deliver-secret name=file:..., --home-source) need \
+             HOME to be set"
+                .to_string(),
+        ));
+    }
+    Ok(())
 }
 
 /// The key `narsor-server` handed the worker in [`OBSERVER_WORKER_KEY_ENV`]
@@ -364,12 +407,24 @@ mod tests {
 
     #[test]
     fn the_flags_become_the_worker_options() {
+        let root = std::env::temp_dir().join(format!("narsor-worker-{}", uuid::Uuid::new_v4()));
+        let (source, secrets) = (root.join("source"), root.join("secrets"));
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(source.join("gitlab-token"), "glpat").unwrap();
         let args = WorkerArgs::try_parse_from(SERVER.iter().copied().chain([
             "--insecure-same-user",
             "--work-dir",
             "/var/tmp/obs",
             "--script-path",
             "/opt/bin:/bin",
+            "--secrets-dir",
+            secrets.to_str().unwrap(),
+            "--secrets-source",
+            source.to_str().unwrap(),
+            "--deliver-secret",
+            "gitlab-token=env:GITLAB_TOKEN",
+            "--home-source",
+            "/host/glab=.config/glab-cli",
         ]))
         .unwrap();
 
@@ -379,6 +434,17 @@ mod tests {
         assert_eq!(options.work_dir, PathBuf::from("/var/tmp/obs"));
         assert_eq!(options.path, "/opt/bin:/bin");
         assert!(options.script_user.is_none());
+        assert_eq!(options.secrets_dir.as_ref(), Some(&secrets));
+        assert_eq!(options.secrets_source.as_ref(), Some(&source));
+        assert_eq!(
+            options.component_secrets,
+            ["gitlab-token=env:GITLAB_TOKEN".parse().unwrap()]
+        );
+        assert_eq!(
+            options.home_sources,
+            ["/host/glab=.config/glab-cli".parse().unwrap()]
+        );
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

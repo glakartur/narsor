@@ -1,117 +1,490 @@
-//! The runtime catalogue (R20), `{catalog}/runtime/runtime.yaml`.
-//!
-//! It names the tool packages profiles may pick from and the definition of
-//! the task image (KTD8), which a client checks, builds and publishes. No
-//! controller reads it. A bare-string script is a path relative to the
-//! directory of `runtime.yaml`, so the scripts sit beside it in
-//! `{catalog}/runtime/components/`:
+//! The two runtimes of an instance: `{catalog}/runtime/runtime-runner.yaml`
+//! (tasks) and `{catalog}/runtime/runtime-automation.yaml` (automation
+//! scripts). Each names a base image and the components installed on it, in
+//! order. A client checks, builds and publishes them; no controller runs
+//! from them.
 //!
 //! ```yaml
-//! tools:
-//!   gh: ghcr.io/narsor/tools/gh@sha256:…
-//! task_image:
-//!   base: debian:trixie-slim
-//!   secrets: [{ name: db-password, env: DATABASE_PASSWORD }] # every task
-//!   components:
-//!     - name: glab
-//!       install: components/glab.sh          # a path inside the runtime directory,
-//!       version: { inline: "glab --version" } # or the script text itself
-//!       secrets: [{ name: gitlab-token, env: GITLAB_TOKEN }]
-//!       home: [{ from: ~/.config/glab-cli, to: .config/glab-cli }]
-//!     - name: team-glab
-//!       install: { set: team/glab/install.sh } # a file of a set component
-//!     - name: narsor-cli                     # no script: Narsor supplies it
+//! base: debian:trixie-slim
+//! components:
+//!   - glab          # {catalog}/runtime/components/glab/
+//!   - jira-api
+//!   - team/lint     # {catalog}/sets/team/components/lint/, of a catalog set
 //! ```
 //!
-//! `{ set: <prefix>/<component>/<file> }` names a file of the component
-//! `<component>` of the shared catalog set `<prefix>`, read from
-//! `{catalog}/sets/<prefix>/components/<component>/<file>`.
+//! A component is a directory with a `component.yaml`, which both runtimes
+//! can name. It has an install script, secrets, or both:
 //!
-//! The keys `bundle` and `task_image.built` of older versions are refused
-//! with a message that says to delete them: the runtime bundle comes from
-//! the controller's configuration, and a built image is published through
-//! the server.
+//! ```yaml
+//! install: install.sh                     # a path inside the directory,
+//! version: { inline: "glab --version" }   # or the script text itself
+//! secrets: [{ name: gitlab-token, env: GITLAB_TOKEN }]
+//! home: [{ from: ~/.config/glab-cli, to: .config/glab-cli }]
+//! ```
+//!
+//! [`load_runtime`] reads a runtime with everything it names. The one
+//! `runtime.yaml` of older versions is refused with the steps of the
+//! migration ([`old_format_problem`]).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Component, Path};
+use std::fmt;
+use std::path::{Component, Path, PathBuf};
 
-use serde::{Deserialize, Deserializer, Serialize};
+use narsor_protocol::controller::{is_automation_secret_env, RuntimeKind};
+use narsor_shared::catalog_paths::{
+    CatalogPaths, COMPONENTS_DIR, COMPONENT_FILE, OLD_RUNTIME_FILES,
+};
+use serde::{Deserialize, Deserializer};
 
-use crate::domain::catalog_set::{set_prefix_problem, SetItemKind};
+use crate::domain::catalog_set::{set_prefix_problem, split_qualified, SetItemKind};
 use crate::domain::{
     is_reference_name, ComponentSecret, HomeSource, ImageReference, ImageSpec, SecretDelivery,
-    TaskImage, TaskImageComponent, NARSOR_CLI_COMPONENT,
+    TaskImage, TaskImageComponent,
 };
 
-/// The tool packages (R20) and the global task image (KTD8).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(from = "RuntimeCatalogFile")]
-pub struct RuntimeCatalog {
-    /// Tool package images, by tool name.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub tools: BTreeMap<String, ImageSpec>,
-    /// The global task image.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub task_image: Option<TaskImageConfig>,
+/// The component older versions supplied themselves. The program is now a
+/// fixed part of the environment of automation scripts.
+const REMOVED_NARSOR_CLI_COMPONENT: &str = "narsor-cli";
+
+/// The keys of the older `runtime.yaml` at its top level.
+const OLD_KEYS: [&str; 3] = ["task_image", "tools", "bundle"];
+
+/// A runtime with everything it names, read and checked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuntimeDefinition {
+    pub kind: RuntimeKind,
+    /// The base and the components with the text of their scripts. Its
+    /// image-level `secrets` are always empty.
+    pub image: TaskImage,
+    /// The names of the components that come from a catalog set: files that
+    /// others push. [`Self::image`] keeps only the script texts, so a check
+    /// takes the origin from here.
+    pub set_components: BTreeSet<String>,
 }
 
-/// `runtime.yaml` as it is read: [`RuntimeCatalog`] and the refused key
-/// `bundle`.
+/// Why a runtime cannot be loaded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RuntimeError {
+    /// The runtime has no definition file.
+    NotDefined { kind: RuntimeKind, file: PathBuf },
+    /// Every problem with the definition and the components it names.
+    Unusable {
+        file: PathBuf,
+        problems: Vec<String>,
+    },
+}
+
+impl fmt::Display for RuntimeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotDefined { kind, file } => write!(
+                f,
+                "{} is not defined: there is no {}",
+                kind.definition_name(),
+                file.display()
+            ),
+            Self::Unusable { file, problems } => write!(
+                f,
+                "{} is not usable:\n  {}",
+                file.display(),
+                problems.join("\n  ")
+            ),
+        }
+    }
+}
+
+impl std::error::Error for RuntimeError {}
+
+/// Loads the runtime `kind` of the catalogue at `catalog`.
+pub fn load_runtime(catalog: &Path, kind: RuntimeKind) -> Result<RuntimeDefinition, RuntimeError> {
+    load_runtime_file(
+        catalog,
+        kind,
+        &CatalogPaths::new(catalog).runtime_file(kind),
+    )
+}
+
+/// [`load_runtime`] from the definition `file`. Its components are in
+/// `components/` next to it; those of catalog sets are in the catalogue at
+/// `catalog`.
+pub fn load_runtime_file(
+    catalog: &Path,
+    kind: RuntimeKind,
+    file: &Path,
+) -> Result<RuntimeDefinition, RuntimeError> {
+    let runtime = read_runtime_file(kind, file)?;
+    let runtime_dir = runtime_dir_of(file);
+    let mut problems = Vec::new();
+    if let Err(error) = ImageReference::parse(&runtime.base.reference) {
+        problems.push(format!("base: {error}"));
+    }
+    let mut names = BTreeSet::new();
+    let mut set_components = BTreeSet::new();
+    let mut targets = BTreeMap::new();
+    let mut components = Vec::new();
+    for ComponentName(name) in runtime.components {
+        if let Some(problem) = component_name_problem(&name) {
+            problems.push(format!("components: {problem}"));
+            continue;
+        }
+        if !names.insert(name.clone()) {
+            problems.push(format!("components: '{name}' is listed twice"));
+            continue;
+        }
+        let dir = match split_qualified(&name) {
+            Some((prefix, plain)) => {
+                set_components.insert(name.clone());
+                CatalogPaths::new(catalog)
+                    .sets_dir()
+                    .join(prefix)
+                    .join(SetItemKind::Component.key())
+                    .join(plain)
+            }
+            None => runtime_dir.join(COMPONENTS_DIR).join(&name),
+        };
+        let field = format!("component '{name}'");
+        match read_component(&name, &dir) {
+            Ok(component) => {
+                components.extend(component.seal(name, kind, &dir, &mut targets, &mut problems))
+            }
+            Err(problem) => problems.push(format!("{field}: {problem}")),
+        }
+    }
+    if !problems.is_empty() {
+        return Err(unusable(file, problems));
+    }
+    Ok(RuntimeDefinition {
+        kind,
+        image: TaskImage {
+            base: runtime.base,
+            components,
+            secrets: Vec::new(),
+        },
+        set_components,
+    })
+}
+
+/// The host files that the components `names` of the runtime `kind` in the
+/// catalogue at `catalog` copy into HOME, by component. One that the runtime
+/// does not list has none, nor has one of a catalog set, which may copy no
+/// host file. Only the files of these components are read, so a problem in
+/// another component, such as one of a set that others push, does not count.
+pub fn load_home_sources(
+    catalog: &Path,
+    kind: RuntimeKind,
+    names: &BTreeSet<&str>,
+) -> Result<BTreeMap<String, Vec<HomeSource>>, RuntimeError> {
+    let file = CatalogPaths::new(catalog).runtime_file(kind);
+    let runtime = read_runtime_file(kind, &file)?;
+    let mut problems = Vec::new();
+    let mut sources = BTreeMap::new();
+    for ComponentName(name) in runtime.components {
+        if !names.contains(name.as_str()) || !is_plain_component_name(&name) {
+            continue;
+        }
+        let dir = runtime_dir_of(&file).join(COMPONENTS_DIR).join(&name);
+        let field = format!("component '{name}'");
+        match read_component(&name, &dir) {
+            Ok(component) => {
+                let home = sealed_home(&field, component.home, &mut problems);
+                sources.insert(name, home);
+            }
+            Err(problem) => problems.push(format!("{field}: {problem}")),
+        }
+    }
+    if !problems.is_empty() {
+        return Err(unusable(&file, problems));
+    }
+    Ok(sources)
+}
+
+fn unusable(file: &Path, problems: Vec<String>) -> RuntimeError {
+    RuntimeError::Unusable {
+        file: file.to_path_buf(),
+        problems,
+    }
+}
+
+fn runtime_dir_of(file: &Path) -> &Path {
+    file.parent().unwrap_or(Path::new("."))
+}
+
+/// Reads the definition `file` of the runtime `kind`, without its
+/// components. The `runtime.yaml` of an older version, also next to it, is
+/// refused.
+fn read_runtime_file(kind: RuntimeKind, file: &Path) -> Result<RuntimeFile, RuntimeError> {
+    if let Some(problem) = old_format_problem(runtime_dir_of(file)) {
+        return Err(unusable(file, vec![problem]));
+    }
+    let text = std::fs::read_to_string(file).map_err(|error| match error.kind() {
+        std::io::ErrorKind::NotFound => RuntimeError::NotDefined {
+            kind,
+            file: file.to_path_buf(),
+        },
+        _ => unusable(file, vec![format!("it cannot be read: {error}")]),
+    })?;
+    serde_yaml::from_str(&text).map_err(|error| {
+        let problem = if has_old_keys(&text) {
+            migration_text(file)
+        } else {
+            error.to_string()
+        };
+        unusable(file, vec![problem])
+    })
+}
+
+/// The migration steps when `runtime_dir` still has the `runtime.yaml` (or
+/// `runtime.yml`) of an older version, also next to the new files.
+pub fn old_format_problem(runtime_dir: &Path) -> Option<String> {
+    OLD_RUNTIME_FILES
+        .iter()
+        .map(|name| runtime_dir.join(name))
+        .find(|file| file.symlink_metadata().is_ok())
+        .map(|file| migration_text(&file))
+}
+
+fn has_old_keys(text: &str) -> bool {
+    serde_yaml::from_str::<serde_yaml::Value>(text)
+        .is_ok_and(|value| OLD_KEYS.iter().any(|key| value.get(key).is_some()))
+}
+
+fn migration_text(file: &Path) -> String {
+    format!(
+        "{} has the format of an older Narsor, which is not read any more. Nothing is converted. \
+         Move it by hand, then delete it:\n\
+         \x20   - Write 'base' and a list 'components' with only names to runtime-runner.yaml \
+         (tasks) and to runtime-automation.yaml (automation scripts).\n\
+         \x20   - Move each component to components/<name>/component.yaml with its 'install', \
+         'version', 'secrets' and 'home'. Script paths are relative to that folder.\n\
+         \x20   - Make each entry of 'task_image.secrets' a component that has only this \
+         secret.\n\
+         \x20   - Delete the component 'narsor-cli': Narsor supplies the program to automation \
+         scripts.\n\
+         \x20   - Replace 'tools', also in profiles, with components that install the tool, or \
+         with a base image that has it.\n\
+         \x20   - Replace a component with {{ set: <prefix>/<component>/<file> }} scripts with \
+         the name <prefix>/<component>. The set must supply a component.yaml in the folder of \
+         the component first.",
+        file.display()
+    )
+}
+
+/// A runtime file.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RuntimeCatalogFile {
-    #[serde(default, deserialize_with = "refuse_bundle")]
-    #[allow(dead_code)]
-    bundle: (),
+struct RuntimeFile {
+    /// The base image. Only its syntax is checked here: `docker` pulls a
+    /// tag itself.
+    base: ImageSpec,
     #[serde(default)]
-    tools: BTreeMap<String, ImageSpec>,
-    #[serde(default)]
-    task_image: Option<TaskImageConfig>,
+    components: Vec<ComponentName>,
 }
 
-impl From<RuntimeCatalogFile> for RuntimeCatalog {
-    fn from(file: RuntimeCatalogFile) -> Self {
-        Self {
-            tools: file.tools,
-            task_image: file.task_image,
+/// An entry of `components`: only a name.
+struct ComponentName(String);
+
+impl<'de> Deserialize<'de> for ComponentName {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        match serde_yaml::Value::deserialize(deserializer)? {
+            serde_yaml::Value::String(name) => Ok(Self(name)),
+            _ => Err(serde::de::Error::custom(
+                "an entry of 'components' is only the name of a component; define the component \
+                 in components/<name>/component.yaml",
+            )),
         }
     }
 }
 
-/// Refuses the key `bundle` of an older `runtime.yaml`.
-fn refuse_bundle<'de, D: Deserializer<'de>>(_: D) -> Result<(), D::Error> {
-    Err(serde::de::Error::custom(
-        "'bundle' is no longer read from runtime.yaml: delete it. The runtime bundle now comes \
-         from the controller's configuration (NARSOR_RUNTIME_BUNDLE or runtime_bundle in the \
-         Kubernetes backend configuration)",
-    ))
+/// `component.yaml`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ComponentConfig {
+    /// The install script; a component without one has only secrets.
+    install: Option<ScriptSource>,
+    /// The script that prints the version to install.
+    version: Option<ScriptSource>,
+    /// Token store entries the component needs.
+    #[serde(default)]
+    secrets: Vec<ComponentSecretConfig>,
+    /// Host configuration copied into the private HOME.
+    #[serde(default)]
+    home: Vec<HomeSourceConfig>,
 }
 
-/// Refuses the key `task_image.built` of an older `runtime.yaml`.
-fn refuse_built<'de, D: Deserializer<'de>>(_: D) -> Result<(), D::Error> {
-    Err(serde::de::Error::custom(
-        "'task_image.built' is no longer read from runtime.yaml: delete it. A built task image \
-         is now published through the server (`narsor-cli image build`)",
-    ))
-}
-
-impl RuntimeCatalog {
-    /// Every problem with the catalogue, empty when it is usable.
-    pub fn problems(&self) -> Vec<String> {
-        let mut problems = Vec::new();
-        for (name, image) in &self.tools {
-            if !is_reference_name(name) {
-                problems.push(format!("tools: '{name}' is not a usable name"));
+/// Reads the `component.yaml` of the component `name` in `dir`.
+fn read_component(name: &str, dir: &Path) -> Result<ComponentConfig, String> {
+    let file = dir.join(COMPONENT_FILE);
+    if !file.exists() {
+        return Err(match split_qualified(name) {
+            Some((prefix, plain)) => format!(
+                "the catalog set '{prefix}' supplies no {COMPONENT_FILE} for its component \
+                 '{plain}' ({} is missing)",
+                file.display()
+            ),
+            None if name == REMOVED_NARSOR_CLI_COMPONENT => {
+                "delete it from the list: Narsor supplies the program to automation scripts"
+                    .to_string()
             }
-            if let Err(error) = image.check() {
-                problems.push(format!("tools.{name}: {error}"));
-            }
-        }
-        if let Some(task_image) = &self.task_image {
-            problems.extend(task_image.problems());
-        }
-        problems
+            None => format!("there is no {}", file.display()),
+        });
     }
+    let text = read_inside(dir, COMPONENT_FILE)?;
+    serde_yaml::from_str(&text).map_err(|error| format!("{COMPONENT_FILE}: {error}"))
+}
+
+impl ComponentConfig {
+    /// The component as a build uses it, with the text of its scripts read
+    /// from `dir`. Adds every problem to `problems` and then gives `None`.
+    /// `targets` holds the deliveries of the components before it.
+    fn seal(
+        self,
+        name: String,
+        kind: RuntimeKind,
+        dir: &Path,
+        targets: &mut BTreeMap<String, String>,
+        problems: &mut Vec<String>,
+    ) -> Option<TaskImageComponent> {
+        let field = format!("component '{name}'");
+        let before = problems.len();
+        if self.install.is_none() && self.secrets.is_empty() {
+            problems.push(format!(
+                "{field}: it has neither an install script nor a secret"
+            ));
+        } else if self.install.is_none() && self.version.is_some() {
+            problems.push(format!(
+                "{field} version: delete it, or add 'install': there is nothing to install"
+            ));
+        }
+        let mut text = |script_field: &str, script: Option<ScriptSource>| {
+            script?
+                .text(dir)
+                .map_err(|problem| problems.push(format!("{field} {script_field}: {problem}")))
+                .ok()
+        };
+        let install = text("install", self.install);
+        let version = text("version", self.version);
+        for (index, secret) in self.secrets.iter().enumerate() {
+            let field = format!("{field} secrets[{index}]");
+            let found = problems.len();
+            secret.check(&field, targets, problems);
+            if let (RuntimeKind::Automation, Some(env)) = (kind, &secret.env) {
+                if problems.len() == found && !is_automation_secret_env(env) {
+                    problems.push(format!(
+                        "{field}: environment variable '{env}' must be [A-Z_][A-Z0-9_]* for \
+                         automation scripts"
+                    ));
+                }
+            }
+        }
+        if split_qualified(&name).is_some() && !self.home.is_empty() {
+            problems.push(format!(
+                "{field} home: a component of a catalog set may not copy files of this computer"
+            ));
+        }
+        let home = sealed_home(&field, self.home, problems);
+        (problems.len() == before).then(|| TaskImageComponent {
+            name,
+            install,
+            version,
+            secrets: self
+                .secrets
+                .iter()
+                .filter_map(ComponentSecretConfig::sealed)
+                .collect(),
+            home,
+        })
+    }
+}
+
+/// The `home` of the component at `field`; adds the problem of every path
+/// that cannot be used to `problems`.
+fn sealed_home(
+    field: &str,
+    home: Vec<HomeSourceConfig>,
+    problems: &mut Vec<String>,
+) -> Vec<HomeSource> {
+    for (index, home) in home.iter().enumerate() {
+        let field = format!("{field} home[{index}]");
+        if let Some(problem) = home_from_problem(&home.from) {
+            problems.push(format!("{field}.from: {problem}"));
+        }
+        if !is_relative_inside(&home.to) {
+            problems.push(format!(
+                "{field}.to: '{}' must be a relative path inside the private HOME, without '.' \
+                 or '..' components",
+                home.to
+            ));
+        }
+    }
+    home.into_iter()
+        .map(|home| HomeSource {
+            from: home.from,
+            to: home.to,
+        })
+        .collect()
+}
+
+/// A component script: a bare string is a path relative to the directory of
+/// the component, `{ inline: … }` is the script text itself.
+enum ScriptSource {
+    Path(String),
+    Inline(String),
+}
+
+impl<'de> Deserialize<'de> for ScriptSource {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Inline {
+            inline: String,
+        }
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Either {
+            Path(String),
+            Inline(Inline),
+        }
+        match Either::deserialize(deserializer).map_err(|_| {
+            serde::de::Error::custom(
+                "a script is a path relative to the folder of the component, or a mapping with \
+                 'inline' and the script text",
+            )
+        })? {
+            Either::Path(path) => Ok(Self::Path(path)),
+            Either::Inline(Inline { inline }) => Ok(Self::Inline(inline)),
+        }
+    }
+}
+
+impl ScriptSource {
+    fn text(self, dir: &Path) -> Result<String, String> {
+        match self {
+            Self::Inline(text) if text.trim().is_empty() => {
+                Err("the inline script is blank".to_string())
+            }
+            Self::Inline(text) => Ok(text),
+            Self::Path(path) if !is_relative_inside(&path) => Err(format!(
+                "script path '{path}' must be relative to the folder of the component, without \
+                 '.' or '..' components"
+            )),
+            Self::Path(path) => read_inside(dir, &path),
+        }
+    }
+}
+
+/// Reads the file `path` of the component in `dir`, refusing one that lies
+/// outside `dir` once canonicalized (through a symbolic link, too).
+fn read_inside(dir: &Path, path: &str) -> Result<String, String> {
+    let unreadable = |error: std::io::Error| format!("'{path}' cannot be read: {error}");
+    let root = dir.canonicalize().map_err(unreadable)?;
+    let file = root.join(path).canonicalize().map_err(unreadable)?;
+    if !file.starts_with(&root) {
+        return Err(format!(
+            "'{path}' lies outside the folder of the component '{}'",
+            dir.display()
+        ));
+    }
+    std::fs::read_to_string(&file).map_err(unreadable)
 }
 
 /// Environment variables the runner's contract or its scrub owns, which a
@@ -125,126 +498,9 @@ fn reserved_env_problem(name: &str) -> Option<String> {
     reserved.then(|| format!("environment variable '{name}' is reserved for the runner"))
 }
 
-/// The global task image as `runtime.yaml` writes it: a base and the
-/// components installed on it, in order.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(from = "TaskImageConfigFile")]
-pub struct TaskImageConfig {
-    /// The base image. Only its syntax is checked here: the local Docker
-    /// mode lets `docker` pull a tag itself, and a backend that runs images
-    /// applies the digest policy when it falls back to it (KTD9).
-    pub base: ImageSpec,
-    /// The components, in installation order.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub components: Vec<ComponentConfig>,
-    /// Token store entries every task of the image receives, independent
-    /// of any component.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub secrets: Vec<ComponentSecretConfig>,
-}
-
-/// `task_image` as it is read: [`TaskImageConfig`] and the refused key
-/// `built`.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct TaskImageConfigFile {
-    base: ImageSpec,
-    #[serde(default)]
-    components: Vec<ComponentConfig>,
-    #[serde(default)]
-    secrets: Vec<ComponentSecretConfig>,
-    #[serde(default, deserialize_with = "refuse_built")]
-    #[allow(dead_code)]
-    built: (),
-}
-
-impl From<TaskImageConfigFile> for TaskImageConfig {
-    fn from(file: TaskImageConfigFile) -> Self {
-        Self {
-            base: file.base,
-            components: file.components,
-            secrets: file.secrets,
-        }
-    }
-}
-
-/// One component of the task image as `runtime.yaml` writes it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ComponentConfig {
-    /// Name, `[a-z0-9][a-z0-9-]*`, unique in the definition.
-    pub name: String,
-    /// The install script; only [`NARSOR_CLI_COMPONENT`] may leave it out.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub install: Option<ScriptSource>,
-    /// The script that prints the version to install.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub version: Option<ScriptSource>,
-    /// Token store entries the component needs.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub secrets: Vec<ComponentSecretConfig>,
-    /// Host configuration copied into the private HOME.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub home: Vec<HomeSourceConfig>,
-}
-
-/// A component script: a bare string is a path relative to the catalogue
-/// directory, `{ inline: … }` is the script text itself and
-/// `{ set: <prefix>/<component>/<file> }` is a file of a set component.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(untagged)]
-pub enum ScriptSource {
-    /// A file inside the catalogue directory.
-    Path(String),
-    /// The script text.
-    Inline {
-        /// The text.
-        inline: String,
-    },
-    /// A file of a component of a shared catalog set.
-    Set {
-        /// `<prefix>/<component>/<relative file>`.
-        set: String,
-    },
-}
-
-impl<'de> Deserialize<'de> for ScriptSource {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Inline {
-            inline: String,
-        }
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Set {
-            set: String,
-        }
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum Either {
-            Path(String),
-            Inline(Inline),
-            Set(Set),
-        }
-        match Either::deserialize(deserializer).map_err(|_| {
-            serde::de::Error::custom(
-                "a script is a path relative to the catalogue, a mapping with 'inline' \
-                 and the script text, or a mapping with 'set' and \
-                 '<prefix>/<component>/<file>' of a set component",
-            )
-        })? {
-            Either::Path(path) => Ok(Self::Path(path)),
-            Either::Inline(Inline { inline }) => Ok(Self::Inline { inline }),
-            Either::Set(Set { set }) => Ok(Self::Set { set }),
-        }
-    }
-}
-
-/// One token store entry the task image or one of its components needs, as
-/// `runtime.yaml` writes it: `{ name, env: VAR }` or
+/// One token store entry a component needs, as `component.yaml` writes it: `{ name, env: VAR }` or
 /// `{ name, file: path/under/home }`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ComponentSecretConfig {
     /// The token store entry.
@@ -313,254 +569,33 @@ impl ComponentSecretConfig {
     }
 }
 
-/// Host configuration copied into the private HOME, as `runtime.yaml`
+/// Host configuration copied into the private HOME, as `component.yaml`
 /// writes it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct HomeSourceConfig {
+struct HomeSourceConfig {
     /// An absolute host path, or one that starts with `~`; the controller
     /// expands `~`.
-    pub from: String,
+    from: String,
     /// The target, relative to the private HOME.
-    pub to: String,
+    to: String,
 }
 
-impl TaskImageConfig {
-    /// Every problem with the definition, empty when it is usable. Each one
-    /// names its field.
-    pub fn problems(&self) -> Vec<String> {
-        let mut problems = Vec::new();
-        if let Err(error) = ImageReference::parse(&self.base.reference) {
-            problems.push(format!("task_image.base: {error}"));
+/// Why `name` is not the name of a component, if it is not:
+/// `[a-z0-9][a-z0-9-]*`, or `<prefix>/<name>` for one of a catalog set.
+pub fn component_name_problem(name: &str) -> Option<String> {
+    let valid = match split_qualified(name) {
+        Some((prefix, plain)) => {
+            set_prefix_problem(prefix).is_none() && is_plain_component_name(plain)
         }
-        let mut targets = BTreeMap::new();
-        for (index, secret) in self.secrets.iter().enumerate() {
-            secret.check(
-                &format!("task_image.secrets[{index}]"),
-                &mut targets,
-                &mut problems,
-            );
-        }
-        let mut names = BTreeSet::new();
-        for (index, component) in self.components.iter().enumerate() {
-            let field = format!("task_image.components[{index}]");
-            if !is_component_name(&component.name) {
-                problems.push(format!(
-                    "{field}.name: '{}' must match [a-z0-9][a-z0-9-]*",
-                    component.name
-                ));
-            } else if !names.insert(component.name.as_str()) {
-                problems.push(format!(
-                    "{field}.name: '{}' is listed twice",
-                    component.name
-                ));
-            }
-            let scripts = std::iter::once(("install", component.install.as_ref()))
-                .chain(std::iter::once(("version", component.version.as_ref())));
-            for (script_field, script) in scripts {
-                if let Some(problem) = script.and_then(ScriptSource::problem) {
-                    problems.push(format!("{field}.{script_field}: {problem}"));
-                }
-            }
-            if component.install.is_none() {
-                if component.name != NARSOR_CLI_COMPONENT {
-                    problems.push(format!(
-                        "{field}.install: missing; only the component '{NARSOR_CLI_COMPONENT}' \
-                         needs no script"
-                    ));
-                } else if component.version.is_some() {
-                    problems.push(format!(
-                        "{field}.version: delete it, or add 'install': Narsor supplies \
-                         '{NARSOR_CLI_COMPONENT}' and knows its version"
-                    ));
-                }
-            }
-            for (secret_index, secret) in component.secrets.iter().enumerate() {
-                secret.check(
-                    &format!("{field}.secrets[{secret_index}]"),
-                    &mut targets,
-                    &mut problems,
-                );
-            }
-            for (home_index, home) in component.home.iter().enumerate() {
-                let field = format!("{field}.home[{home_index}]");
-                if let Some(problem) = home_from_problem(&home.from) {
-                    problems.push(format!("{field}.from: {problem}"));
-                }
-                if !is_relative_inside(&home.to) {
-                    problems.push(format!(
-                        "{field}.to: '{}' must be a relative path inside the private HOME, \
-                         without '.' or '..' components",
-                        home.to
-                    ));
-                }
-            }
-        }
-        problems
-    }
-
-    /// The names of the components whose `version` script is a file of a
-    /// catalog set, text that others push (KTD11). [`Self::seal`] keeps only
-    /// the script texts, so a check takes the origin from here.
-    pub fn set_version_scripts(&self) -> BTreeSet<String> {
-        self.components
-            .iter()
-            .filter(|component| matches!(component.version, Some(ScriptSource::Set { .. })))
-            .map(|component| component.name.clone())
-            .collect()
-    }
-
-    /// The definition as a task seals it, with the text of every script
-    /// read from under `script_dir`, the directory of the `runtime.yaml` in
-    /// use, and every set component script from under `sets_dir`, the
-    /// catalogue's sets folder (`None` for a reader without one). A script
-    /// outside its directory (through a symbolic link, too) is refused.
-    /// Call it on a definition without [`Self::problems`].
-    pub fn seal(
-        &self,
-        script_dir: &Path,
-        sets_dir: Option<&Path>,
-    ) -> Result<TaskImage, Vec<String>> {
-        let mut problems = Vec::new();
-        let mut components = Vec::new();
-        for (index, component) in self.components.iter().enumerate() {
-            let field = format!("task_image.components[{index}]");
-            let mut load = |script_field: &str, script: &ScriptSource| {
-                script
-                    .text(script_dir, sets_dir)
-                    .map_err(|problem| problems.push(format!("{field}.{script_field}: {problem}")))
-                    .ok()
-            };
-            // `None` when the script failed to load; `Some(None)` when the
-            // component has no such script.
-            let mut load_optional = |script_field: &str, script: &Option<ScriptSource>| match script
-            {
-                Some(script) => load(script_field, script).map(Some),
-                None => Some(None),
-            };
-            let install = load_optional("install", &component.install);
-            let version = load_optional("version", &component.version);
-            let secrets = component
-                .secrets
-                .iter()
-                .filter_map(ComponentSecretConfig::sealed)
-                .collect();
-            let home = component
-                .home
-                .iter()
-                .map(|home| HomeSource {
-                    from: home.from.clone(),
-                    to: home.to.clone(),
-                })
-                .collect();
-            if let (Some(install), Some(version)) = (install, version) {
-                components.push(TaskImageComponent {
-                    name: component.name.clone(),
-                    install,
-                    version,
-                    secrets,
-                    home,
-                });
-            }
-        }
-        if problems.is_empty() {
-            Ok(TaskImage {
-                base: self.base.clone(),
-                components,
-                secrets: self
-                    .secrets
-                    .iter()
-                    .filter_map(ComponentSecretConfig::sealed)
-                    .collect(),
-            })
-        } else {
-            Err(problems)
-        }
-    }
-}
-
-impl ScriptSource {
-    fn problem(&self) -> Option<String> {
-        match self {
-            ScriptSource::Path(path) if !is_relative_inside(path) => Some(format!(
-                "script path '{path}' must be relative to the directory of runtime.yaml, \
-                 without '.' or '..' components"
-            )),
-            ScriptSource::Inline { inline } if inline.trim().is_empty() => {
-                Some("the inline script is blank".to_string())
-            }
-            ScriptSource::Set { set } => split_set_script(set).err(),
-            _ => None,
-        }
-    }
-
-    fn text(&self, script_dir: &Path, sets_dir: Option<&Path>) -> Result<String, String> {
-        match self {
-            ScriptSource::Inline { inline } => Ok(inline.clone()),
-            ScriptSource::Path(path) => {
-                read_inside(script_dir, path, path, "the runtime directory")
-            }
-            ScriptSource::Set { set } => {
-                let (prefix, component, file) = split_set_script(set)?;
-                let sets_dir = sets_dir.ok_or_else(|| {
-                    format!(
-                        "set component script '{set}' needs the catalogue's sets folder, \
-                         which this reader does not have"
-                    )
-                })?;
-                let component_dir = sets_dir
-                    .join(prefix)
-                    .join(SetItemKind::Component.key())
-                    .join(component);
-                read_inside(
-                    &component_dir,
-                    file,
-                    set,
-                    &format!("the folder of set component '{prefix}/{component}'"),
-                )
-            }
-        }
-    }
-}
-
-/// Reads `path` under `root`, refusing a file that lies outside `root` once
-/// canonicalized (through a symbolic link, too). `shown` names the script in
-/// problems and `place` names `root`.
-fn read_inside(root: &Path, path: &str, shown: &str, place: &str) -> Result<String, String> {
-    let unreadable = |error: std::io::Error| format!("script '{shown}' cannot be read: {error}");
-    let canonical_root = root.canonicalize().map_err(unreadable)?;
-    let file = canonical_root
-        .join(path)
-        .canonicalize()
-        .map_err(unreadable)?;
-    if !file.starts_with(&canonical_root) {
-        return Err(format!(
-            "script '{shown}' lies outside {place} '{}'",
-            root.display()
-        ));
-    }
-    std::fs::read_to_string(&file).map_err(unreadable)
-}
-
-/// The prefix, the component and the relative file of a set component
-/// script `<prefix>/<component>/<file>`, else the problem.
-fn split_set_script(set: &str) -> Result<(&str, &str, &str), String> {
-    let shape = || {
-        format!(
-            "set script '{set}' must be '<prefix>/<component>/<file>': a set prefix, a \
-             component name ([a-z0-9][a-z0-9-]*) and a relative file inside the component, \
-             without '.' or '..' components"
-        )
+        None => is_plain_component_name(name),
     };
-    let (prefix, rest) = set.split_once('/').ok_or_else(shape)?;
-    let (component, file) = rest.split_once('/').ok_or_else(shape)?;
-    if let Some(problem) = set_prefix_problem(prefix) {
-        return Err(format!("set script '{set}': prefix {problem}"));
-    }
-    if !is_component_name(component) || !is_relative_inside(file) {
-        return Err(shape());
-    }
-    Ok((prefix, component, file))
+    (!valid).then(|| {
+        format!(
+            "'{name}' must match [a-z0-9][a-z0-9-]*, or be <prefix>/<name> for a component of a \
+             catalog set"
+        )
+    })
 }
 
 pub(crate) fn is_fingerprint(value: &str) -> bool {
@@ -570,7 +605,7 @@ pub(crate) fn is_fingerprint(value: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
-pub(crate) fn is_component_name(name: &str) -> bool {
+fn is_plain_component_name(name: &str) -> bool {
     name.bytes()
         .next()
         .is_some_and(|first| first.is_ascii_lowercase() || first.is_ascii_digit())
@@ -623,246 +658,246 @@ pub(crate) fn home_from_problem(from: &str) -> Option<String> {
 mod tests {
     use super::*;
 
-    fn runtime(yaml: &str) -> RuntimeCatalog {
-        serde_yaml::from_str(yaml).expect("runtime.yaml parses")
-    }
+    /// A catalogue in a temporary directory, removed when dropped.
+    struct Catalog(PathBuf);
 
-    const VALID_COMPONENT: &str = concat!(
-        "    - name: glab\n",
-        "      install: components/glab.sh\n",
-        "      version: { inline: \"glab --version\" }\n",
-        "      secrets: [{ name: gitlab-token, env: GITLAB_TOKEN }, { name: netrc, file: .netrc }]\n",
-        "      home: [{ from: ~/.config/glab-cli, to: .config/glab-cli }]\n",
-    );
+    impl Catalog {
+        /// `runtime` is the text of both runtime files.
+        fn new(runtime: &str) -> Self {
+            let root =
+                std::env::temp_dir().join(format!("narsor-runtime-{}", uuid::Uuid::new_v4()));
+            let catalog = Self(root);
+            for kind in RuntimeKind::ALL {
+                catalog.write(&format!("runtime/{}.yaml", kind.definition_name()), runtime);
+            }
+            catalog
+        }
 
-    #[test]
-    fn a_runtime_with_only_a_task_image_is_valid() {
-        let runtime = runtime(&format!(
-            "task_image:\n  base: debian:trixie-slim\n  \
-             secrets: [{{ name: db-password, env: DATABASE_PASSWORD }}]\n  \
-             components:\n{VALID_COMPONENT}"
-        ));
-        assert_eq!(runtime.problems(), Vec::<String>::new());
-    }
-
-    #[test]
-    fn an_unusable_task_image_is_refused_with_the_field_it_names() {
-        let cases = [
-            (
-                "components: [{ name: one, install: ../outside.sh }]",
-                "components[0].install",
-            ),
-            (
-                "components: [{ name: one, install: /etc/profile }]",
-                "components[0].install",
-            ),
-            ("components: [{ name: Glab, install: a.sh }]", "components[0].name"),
-            ("components: [{ name: glab }]", "components[0].install"),
-            (
-                "components: [{ name: narsor-cli, version: a.sh }]",
-                "components[0].version",
-            ),
-            (
-                "components: [{ name: one, install: a.sh, secrets: [{ name: t, env: PATH }] }]",
-                "components[0].secrets[0]",
-            ),
-            (
-                "components: [{ name: one, install: a.sh, secrets: [{ name: t, env: LD_PRELOAD }] }]",
-                "components[0].secrets[0]",
-            ),
-            (
-                "components: [{ name: one, install: a.sh, secrets: [{ name: t, env: NARSOR_TOKEN }] }]",
-                "components[0].secrets[0]",
-            ),
-            (
-                "components: [{ name: one, install: a.sh, secrets: [{ name: t, env: ANTHROPIC_API_KEY }] }]",
-                "components[0].secrets[0]",
-            ),
-            (
-                "components: [{ name: one, install: a.sh, secrets: [{ name: t, env: 1X }] }]",
-                "components[0].secrets[0]",
-            ),
-            (
-                "components: [{ name: one, install: a.sh, secrets: [{ name: t, file: ../x }] }]",
-                "components[0].secrets[0]",
-            ),
-            (
-                "components: [{ name: one, install: a.sh, secrets: [{ name: t }] }]",
-                "components[0].secrets[0]",
-            ),
-            (
-                "components: [{ name: one, install: a.sh, home: [{ from: ~/.x, to: ../x }] }]",
-                "components[0].home[0].to",
-            ),
-            (
-                "components: [{ name: one, install: a.sh, home: [{ from: /, to: x }] }]",
-                "components[0].home[0].from",
-            ),
-            (
-                "components: [{ name: one, install: a.sh, home: [{ from: /var/run/docker.sock, to: x }] }]",
-                "components[0].home[0].from",
-            ),
-            (
-                "components: [{ name: one, install: a.sh, home: [{ from: relative/x, to: x }] }]",
-                "components[0].home[0].from",
-            ),
-            (
-                "secrets: [{ name: t, env: NARSOR_TOKEN }]",
-                "secrets[0]",
-            ),
-            (
-                "secrets: [{ name: t, env: X, file: x }]",
-                "secrets[0]",
-            ),
-        ];
-        for (body, field) in cases {
-            let problems = runtime(&format!(
-                "task_image:\n  base: debian:trixie-slim\n  {body}\n"
+        fn with_components(names: &str) -> Self {
+            Self::new(&format!(
+                "base: debian:trixie-slim\ncomponents: [{names}]\n"
             ))
-            .problems();
-            assert!(
-                problems
-                    .iter()
-                    .any(|problem| problem.starts_with(&format!("task_image.{field}"))),
-                "{body}: {problems:?}"
-            );
         }
 
-        let duplicates = [
-            (
-                "components: [{ name: one, install: a.sh }, { name: one, install: b.sh }]",
-                "task_image.components[1].name: 'one' is listed twice",
-            ),
-            (
-                "secrets: [{ name: db, env: DB_PASSWORD }]\n  components: \
-                 [{ name: one, install: a.sh, secrets: [{ name: db2, env: DB_PASSWORD }] }]",
-                "task_image.components[0].secrets[0]: env DB_PASSWORD is already delivered by \
-                 task_image.secrets[0]",
-            ),
-            (
-                "components: [{ name: one, install: a.sh, secrets: [{ name: a, file: .netrc }] }, \
-                 { name: two, install: b.sh, secrets: [{ name: b, file: .netrc }] }]",
-                "task_image.components[1].secrets[0]: file ~/.netrc is already delivered by \
-                 task_image.components[0].secrets[0]",
-            ),
-        ];
-        for (body, problem) in duplicates {
-            let duplicate = runtime(&format!(
-                "task_image:\n  base: debian:trixie-slim\n  {body}\n"
-            ));
-            assert_eq!(duplicate.problems(), vec![problem.to_string()], "{body}");
+        fn write(&self, path: &str, text: &str) -> &Self {
+            let file = self.0.join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+            self
+        }
+
+        fn load(&self, kind: RuntimeKind) -> Result<RuntimeDefinition, RuntimeError> {
+            load_runtime(&self.0, kind)
+        }
+
+        fn problems(&self, kind: RuntimeKind) -> Vec<String> {
+            match self.load(kind) {
+                Err(RuntimeError::Unusable { problems, .. }) => problems,
+                other => panic!("not refused: {other:?}"),
+            }
         }
     }
 
-    fn task_image(yaml: &str) -> TaskImageConfig {
-        runtime(yaml).task_image.expect("a task_image")
+    impl Drop for Catalog {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.0).ok();
+        }
     }
 
     #[test]
-    fn the_keys_of_older_versions_are_refused_with_a_message_to_delete_them() {
-        let digest = format!("sha256:{}", "1".repeat(64));
-        let cases = [
-            (
-                format!("bundle: ghcr.io/narsor/runtime@{digest}\n"),
-                "'bundle'",
-            ),
-            (
-                format!(
-                    "task_image:\n  base: debian:trixie-slim\n  \
-                     built: {{ image: \"r.example/t@{digest}\", fingerprint: \"{}\" }}\n",
-                    "2".repeat(64)
-                ),
-                "'task_image.built'",
-            ),
-        ];
-        for (yaml, key) in cases {
-            let error = serde_yaml::from_str::<RuntimeCatalog>(&yaml)
-                .unwrap_err()
-                .to_string();
-            assert!(
-                error.contains(key) && error.contains("delete it"),
-                "{error}"
+    fn a_component_named_in_both_runtimes_is_the_same_in_both() {
+        let catalog = Catalog::with_components("glab, jira-api");
+        catalog
+            .write("runtime/components/glab/install.sh", "install glab\n")
+            .write(
+                "runtime/components/glab/component.yaml",
+                "install: install.sh\nversion: { inline: glab --version }\n\
+                 secrets: [{ name: gitlab-token, env: GITLAB_TOKEN }, { name: netrc, file: .netrc }]\n\
+                 home: [{ from: ~/.config/glab-cli, to: .config/glab-cli }]\n",
+            )
+            .write(
+                "runtime/components/jira-api/component.yaml",
+                "secrets: [{ name: jira-token, env: JIRA_TOKEN }]\n",
             );
-        }
-    }
 
-    const SET_COMPONENT: &str = "task_image:\n  base: debian:trixie-slim\n  \
-         components: [{ name: glab, install: { set: team/glab/install.sh } }]\n";
+        let runner = catalog.load(RuntimeKind::Runner).unwrap();
+        let automation = catalog.load(RuntimeKind::Automation).unwrap();
 
-    /// A catalogue folder with `runtime/` and a set copy
-    /// `sets/team/components/glab/install.sh` holding `script`.
-    fn catalog_with_set(name: &str, script: &str) -> std::path::PathBuf {
-        let root = std::env::temp_dir().join(format!("narsor-{name}-{}", std::process::id()));
-        std::fs::remove_dir_all(&root).ok();
-        let component = root.join("sets/team/components/glab");
-        std::fs::create_dir_all(&component).unwrap();
-        std::fs::create_dir_all(root.join("runtime")).unwrap();
-        std::fs::write(component.join("install.sh"), script).unwrap();
-        root
+        assert_eq!(runner.image, automation.image);
+        let [glab, jira] = runner.image.components.as_slice() else {
+            panic!("{:?}", runner.image);
+        };
+        assert_eq!(glab.install.as_deref(), Some("install glab\n"));
+        assert_eq!(glab.version.as_deref(), Some("glab --version"));
+        assert_eq!((glab.secrets.len(), glab.home.len()), (2, 1));
+        assert_eq!((&jira.install, jira.secrets.len()), (&None, 1));
     }
 
     #[test]
-    fn a_set_component_script_seals_with_the_text_of_the_set_copy() {
-        let root = catalog_with_set("set-seal", "apt-get install -y glab\n");
-        let definition = task_image(SET_COMPONENT);
-        assert_eq!(definition.problems(), Vec::<String>::new());
+    fn a_set_component_is_read_from_the_copy_of_the_set_and_marked_as_foreign() {
+        let catalog = Catalog::with_components("team/glab");
+        catalog
+            .write("sets/team/components/glab/install.sh", "from the set\n")
+            .write(
+                "sets/team/components/glab/component.yaml",
+                "install: install.sh\n",
+            );
 
-        let sealed = definition
-            .seal(&root.join("runtime"), Some(&root.join("sets")))
-            .expect("the set script loads");
+        let runtime = catalog.load(RuntimeKind::Runner).unwrap();
+
+        let component = &runtime.image.components[0];
+        assert_eq!(component.name, "team/glab");
+        assert_eq!(component.install.as_deref(), Some("from the set\n"));
         assert_eq!(
-            sealed.components[0].install.as_deref(),
-            Some("apt-get install -y glab\n")
+            runtime.set_components,
+            BTreeSet::from(["team/glab".to_string()])
         );
-
-        let without_sets = definition.seal(&root.join("runtime"), None).unwrap_err();
-        assert!(
-            without_sets[0].contains("needs the catalogue's sets folder"),
-            "{without_sets:?}"
-        );
-        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]
-    fn a_set_script_that_is_not_prefix_component_and_file_is_refused() {
-        for set in [
-            "team/glab/../x",
-            "glab/install.sh",
-            "team/glab",
-            "Team/glab/install.sh",
-            "team/Glab/install.sh",
-            "team/glab//install.sh",
-        ] {
-            let problems = runtime(&SET_COMPONENT.replace("team/glab/install.sh", set)).problems();
+    fn an_unusable_component_is_refused_by_name() {
+        let secret = |delivery: &str| {
+            format!("install: {{ inline: x }}\nsecrets: [{{ name: t, {delivery} }}]\n")
+        };
+        let home = |home: &str| format!("install: {{ inline: x }}\nhome: [{{ {home} }}]\n");
+        let cases = [
+            ("{}".to_string(), "neither an install script nor a secret"),
+            (
+                "home: [{ from: ~/.x, to: .x }]".to_string(),
+                "neither an install script nor a secret",
+            ),
+            (
+                "version: { inline: x }\nsecrets: [{ name: t, env: T }]".to_string(),
+                "version: delete it",
+            ),
+            ("install: ../outside.sh".to_string(), "install: script path"),
+            ("install: /etc/profile".to_string(), "install: script path"),
+            ("install: missing.sh".to_string(), "install: 'missing.sh'"),
+            (
+                "install: { inline: ' ' }".to_string(),
+                "install: the inline",
+            ),
+            ("install: { set: a/b/c }".to_string(), "component.yaml: "),
+            (secret("env: PATH"), "secrets[0]: "),
+            (secret("env: LD_PRELOAD"), "secrets[0]: "),
+            (secret("env: NARSOR_TOKEN"), "secrets[0]: "),
+            (secret("env: ANTHROPIC_API_KEY"), "secrets[0]: "),
+            (secret("file: ../x"), "secrets[0]: "),
+            (secret("env: X, file: x"), "secrets[0]: "),
+            (home("from: ~/.x, to: ../x"), "home[0].to: "),
+            (home("from: /, to: x"), "home[0].from: "),
+            (home("from: /var/run/docker.sock, to: x"), "home[0].from: "),
+        ];
+        for (component, expected) in cases {
+            let catalog = Catalog::with_components("one");
+            catalog.write("runtime/components/one/component.yaml", &component);
+
+            let problems = catalog.problems(RuntimeKind::Runner);
+
             assert!(
-                problems
-                    .iter()
-                    .any(|problem| problem.starts_with("task_image.components[0].install: set")),
-                "{set}: {problems:?}"
+                problems.len() == 1
+                    && problems[0].starts_with("component 'one'")
+                    && problems[0].contains(expected),
+                "{component}: {problems:?}"
             );
         }
-        let unknown_key = serde_yaml::from_str::<RuntimeCatalog>(
-            &SET_COMPONENT.replace("{ set: ", "{ other: x, set: "),
-        );
-        assert!(unknown_key.is_err());
     }
 
-    #[cfg(unix)]
     #[test]
-    fn a_set_script_linked_out_of_its_component_folder_is_refused() {
-        let root = catalog_with_set("set-escape", "true\n");
-        let outside = root.join("sets/team/components/secret.sh");
-        std::fs::write(&outside, "cat /etc/shadow\n").unwrap();
-        let link = root.join("sets/team/components/glab/link.sh");
-        std::os::unix::fs::symlink(&outside, &link).unwrap();
+    fn a_name_that_leads_to_no_usable_component_is_refused() {
+        let cases = [
+            ("unknown", "component 'unknown': there is no "),
+            ("narsor-cli", "component 'narsor-cli': delete it"),
+            ("Glab", "components: 'Glab' must match"),
+            ("team/../x", "components: 'team/../x' must match"),
+            ("one, one", "components: 'one' is listed twice"),
+            ("{ name: one }", "components: an entry"),
+            ("team/bare", "component 'team/bare': the catalog set 'team'"),
+            ("team/home", "component 'team/home' home: "),
+            ("team/linked", "component 'team/linked' install: 'link.sh' lies outside"),
+            ("one, two", "component 'two' secrets[0]: env T is already delivered by component 'one' secrets[0]"),
+        ];
+        let secret = "secrets: [{ name: t, env: T }]\n";
+        for (names, expected) in cases {
+            let catalog = Catalog::with_components(names);
+            catalog
+                .write("runtime/components/one/component.yaml", secret)
+                .write("runtime/components/two/component.yaml", secret)
+                .write("sets/team/components/bare/install.sh", "x")
+                .write(
+                    "sets/team/components/home/component.yaml",
+                    &format!("{secret}home: [{{ from: ~/.ssh, to: .ssh }}]\n"),
+                )
+                .write(
+                    "sets/team/components/linked/component.yaml",
+                    "install: link.sh\n",
+                );
+            std::os::unix::fs::symlink(
+                catalog.0.join("sets/team/components/bare/install.sh"),
+                catalog.0.join("sets/team/components/linked/link.sh"),
+            )
+            .unwrap();
 
-        let problems = task_image(&SET_COMPONENT.replace("install.sh", "link.sh"))
-            .seal(&root.join("runtime"), Some(&root.join("sets")))
-            .unwrap_err();
-        assert!(
-            problems[0].contains("lies outside the folder of set component 'team/glab'"),
-            "{problems:?}"
+            let problems = catalog.problems(RuntimeKind::Runner);
+
+            assert!(
+                problems.len() == 1 && problems[0].starts_with(expected),
+                "{names}: {problems:?}"
+            );
+        }
+    }
+
+    /// The worker hands a script only upper-case variables; a task gets any.
+    #[test]
+    fn a_variable_the_worker_does_not_hand_over_is_refused_only_for_automations() {
+        let catalog = Catalog::with_components("one");
+        catalog.write(
+            "runtime/components/one/component.yaml",
+            "secrets: [{ name: t, env: npm_token }]\n",
         );
-        std::fs::remove_dir_all(&root).ok();
+
+        assert!(catalog.load(RuntimeKind::Runner).is_ok());
+        let problems = catalog.problems(RuntimeKind::Automation);
+        assert!(problems[0].contains("'npm_token'"), "{problems:?}");
+    }
+
+    #[test]
+    fn a_runtime_in_the_old_format_is_refused_with_the_migration_steps() {
+        let old = "task_image:\n  base: debian:trixie-slim\n  \
+                   components: [{ name: glab, install: a.sh }]\n";
+        let beside = |name: &str| {
+            let catalog = Catalog::with_components("");
+            catalog.write(name, old);
+            catalog
+        };
+        for catalog in [
+            beside("runtime/runtime.yaml"),
+            beside("runtime/runtime.yml"),
+            Catalog::new(old),
+        ] {
+            let problems = catalog.problems(RuntimeKind::Automation);
+
+            for step in [
+                "components/<name>/component.yaml",
+                "task_image.secrets",
+                "'narsor-cli'",
+                "'tools'",
+                "{ set: ",
+            ] {
+                assert!(problems[0].contains(step), "{step}: {problems:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_runtime_without_a_file_is_not_defined() {
+        let catalog = Catalog::with_components("");
+        std::fs::remove_file(catalog.0.join("runtime/runtime-automation.yaml")).unwrap();
+
+        assert!(catalog.load(RuntimeKind::Runner).is_ok());
+        assert!(matches!(
+            catalog.load(RuntimeKind::Automation),
+            Err(RuntimeError::NotDefined { .. })
+        ));
     }
 }

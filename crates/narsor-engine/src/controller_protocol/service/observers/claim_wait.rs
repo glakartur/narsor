@@ -34,6 +34,8 @@
 
 use std::sync::Arc;
 
+use narsor_protocol::controller::ObserverClaimRequest;
+
 use super::schedule::ClaimedObserverRun;
 use crate::controller_protocol::error::{ProtocolError, ProtocolResult};
 use crate::controller_protocol::service::ProtocolService;
@@ -44,7 +46,10 @@ impl ProtocolService {
     /// when none became due by then, or when waiting claims were released.
     ///
     /// `bearer` is the worker's credential, checked again at every look: one
-    /// that ended while the claim waited gets no run.
+    /// that ended while the claim waited gets no run. `body` is what the
+    /// worker says of its secrets and host files, `None` from an older one;
+    /// while it lacks something the claim waits its time and gets nothing,
+    /// and the next claim says anew.
     ///
     /// Each look runs off the async workers: it reads files under locks.
     ///
@@ -52,6 +57,7 @@ impl ProtocolService {
     pub async fn claim_observer_run_waiting(
         self: Arc<Self>,
         bearer: String,
+        body: Option<ObserverClaimRequest>,
     ) -> ProtocolResult<Option<ClaimedObserverRun>> {
         // Before the first look: a wake during a look is seen after it.
         let mut wakes = self.observer_claims.subscribe();
@@ -60,11 +66,12 @@ impl ProtocolService {
             if *wakes.borrow_and_update() {
                 return Ok(None);
             }
-            let (service, bearer) = (Arc::clone(&self), bearer.clone());
-            let claimed =
-                tokio::task::spawn_blocking(move || service.claim_observer_run_as(&bearer))
-                    .await
-                    .map_err(|error| ProtocolError::Internal(error.to_string()))??;
+            let (service, bearer, body) = (Arc::clone(&self), bearer.clone(), body.clone());
+            let claimed = tokio::task::spawn_blocking(move || {
+                service.claim_observer_run_as(&bearer, body.as_ref())
+            })
+            .await
+            .map_err(|error| ProtocolError::Internal(error.to_string()))??;
             if claimed.is_some() || tokio::time::Instant::now() >= deadline {
                 return Ok(claimed);
             }

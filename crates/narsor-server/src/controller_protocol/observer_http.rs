@@ -25,7 +25,7 @@
 //!
 //! | route | body | answer |
 //! | --- | --- | --- |
-//! | `POST /observer/v1/worker/claim` | none | `200` [`ObserverClaimResponse`], held up to 25 s while no run is due |
+//! | `POST /observer/v1/worker/claim` | [`ObserverClaimRequest`], none from an older worker | `200` [`ObserverClaimResponse`], held up to 25 s while no run is due |
 //! | `POST /observer/v1/worker/runs/{run}/result` | [`ObserverRunReport`] | `200` [`ObserverRunResultResponse`], `404` no such run, `409` ended |
 //!
 //! The owner's read-only queue views (R21), behind the owner gate
@@ -66,8 +66,9 @@ use narsor_engine::controller_protocol::service::{
     ProtocolService, MAX_EFFECT_DATA_BYTES, MAX_STORED_LOG_BYTES,
 };
 use narsor_engine::controller_protocol::wire::{
-    CreateTaskRequest, ObserverClaimResponse, ObserverDecideRequest, ObserverEffectResponse,
-    ObserverQueueListResponse, ObserverQueueView, ObserverRunReport, ObserverRunResultResponse,
+    CreateTaskRequest, ObserverClaimRequest, ObserverClaimResponse, ObserverDecideRequest,
+    ObserverEffectResponse, ObserverQueueListResponse, ObserverQueueView, ObserverRunReport,
+    ObserverRunResultResponse,
 };
 use narsor_engine::observers::{RunId, MAX_SCRIPT_OUTPUT_BYTES};
 use narsor_engine::orchestration::OwnerRef;
@@ -77,6 +78,9 @@ type Service = Arc<ProtocolService>;
 /// Largest effect request body: the data's own limit plus room for the key
 /// and the type. Anything larger is refused before it is read.
 const MAX_EFFECT_BODY: usize = MAX_EFFECT_DATA_BYTES + 16 * 1024;
+
+/// Largest claim body: the names of missing secrets and one line of text.
+const MAX_CLAIM_BODY: usize = 64 * 1024;
 
 /// Largest result body a worker may send: the contract's stdout, the
 /// stored stderr, each of which JSON escaping may double, and room for the
@@ -212,13 +216,19 @@ async fn post_claim(
     State(service): State<Service>,
     Extension(principal): Extension<Principal>,
     headers: HeaderMap,
+    body: Bytes,
 ) -> ProtocolResult<Json<ObserverClaimResponse>> {
     require_worker(&principal)?;
+    let request: Option<ObserverClaimRequest> = if body.is_empty() {
+        None
+    } else {
+        parse_json(&body, MAX_CLAIM_BODY, "claim")?
+    };
     let bearer = bearer_of(&headers).unwrap_or_default().to_string();
     // A long-poll: answers as soon as a run is due, or "nothing" at the
     // service's limit or the server's shutdown.
     let claimed = Arc::clone(&service)
-        .claim_observer_run_waiting(bearer)
+        .claim_observer_run_waiting(bearer, request)
         .await?;
     Ok(Json(ObserverClaimResponse {
         run: claimed.map(|claimed| claimed.into_wire()),
@@ -305,7 +315,7 @@ mod tests {
     use narsor_engine::observers::AutomationKey;
     use narsor_engine::orchestration::{Clock, ControlPlane, OwnerRef};
     use narsor_engine::persistence::ServerStatePaths;
-    use narsor_protocol::controller::AutomationWorkerReport;
+    use narsor_protocol::controller::{AutomationWorkerReport, RuntimeKind};
     use serde_json::{json, Value};
     use tower::ServiceExt;
 
@@ -490,7 +500,7 @@ mod tests {
     }
 
     /// The heartbeat of a controller that runs the automation worker, with
-    /// a task image published for it.
+    /// an image of the automations published for it.
     fn report_worker(fx: &Fixture, controller: &ControllerIdentity) {
         let digest = format!("sha256:{}", "a".repeat(64));
         let publication = json!({"record": {
@@ -501,7 +511,10 @@ mod tests {
             "definition_hash": "ab".repeat(32),
         }});
         fx.service
-            .publish_task_image(serde_json::from_value(publication).unwrap())
+            .publish_task_image(
+                RuntimeKind::Automation,
+                serde_json::from_value(publication).unwrap(),
+            )
             .unwrap();
         fx.service
             .heartbeat(
@@ -751,6 +764,51 @@ mod tests {
             )
             .await;
         assert_eq!(again.status(), StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn a_claim_that_names_a_missing_secret_gets_no_run_until_it_has_it() {
+        let fx = Fixture::new();
+        let (_, credential) = controller_worker_key(&fx);
+        let published = fx.service.published_task_image(RuntimeKind::Automation);
+        let mut record = published.unwrap().unwrap().record;
+        record.components = serde_json::from_value(json!([{
+            "name": "glab",
+            "script_hash": format!("sha256:{}", "c".repeat(64)),
+            "secrets": [{"name": "gitlab-token", "env": "GITLAB_TOKEN"}],
+        }]))
+        .unwrap();
+        let request = narsor_protocol::controller::PublishTaskImageRequest {
+            expected_generation: Some(1),
+            record,
+        };
+        fx.service
+            .publish_task_image(RuntimeKind::Automation, request)
+            .unwrap();
+        fx.jira_queue();
+        fx.service.observer_pass();
+        let claim = |body: Value| fx.send("POST", "/observer/v1/worker/claim", &credential, body);
+
+        let held = claim(json!({"missing_secrets": ["gitlab-token"]})).await;
+
+        assert_eq!(held.status(), StatusCode::OK);
+        assert_eq!(json_body(held).await["run"], Value::Null);
+        let queues = fx
+            .send("GET", "/control/v1/observer-queues", OWNER_TOKEN, json!({}))
+            .await;
+        let problem = json_body(queues).await["queues"][0]["problem"].clone();
+        assert!(
+            problem.as_str().unwrap().contains("'gitlab-token'"),
+            "{problem}"
+        );
+
+        let first = json_body(claim(json!({})).await).await;
+        fx.service.observer_pass();
+        let run = match &first["run"] {
+            Value::Null => json_body(claim(json!({})).await).await["run"].clone(),
+            run => run.clone(),
+        };
+        assert_eq!(run["queue"], "jira-intake");
     }
 
     #[tokio::test]

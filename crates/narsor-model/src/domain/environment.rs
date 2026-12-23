@@ -29,6 +29,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::str::FromStr;
 
 use serde::{Deserialize, Serialize, Serializer};
 use sha2::{Digest, Sha256};
@@ -36,6 +37,7 @@ use thiserror::Error;
 
 use super::BackendId;
 pub use narsor_protocol::controller::{EnvironmentDiff, NamedChanges, ValueChange};
+use narsor_protocol::controller::{TaskImageAccess, TaskImageHomeSource, TaskImageSecret};
 
 /// Prefix of every SHA-256 digest this crate writes.
 pub const SHA256_PREFIX: &str = "sha256:";
@@ -327,7 +329,7 @@ fn validate_tag(tag: &str) -> Result<(), String> {
 /// An image as configuration writes it: a reference pinned to a digest.
 ///
 /// ```yaml
-/// base: ghcr.io/acme/api-dev@sha256:…   # task_image.base in runtime.yaml
+/// base: ghcr.io/acme/api-dev@sha256:…   # base in runtime-runner.yaml
 /// ```
 ///
 /// The reference stays text here; [`ImageSpec::check`] parses it, so a
@@ -386,7 +388,8 @@ pub enum ImageSource {
     },
     /// The Narsor runtime bundle (R20).
     RuntimeBundle,
-    /// A tool package of the runtime catalogue.
+    /// Historic, read from stored records, never written: a tool image that
+    /// a profile named in an older version.
     Tool {
         /// Tool name.
         tool: String,
@@ -577,6 +580,55 @@ impl fmt::Display for SecretDelivery {
     }
 }
 
+/// A mounted secret a backend asks a program to deliver by name: the runner
+/// beside the secrets of the task's environment, the automation worker to
+/// every script (`--deliver-secret`). Never a value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecretGrant {
+    /// The file name in the secrets directory.
+    pub name: String,
+    /// How its tool expects it.
+    pub delivery: SecretDelivery,
+}
+
+impl fmt::Display for SecretGrant {
+    /// The form [`FromStr`] reads.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.delivery {
+            SecretDelivery::Env(variable) => write!(f, "{}=env:{variable}", self.name),
+            SecretDelivery::File(path) => write!(f, "{}=file:{path}", self.name),
+        }
+    }
+}
+
+impl FromStr for SecretGrant {
+    type Err = String;
+
+    /// Parses `<name>=env:<VARIABLE>` or `<name>=file:<path relative to
+    /// HOME>`. The name is before the first `=`, so a path may hold one.
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let malformed = || format!("'{value}' is not <name>=env:<VARIABLE> or <name>=file:<path>");
+        let (name, delivery) = value.split_once('=').ok_or_else(malformed)?;
+        let delivery = match delivery.split_once(':') {
+            Some(("env", variable)) => SecretDelivery::Env(variable.to_string()),
+            Some(("file", path)) => SecretDelivery::File(path.to_string()),
+            _ => return Err(malformed()),
+        };
+        if !is_reference_name(name) {
+            return Err(format!(
+                "'{value}': the secret name must be one plain path component"
+            ));
+        }
+        if let Some(problem) = delivery.problem() {
+            return Err(format!("'{value}': {problem}"));
+        }
+        Ok(Self {
+            name: name.to_string(),
+            delivery,
+        })
+    }
+}
+
 /// A non-secret pointer to one credential (R19).
 ///
 /// `key` is the controller-native locator — for Kubernetes `secret-name/key`
@@ -620,6 +672,21 @@ impl SecretReference {
             delivery,
         }
     }
+}
+
+/// The [`SecretReference::tool`] of the image's own secrets, which only a
+/// record of an older version has.
+pub const IMAGE_SECRET_TOOL: &str = "task-image";
+
+/// The start of the [`SecretReference::tool`] of a component's secret. A
+/// profile cannot write a tool with a `/` ([`is_reference_name`]), so its
+/// secret never looks like one of a component of the same name.
+const COMPONENT_TOOL_PREFIX: &str = "component/";
+
+/// The [`SecretReference::tool`] of a secret that the image component
+/// `component` declares.
+pub fn component_secret_tool(component: &str) -> String {
+    format!("{COMPONENT_TOOL_PREFIX}{component}")
 }
 
 /// Whether `name` is usable as a secret, tool or skill reference: the same
@@ -838,16 +905,14 @@ pub struct ResolvedProfile {
     pub settings: BTreeMap<String, String>,
     /// Skills, materialized from the runtime bundle.
     pub skills: Vec<String>,
-    /// Tool packages.
+    /// The tools a profile of an older version named. Only read now, empty in
+    /// a new environment; always serialized, so stored digests still verify.
     pub tools: Vec<String>,
 }
 
-/// The global task image as it was sealed into a task (KTD8).
-///
-/// The control plane reads `task_image` from `runtime.yaml` at task creation
-/// and seals it here with the script *text*, never a path, so a later edit
-/// of the catalogue changes only tasks created after it (R18). The local
-/// controller builds an image from it in Docker mode.
+/// The definition of a runtime's image, with the script *text*, never a
+/// path: what a build installs. A task of an older version carries the one
+/// it was created with (KTD8).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskImage {
     /// The base image the components are installed on, as configured.
@@ -855,8 +920,9 @@ pub struct TaskImage {
     /// The components, in installation order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub components: Vec<TaskImageComponent>,
-    /// Secrets from the controller's token store every task of the image
-    /// receives, independent of any component. Absent from the serialized
+    /// Secrets every task of the image receives, independent of any
+    /// component. Only read from tasks of an older version, empty in a new
+    /// definition. Absent from the serialized
     /// form when empty, so an image without them keeps its identity.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub secrets: Vec<ComponentSecret>,
@@ -874,17 +940,14 @@ impl TaskImage {
     }
 }
 
-/// The component Narsor itself supplies: `narsor-cli` of the build's own
-/// release. It is the only one without an install script.
-pub const NARSOR_CLI_COMPONENT: &str = "narsor-cli";
-
 /// One component of a [`TaskImage`]: one layer of the built image.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskImageComponent {
-    /// Name, unique in the definition (`[a-z0-9][a-z0-9-]*`).
+    /// Name, unique in the definition: `[a-z0-9][a-z0-9-]*`, or
+    /// `<prefix>/<name>` for a component of a catalog set.
     pub name: String,
-    /// The text of the install script; `None` for
-    /// [`NARSOR_CLI_COMPONENT`], a program the build copies into the image.
+    /// The text of the install script; `None` for a component with only
+    /// secrets, which adds nothing to the image.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub install: Option<String>,
     /// The text of the script that prints the version to install, if any.
@@ -906,6 +969,19 @@ pub struct ComponentSecret {
     pub name: String,
     /// How the runner receives the value.
     pub delivery: SecretDelivery,
+}
+
+/// The secret `name` with `delivery` as a published record writes it.
+pub fn record_secret(name: &str, delivery: &SecretDelivery) -> TaskImageSecret {
+    let (env, file) = match delivery {
+        SecretDelivery::Env(variable) => (Some(variable.clone()), None),
+        SecretDelivery::File(path) => (None, Some(path.clone())),
+    };
+    TaskImageSecret {
+        name: name.to_string(),
+        env,
+        file,
+    }
 }
 
 /// Host configuration copied into the task's private HOME.
@@ -950,7 +1026,9 @@ pub struct ResolvedEnvironment {
     pub base_image: Option<ResolvedImage>,
     /// The Narsor runtime bundle the init container materializes (R20).
     pub runtime_bundle: Option<ResolvedImage>,
-    /// Tool packages, by tool name.
+    /// The tool images of a task of an older version, by tool name. Only read
+    /// now (Kubernetes still materializes them), empty in a new environment;
+    /// always serialized, so stored digests still verify.
     #[serde(default)]
     pub tools: BTreeMap<String, ResolvedImage>,
     /// The user profile.
@@ -1053,6 +1131,43 @@ impl ResolvedEnvironment {
             object.remove("identity");
         }
         canonical_sha256(&value)
+    }
+
+    /// The secrets and host files of the environment, as the published
+    /// record of an image names them. An environment from before the
+    /// component secrets were marked ([`component_secret_tool`]) has only
+    /// the name of the component as their tool. A profile's secret for a
+    /// tool of that name then counts as the image's too: a task listed as
+    /// outdated without need is better than a secret that stays unseen.
+    pub fn task_image_access(&self) -> TaskImageAccess {
+        let of_the_image = |tool: &str| {
+            tool == IMAGE_SECRET_TOOL
+                || tool.starts_with(COMPONENT_TOOL_PREFIX)
+                || self.image_components.iter().any(|own| own.name == tool)
+        };
+        let (secrets, other_secrets): (Vec<_>, Vec<_>) = self
+            .secrets
+            .iter()
+            .partition(|secret| of_the_image(&secret.tool));
+        let named = |secrets: Vec<&SecretReference>| {
+            secrets
+                .into_iter()
+                .map(|secret| record_secret(&secret.name, &secret.delivery))
+                .collect()
+        };
+        TaskImageAccess {
+            secrets: named(secrets),
+            other_secrets: named(other_secrets),
+            home: self
+                .image_components
+                .iter()
+                .flat_map(|component| &component.home)
+                .map(|home| TaskImageHomeSource {
+                    from: home.from.clone(),
+                    to: home.to.clone(),
+                })
+                .collect(),
+        }
     }
 
     /// Whether the stored identity matches the content.
@@ -1406,6 +1521,42 @@ mod tests {
             secrets: Vec::new(),
             home: Vec::new(),
         }
+    }
+
+    /// Before the update the tool of a component's secret was only the name
+    /// of the component.
+    #[test]
+    fn a_task_from_before_the_update_is_outdated_once_its_component_loses_the_secret() {
+        let mut environment = ResolvedEnvironment::harness_only("claude-code")
+            .with_image_components(vec![PinnedImageComponent {
+                name: "glab".into(),
+                version: None,
+                home: Vec::new(),
+            }]);
+        environment.secrets = [("gitlab-token", "glab"), ("github-token", "gh")]
+            .map(|(name, tool)| {
+                SecretReference::new(name, tool, name, SecretDelivery::Env("TOKEN".into()))
+            })
+            .to_vec();
+        let record = |secrets: serde_json::Value| -> narsor_protocol::controller::TaskImageRecord {
+            serde_json::from_value(serde_json::json!({
+                "version": 1,
+                "image": { "kind": "registry", "reference": format!("r.example/i@{DIGEST}") },
+                "user": "1000:1000",
+                "base": { "reference": "debian:trixie-slim" },
+                "components": [{
+                    "name": "glab", "script_hash": DIGEST, "secrets": secrets,
+                }],
+                "definition_hash": "ab".repeat(32),
+            }))
+            .unwrap()
+        };
+
+        let access = environment.task_image_access();
+
+        let kept = serde_json::json!([{ "name": "gitlab-token", "env": "TOKEN" }]);
+        assert!(!access.is_outdated(&record(kept)));
+        assert!(access.is_outdated(&record(serde_json::json!([]))));
     }
 
     fn secret(name: &str, variable: &str) -> SecretReference {

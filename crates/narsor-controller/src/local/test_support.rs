@@ -33,6 +33,10 @@ impl Scratch {
             std::os::unix::fs::PermissionsExt::from_mode(0o755),
         )
         .unwrap();
+        // The other programs of an installation stand next to the runner.
+        for name in ["narsor-observer-worker", "narsor-cli"] {
+            fs::write(root.join(name), "").unwrap();
+        }
         let mut config = LocalBackendConfig::with_program(
             ControllerStatePaths::new(root.join("state")),
             ControllerWorkPaths::new(root.join("work")),

@@ -46,8 +46,7 @@ fn pinned(name: &str, hex: char) -> String {
     format!("ghcr.io/acme/{name}@sha256:{}", hex.to_string().repeat(64))
 }
 
-const PROFILE: &str =
-    "version: 2\ntools: [gh]\nsecrets:\n  - { name: github-token, env: GH_TOKEN, tool: gh }\n";
+const PROFILE: &str = "version: 2\nsecrets:\n  - { name: github-token, env: GH_TOKEN, tool: gh }\n";
 
 const USER: ImageUser = ImageUser {
     uid: 1000,
@@ -66,15 +65,13 @@ fn catalogue() -> TempDir {
 }
 
 /// A published record of `image` with the component `glab` at
-/// `glab_version`, the tool `gh`, an image secret and a component secret.
+/// `glab_version`, which has a secret.
 fn record(image: TaskImageReference, glab_version: &str) -> TaskImageRecord {
     serde_json::from_value(serde_json::json!({
         "version": 1,
         "image": image,
         "user": "1000:1000",
         "base": {"reference": "debian:trixie-slim"},
-        "tools": {"gh": pinned("tools/gh", 'c')},
-        "secrets": [{"name": "db-password", "env": "DB_PASSWORD"}],
         "components": [{
             "name": "glab",
             "version": glab_version,
@@ -217,35 +214,53 @@ fn secret_names(environment: &ResolvedEnvironment) -> Vec<&str> {
 }
 
 #[test]
-fn the_local_process_mode_runs_no_image_and_takes_only_tools_and_secrets_from_the_record() {
+fn the_local_process_mode_takes_nothing_from_the_published_record() {
     let catalog = catalogue();
     let host = TempDir::new();
     let code = host.mkdir("projects/app");
     let config = process(&catalog.0, vec![host.0.join("projects")]);
     let task = spec(folder("app", code), "dev", true);
 
-    let environment = config
-        .assemble(&task, Some(&registry_record("1.52.0")))
-        .unwrap();
+    let environment = config.assemble(&task, Some(&local_record())).unwrap();
 
     assert!(environment.identity_is_valid());
     assert!(environment.base_image.is_none() && environment.runtime_bundle.is_none());
     assert!(environment.task_image.is_none() && environment.image_components.is_empty());
-    assert_eq!(environment.tools["gh"].pinned, pinned("tools/gh", 'c'));
+    assert_eq!(
+        secret_names(&environment),
+        ["github-token"],
+        "only the profile's"
+    );
+    assert_eq!(
+        config.assemble(&task, None).expect("no record is needed"),
+        environment
+    );
+}
+
+/// A record that an older version stored has tool images and secrets of the
+/// image's own. The secrets still reach every task until the next
+/// publication; the tool images reach none.
+#[test]
+fn a_record_stored_before_the_update_still_delivers_the_secrets_of_the_image() {
+    let catalog = catalogue();
+    let mut stored = serde_json::to_value(local_record()).unwrap();
+    stored["tools"] = serde_json::json!({"gh": pinned("tools/gh", 'c')});
+    stored["secrets"] = serde_json::json!([{"name": "db-password", "env": "DB_PASSWORD"}]);
+    let stored: TaskImageRecord = serde_json::from_value(stored).unwrap();
+
+    let environment = docker(&catalog.0)
+        .assemble(&spec(TaskWorkspace::none(), "dev", true), Some(&stored))
+        .unwrap();
+
     assert_eq!(
         secret_names(&environment),
         ["db-password", "github-token", "gitlab-token"]
     );
-    assert_eq!(environment.secrets[0].key, "db-password");
-
-    // Without a record: still assembled, as long as the profile needs no tool.
-    let catalog = TempDir::new();
-    catalog.write("profiles/plain.yaml", "version: 1\n");
-    let config = process(&catalog.0, Vec::new());
-    let environment = config
-        .assemble(&spec(TaskWorkspace::none(), "plain", true), None)
-        .expect("no record is needed");
-    assert!(environment.base_image.is_none());
+    assert_eq!(
+        environment.secrets[0].delivery,
+        SecretDelivery::Env("DB_PASSWORD".to_string())
+    );
+    assert!(environment.tools.is_empty());
 }
 
 #[test]
@@ -273,7 +288,8 @@ fn the_local_docker_mode_pins_its_own_daemons_image_with_the_components_home() {
     let glab = &environment.image_components[0];
     assert_eq!(glab.version.as_deref(), Some("1.52.0"));
     assert_eq!(glab.home[0].to, ".config/glab-cli");
-    assert_eq!(environment.secrets[0].key, "db-password");
+    assert_eq!(secret_names(&environment), ["github-token", "gitlab-token"]);
+    assert_eq!(environment.secrets[1].key, "gitlab-token");
 }
 
 /// Covers AE9: the bundle comes from the controller's configuration, so a
@@ -361,6 +377,7 @@ fn an_environment_that_cannot_be_assembled_names_what_is_missing() {
         ))
     };
     let catalog = catalogue();
+    catalog.write("profiles/tools.yaml", "version: 1\ntools: [gh, kubectl]\n");
     let roots = vec![host.0.join("projects")];
     let with_bundle = kubernetes(&catalog.0, Some(bundle("1.6.0")));
     let registry = registry_record("1.53.0");
@@ -417,7 +434,7 @@ fn an_environment_that_cannot_be_assembled_names_what_is_missing() {
             &[
                 "501:20",
                 "runs tasks as 1000:1000",
-                "narsor-cli image build`",
+                "narsor-cli image build --runtime runner`",
             ],
         ),
         (
@@ -453,12 +470,16 @@ fn an_environment_that_cannot_be_assembled_names_what_is_missing() {
             &["runtime bundle", "digest"],
         ),
         (
-            "a profile tool the record does not define",
-            process(&catalog.0, roots.clone()),
+            "a profile of an older version with tools (AE10)",
+            docker(&catalog.0),
             none(),
-            "dev",
-            None,
-            &["tool 'gh'", "published task image"],
+            "tools",
+            Some(local_record()),
+            &[
+                "profile 'tools'",
+                "add 'gh' as a component of runtime-runner",
+                "add 'kubectl' as a component of runtime-runner",
+            ],
         ),
         (
             "a required profile that is not defined",

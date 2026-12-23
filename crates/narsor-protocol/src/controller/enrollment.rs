@@ -3,7 +3,10 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::controller::{ImageCapability, LeaseView, TaskImageReference};
+use crate::controller::{
+    ImageCapability, LeaseView, TaskImageHomeSource, TaskImageRecord, TaskImageReference,
+    TaskImageSecret,
+};
 use crate::identifier::TaskId;
 
 /// A controller's protocol-visible identity after enrollment.
@@ -76,8 +79,42 @@ pub struct AutomationWorkerReport {
 /// The automation worker the server wants a controller to run.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct WantedAutomationWorker {
-    /// The published task image it runs from.
+    /// The published image of the automations it runs from.
     pub image: TaskImageReference,
+    /// What the worker hands to every script: the components of the
+    /// published runtime that have a secret or a host file. Empty from an
+    /// older server.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub components: Vec<AutomationWorkerComponent>,
+}
+
+/// The secrets and host files of one component of the automations' runtime.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AutomationWorkerComponent {
+    /// The component name.
+    pub name: String,
+    /// The secrets every script gets, by name and delivery; never a value.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secrets: Vec<TaskImageSecret>,
+    /// The host files copied into the scripts' HOME.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub home: Vec<TaskImageHomeSource>,
+}
+
+impl AutomationWorkerComponent {
+    /// The components of `record` that have something to hand over.
+    pub fn of_record(record: &TaskImageRecord) -> Vec<Self> {
+        record
+            .components
+            .iter()
+            .filter(|component| !component.secrets.is_empty() || !component.home.is_empty())
+            .map(|component| Self {
+                name: component.name.clone(),
+                secrets: component.secrets.clone(),
+                home: component.home.clone(),
+            })
+            .collect()
+    }
 }
 
 impl HeartbeatRequest {

@@ -3,27 +3,57 @@
 //!
 //! | The controller that starts tasks | Worker |
 //! | --- | --- |
-//! | reports that it can run the worker | the controller's, from the published task image |
+//! | reports that it can run the worker | the controller's, from the published image of `runtime-automation` |
 //! | does not (process mode, an older controller, none yet) | the server's child process |
 //!
 //! `server.observer.placement` overrides the table
 //! ([`AutomationWorkerPolicy::placement`]). The answer is read at every use,
 //! so a controller that changes what it reports moves the worker without a
 //! restart of the server.
+//!
+//! Scripts of a controller's worker wait ([`ProtocolService::automation_hold`]),
+//! and nothing counts as a failure, while
+//!
+//! 1. `runtime-automation` is not published;
+//! 2. the worker is too old to say whether it has the secrets and host files
+//!    the runtime declares: its claim has no body;
+//! 3. the worker says that a secret has no value or that it cannot prepare
+//!    HOME.
+//!
+//! A claim is decided from its own body. The queue views, the schedule and
+//! the sleep verdict use the last claim of the current worker
+//! ([`WorkerClaim`]); without one — the worker is new, or the server
+//! started again — they hold nothing back, and the next claim decides.
 
 use std::sync::{MutexGuard, PoisonError};
 
 use chrono::{DateTime, Duration, Utc};
-use narsor_protocol::controller::{AutomationWorkerReport, WantedAutomationWorker};
+use narsor_protocol::controller::{
+    AutomationWorkerComponent, AutomationWorkerReport, ImageCapability, ObserverClaimRequest,
+    RuntimeKind, TaskImageRecord, WantedAutomationWorker,
+};
 use narsor_protocol::display::without_unsafe_chars;
 
 use crate::controller_protocol::credentials::{BearerToken, ControllerRecord};
 use crate::controller_protocol::error::ProtocolResult;
 use crate::controller_protocol::service::ProtocolService;
+use crate::domain::is_reference_name;
 
-/// Why scripts wait before the first publication of a task image.
-pub(crate) const TASK_IMAGE_MISSING: &str =
-    "publish a task image before automation scripts can run in task-image mode";
+/// Why scripts wait before the first publication of `runtime-automation`.
+pub(crate) const AUTOMATION_RUNTIME_MISSING: &str =
+    "runtime-automation is not published: automation scripts wait. Build and publish it with \
+     `narsor-cli image build --runtime automation`";
+
+/// Why scripts wait for a worker that does not say what it has.
+const WORKER_TOO_OLD: &str = "the automation worker is older than this server and cannot get the \
+     secrets and host files of runtime-automation: automation scripts wait. Update the controller \
+     to the version of the server";
+
+/// The Kubernetes Secret with the values of the automations' secrets.
+const KUBERNETES_SECRET: &str = "narsor-observer-secrets";
+
+/// Most missing secrets named to the owner.
+const MAX_MISSING_SECRETS: usize = 20;
 
 /// Why scripts wait when the configured placement has no controller for it.
 const NO_CAPABLE_CONTROLLER: &str = "server.observer.placement is 'task_image', but the \
@@ -39,7 +69,7 @@ const MAX_WORKER_PROBLEM: usize = 500;
 pub enum WorkerPlacement {
     /// The server, as its child process.
     Server,
-    /// The controller, from the published task image.
+    /// The controller, from the published image of `runtime-automation`.
     TaskImage,
 }
 
@@ -78,6 +108,17 @@ pub(crate) struct WorkerGate {
     pub(crate) left_at: Option<DateTime<Utc>>,
     /// The last worker a controller was told to run.
     last_wanted: Option<(String, WantedAutomationWorker)>,
+}
+
+/// What the worker of a controller said in a claim.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct WorkerClaim {
+    /// The worker, as its credential names it: what an earlier one said
+    /// means nothing.
+    incarnation: String,
+    /// The body of the claim, cleaned; `None` from a worker older than the
+    /// body.
+    body: Option<ObserverClaimRequest>,
 }
 
 /// Who runs the worker now.
@@ -202,7 +243,7 @@ impl ProtocolService {
     }
 
     /// The worker the controller `controller_id` must keep running: none
-    /// while no task image is published, somebody else runs it, or the
+    /// while `runtime-automation` is not published, somebody else runs it, or the
     /// server's own worker is not gone yet. When the state cannot be read
     /// the last answer stands, so a passing error ends no healthy worker.
     pub(crate) fn wanted_automation_worker(
@@ -237,8 +278,9 @@ impl ProtocolService {
             return Ok(None);
         }
         Ok(self
-            .published_task_image()?
+            .published_task_image(RuntimeKind::Automation)?
             .map(|published| WantedAutomationWorker {
+                components: AutomationWorkerComponent::of_record(&published.record),
                 image: published.record.image,
             }))
     }
@@ -249,14 +291,55 @@ impl ProtocolService {
     /// nothing back.
     pub(crate) fn automation_hold(&self) -> Option<String> {
         self.logged_worker_site()
-            .and_then(|site| self.hold_at(&site))
+            .and_then(|site| self.hold_at(&site, self.last_worker_claim().as_ref()))
+    }
+
+    /// Notes what the worker that holds the current credential says in a
+    /// claim, for the views, and returns why this claim gets no run. The
+    /// caller holds the worker gate, so the credential does not change.
+    pub(crate) fn hold_of_claim(&self, body: Option<&ObserverClaimRequest>) -> Option<String> {
+        let site = self.logged_worker_site()?;
+        // The server's own worker gets nothing of a runtime.
+        let claim = self
+            .current_worker_incarnation()
+            .filter(|_| matches!(site, WorkerSite::Controller(_)))
+            .map(|incarnation| WorkerClaim {
+                incarnation,
+                body: body.map(cleaned_claim),
+            });
+        let hold = self.hold_at(&site, claim.as_ref());
+        *self.lock_worker_claim() = claim;
+        hold
+    }
+
+    /// What the current worker said in its last claim.
+    fn last_worker_claim(&self) -> Option<WorkerClaim> {
+        let claim = self.lock_worker_claim().clone()?;
+        (self.current_worker_incarnation()? == claim.incarnation).then_some(claim)
+    }
+
+    fn current_worker_incarnation(&self) -> Option<String> {
+        self.credentials
+            .observer_worker_session_incarnation()
+            .inspect_err(|error| {
+                tracing::warn!(%error, "automations: cannot read the worker credential");
+            })
+            .ok()
+            .flatten()
+    }
+
+    fn lock_worker_claim(&self) -> MutexGuard<'_, Option<WorkerClaim>> {
+        self.worker_claim
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// What the owner must know of the automation worker: why scripts wait,
     /// else why the controller's worker does not run.
     pub(crate) fn automation_worker_problem(&self) -> Option<String> {
         let site = self.logged_worker_site()?;
-        self.hold_at(&site).or(match site {
+        let hold = self.hold_at(&site, self.last_worker_claim().as_ref());
+        hold.or(match site {
             WorkerSite::Controller(record) => record
                 .automation_worker
                 .and_then(|report| report.problem)
@@ -273,27 +356,97 @@ impl ProtocolService {
             .ok()
     }
 
-    fn hold_at(&self, site: &WorkerSite) -> Option<String> {
+    /// Why scripts wait with the worker at `site` that said `claim` last.
+    fn hold_at(&self, site: &WorkerSite, claim: Option<&WorkerClaim>) -> Option<String> {
         match site {
             WorkerSite::Off => None,
             WorkerSite::Server => self.automation_worker.server_problem.clone(),
             WorkerSite::Nowhere => Some(NO_CAPABLE_CONTROLLER.to_string()),
-            WorkerSite::Controller(_) => {
-                (!self.task_image_published()).then(|| TASK_IMAGE_MISSING.to_string())
+            WorkerSite::Controller(controller) => {
+                match self.published_task_image(RuntimeKind::Automation) {
+                    Ok(None) => Some(AUTOMATION_RUNTIME_MISSING.to_string()),
+                    Ok(Some(published)) => {
+                        hold_of_worker(&published.record, claim?.body.as_ref(), controller)
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "automations: cannot read the published runtime");
+                        None
+                    }
+                }
             }
         }
     }
 }
 
-/// `report` as the server keeps it: its problem is shown to the owner, so
-/// it is one bounded line without control characters.
+/// Why the worker of `controller`, running `record`, can run no script now,
+/// from the `body` of its claim.
+fn hold_of_worker(
+    record: &TaskImageRecord,
+    body: Option<&ObserverClaimRequest>,
+    controller: &ControllerRecord,
+) -> Option<String> {
+    let Some(body) = body else {
+        return (!AutomationWorkerComponent::of_record(record).is_empty())
+            .then(|| WORKER_TOO_OLD.to_string());
+    };
+    let kubernetes = matches!(
+        controller.image_capability,
+        Some(ImageCapability::Registry { .. })
+    );
+    let shown = body.missing_secrets.iter().take(MAX_MISSING_SECRETS);
+    let mut reasons: Vec<String> = shown
+        .map(|name| {
+            let step = if kubernetes {
+                format!("add the key '{name}' to the Secret '{KUBERNETES_SECRET}'")
+            } else {
+                format!("store it with `narsor-cli secret set {name} --runtime automation`")
+            };
+            format!("the secret '{name}' of runtime-automation has no value: {step}")
+        })
+        .collect();
+    let more = body.missing_secrets.len().saturating_sub(reasons.len());
+    if more > 0 {
+        reasons.push(format!("{more} more secrets have no value"));
+    }
+    if let Some(problem) = &body.problem {
+        reasons.push(format!(
+            "the secrets or host files of runtime-automation cannot be prepared: {problem}"
+        ));
+    }
+    (!reasons.is_empty()).then(|| format!("automation scripts wait: {}", reasons.join("; ")))
+}
+
+/// `body` as the server keeps and shows it: names and text of a remote
+/// party. A name that cannot be a secret's still counts as missing.
+fn cleaned_claim(body: &ObserverClaimRequest) -> ObserverClaimRequest {
+    ObserverClaimRequest {
+        missing_secrets: body
+            .missing_secrets
+            .iter()
+            .map(|name| {
+                if is_reference_name(name) {
+                    name.clone()
+                } else {
+                    "(unreadable name)".to_string()
+                }
+            })
+            .collect(),
+        problem: body.problem.as_deref().map(shown_problem),
+    }
+}
+
+/// `problem` of a remote party as the owner sees it: one bounded line
+/// without control characters.
+fn shown_problem(problem: &str) -> String {
+    without_unsafe_chars(problem)
+        .chars()
+        .take(MAX_WORKER_PROBLEM)
+        .collect()
+}
+
+/// `report` as the server keeps it.
 pub(crate) fn stored_worker_report(report: AutomationWorkerReport) -> AutomationWorkerReport {
     AutomationWorkerReport {
-        problem: report.problem.map(|problem| {
-            without_unsafe_chars(&problem)
-                .chars()
-                .take(MAX_WORKER_PROBLEM)
-                .collect()
-        }),
+        problem: report.problem.as_deref().map(shown_problem),
     }
 }

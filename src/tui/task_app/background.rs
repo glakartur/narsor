@@ -33,6 +33,8 @@ use crate::controller_protocol::{
     TaskListResponse, WorkflowListResponse,
 };
 use crate::tui::spinner::Spinner;
+use narsor_api_client::task_image::text::title;
+use narsor_protocol::controller::RuntimeKind;
 
 /// What to do with the answer of a read, once it is back.
 type Apply = Box<dyn FnOnce(&mut TaskApp) + Send>;
@@ -183,12 +185,12 @@ pub(super) enum JobKey {
     Usage,
     /// Writing the problem log to a file (`D`).
     Dump,
-    /// The check of the task image: at start, and "Check now".
-    ImageCheck,
-    /// The build of the task image and its publication.
-    ImageBuild,
-    /// "Skip these versions" of the task image.
-    ImageSkip,
+    /// The check of the image of a runtime: at start, and "Check now".
+    ImageCheck(RuntimeKind),
+    /// The build of the image of a runtime and its publication.
+    ImageBuild(RuntimeKind),
+    /// "Skip these versions" of the image of a runtime.
+    ImageSkip(RuntimeKind),
 }
 
 impl JobKey {
@@ -215,9 +217,9 @@ impl JobKey {
             Self::Queue(queue) => format!("Automations — queue {queue}"),
             Self::Usage => "harness usage".to_string(),
             Self::Dump => "problem log dump".to_string(),
-            Self::ImageCheck => "Task image — check".to_string(),
-            Self::ImageBuild => "Task image — build and publish".to_string(),
-            Self::ImageSkip => "Task image — skip".to_string(),
+            Self::ImageCheck(runtime) => format!("{} — check", title(*runtime)),
+            Self::ImageBuild(runtime) => format!("{} — build and publish", title(*runtime)),
+            Self::ImageSkip(runtime) => format!("{} — skip", title(*runtime)),
         }
     }
 
@@ -294,10 +296,12 @@ impl TaskApp {
     /// animates the marker. The usage limits run unseen; the task image
     /// jobs animate it only while their dialog is open.
     pub fn is_loading(&self) -> bool {
-        let dialog = self.task_image_dialog().is_some();
+        let dialog = self.task_image_dialog().map(|dialog| dialog.runtime());
         self.background.running.keys().any(|key| match key {
             JobKey::Usage => false,
-            JobKey::ImageCheck | JobKey::ImageBuild | JobKey::ImageSkip => dialog,
+            JobKey::ImageCheck(runtime)
+            | JobKey::ImageBuild(runtime)
+            | JobKey::ImageSkip(runtime) => dialog == Some(*runtime),
             _ => true,
         })
     }

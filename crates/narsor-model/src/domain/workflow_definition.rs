@@ -1469,7 +1469,7 @@ pub enum ValidationError {
     // --- Environment (R15) ---
     #[error(
         "State '{0}' sets its own image: per-step images are not supported; every task \
-         runs in the 'task_image' of runtime.yaml"
+         runs in the image of runtime-runner"
     )]
     StepImage(StateId),
 }

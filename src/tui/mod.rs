@@ -79,6 +79,7 @@ use tokio::sync::mpsc;
 
 use crate::api::ApiClient;
 use narsor_api_client::task_image::{TaskImageFlow, TaskImageSettings};
+use narsor_protocol::controller::RuntimeKind;
 
 use screen::Screen;
 use style::Styles;
@@ -300,7 +301,7 @@ impl Drop for TerminalGuard {
 /// loop. `connection_name` is what the header
 /// calls the server until the server says its own name. With `task_image`
 /// (the state directory and the image settings) the interface checks the
-/// task image at start and offers its build ([`task_app::task_image`]),
+/// image of each runtime at start and offers its build ([`task_app::task_image`]),
 /// when `narsor-controller` is installed next to it.
 pub async fn run(
     client: ApiClient,
@@ -314,9 +315,12 @@ pub async fn run(
     let mut app = TaskApp::new(client, connection_name, refresh_interval);
     if let Some((state, settings)) = task_image {
         // Without the controller nothing can be checked or built: the
-        // interface then shows nothing about the task image.
-        if let Ok(flow) = TaskImageFlow::local(Arc::new(app.client().clone()), state, settings) {
-            app = app.with_task_image(flow);
+        // interface then shows nothing about the images.
+        let server = Arc::new(app.client().clone());
+        if let Ok(flow) = TaskImageFlow::local(RuntimeKind::Runner, server, state, settings) {
+            app = app
+                .with_task_image(flow.for_runtime(RuntimeKind::Automation))
+                .with_task_image(flow);
         }
     }
     app.set_spinner(spinner::Spinner::from_env());
@@ -349,7 +353,7 @@ pub async fn run(
             first_read_pending = false;
             app.start_refresh();
             app.start_usage_if_due(Instant::now());
-            app.start_task_image_check();
+            app.start_task_image_checks();
             feed.ensure_open(&app);
             continue;
         }

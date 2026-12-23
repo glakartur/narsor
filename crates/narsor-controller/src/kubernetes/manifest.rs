@@ -251,7 +251,8 @@ pub fn plan(
     let base_image = environment.base_image.as_ref().ok_or_else(|| {
         rejected(
             "the task has no base image; a Kubernetes task runs in the published task image: \
-             publish one with `narsor-cli image build`, then run `narsor-cli task refresh-env`",
+             publish one with `narsor-cli image build --runtime runner`, then run \
+             `narsor-cli task refresh-env`",
         )
     })?;
     let base_image = check_image("base image", base_image)?;

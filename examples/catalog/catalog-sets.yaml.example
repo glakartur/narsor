@@ -17,8 +17,9 @@ sets:
     ref: v1.4.0                  # optional: a branch, a tag or a full commit id;
                                  # the default branch when unset
     file: narsor-set.yaml        # the set file, a path in the repository
-    # A file of the server's secrets directory (server.observer.secrets_dir;
-    # on Kubernetes a key of the Secret narsor-observer-secrets). Its content
+    # A secret of the automations: store it with
+    # `narsor-cli secret set team-catalog-token --runtime automation` (on
+    # Kubernetes as a key of the Secret narsor-observer-secrets). Its content
     # is the secret for the fetch: a token (one line), a user name and
     # password (the two lines username=... and password=...) for https://,
     # or an SSH private key without a passphrase for SSH. Leave it out for a
@@ -45,5 +46,7 @@ sets:
 #   automations: [automations/ci-green]        # folders -> team/ci-green
 #   queues: [queues/merge-requests.yaml]       # files  -> team/merge-requests
 #   repositories: [repositories/api.yaml]      # files  -> team/api
-#   components: [components/glab]              # folders, for runtime.yaml:
-#                                              #   install: { set: team/glab/install.sh }
+#   components: [components/glab]              # folders with a component.yaml
+#                                              # -> team/glab, a name for `components`
+#                                              # of runtime-runner.yaml and
+#                                              # runtime-automation.yaml

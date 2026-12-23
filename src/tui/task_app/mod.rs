@@ -572,7 +572,7 @@ impl Request {
             Self::ReadBranches(_) => "New task — read branches".to_string(),
             Self::SetLimit { limit } => format!("set the task limit to {limit}"),
             Self::SetHarness(_) => "set the default harness".to_string(),
-            Self::RefreshEnvironments(_) => "Task image — refresh environments".to_string(),
+            Self::RefreshEnvironments(_) => "Runner image — refresh environments".to_string(),
         }
     }
 }
@@ -681,9 +681,9 @@ pub struct TaskApp {
     /// start, `F5` switches it. The loop tells the terminal.
     mouse_captured: bool,
     panels: mouse::Panels,
-    /// The task image of this computer: the last check, the build, the
-    /// stopped tasks on an older image ([`task_image`]).
-    task_image: task_image::TaskImage,
+    /// The image of each runtime: the last check, the build, the outdated
+    /// stopped tasks ([`task_image`]).
+    task_images: task_image::TaskImages,
 }
 
 /// What a read of the list must tell after work was sent to a task without a
@@ -763,7 +763,7 @@ impl TaskApp {
             dump_dir: std::env::temp_dir(),
             mouse_captured: true,
             panels: mouse::Panels::default(),
-            task_image: task_image::TaskImage::default(),
+            task_images: task_image::TaskImages::default(),
         }
     }
 

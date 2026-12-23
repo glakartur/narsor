@@ -1,7 +1,9 @@
-//! The task image check of a local `narsor-web` (R4–R6, R11–R16, KTD13): a
+//! The check of the runtime images of a local `narsor-web` (R4–R6, R11–R16, KTD13): a
 //! periodic check in the background, and the routes the browser uses to see
 //! the proposal and act on it. Every step goes through the shared flow of
 //! [`narsor_api_client::task_image`], as `narsor-cli image …` and the TUI do.
+//! There is one [`TaskImageService`], with its own loop and routes, for each
+//! runtime.
 //!
 //! # When it runs
 //!
@@ -25,6 +27,9 @@
 //! ago is shown, not repeated (AE5).
 //!
 //! # Routes
+//!
+//! Those of `runtime-runner`; `runtime-automation` has the same ones below
+//! `/gateway/v1/automation-image`.
 //!
 //! | route | what it does |
 //! |---|---|
@@ -52,13 +57,15 @@ use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use futures::future::BoxFuture;
 use narsor_api_client::api::ClientError;
-use narsor_api_client::task_image::text::{finding_lines, target_text, STALE_BUILD};
+use narsor_api_client::task_image::text::{
+    blocker_line, finding_lines, target_text, title, STALE_BUILD,
+};
 use narsor_api_client::task_image::{
     self, PublicationTarget, PublishOutcome, Result as FlowResult, TaskImageError,
     TaskImageErrorKind, TaskImageFlow, TaskImageOverview, TaskImageServer,
 };
 use narsor_protocol::controller::{
-    PublishTaskImageRequest, PublishedTaskImage, TaskImageStatus, TaskSummary,
+    PublishTaskImageRequest, PublishedTaskImage, RuntimeKind, TaskImageStatus, TaskSummary,
 };
 use serde::Serialize;
 
@@ -70,7 +77,7 @@ use crate::settings::TokenMode;
 pub const CHECK_TICK: Duration = Duration::from_secs(15 * 60);
 
 /// How the browser names "Check now" in a warning.
-const CHECK_NOW: &str = "Check now runs and accepts it.";
+const CHECK_NOW: &str = "use Check now";
 
 /// Whether the periodic check runs: `web.image_check` is on, and
 /// `narsor-web` has a token of its own to read the published record with.
@@ -79,15 +86,23 @@ pub fn checks_run(image_check: bool, mode: TokenMode, own_token: bool) -> bool {
 }
 
 impl TaskImageServer for Upstream {
-    fn task_image(&self) -> BoxFuture<'_, Result<TaskImageStatus, ClientError>> {
-        Box::pin(self.call(|client| async move { client.task_image().await }))
+    fn task_image(
+        &self,
+        runtime: RuntimeKind,
+    ) -> BoxFuture<'_, Result<TaskImageStatus, ClientError>> {
+        Box::pin(self.call(move |client| async move { client.task_image(runtime).await }))
     }
 
     fn publish_task_image<'a>(
         &'a self,
+        runtime: RuntimeKind,
         request: &'a PublishTaskImageRequest,
     ) -> BoxFuture<'a, Result<PublishedTaskImage, ClientError>> {
-        Box::pin(self.call(move |client| async move { client.publish_task_image(request).await }))
+        Box::pin(
+            self.call(
+                move |client| async move { client.publish_task_image(runtime, request).await },
+            ),
+        )
     }
 
     fn active_tasks(&self) -> BoxFuture<'_, Result<Vec<TaskSummary>, ClientError>> {
@@ -111,13 +126,14 @@ enum BuildEnd {
     Published,
     /// Dropped: another record was published meanwhile (KTD10).
     Stale,
-    /// Built, but not published: it waits and is sent at the next tick.
+    /// Built, but not published: it waits and is sent at the next tick,
+    /// unless the server refused it for good and it was dropped.
     NotPublished,
     /// The build failed.
     Failed,
 }
 
-/// A stopped task that runs an older image than the published one (R16).
+/// A stopped task that the published image makes outdated (R16).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 struct StaleTask {
     task_id: String,
@@ -151,11 +167,13 @@ impl BuildResult {
 
 #[derive(Debug, Default)]
 struct Activity {
+    /// Whether a check has ended since the start, also a failed one.
+    checked: bool,
     running: Option<Operation>,
     last_build: Option<BuildResult>,
 }
 
-/// The check, build and publication of `narsor-web`: the shared flow, one
+/// The check, build and publication of one runtime in `narsor-web`: the shared flow, one
 /// operation at a time, and what the browser is told about it.
 pub struct TaskImageService {
     flow: TaskImageFlow,
@@ -222,8 +240,9 @@ impl TaskImageService {
             self.activity().last_build = Some(result);
         }
         if let Err(error) = self.flow.check(false).await {
-            tracing::warn!(%error, "narsor-web: the task image check failed");
+            tracing::warn!(%error, "narsor-web: the image check failed");
         }
+        self.activity().checked = true;
     }
 
     /// Builds and publishes, then records how it ended.
@@ -268,7 +287,7 @@ impl TaskImageService {
             }
             Ok(PublishOutcome::Stale) => {
                 if let Err(error) = self.flow.check(false).await {
-                    tracing::warn!(%error, "narsor-web: the task image check failed");
+                    tracing::warn!(%error, "narsor-web: the image check failed");
                 }
                 let message =
                     format!("{STALE_BUILD} narsor-web checked again against the new one.");
@@ -277,14 +296,13 @@ impl TaskImageService {
             Ok(PublishOutcome::NothingWaiting) => {
                 BuildResult::new(BuildEnd::Published, image, None)
             }
-            Err(error) => BuildResult::new(
-                BuildEnd::NotPublished,
-                image,
-                Some(format!(
-                    "The image is built, but it was not published: {error}. narsor-web tries \
-                     again at its next check."
-                )),
-            ),
+            Err(error) => {
+                let mut message = format!("The image is built, but it was not published: {error}.");
+                if self.flow.waits_for_publication().await {
+                    message.push_str(" narsor-web tries again at its next check.");
+                }
+                BuildResult::new(BuildEnd::NotPublished, image, Some(message))
+            }
         }
     }
 
@@ -293,12 +311,20 @@ impl TaskImageService {
         let state = &overview.state;
         let activity = self.activity();
         let active = overview.target != PublicationTarget::None;
+        // An instance need not have automations: their image is not shown
+        // before something is known about it.
+        let known = self.flow.runtime() == RuntimeKind::Runner
+            || activity.checked
+            || overview.record.is_some()
+            || state.last_check.is_some();
         let (changes, warnings) = if active {
             finding_lines(state, CHECK_NOW)
         } else {
             Default::default()
         };
+        let proposal = active && state.needs_proposal();
         OverviewView {
+            defined: known && overview.is_defined(),
             target: TargetView::of(&overview.target),
             record: overview.record.as_ref().map(|published| RecordView {
                 reference: published.record.image.as_str().map(str::to_string),
@@ -308,9 +334,12 @@ impl TaskImageService {
             checked_at: state.last_check.as_ref().map(|check| check.checked_at),
             changes,
             warnings,
-            proposal: active && state.needs_proposal(),
+            proposal,
             publishes_only: active && state.publishes_only(),
-            docker_unavailable: active && state.docker_unavailable(),
+            build_blocker: state
+                .build_blocker()
+                .filter(|_| proposal)
+                .map(|blocker| blocker_line(blocker, CHECK_NOW)),
             pending_publication: active && state.pending_publication.is_some(),
             running: activity.running,
             last_build: activity.last_build.clone(),
@@ -327,6 +356,9 @@ impl TaskImageService {
 
 #[derive(Debug, Serialize)]
 struct OverviewView {
+    /// Whether the instance uses the runtime; the browser shows nothing
+    /// about it otherwise.
+    defined: bool,
     target: TargetView,
     record: Option<RecordView>,
     checked_at: Option<DateTime<Utc>>,
@@ -335,9 +367,11 @@ struct OverviewView {
     warnings: Vec<String>,
     /// Something to build or publish: **Build** / **Skip** / **Later**.
     proposal: bool,
-    /// **Publish new version** in place of **Build**: a ready image.
+    /// **Publish new version** in place of **Build**: no image is built.
     publishes_only: bool,
-    docker_unavailable: bool,
+    /// Why a build would be refused now, and what to do first, in place of
+    /// **Build**.
+    build_blocker: Option<String>,
     pending_publication: bool,
     running: Option<Operation>,
     last_build: Option<BuildResult>,
@@ -376,14 +410,23 @@ struct RecordView {
     published_at: DateTime<Utc>,
 }
 
-/// The routes of the browser, behind the session token.
-pub(crate) fn routes(gateway: Arc<Gateway>) -> Router<Arc<Gateway>> {
+/// The routes of the browser for the runtime of `service`, behind the
+/// session token.
+pub(crate) fn routes(
+    service: Arc<TaskImageService>,
+    gateway: Arc<Gateway>,
+) -> Router<Arc<Gateway>> {
+    let base = match service.flow.runtime() {
+        RuntimeKind::Runner => "/gateway/v1/task-image",
+        RuntimeKind::Automation => "/gateway/v1/automation-image",
+    };
     Router::new()
-        .route("/gateway/v1/task-image", get(overview))
-        .route("/gateway/v1/task-image/check", post(check))
-        .route("/gateway/v1/task-image/build", post(build))
-        .route("/gateway/v1/task-image/skip", post(skip))
+        .route(base, get(overview))
+        .route(&format!("{base}/check"), post(check))
+        .route(&format!("{base}/build"), post(build))
+        .route(&format!("{base}/skip"), post(skip))
         .route_layer(middleware::from_fn_with_state(gateway, session))
+        .with_state(service)
 }
 
 async fn session(State(gateway): State<Arc<Gateway>>, request: Request, next: Next) -> Response {
@@ -391,12 +434,6 @@ async fn session(State(gateway): State<Arc<Gateway>>, request: Request, next: Ne
         return StatusCode::UNAUTHORIZED.into_response();
     }
     next.run(request).await
-}
-
-fn service(gateway: &Gateway) -> &Arc<TaskImageService> {
-    gateway
-        .task_image()
-        .expect("the task image routes exist only with the service")
 }
 
 fn error_body(status: StatusCode, code: &str, message: &str) -> Response {
@@ -414,29 +451,32 @@ fn refusal(error: &TaskImageError) -> Response {
             "task_image_refused",
             &error.message,
         ),
-        TaskImageErrorKind::Failure => {
+        TaskImageErrorKind::Failure | TaskImageErrorKind::OldRuntime => {
             error_body(StatusCode::BAD_GATEWAY, "task_image_failed", &error.message)
         }
     }
 }
 
-fn busy() -> Response {
+fn busy(service: &TaskImageService) -> Response {
     error_body(
         StatusCode::CONFLICT,
         "task_image_busy",
-        "A task image check or build is already running.",
+        &format!(
+            "{}: a check or build is already running.",
+            title(service.flow.runtime())
+        ),
     )
 }
 
-async fn overview(State(gateway): State<Arc<Gateway>>) -> Response {
-    service(&gateway).overview().await
+async fn overview(State(service): State<Arc<TaskImageService>>) -> Response {
+    service.overview().await
 }
 
-/// "Check now": ignores the interval and accepts changed set scripts.
-async fn check(State(gateway): State<Arc<Gateway>>) -> Response {
-    let service = service(&gateway);
+/// "Check now": ignores the interval and accepts changed scripts and new
+/// secrets of catalog sets.
+async fn check(State(service): State<Arc<TaskImageService>>) -> Response {
     let Some(running) = service.begin(Operation::Check) else {
-        return busy();
+        return busy(&service);
     };
     let checked = service.flow.check(true).await;
     drop(running);
@@ -447,12 +487,11 @@ async fn check(State(gateway): State<Arc<Gateway>>) -> Response {
 }
 
 /// **Build**: starts the build and its publication, and answers at once.
-async fn build(State(gateway): State<Arc<Gateway>>) -> Response {
-    let service = service(&gateway);
+async fn build(State(service): State<Arc<TaskImageService>>) -> Response {
     let Some(running) = service.begin(Operation::Build) else {
-        return busy();
+        return busy(&service);
     };
-    let worker = Arc::clone(service);
+    let worker = Arc::clone(&service);
     tokio::spawn(async move {
         let _running = running;
         worker.build().await;
@@ -465,9 +504,8 @@ async fn build(State(gateway): State<Arc<Gateway>>) -> Response {
 }
 
 /// **Skip these versions**.
-async fn skip(State(gateway): State<Arc<Gateway>>) -> Response {
-    let service = service(&gateway);
-    if let Err(error) = task_image::skip(service.flow.store()).await {
+async fn skip(State(service): State<Arc<TaskImageService>>) -> Response {
+    if let Err(error) = task_image::skip(service.flow.store(), service.flow.runtime()).await {
         return refusal(&error);
     }
     service.overview().await
@@ -481,9 +519,9 @@ mod tests {
     use narsor_api_client::api::token::TokenSource;
     use narsor_api_client::api::ApiClient;
     use narsor_api_client::task_image::testing::{component_changed, docker, FlowHarness};
-    use narsor_api_client::task_image::TaskImageSettings;
-    use narsor_protocol::controller::ImageUser;
-    use narsor_shared::task_image_state::{LastCheck, TaskImageStateStore};
+    use narsor_api_client::task_image::{ImageFor, ImagePlace, TaskImageSettings};
+    use narsor_protocol::controller::{ImageUser, TASK_IMAGE_INVALID_CODE};
+    use narsor_shared::task_image_state::{Finding, LastCheck, TaskImageStateStore};
     use serde_json::Value;
     use tower::ServiceExt as _;
 
@@ -501,6 +539,7 @@ mod tests {
     struct Harness {
         flow: FlowHarness,
         service: Arc<TaskImageService>,
+        automation: Arc<TaskImageService>,
     }
 
     impl Harness {
@@ -512,6 +551,7 @@ mod tests {
             );
             Self {
                 service: TaskImageService::new(flow.flow.clone()),
+                automation: TaskImageService::new(flow.flow.for_runtime(RuntimeKind::Automation)),
                 flow,
             }
         }
@@ -525,7 +565,10 @@ mod tests {
             let session = (mode == TokenMode::Server).then(|| SESSION.to_string());
             let gateway = Gateway::new(Upstream::fixed(client), mode, session, PORT);
             if with_service {
-                gateway.with_task_image(Arc::clone(&self.service)).router()
+                gateway
+                    .with_task_image(Arc::clone(&self.service))
+                    .with_task_image(Arc::clone(&self.automation))
+                    .router()
             } else {
                 gateway.router()
             }
@@ -608,6 +651,39 @@ mod tests {
         assert_eq!(after["record"]["generation"], 1);
     }
 
+    /// The automations' image has its own routes, slot and result, and is
+    /// not shown in an instance that does not define it.
+    #[tokio::test]
+    async fn the_automation_image_is_checked_and_built_on_its_own() {
+        let harness = Harness::new();
+        let router = harness.router(TokenMode::Server, true);
+        let _held = harness.service.begin(Operation::Check).unwrap();
+        let shown = || send(&router, signed(Method::GET, "/gateway/v1/automation-image"));
+        assert_eq!(shown().await.1["defined"], false, "nothing is known yet");
+        harness.automation.automatic_check().await;
+        assert_eq!(shown().await.1["defined"], false);
+
+        let change = component_changed("glab", "1.52.0", "1.53.0");
+        harness
+            .flow
+            .finds_for(RuntimeKind::Automation, vec![change, Finding::BaseSkipped]);
+        harness.automation.automatic_check().await;
+        let (_, body) = shown().await;
+        assert_eq!(body["defined"], true);
+        assert_eq!(body["proposal"], true);
+        let blocker = body["build_blocker"].as_str().unwrap();
+        assert!(blocker.contains("Docker is not available"), "{blocker}");
+
+        let build = signed(Method::POST, "/gateway/v1/automation-image/build");
+        assert_eq!(send(&router, build).await.0, StatusCode::ACCEPTED);
+        while harness.automation.activity().running.is_some() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let server = &harness.flow.server;
+        assert!(server.record_of(RuntimeKind::Automation).is_some());
+        assert_eq!(server.record(), None);
+    }
+
     #[tokio::test]
     async fn a_second_build_is_refused_while_one_runs() {
         let harness = Harness::new();
@@ -642,9 +718,12 @@ mod tests {
 
         let builds = harness.flow.controller.builds();
         assert_eq!(builds.len(), 1);
-        assert_eq!(builds[0].push, None);
-        assert_eq!(builds[0].runtime, None);
-        assert_eq!(builds[0].user, USER);
+        assert_eq!(builds[0].definition, None);
+        let expected = ImageFor {
+            place: ImagePlace::Local,
+            user: USER,
+        };
+        assert_eq!(builds[0].image_for, expected);
     }
 
     #[tokio::test]
@@ -720,6 +799,7 @@ mod tests {
                     baseline_generation: None,
                     findings: vec![component_changed("glab", "1.52.0", "1.53.0")],
                     warnings: vec!["claude: the script ran longer than 60 s".into()],
+                    needs_no_image_build: false,
                 })
             })
             .unwrap();
@@ -769,6 +849,30 @@ mod tests {
         let checks = harness.flow.controller.checks();
         assert_eq!(checks.len(), 1);
         assert!(!checks[0].manual, "an automatic check is not a manual one");
+    }
+
+    #[tokio::test]
+    async fn only_a_build_that_still_waits_is_promised_another_try() {
+        for (failure, waits) in [
+            (ClientError::Unavailable("offline".into()), true),
+            (
+                ClientError::Request {
+                    code: TASK_IMAGE_INVALID_CODE.into(),
+                    message: "not valid".into(),
+                },
+                false,
+            ),
+        ] {
+            let harness = Harness::new();
+            *harness.flow.server.publish_failure.lock().unwrap() = Some(failure);
+
+            harness.service.build().await;
+
+            let ended = harness.service.activity().last_build.clone().unwrap();
+            assert_eq!(ended.outcome, BuildEnd::NotPublished);
+            let message = ended.message.unwrap();
+            assert_eq!(message.contains("tries again"), waits, "{message}");
+        }
     }
 
     #[tokio::test]

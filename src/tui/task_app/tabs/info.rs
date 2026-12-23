@@ -199,7 +199,8 @@ pub fn lines(task: &TaskSummary, styles: &Styles, stale: bool) -> Vec<Line<'stat
             QueueReason::ControllerOffline => "controller offline — nothing starts".to_string(),
             QueueReason::Admitted => "admitted, waits for the controller to start it".to_string(),
             QueueReason::TaskImageMissing => {
-                "no task image is published — publish one (narsor-cli image build)".to_string()
+                "no task image is published — publish one (narsor-cli image build --runtime runner)"
+                    .to_string()
             }
             QueueReason::DockerNotAnswering => {
                 "Docker on the controller does not answer — nothing starts".to_string()

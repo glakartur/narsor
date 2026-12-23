@@ -1,6 +1,8 @@
 //! The token store of a local controller (KTD10): the secrets the operator
-//! stored once with `narsor-cli secret set <name>`, kept for the containers
-//! that need them.
+//! stored once with `narsor-cli secret set <name> --runtime runner`, kept for
+//! the tasks that need them. The same command with `--runtime automation`
+//! writes to the automations' own directory
+//! ([`SecretStore::of_automations`]), which no task reads.
 //!
 //! The store is the `secrets` directory of the controller's state
 //! (mode 0700), with one file per name (mode 0600). A value is written to a
@@ -15,10 +17,11 @@
 
 use std::fs;
 use std::io::{self, Write as _};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt as _, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use narsor_model::domain::is_reference_name;
+use narsor_shared::automation_secrets::AutomationSecretsDir;
 
 use crate::local::paths::ControllerStatePaths;
 
@@ -38,6 +41,8 @@ pub enum SecretError {
     EmptyValue(String),
     /// The store has no entry for these names.
     Missing(Vec<String>),
+    /// The directory may not be used, for this reason.
+    Directory(String),
     /// A file operation failed.
     Io { path: PathBuf, source: io::Error },
 }
@@ -59,7 +64,7 @@ impl std::fmt::Display for SecretError {
             SecretError::Missing(names) => {
                 let commands: Vec<String> = names
                     .iter()
-                    .map(|name| format!("`narsor-cli secret set {name}`"))
+                    .map(|name| format!("`narsor-cli secret set {name} --runtime runner`"))
                     .collect();
                 write!(
                     f,
@@ -72,6 +77,7 @@ impl std::fmt::Display for SecretError {
                     commands.join(", ")
                 )
             }
+            SecretError::Directory(problem) => f.write_str(problem),
             SecretError::Io { path, source } => {
                 write!(f, "cannot use {}: {source}", path.display())
             }
@@ -88,10 +94,13 @@ impl std::error::Error for SecretError {
     }
 }
 
-/// The token store of one controller.
+/// The token store of one controller, or the directory of the automations'
+/// secrets.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SecretStore {
     dir: PathBuf,
+    /// Set for the automations' secrets.
+    automations: Option<AutomationSecretsDir>,
 }
 
 impl SecretStore {
@@ -99,6 +108,15 @@ impl SecretStore {
     pub fn of(paths: &ControllerStatePaths) -> Self {
         Self {
             dir: paths.secrets_dir(),
+            automations: None,
+        }
+    }
+
+    /// The values of the automations' secrets in `secrets`.
+    pub fn of_automations(secrets: AutomationSecretsDir) -> Self {
+        Self {
+            dir: secrets.dir().to_path_buf(),
+            automations: Some(secrets),
         }
     }
 
@@ -113,7 +131,10 @@ impl SecretStore {
         if value.is_empty() {
             return Err(SecretError::EmptyValue(name.to_string()));
         }
-        create_private_dir(&self.dir)?;
+        match &self.automations {
+            None => create_private_dir(&self.dir)?,
+            Some(secrets) => prepare_automation_dir(secrets)?,
+        }
         write_atomically(&self.dir, name, value.as_bytes())
     }
 
@@ -181,6 +202,36 @@ fn check_name(name: &str) -> Result<(), SecretError> {
         Ok(())
     } else {
         Err(SecretError::InvalidName(name.to_string()))
+    }
+}
+
+/// Makes the directory of the automations' secrets ready for a new file. A
+/// configured one that exists keeps its mode. One of another user is
+/// refused, for root too: the server, which runs as that user, could not read
+/// the file.
+fn prepare_automation_dir(secrets: &AutomationSecretsDir) -> Result<(), SecretError> {
+    let dir = secrets.dir();
+    if !secrets.is_configured() {
+        return secrets
+            .prepare_default()
+            .map_err(|error| SecretError::Directory(error.to_string()));
+    }
+    match fs::metadata(dir) {
+        // SAFETY: `geteuid` has no preconditions and cannot fail.
+        Ok(metadata) if metadata.uid() != unsafe { libc::geteuid() } => {
+            Err(SecretError::Directory(format!(
+                "no permission to store a secret in {}: the directory belongs to another user \
+                 (uid {}); run the command as that user",
+                dir.display(),
+                metadata.uid()
+            )))
+        }
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => create_private_dir(dir),
+        Err(source) => Err(SecretError::Io {
+            path: dir.to_path_buf(),
+            source,
+        }),
     }
 }
 
@@ -317,11 +368,11 @@ mod tests {
         let message = error.to_string();
         assert!(matches!(error, SecretError::Missing(ref names) if names.len() == 2));
         assert!(
-            message.contains("narsor-cli secret set github-token"),
+            message.contains("narsor-cli secret set github-token --runtime runner"),
             "{message}"
         );
         assert!(
-            message.contains("narsor-cli secret set npm-token"),
+            message.contains("narsor-cli secret set npm-token --runtime runner"),
             "{message}"
         );
         assert!(

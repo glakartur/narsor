@@ -18,8 +18,8 @@ use narsor_controller_runtime::environment::{
     assemble, CatalogLayout, ControllerKind, EnvironmentConfig, EnvironmentProblem, ResourceLimits,
     SecretLocator,
 };
-use narsor_engine::domain::{ImageSpec, ResourceProfile, TaskLaunchSpec};
-use narsor_engine::environment::{LaunchResolver, ProfileRecord, RuntimeCatalog};
+use narsor_engine::domain::{ResourceProfile, TaskLaunchSpec};
+use narsor_engine::environment::{LaunchResolver, ProfileRecord};
 use narsor_engine::launch::{
     CatalogLaunchResolver, HarnessDefaults, OwnerDefaults, StaticHarnessDefaults,
 };
@@ -54,14 +54,13 @@ pub const TASK_USER: ImageUser = ImageUser {
 pub const KUBERNETES_CAPABILITY: ImageCapability = ImageCapability::Registry { user: TASK_USER };
 
 /// A published record of the registry image [`task_image_base`], built for
-/// [`TASK_USER`], with the tool `gh` and no component.
+/// [`TASK_USER`], with no component.
 pub fn published_record() -> TaskImageRecord {
     serde_json::from_value(serde_json::json!({
         "version": 1,
         "image": {"kind": "registry", "reference": task_image_base()},
         "user": TASK_USER,
         "base": {"reference": "debian:trixie-slim"},
-        "tools": {"gh": format!("ghcr.io/narsor/tools/gh@{}", digest('c'))},
         "definition_hash": "e".repeat(64),
     }))
     .expect("a record")
@@ -116,25 +115,8 @@ pub fn write_profile(root: &Path, profile: &ProfileRecord) {
     write_yaml(root, &format!("profiles/{}.yaml", profile.id), profile);
 }
 
-/// Writes `runtime` to `{root}/runtime/runtime.yaml`.
-pub fn write_runtime(root: &Path, runtime: &RuntimeCatalog) {
-    write_yaml(root, "runtime/runtime.yaml", runtime);
-}
-
-/// Writes the runtime catalogue and the workflows under `root`.
+/// Writes the workflows under `root`.
 pub fn seed_catalog(root: &Path) {
-    write_runtime(
-        root,
-        &RuntimeCatalog {
-            tools: [(
-                "gh".to_string(),
-                ImageSpec::pinned(format!("ghcr.io/narsor/tools/gh@{}", digest('c'))),
-            )]
-            .into_iter()
-            .collect(),
-            task_image: None,
-        },
-    );
     let workflows = root.join("workflows");
     std::fs::create_dir_all(&workflows).expect("workflows dir");
     for name in WORKFLOWS {

@@ -19,7 +19,7 @@ use narsor_engine::controller_protocol::{
 use narsor_engine::domain::TaskId;
 use narsor_engine::orchestration::{ControlPlane, QueueReason};
 use narsor_engine::persistence::ServerStatePaths;
-use narsor_protocol::controller::{CreateTaskRequest, LaunchRequest};
+use narsor_protocol::controller::{CreateTaskRequest, LaunchRequest, RuntimeKind};
 use narsor_server::api::{start_with_services, ApiHandle, ApiServices};
 
 const DIGEST: &str = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -160,17 +160,39 @@ async fn a_task_waits_for_the_first_publication_and_starts_with_it() {
         fixture.reason("task-waits"),
         Some(QueueReason::TaskImageMissing)
     );
-    let status = fixture.owner.task_image().await.expect("the status");
+    let status = fixture
+        .owner
+        .task_image(RuntimeKind::Runner)
+        .await
+        .expect("the status");
     assert_eq!(status.record, None);
     assert_eq!(status.target, Some(ImageCapability::Registry { user }));
     assert_eq!(fixture.controller.task_image().await.unwrap(), None);
 
+    // The automations' image is another record: the task still waits.
+    let for_automations = PublishTaskImageRequest {
+        expected_generation: None,
+        record: record(),
+    };
+    fixture
+        .owner
+        .publish_task_image(RuntimeKind::Automation, &for_automations)
+        .await
+        .expect("publish for the automations");
+    assert_eq!(
+        fixture.reason("task-waits"),
+        Some(QueueReason::TaskImageMissing)
+    );
+
     let published = fixture
         .owner
-        .publish_task_image(&PublishTaskImageRequest {
-            expected_generation: None,
-            record: record(),
-        })
+        .publish_task_image(
+            RuntimeKind::Runner,
+            &PublishTaskImageRequest {
+                expected_generation: None,
+                record: record(),
+            },
+        )
         .await
         .expect("publish");
 
@@ -189,5 +211,77 @@ async fn a_controller_that_runs_no_images_starts_tasks_without_a_record() {
     fixture.create("task-process").await;
 
     assert_eq!(fixture.reason("task-process"), Some(QueueReason::Admitted));
-    assert_eq!(fixture.service.published_task_image().unwrap(), None);
+    assert_eq!(
+        fixture
+            .service
+            .published_task_image(RuntimeKind::Runner)
+            .unwrap(),
+        None
+    );
+}
+
+/// Covers AE1 and AE2: a task gets the secrets of the components of
+/// `runtime-runner` only, each by its key in the tasks' own Secret, also
+/// when the automations' record has the same component and one more.
+#[tokio::test]
+async fn a_task_gets_no_secret_of_the_automations_components() {
+    use narsor_controller_runtime::environment::assemble;
+    use narsor_engine::domain::{EnvironmentRequest, TaskLaunchSpec, TaskWorkspace};
+
+    let fixture = Fixture::new().await;
+    let component = |name: &str, secret: &str, env: &str| {
+        serde_json::json!({
+            "name": name,
+            "script_hash": DIGEST,
+            "secrets": [{ "name": secret, "env": env }],
+        })
+    };
+    let glab = component("glab", "gitlab-token", "GITLAB_TOKEN");
+    let jira = component("jira-api", "jira-token", "JIRA_TOKEN");
+    for (kind, components) in [
+        (RuntimeKind::Automation, vec![glab.clone(), jira]),
+        (RuntimeKind::Runner, vec![glab]),
+    ] {
+        let mut record = record();
+        record.components = serde_json::from_value(components.into()).unwrap();
+        let request = PublishTaskImageRequest {
+            expected_generation: None,
+            record,
+        };
+        fixture
+            .owner
+            .publish_task_image(kind, &request)
+            .await
+            .expect("publish");
+    }
+    let spec = TaskLaunchSpec::for_controller(
+        "wf",
+        1,
+        serde_json::json!({}),
+        TaskWorkspace::none(),
+        EnvironmentRequest {
+            default_harness: Some("claude-code".to_string()),
+            ..EnvironmentRequest::default()
+        },
+    );
+
+    let published = fixture.controller.task_image().await.unwrap().unwrap();
+    let environment = assemble(
+        &spec,
+        &crate::environment_support::kubernetes_environment(&fixture._root.0),
+        &crate::environment_support::KUBERNETES_CAPABILITY,
+        Some(&published.record),
+    )
+    .expect("the environment");
+
+    let secrets: Vec<_> = environment
+        .secrets
+        .iter()
+        .map(|secret| (secret.name.as_str(), secret.key.as_str()))
+        .collect();
+    assert_eq!(
+        secrets,
+        [("gitlab-token", "narsor-task-secrets/gitlab-token")]
+    );
+    fixture.server.shutdown().await;
 }

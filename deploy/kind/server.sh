@@ -143,7 +143,6 @@ version: 1
 harness: claude-code
 settings: {}
 skills: []
-tools: []
 secrets: []
 EOF
     local workflow
@@ -215,7 +214,7 @@ deploy_controller() {
        \"value\": [\"/opt/narsor/bin/narsor-controller\", \"kubernetes\"]}
     ]" >/dev/null
     # The runtime bundle comes from the controller's environment; the task
-    # image from the record the owner publishes (no runtime.yaml).
+    # image from the record the owner publishes (no runtime file in the cluster).
     kube set env deployment/narsor-controller NARSOR_CONTROL_PLANE="$CONTROL_PLANE" \
         NARSOR_RUNTIME_BUNDLE="$RUNTIME_IMAGE" >/dev/null
     kube rollout status deployment/narsor-controller --timeout=180s
@@ -262,8 +261,8 @@ Narsor $RELEASE_VERSION runs in kind (context $CONTEXT, namespace $NAMESPACE).
   $BIN_DIR/narsor-cli controller list
 
 The token is valid for 12 h; deploy/kind/server.sh token makes a new one.
-Tasks wait until the owner publishes a task image: narsor-cli image build
---push $REGISTRY/narsor, with a runtime.yaml whose task_image.base is,
+Tasks wait until the owner publishes a task image: narsor-cli image build --runtime runner
+--push $REGISTRY/narsor, with a runtime-runner.yaml whose base is,
 for example, $BASE_IMAGE.
 EOF
 }

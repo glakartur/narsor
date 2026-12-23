@@ -13,8 +13,8 @@
 //!
 //! # What the definition carries
 //!
-//! * **Base image** — none. The controller takes it from `task_image` in its
-//!   `runtime.yaml`; a new spec's `base_image` is always `None`.
+//! * **Base image** — none. The controller takes it from the record the owner
+//!   published; a new spec's `base_image` is always `None`.
 //! * **Harness** — the owner's request and the server's default harness;
 //!   the controller picks the request, else the profile's, else the
 //!   default. Since U7 this is only the task's *fallback* (R42 reversed): a
@@ -617,6 +617,10 @@ impl LaunchResolver for CatalogLaunchResolver {
 
     fn automation_catalog(&self) -> AutomationCatalogLoad {
         AutomationCatalog::new(&self.catalog_root).load()
+    }
+
+    fn set_fetch_secrets(&self) -> Option<BTreeSet<String>> {
+        AutomationCatalog::new(&self.catalog_root).fetch_secrets()
     }
 
     fn automation_script(

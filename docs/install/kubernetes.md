@@ -84,12 +84,12 @@ the admission policies). Adding a user needs no cluster administrator.
 | The user, with the built-in `admin` role bound in their namespace | The Narsor administrator (protects the cluster and shared cost) |
 | --- | --- |
 | Secrets: the task Secret `narsor-task-secrets` (Git tokens, any secret their images or profiles need), harness profile | the instance namespace and its labels and annotations (or the platform, in the `existing` namespace mode) |
-| the catalogue: profiles, workflows, automations, queues, repositories; the task image, which they build and publish from their own computer | `ResourceQuota` and `LimitRange`, the cost ceiling (or the platform's quotas) |
+| the catalogue: profiles, workflows, automations, queues, repositories; the images of the tasks and of the automation scripts, which they build and publish from their own computer | `ResourceQuota` and `LimitRange`, the cost ceiling (or the platform's quotas) |
 | task resources (`backend.yaml` of the controller), within the quota | the site profile: its admission rules, its task egress NetworkPolicy, its quota objects |
 | images, `imagePullSecret`s, restarts, logs | the gateway, the Ingress, the Narsor version (with it the runtime bundle of the task Pods) and fleet updates |
 
 Which images and which Secrets a task may use is not a Narsor setting: the
-launch spec comes only from the owner's catalogue and the task image that
+launch spec comes only from the owner's catalogue and the image that
 the owner published. An organisation rule
 such as "only images from registry X" belongs to the cluster's admission
 policy. Do not make users members of a shared Rancher project: bind each
@@ -527,8 +527,9 @@ The user configures the instance as
 Secret `narsor-task-secrets`: the user creates it with the secrets their
 tasks need (see [Secrets](../user/catalogue.md#secrets)). The instance has
 no task image: tasks wait until the user publishes one with
-`narsor-cli image build --push <registry-prefix>` (see
-[The task image](../user/task-image.md)). The user needs a registry that
+`narsor-cli image build --runtime runner --push <registry-prefix>` (see
+[The runtime images](../user/task-image.md)). Automations need
+`--runtime automation` too. The user needs a registry that
 the cluster can pull from.
 
 The platform is installed. Day-to-day work (more users, `doctor`,

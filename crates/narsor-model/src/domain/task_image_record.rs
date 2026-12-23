@@ -2,20 +2,23 @@
 //! ([`narsor_protocol::controller::TaskImageRecord`]).
 //!
 //! A record comes from a remote party for everyone who reads it: the server
-//! checks it on `PUT /control/v1/task-image`, and a controller checks it
-//! again before it runs the image. Both call [`record_problems`], which
-//! applies the image, secret and `home` rules of `runtime.yaml`
-//! ([`crate::domain::runtime_catalog`]).
+//! checks it on `PUT`, and a controller checks it again before it runs the
+//! image. Both call [`record_problems`], which applies the image, secret and
+//! `home` rules of the runtime files ([`crate::domain::runtime_catalog`]).
+//! The server adds [`publication_problems`]: what only a new record may not
+//! have.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use narsor_protocol::controller::{
-    reference_credentials_problem, TaskImageRecord, TaskImageReference, TaskImageSecret,
-    TASK_IMAGE_RECORD_VERSION,
+    is_automation_secret_env, reference_credentials_problem, RuntimeKind, TaskImageRecord,
+    TaskImageReference, TaskImageSecret, TASK_IMAGE_RECORD_VERSION,
 };
 
+use crate::domain::catalog_set::split_qualified;
 use crate::domain::runtime_catalog::{
-    home_from_problem, is_component_name, is_fingerprint, is_relative_inside, ComponentSecretConfig,
+    component_name_problem, home_from_problem, is_fingerprint, is_relative_inside,
+    ComponentSecretConfig,
 };
 use crate::domain::{is_reference_name, ImageDigest, ImageReference, ImageSpec};
 
@@ -92,11 +95,8 @@ pub fn record_problems(record: &TaskImageRecord) -> Vec<String> {
     let mut names = BTreeSet::new();
     for (index, component) in record.components.iter().enumerate() {
         let field = format!("components[{index}]");
-        if !is_component_name(&component.name) {
-            problems.push(format!(
-                "{field}.name: '{}' must match [a-z0-9][a-z0-9-]*",
-                component.name
-            ));
+        if let Some(problem) = component_name_problem(&component.name) {
+            problems.push(format!("{field}.name: {problem}"));
         } else if !names.insert(component.name.as_str()) {
             problems.push(format!(
                 "{field}.name: '{}' is listed twice",
@@ -155,6 +155,53 @@ pub fn record_problems(record: &TaskImageRecord) -> Vec<String> {
     problems
 }
 
+/// Why `record` may not be published for the runtime `kind`, on top of
+/// [`record_problems`]: what a definition file cannot say any more, or never
+/// could. A record stored by an older version may still have the first.
+pub fn publication_problems(kind: RuntimeKind, record: &TaskImageRecord) -> Vec<String> {
+    let mut problems = Vec::new();
+    if !record.tools.is_empty() {
+        problems.push(
+            "tools: tool images are not supported any more; make each tool a component, or use a \
+             base image that has it"
+                .to_string(),
+        );
+    }
+    if !record.secrets.is_empty() {
+        problems.push(
+            "secrets: an image has no secrets of its own any more; make each one a component \
+             that has only this secret"
+                .to_string(),
+        );
+    }
+    for (index, component) in record.components.iter().enumerate() {
+        let field = format!("components[{index}]");
+        if split_qualified(&component.name).is_some() && !component.home.is_empty() {
+            problems.push(format!(
+                "{field}.home: '{}' is a component of a catalog set, which may not copy files of \
+                 this computer",
+                component.name
+            ));
+        }
+        if kind != RuntimeKind::Automation {
+            continue;
+        }
+        for (secret_index, secret) in component.secrets.iter().enumerate() {
+            if let Some(env) = secret
+                .env
+                .as_deref()
+                .filter(|env| !is_automation_secret_env(env))
+            {
+                problems.push(format!(
+                    "{field}.secrets[{secret_index}]: environment variable '{env}' must be \
+                     [A-Z_][A-Z0-9_]* for automation scripts, and not one that the worker sets"
+                ));
+            }
+        }
+    }
+    problems
+}
+
 /// Why `reference` is not a `repository@sha256:…` reference without
 /// credentials, if it is not.
 fn pinned_reference_problem(reference: &str) -> Option<String> {
@@ -184,7 +231,7 @@ fn text_problem(text: &str, spaces_allowed: bool) -> Option<String> {
     }
 }
 
-/// The secret rules of `runtime.yaml`: a usable name, exactly one delivery,
+/// The secret rules of `component.yaml`: a usable name, exactly one delivery,
 /// no reserved target, and no target delivered twice in the record.
 fn check_secret(
     secret: &TaskImageSecret,
@@ -215,7 +262,7 @@ mod tests {
             "tools": { "gh": format!("ghcr.io/narsor/tools/gh@{DIGEST}") },
             "secrets": [{ "name": "db", "env": "DB_PASSWORD" }],
             "components": [{
-                "name": "glab",
+                "name": "team/glab",
                 "version": "glab 1.52.0 (2026-11-01)",
                 "script_hash": DIGEST,
                 "secrets": [{ "name": "netrc", "file": ".netrc" }],
@@ -288,6 +335,10 @@ mod tests {
             (
                 registry_with_home,
                 "components[0].home: only an image published as a local",
+            ),
+            (
+                serde_json::json!({ "components": [{ "name": "a/b/c", "script_hash": DIGEST }] }),
+                "components[0].name: 'a/b/c' must match",
             ),
             (
                 serde_json::json!({ "definition_hash": "x" }),

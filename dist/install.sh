@@ -18,7 +18,8 @@
 # existing configuration: it writes config.yaml.new next to it.
 # server.state and server.work are roots: every program keeps its own directory
 # below them (state/run/, state/narsor-server/, state/narsor-controller-local/,
-# state/narsor-web/, state/narsor/, work/narsor-controller-local/). --purge runs
+# state/narsor-automation-secrets/, state/narsor-web/, state/narsor/,
+# work/narsor-controller-local/). --purge runs
 # `narsor-cli purge`, which removes the whole data directory with all of them and
 # lists, but keeps, directories the configuration names outside it.
 # For the local role it also asks for the work mode of local tasks (process or
@@ -156,7 +157,9 @@ binaries_for_role() {
             if ((with_frontend)); then
                 printf '%s\n' "${instance_binaries[@]}"
             else
-                printf '%s\n' narsor-server narsor-controller narsor-runner narsor-observer-worker
+                # narsor-cli: automation scripts call it, also in a container,
+                # where the controller mounts it next to the worker.
+                printf '%s\n' narsor-server narsor-controller narsor-runner narsor-observer-worker narsor-cli
             fi
             ;;
         admin) printf '%s\n' narsor-admin ;;

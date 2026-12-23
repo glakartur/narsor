@@ -158,13 +158,13 @@ pub fn remote_repositories(
 }
 
 /// The `narsor-controller local` defaults the server passes: `--network-server`,
-/// one `--default-workspace-root` per root, `--default-catalog` and, when
-/// the server has one, `--automation-secrets-dir`.
+/// one `--default-workspace-root` per root, `--default-catalog` and
+/// `--automation-secrets-dir`.
 pub fn default_args(
     network_server: bool,
     workspace_roots: &[String],
     catalog: &std::path::Path,
-    automation_secrets: Option<&std::path::Path>,
+    automation_secrets: &std::path::Path,
 ) -> Vec<OsString> {
     let mut args = Vec::new();
     if network_server {
@@ -176,10 +176,8 @@ pub fn default_args(
         args.push("--default-workspace-root".into());
         args.push(root.into());
     }
-    if let Some(dir) = automation_secrets {
-        args.push("--automation-secrets-dir".into());
-        args.push(dir.as_os_str().into());
-    }
+    args.push("--automation-secrets-dir".into());
+    args.push(automation_secrets.as_os_str().into());
     args
 }
 

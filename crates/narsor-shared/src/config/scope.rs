@@ -33,11 +33,12 @@ impl Scope {
         &[SettingKey::StateDir],
     );
 
-    /// `narsor-cli`: it also hosts the `tui` command (R25) and finds the
-    /// local daemon through `server.state`.
+    /// `narsor-cli`: it also hosts the `tui` command (R25), finds the local
+    /// daemon through `server.state`, and stores the automations' secrets
+    /// where the server reads them (`server.observer.secrets_dir`).
     pub const CLI: Scope = Scope::new(
         &[Section::Global, Section::Cli, Section::Tui, Section::Client],
-        &[SettingKey::StateDir],
+        &[SettingKey::StateDir, SettingKey::ObserverSecretsDir],
     );
 
     /// `narsor-runner`.

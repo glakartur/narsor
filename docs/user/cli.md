@@ -663,15 +663,22 @@ $ narsor-cli catalog-set check
 $ narsor-cli catalog-set forget-host-key git.example.com
 ```
 
-### `secret set <NAME>`
+### `secret set <NAME> --runtime <RUNTIME>`
 
-Stores a secret in the token store of the local controller, which tasks take
-their component secrets and the `git_credential` of their repositories from.
-For a `git_credential`, the value is a token, a user name and password, or an
-SSH key (see [Git secrets](catalogue.md#git-secrets)). The value is read from
-standard input (a trailing newline is dropped), never from the command line.
-Works only next to the local daemon. See
-[Local tasks in Docker](local-docker.md#tokens).
+Stores the value of a secret for one runtime. `--runtime` is required:
+
+| `--runtime` | Who gets the value |
+| --- | --- |
+| `runner` | The tasks: component and profile secrets, and the `git_credential` of repositories. For a `git_credential`, the value is a token, a user name and password, or an SSH key (see [Git secrets](catalogue.md#git-secrets)). |
+| `automation` | The automation scripts, and the fetch of catalog sets. |
+
+The value is read from standard input (a trailing newline is dropped), never
+from the command line. Works only next to the local daemon. The directories
+are in [Tokens](local-docker.md#tokens).
+
+```console
+$ narsor-cli secret set gitlab-token --runtime automation < token.txt
+```
 
 ### `repository-address`
 
@@ -705,22 +712,25 @@ you know why the key changed. See
 
 ### `image`
 
-Checks, builds and publishes the task image of the instance. Only the
-installation's owner can publish. See
-[The task image](task-image.md) for the check, the proposal and the
-publication.
+Checks, builds and publishes the images of the two runtimes, `runner` (the
+tasks) and `automation` (the automation scripts). Only the installation's
+owner can publish. See [The runtime images](task-image.md) for the check, the
+proposal and the publication.
 
 | Command | What it does | Exit code |
 | --- | --- | --- |
-| `image check [--force] [--runtime FILE]` | Compares the task image with the published one and prints the changes, the warnings and the next step. Without `--force` it shows the last result when the last check is younger than `client.image.check_interval`. `--force` checks now and runs a changed `version` script of a catalog set. | `0` nothing to do, `3` a build or a publication waits, `1` a failure |
-| `image build [--push PREFIX] [--runtime FILE]` | Builds the task image for the controller of the instance, pushes it when the controller needs a registry image, and publishes it. Then lists the stopped tasks on an older image. `--push` pushes to `PREFIX` (also for a local target) and wins over the prefix of the last build and `client.image.registry`. | `0` built and published, `1` a failure (a build that was not published waits) |
-| `image publish` | Publishes a build that waits for publication. | `0` published or nothing waits, `1` a failure |
-| `image skip` | Hides the proposed versions until another value shows up. Works without a server. | `0` |
+| `image check [--force] [--runtime RUNTIME] [--definition FILE]` | Compares each runtime, or only `RUNTIME`, with its published image. Prints the changes, the warnings and the next step. Without `--force` it shows the last result when the last check is younger than `client.image.check_interval`. `--force` checks now and [accepts the changes of catalog sets](task-image.md#changes-of-catalog-sets). | `0` nothing to do, `3` a build or a publication waits, `1` a failure (also when the other runtime has a result) |
+| `image build --runtime RUNTIME [--push PREFIX] [--definition FILE]` | Builds the image for the controller of the instance, pushes it when the controller needs a registry image, and publishes it. For `runner`, then lists the stopped tasks that use the older runtime. `--push` pushes to `PREFIX` (also for a local target) and wins over the prefix of the last build and `client.image.registry`. | `0` built and published, `1` a failure (a build that was not published waits) |
+| `image publish --runtime RUNTIME` | Publishes a build that waits for publication. | `0` published or nothing waits, `1` a failure |
+| `image skip --runtime RUNTIME` | Hides the proposed versions until another value shows up. Works without a server. | `0` |
 
-`--runtime FILE` names the `runtime.yaml` (default
-`{catalog}/runtime/runtime.yaml`). `image check` and `image build` start
-`narsor-controller local image` from the directory of `narsor-cli`, and
-`image build` needs `docker`.
+`RUNTIME` is `runner` or `automation`. `--definition FILE` names another
+definition file, with its `components/` next to it (default
+`{catalog}/runtime/runtime-<RUNTIME>.yaml`); with `image check` it needs
+`--runtime`. `image check` and `image build` start
+`narsor-controller local image` from the directory of `narsor-cli`. An image
+build needs `docker`; a change that
+[needs no image build](task-image.md#changes-without-an-image-build) does not.
 
 ### `harness-profile edit --secret NAME [--namespace NS] [--context CTX] [--yes] [--trust-stored-profile]`
 
@@ -745,7 +755,7 @@ The exit codes are a contract for CI:
 | `0` | The command did what it was asked. |
 | `1` | A definition failed validation, an execution failed, an id is unknown, or the store could not be read. |
 | `2` | Incorrect usage: bad argument syntax, an unknown input, a missing required input. |
-| `3` | Only `image check`: a build or a publication of the task image waits. |
+| `3` | Only `image check`: a build or a publication of a runtime image waits. |
 
 The distinction is deliberate: **a failed workflow is code `1`** — the engine
 did exactly what it was asked, and the process ended in a terminal state that

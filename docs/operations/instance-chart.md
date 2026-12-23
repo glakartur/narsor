@@ -186,16 +186,16 @@ exists yet, and always with `helm.sh/resource-policy: keep`. An upgrade
 never replaces or deletes them. The seeded catalogue has
 `profile-default.yaml` (and the keys of `catalog.files`); the server
 reads its copy of the whole catalogue, the controller reads the profiles
-from its mount. The catalogue has no `runtime.yaml`: the task image comes
-from the record that the owner publishes (see
-[The task image](../user/task-image.md)), and the runtime bundle from the
+from its mount. The catalogue has no runtime definition: the images of the
+tasks and of the automation scripts come from the records that the owner
+publishes (see [The runtime images](../user/task-image.md)), and the runtime bundle from the
 controller Deployment. The user edits them with `kubectl`,
 together with their Secrets (the task Secret, the Claude profile, observer
 secrets in [`narsor-observer-secrets`](observer-worker.md#secrets-on-kubernetes)), and restarts the Deployment that
 reads them (`kubectl rollout restart deploy/narsor-server` for the
 catalogue's workflows, automations and queues, `deploy/narsor-controller`
-for `backend.yaml`). An edit of a profile reaches the controller without a
-restart.
+for `backend.yaml`). An edit of a profile, and a changed automation secret,
+reach the controller and the scripts without a restart.
 
 **Catalog sets.** The registration of the
 [catalog sets](../user/catalogue.md#catalog-sets) is the key
@@ -254,7 +254,7 @@ of the catalogue to the controller without a restart.
 
 The chart does not create the task Secret. The owner creates it in the
 instance namespace, with one key for each secret name that the published
-task image or a profile declares:
+`runtime-runner` or a profile declares:
 
 ```bash
 kubectl -n narsor-u-alice create secret generic narsor-task-secrets \

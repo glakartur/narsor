@@ -286,7 +286,7 @@ pub struct EnvironmentDiff {
     /// The Narsor runtime bundle, pinned.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_bundle: Option<ValueChange>,
-    /// The tool packages, by tool name.
+    /// The tool images of an environment of an older version, by tool name.
     #[serde(default, skip_serializing_if = "NamedChanges::is_empty")]
     pub tools: NamedChanges,
     /// The user profile, as `{id} v{version}`.

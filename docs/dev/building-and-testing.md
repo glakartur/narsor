@@ -61,7 +61,7 @@ per-task record, `docker run` request, observe and remove by name). They
 cannot prove that an image builds or that the runner starts in it, nor the
 mounts, the user and the hardening of a real `docker run`: unit tests check
 the `docker` argument lists, and a change there is checked by hand on a real
-daemon (a task with a small `task_image` and a `script` step; see
+daemon (a task with a small `runtime-runner.yaml` and a `script` step; see
 `docs/user/local-docker.md`). No committed test calls the `docker` CLI.
 
 ### The browser interface (`crates/narsor-web`)

@@ -2,18 +2,19 @@
 
 Status: partly done, 2026-12-22
 ([plan](../plans/2026-12-22-001-feat-automation-worker-in-task-image-plan.md)).
-The worker runs in a Pod of its own, but the controller manages it and the
-published task image gives the tools.
+The worker runs in a Pod of its own, but the controller manages it. The tools
+come from the published image of `runtime-automation`, separate from the task
+image ([plan](../plans/2026-12-22-002-feat-runner-and-automation-runtimes-plan.md)).
 
 | Part of this document | State |
 | --- | --- |
-| Directions 1 and 2 (an operator's Deployment and worker image) | Replaced: a Pod of the controller, from the published task image |
+| Directions 1 and 2 (an operator's Deployment and worker image) | Replaced: a Pod of the controller, from the published image of `runtime-automation` |
 | Direction 3 (a long-lived credential from a CLI command) | Replaced: one credential per worker incarnation, issued to the controller |
-| Direction 4 (the secrets) | Done, with the existing `narsor-observer-secrets` |
+| Direction 4 (the secrets) | Done, with the existing `narsor-observer-secrets`; a changed value reaches the next script without a new Pod |
 | **Direction 5 (egress NetworkPolicy of the worker Pod)** | **Open** |
 | Direction 6 (local installs unchanged) | Process mode unchanged; the Docker mode runs the worker in a container |
-| **A user per run, or per automation** | **Open**: all scripts share the worker's user |
-| **Draining the worker before a new image replaces it** | **Open**: a run in progress is lost |
+| **A user per run, or per automation** | **Open**: all scripts share the worker's user, and can read all its secrets |
+| **Draining the worker before a publication replaces it** | **Open**: a run in progress is lost, also when only secrets or host files changed |
 
 The text below is the state before that plan.
 

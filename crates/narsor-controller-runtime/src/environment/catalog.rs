@@ -12,8 +12,8 @@
 //! {dir}/profile-{id}.yaml  -- one user profile per key
 //! ```
 //!
-//! No controller reads `runtime/runtime.yaml`: the task image, its tools
-//! and its secrets come from the record the owner published.
+//! The task image and its secrets come from the record the owner published,
+//! not from the runtime files in `runtime/`.
 //!
 //! One file per entry, the file name is the identifier. Nothing is cached:
 //! every lookup reads the file, so a change made by the operator applies to

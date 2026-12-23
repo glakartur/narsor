@@ -1,23 +1,24 @@
 //! User profiles (R16).
 //!
 //! A profile is what one user adds to a task's environment: allowed
-//! settings, skills, tool packages and the credentials they need. It is
-//! stored as `{catalog}/profiles/{id}.yaml`:
+//! settings, skills and credentials. It is stored as `{catalog}/profiles/{id}.yaml`:
 //!
 //! ```yaml
 //! version: 3
 //! harness: claude-code          # optional preferred harness
 //! settings: { editor: vim }
 //! skills: [code-review]
-//! tools: [gh]
 //! secrets:
-//!   - { name: github-token, env: GH_TOKEN, tool: gh }
+//!   - { name: github-token, env: GH_TOKEN }
 //!   - { name: npm-token, file: .npmrc }
 //! ```
 //!
 //! A secret is declared with its name and how the runner receives it
-//! (`env` or `file`, exactly one); `tool` is optional. The controller
-//! locates the value by name in its own secret store.
+//! (`env` or `file`, exactly one); the optional `tool` is only a label. The
+//! controller locates the value by name in its own secret store.
+//!
+//! A profile adds no programs: a tool is a component of `runtime-runner`. A
+//! profile of an older version that names `tools` is refused.
 //!
 //! The `version` is the owner's own counter (R18); the resolved environment
 //! additionally records a digest of the whole profile, so an edit that forgot
@@ -52,10 +53,11 @@ pub struct ProfileRecord {
     /// Skills, materialized from the runtime bundle.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skills: Vec<String>,
-    /// Tool packages from the runtime catalogue.
+    /// Read only to refuse a profile of an older version that names any
+    /// ([`Self::problems`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<String>,
-    /// The credentials the tools need, each with its delivery.
+    /// The credentials the profile adds, each with its delivery.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub secrets: Vec<ProfileSecret>,
 }
@@ -178,12 +180,20 @@ impl ProfileRecord {
                 problems.push(format!("settings: key '{key}' is not a usable name"));
             }
         }
+        if !self.tools.is_empty() {
+            let components: Vec<String> = self
+                .tools
+                .iter()
+                .map(|tool| format!("add '{tool}' as a component of runtime-runner"))
+                .collect();
+            problems.push(format!(
+                "tools: a profile cannot add tools any more; {}, then delete 'tools' from the \
+                 profile",
+                components.join(", ")
+            ));
+        }
         let secret_names: Vec<String> = self.secrets.iter().map(|s| s.name.clone()).collect();
-        for (field, names) in [
-            ("skills", &self.skills),
-            ("tools", &self.tools),
-            ("secrets", &secret_names),
-        ] {
+        for (field, names) in [("skills", &self.skills), ("secrets", &secret_names)] {
             let mut seen = BTreeSet::new();
             for name in names {
                 if !is_reference_name(name) {
@@ -228,8 +238,6 @@ impl ProfileRecord {
     pub fn resolve(&self) -> ResolvedProfile {
         let mut skills = self.skills.clone();
         skills.sort();
-        let mut tools = self.tools.clone();
-        tools.sort();
         let content = serde_json::to_value(self).expect("a profile always serializes");
         ResolvedProfile {
             id: self.id.clone(),
@@ -237,7 +245,8 @@ impl ProfileRecord {
             digest: canonical_sha256(&content),
             settings: self.settings.clone(),
             skills,
-            tools,
+            // Only an environment of an older version has any.
+            tools: Vec::new(),
         }
     }
 }

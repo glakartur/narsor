@@ -21,6 +21,7 @@
 pub mod catalog;
 
 pub use crate::observers::{ObserverMode, ScheduleConfig, SecretRef};
+pub(crate) use catalog::set_secret_problem;
 pub use catalog::{
     pair_definition_digest, Automation, AutomationCatalog, AutomationCatalogError,
     AutomationCatalogLoad, AutomationScript, CatalogProblem, HookPhase, Queue, AUTOMATION_FILE,

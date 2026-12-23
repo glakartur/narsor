@@ -4,7 +4,149 @@ This page tells you what to do before and after an update that changes the
 protocol between the processes or the stored data. Updates that are not
 listed here need no special order.
 
+## Update to separate runtimes for tasks and automations
+
+Tasks and automation scripts no longer share one image and its secrets. Each
+has a [runtime](../user/task-image.md) with its own definition, published
+image and secret values: `runtime-runner` and `runtime-automation`. This
+update is **breaking**, and nothing is converted: you move the definition by
+hand.
+
+> **Warning:** in the Docker mode and on Kubernetes, **all queues wait** after
+> the update until you publish `runtime-automation` and store its values.
+> Nothing counts as a failure during this time. Tasks that run continue, and
+> new tasks use the published task image.
+>
+> **Exception:** if a component of the published image copies host files
+> (`home`, Docker mode only), new tasks and refreshed tasks **do not start**
+> while the old `runtime.yaml` is in the catalogue. The controller needs the
+> new files to confirm the host files. Do step 1 of
+> [After the update](#after-the-update) immediately.
+
+### What changes
+
+| Area | Before | After |
+|---|---|---|
+| Definition | `{catalog}/runtime/runtime.yaml` with `task_image` | `runtime-runner.yaml`, `runtime-automation.yaml` and one `components/<name>/component.yaml` for each component (see [The runtime definitions](../user/local-docker.md#the-runtime-definitions)). **Breaking:** a `runtime.yaml` that is still there is refused, also next to the new files. |
+| `task_image.secrets` | Secrets for every task | A component with only a secret |
+| `tools` in `runtime.yaml` and in a profile | Tool images | **Breaking:** refused. Use a component, or a base image that has the tool. |
+| Script of a catalog set | `install: { set: team/glab/install.sh }` | The name `team/glab` in `components`. The set must supply a `component.yaml`, without `home`. |
+| New secret of a set component | Not possible | Needs your consent in a manual check (see [Changes of catalog sets](../user/task-image.md#changes-of-catalog-sets)) |
+| Image of automation scripts | The task image | The image of `runtime-automation` |
+| `narsor-cli` for scripts in the Docker mode | The component `narsor-cli` of the task image | Narsor supplies it. **Breaking:** the component is refused. The install role `server` installs `narsor-cli`. |
+| `narsor-cli image build`, `publish`, `skip` | No runtime | **Breaking:** `--runtime runner` or `--runtime automation` is required. |
+| `narsor-cli image check` | The task image | Both runtimes, or the one of `--runtime` |
+| `--runtime <FILE>` of `image check` and `image build` | Named the definition file | **Breaking:** `--definition <FILE>`, together with `--runtime <RUNTIME>` |
+| `narsor-cli secret set <name>` (and `narsor-controller local secret set`) | Wrote to the token store | **Breaking:** `--runtime` is required. `automation` writes to the secrets directory of the automations. |
+| `server.observer.secrets_dir` empty | No secrets | `{state}/narsor-automation-secrets`, for the automations and for the fetch secrets of catalog sets |
+| Component secrets for scripts | None | Every script gets the secrets and host files of `runtime-automation` |
+| Local process mode, `placement: server` | Tasks also got the component secrets of a published image | Tasks get only the secrets of their profile and Git. Scripts get only those of their `automation.yaml`. |
+| Changed automation secret on Kubernetes | Applied to the next worker Pod | Reaches the next script; do not delete the Pod |
+
+### Before the update
+
+1. Publish a build that waits for publication (`narsor-cli image publish`), or
+   build again after the update. After the update the server refuses a
+   waiting build with `tools` or `task_image.secrets`, and the client drops
+   it.
+2. Copy `{catalog}/runtime/` to a place outside the catalogue. A rollback
+   needs it.
+3. On Kubernetes, add the secrets of the future `runtime-automation`
+   components to `narsor-observer-secrets`.
+
+### Update order
+
+Update the server, the controllers and the clients **together**, in this
+order:
+
+1. Server.
+2. Controllers. With an older controller the scripts wait with
+   `the automation worker is older than this server …`.
+3. Clients: `narsor-cli`, `narsor`, `narsor-web`, and the `narsor-controller`
+   next to them. An older client cannot publish `runtime-automation`.
+
+### After the update
+
+1. Split `runtime.yaml` in `{catalog}/runtime/`. The scripts of a component
+   go to its folder, and their paths are relative to that folder:
+
+   | From `runtime.yaml` | To |
+   |---|---|
+   | `task_image.base` | `base` of both runtime files |
+   | the names of the components | `components` of `runtime-runner.yaml`, and of `runtime-automation.yaml` for those that your scripts call |
+   | `install`, `version`, `secrets`, `home` of a component | `components/<name>/component.yaml` |
+   | each entry of `task_image.secrets` | a component with only this secret |
+   | the component `narsor-cli` | nothing: delete it |
+   | `tools` | a component for each tool |
+
+   Then delete `runtime.yaml`.
+2. Delete `tools` from every profile (`{catalog}/profiles/`; on Kubernetes the
+   `profile-…` keys of `narsor-catalog`). A task with such a profile does not
+   start.
+3. Store the values of the automations. If `server.observer.secrets_dir` is
+   set, the values that are there stay. A component secret needs its value
+   here too, also when the tasks use the same name:
+
+   ```console
+   $ narsor-cli secret set gitlab-token --runtime automation < automation-token.txt
+   ```
+
+   On Kubernetes, use the Secret `narsor-observer-secrets`.
+4. Check, build and publish both runtimes (with `--push <PREFIX>` when the
+   controller needs a registry image). `--force` also accepts what catalog
+   sets ask for: read the output before you build.
+
+   ```console
+   $ narsor-cli image check --force
+   $ narsor-cli image build --runtime runner
+   $ narsor-cli image build --runtime automation
+   ```
+
+   The queues start after the second publication. `narsor-cli queue list`
+   shows the reason if they still wait.
+5. Refresh or close **all** open tasks. A task keeps the secrets of its old
+   environment until then, those of the automations included. The build lists
+   only the stopped tasks. Pause a running task first:
+
+   ```console
+   $ narsor-cli task pause <task>          # only when the task runs
+   $ narsor-cli task refresh-env <task>
+   $ narsor-cli task resume <task>
+   ```
+
+6. Delete the values that only automations use from the store of the tasks: the
+   files in `{state}/narsor-controller-local/secrets/`, on Kubernetes the keys
+   of `narsor-task-secrets`. Do this after step 5: a task that still names a
+   missing secret does not start.
+7. Replace each token of the automations that was a secret of the old task
+   image. Agents could read it. Make a new token at the provider, store it
+   with `--runtime automation`, and revoke the old one.
+
+### Rollback
+
+An older version reads only `runtime/runtime.yaml` and knows one published
+image.
+
+1. Move the new runtime files out of `{catalog}/runtime/` and put the copy of
+   the old directory back. Put `tools` back in the profiles that had it.
+2. Set `server.observer.secrets_dir` to `{state}/narsor-automation-secrets`,
+   if it was empty: an older version has no default directory.
+3. Install the older version of the server, the controllers and the clients.
+4. Build and publish the task image again. The scripts run in it again, so it
+   needs their tools and, in the Docker mode, the component `narsor-cli`.
+5. Put the values that you deleted back into the token store or
+   `narsor-task-secrets`, and refresh the open tasks.
+
+The older version ignores `automation-image.json` and
+`narsor-image/automation/`.
+
 ## Update to automations in the task image
+
+> **Note:** when you update past this version, scripts do not run in the task
+> image but in one of their own, and the component `narsor-cli` is refused.
+> Then do only steps 2 to 5 below, and prepare the images as
+> [Update to separate runtimes for tasks and automations](#update-to-separate-runtimes-for-tasks-and-automations)
+> describes.
 
 On Kubernetes and in the local Docker mode, automation scripts run in the
 published task image, in a Pod or a container of their own (see
@@ -18,7 +160,7 @@ local process mode nothing changes. Nothing is migrated: the Secret
 |---|---|---|
 | Where scripts run | In the server's process tree, on Kubernetes in the server's container | On Kubernetes and in the Docker mode: in the Pod `narsor-automation-worker` or one container, from the published task image |
 | Tools of a script | The server image (`curl`, `jq`, `git`), or the host | The task image |
-| `narsor-cli` for scripts in the Docker mode | Next to the server | The component [`narsor-cli`](../user/local-docker.md#the-narsor-cli-component) of the task image |
+| `narsor-cli` for scripts in the Docker mode | Next to the server | The component `narsor-cli` of the task image; removed again by the [update to separate runtimes](#update-to-separate-runtimes-for-tasks-and-automations) |
 | No published task image | Scripts ran | Scripts wait; the queue views show the reason |
 | Instance chart | `server.observer.insecure_same_user: true` | `server.observer.placement: task_image` |
 | Controller Deployment | — | `NARSOR_POD_NAME` and `NARSOR_POD_UID` from the downward API |
@@ -28,8 +170,9 @@ local process mode nothing changes. Nothing is migrated: the Secret
 
 ### Update order
 
-1. Make sure that the task image has the tools that your scripts call
-   (`curl`, `jq`, `glab`, …), and publish it. In the Docker mode the scripts
+1. Only when you stop at this version: make sure that the task image has the
+   tools that your scripts call (`curl`, `jq`, `glab`, …), and publish it. In
+   the Docker mode the scripts
    also need the component `narsor-cli`: update the programs on the computer
    that builds the image first, because an older `narsor-controller` refuses a
    component without `install`. Without the component, a script that calls
@@ -144,7 +287,9 @@ tasks while Docker does not answer, and those starts fail as before.
 
 The task image is no longer read from the catalogue of the instance. The
 owner builds it on their own computer and publishes it through the server
-(see [The task image: check, build and publish](../user/task-image.md)).
+(see [The runtime images: check, build and publish](../user/task-image.md)).
+The definition and the `image` commands below have another form after the
+[update to separate runtimes](#update-to-separate-runtimes-for-tasks-and-automations).
 The runtime bundle of Kubernetes task Pods comes from the Narsor release.
 Nothing is migrated.
 

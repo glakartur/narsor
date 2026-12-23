@@ -3,8 +3,8 @@
 //! The server seals the task definition; the controller that runs the task
 //! assembles the environment from its own configuration and the task image
 //! the owner published, at the first start and at a refresh, and reports
-//! it. No controller reads `runtime.yaml`: it is the definition a client
-//! checks, builds and publishes.
+//! it. It does not read `runtime-runner.yaml`: that is the definition a
+//! client checks, builds and publishes.
 //!
 //! * **Base image** — on a controller that runs images, the published task
 //!   image (KTD4), pinned with its components; none in the local process
@@ -16,17 +16,18 @@
 //! * **Runtime bundle** — required, by digest, on a controller that runs
 //!   tasks in images (Kubernetes), from its own configuration (KTD6); none
 //!   on a local one.
-//! * **Tools** — those the profile names, by digest, from the published
-//!   record.
+//! * **Tools** — none. A tool is a component of `runtime-runner` or part of
+//!   its base image; a profile that still names `tools` is refused.
 //! * **Profile** — the spec's profile request; a missing file is the empty
 //!   profile only when the request is not required.
 //! * **Harness** — the owner's request, else the profile's, else the
 //!   server's default at creation.
-//! * **Secrets** — declared with their delivery by the profile and the
-//!   published record (the image's own and its components'); the
-//!   controller's [`SecretLocator`] gives each its key. A repository's git
-//!   credential is delivered for git only and is not part of the
-//!   environment.
+//! * **Secrets** — declared with their delivery by the profile and, for a
+//!   task that runs in the published image, by its components (and by the
+//!   image itself in a record that an older version stored); the
+//!   controller's [`SecretLocator`] gives each its key. The process mode
+//!   uses nothing of the record. A repository's git credential is delivered
+//!   for git only and is not part of the environment.
 //! * **Local folders** — a local controller accepts only paths inside its
 //!   allowed roots; a controller that runs tasks in images refuses them.
 //! * **Resources** — the owner's request, else the controller's default,
@@ -42,9 +43,9 @@ use std::path::{Path, PathBuf};
 
 use narsor_model::domain::task_image_record::record_problems;
 use narsor_model::domain::{
-    HomeSource, ImageSource, ImageSpec, PinnedImageComponent, ProfileRequest, ResolvedEnvironment,
-    ResolvedImage, ResourceProfile, SecretDelivery, SecretReference, TaskLaunchSpec,
-    TaskRepositorySource,
+    component_secret_tool, HomeSource, ImageSource, ImageSpec, PinnedImageComponent,
+    ProfileRequest, ResolvedEnvironment, ResolvedImage, ResourceProfile, SecretDelivery,
+    SecretReference, TaskLaunchSpec, TaskRepositorySource, IMAGE_SECRET_TOOL,
 };
 use narsor_protocol::controller::{
     ImageCapability, ImageUser, TaskImageRecord, TaskImageReference, TaskImageSecret,
@@ -192,6 +193,8 @@ pub fn assemble(
     }
     check_local_paths(spec, &config.kind)?;
     task_resources(spec, config)?;
+    // A controller that runs no image uses nothing of the record.
+    let task_image = task_image.filter(|_| capability.image_user().is_some());
     if let Some(record) = task_image {
         let problems = record_problems(record);
         if !problems.is_empty() {
@@ -230,7 +233,6 @@ pub fn assemble(
 
     let reader = CatalogReader::with_layout(&config.catalog_dir, config.catalog_layout);
     let profile = profile(&reader, spec.profile.as_ref())?;
-    let tools = tools(task_image, &profile)?;
     let mut secrets = SecretSet::default();
     for declared in task_image.into_iter().flat_map(record_secrets) {
         let reference =
@@ -268,7 +270,7 @@ pub fn assemble(
     Ok(ResolvedEnvironment::unsealed(
         base_image,
         runtime_bundle,
-        tools,
+        BTreeMap::new(),
         profile.resolve(),
         harness,
         secrets.into_references(),
@@ -291,7 +293,7 @@ fn base_image(
     let Some(record) = record else {
         return Err(EnvironmentProblem::new(
             "no task image is published, and this controller runs tasks in an image: build and \
-             publish one with `narsor-cli image build`",
+             publish one with `narsor-cli image build --runtime runner`",
         ));
     };
     if let TaskImageReference::Local { daemon_id, .. } = &record.image {
@@ -304,7 +306,7 @@ fn base_image(
                 "the published task image is a local image of the Docker daemon {daemon_id}, \
                  which this controller cannot run: only a local controller of that daemon \
                  can, and a Kubernetes controller cannot pull it. Push it to a registry with \
-                 `narsor-cli image build --push <registry-prefix>` (or, on a local Docker \
+                 `narsor-cli image build --runtime runner --push <registry-prefix>` (or, on a local Docker \
                  controller, build it on its computer) and publish it"
             )));
         }
@@ -347,7 +349,7 @@ fn base_image(
 fn user_mismatch(built: ImageUser, expected: ImageUser) -> String {
     format!(
         "the published task image was built for the user {built}, but this controller runs \
-         tasks as {expected}: build and publish it again with `narsor-cli image build`, \
+         tasks as {expected}: build and publish it again with `narsor-cli image build --runtime runner`, \
          which builds for the user this controller reports"
     )
 }
@@ -356,12 +358,14 @@ fn user_mismatch(built: ImageUser, expected: ImageUser) -> String {
 struct DeclaredSecret {
     name: String,
     delivery: SecretDelivery,
-    /// The component's name, `task-image` for the image's own secrets.
+    /// [`component_secret_tool`], or [`IMAGE_SECRET_TOOL`] for the image's
+    /// own secrets.
     tool: String,
 }
 
 /// Every secret of `record`: the image's own, then those of its components
-/// in installation order. The record's validation refuses an entry
+/// in installation order. Only a record stored by an older version has
+/// secrets of the image's own. The record's validation refuses an entry
 /// without exactly one delivery before this is read.
 fn record_secrets(record: &TaskImageRecord) -> Vec<DeclaredSecret> {
     let declared = |secret: &TaskImageSecret, tool: &str| {
@@ -379,12 +383,12 @@ fn record_secrets(record: &TaskImageRecord) -> Vec<DeclaredSecret> {
     let image = record
         .secrets
         .iter()
-        .filter_map(|secret| declared(secret, "task-image"));
+        .filter_map(|secret| declared(secret, IMAGE_SECRET_TOOL));
     let components = record.components.iter().flat_map(|component| {
         component
             .secrets
             .iter()
-            .filter_map(|secret| declared(secret, &component.name))
+            .filter_map(|secret| declared(secret, &component_secret_tool(&component.name)))
     });
     image.chain(components).collect()
 }
@@ -445,32 +449,6 @@ fn profile(
         )));
     }
     Ok(record)
-}
-
-/// The tool packages `profile` names, pinned from the published record.
-fn tools(
-    record: Option<&TaskImageRecord>,
-    profile: &ProfileRecord,
-) -> Result<BTreeMap<String, ResolvedImage>, EnvironmentProblem> {
-    let mut tools = BTreeMap::new();
-    for tool in &profile.tools {
-        let reference = record
-            .and_then(|record| record.tools.get(tool))
-            .ok_or_else(|| {
-                EnvironmentProblem::new(format!(
-                    "profile '{}' names tool '{tool}', which the published task image does \
-                     not define",
-                    profile.id
-                ))
-            })?;
-        let resolved = resolve_image(
-            &format!("the published task image's tools.{tool}"),
-            &ImageSpec::pinned(reference.clone()),
-            ImageSource::Tool { tool: tool.clone() },
-        )?;
-        tools.insert(tool.clone(), resolved);
-    }
-    Ok(tools)
 }
 
 /// Checks every local folder and local Git repository of the workspace: on

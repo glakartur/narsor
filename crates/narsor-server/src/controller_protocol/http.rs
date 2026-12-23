@@ -60,7 +60,7 @@ use narsor_engine::materials::{
 };
 use narsor_engine::orchestration::{OwnerRef, TaskEvent};
 use narsor_engine::persistence::read_stats::IoStats;
-use narsor_protocol::controller::MAX_SNAPSHOT_BODY;
+use narsor_protocol::controller::{RuntimeKind, MAX_SNAPSHOT_BODY};
 
 pub use super::observer_http::observer_routes;
 
@@ -1171,7 +1171,7 @@ async fn get_task_image(
     State(service): State<Service>,
 ) -> ProtocolResult<Json<Option<PublishedTaskImage>>> {
     Ok(Json(
-        blocking(&service, |s| s.published_task_image()).await?,
+        blocking(&service, |s| s.published_task_image(RuntimeKind::Runner)).await?,
     ))
 }
 

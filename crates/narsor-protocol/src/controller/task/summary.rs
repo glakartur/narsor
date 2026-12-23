@@ -7,7 +7,7 @@ use crate::api::{ExecutionStatusDto, TaskUsage, Timeline};
 use crate::controller::{
     ArchiveTombstone, ControllerPresence, GateAutomationPhase, InputView, ObservationView,
     OperatorCommandView, PanelOffer, ResumeState, RunnerState, RunnerView, StepView,
-    TaskActionOffer, TransitionOffer,
+    TaskActionOffer, TaskImageAccess, TransitionOffer,
 };
 use crate::display::WorkspaceHeader;
 
@@ -76,6 +76,12 @@ pub struct TaskSummary {
     /// image.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_image: Option<String>,
+    /// The secrets and host files of the pinned environment, to compare
+    /// with the published record like [`Self::task_image`]. `None` without
+    /// an image, and from a server before the field: a client then compares
+    /// the image only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_image_access: Option<TaskImageAccess>,
     pub archive: Option<ArchiveTombstone>,
     pub observation: Option<ObservationView>,
     pub runner: Option<RunnerView>,
@@ -363,7 +369,8 @@ impl QueueReason {
             }
             Self::ControllerOffline => "waiting for the backend's controller to come online".into(),
             Self::TaskImageMissing => {
-                "waiting for a task image to be published (narsor-cli image build)".into()
+                "waiting for a task image to be published (narsor-cli image build --runtime runner)"
+                    .into()
             }
             Self::DockerNotAnswering => "waiting for Docker on the controller".into(),
             Self::BackendUnknown { detail } => format!("cannot be scheduled: {detail}"),
