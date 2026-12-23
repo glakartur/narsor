@@ -117,6 +117,14 @@ pub const DEFAULT_LOCAL_MODE: &str = "process";
 /// The local work modes: a host process, or a Docker container.
 pub const LOCAL_MODES: [&str; 2] = ["process", "docker"];
 
+/// The container engine of the Docker work mode when nothing says
+/// otherwise: rootful Docker, as the work mode has always used.
+pub const DEFAULT_LOCAL_ENGINE: &str = "docker";
+
+/// The container engines of the Docker work mode: the `docker` CLI against
+/// a rootful daemon, or the `podman` CLI (rootless or rootful).
+pub const LOCAL_ENGINES: [&str; 2] = ["docker", "podman"];
+
 /// What a local controller serving a control plane beyond this machine
 /// does with a repository address that server sends when nothing says
 /// otherwise: it waits for an approval on this computer.
@@ -474,6 +482,9 @@ pub enum SettingKey {
     /// How the local backend runs a task's runner: `process` (on the host)
     /// or `docker` (in a container). Read when the controller starts.
     LocalMode,
+    /// The container engine of the Docker work mode: `docker` or `podman`.
+    /// Read when the controller starts.
+    LocalEngine,
     /// `true` lets the local controller a network server starts run tasks
     /// in the process work mode.
     LocalInsecureProcessMode,
@@ -529,7 +540,7 @@ pub enum SettingKey {
 impl SettingKey {
     /// Every setting, in the order `config show` prints them: grouped by
     /// section, in the order of [`Section::ALL`].
-    pub const ALL: [SettingKey; 60] = [
+    pub const ALL: [SettingKey; 61] = [
         SettingKey::GlobalRoot,
         SettingKey::LogLevel,
         SettingKey::CatalogDir,
@@ -575,6 +586,7 @@ impl SettingKey {
         SettingKey::LocalClaudeConfigDir,
         SettingKey::LocalClaudeProfileSource,
         SettingKey::LocalMode,
+        SettingKey::LocalEngine,
         SettingKey::LocalInsecureProcessMode,
         SettingKey::LocalControllerWorkspaceRoots,
         SettingKey::LocalControllerCatalog,
@@ -651,6 +663,7 @@ impl SettingKey {
             SettingKey::LocalClaudeConfigDir => "controller.local.claude_config_dir",
             SettingKey::LocalClaudeProfileSource => "controller.local.claude_profile_source",
             SettingKey::LocalMode => "controller.local.mode",
+            SettingKey::LocalEngine => "controller.local.engine",
             SettingKey::LocalInsecureProcessMode => "controller.local.insecure_process_mode",
             SettingKey::LocalControllerWorkspaceRoots => "controller.local.workspace_roots",
             SettingKey::LocalControllerCatalog => "controller.local.catalog",
@@ -691,6 +704,7 @@ impl SettingKey {
             | SettingKey::BootstrapEnrollmentCodeFile
             | SettingKey::GatewaySecretFile
             | SettingKey::LocalMode
+            | SettingKey::LocalEngine
             | SettingKey::LocalInsecureProcessMode
             | SettingKey::LocalControllerWorkspaceRoots
             | SettingKey::LocalControllerCatalog
@@ -829,6 +843,7 @@ impl SettingKey {
             | SettingKey::LocalClaudeConfigDir
             | SettingKey::LocalClaudeProfileSource
             | SettingKey::LocalMode
+            | SettingKey::LocalEngine
             | SettingKey::LocalInsecureProcessMode
             | SettingKey::LocalControllerWorkspaceRoots
             | SettingKey::LocalControllerCatalog
@@ -878,6 +893,7 @@ impl SettingKey {
             SettingKey::OwnerMatch => SettingValue::Text(OWNER_MATCH_FIRST_BINDING.to_string()),
             SettingKey::LocalHome => SettingValue::Text(DEFAULT_LOCAL_HOME.to_string()),
             SettingKey::LocalMode => SettingValue::Text(DEFAULT_LOCAL_MODE.to_string()),
+            SettingKey::LocalEngine => SettingValue::Text(DEFAULT_LOCAL_ENGINE.to_string()),
             SettingKey::LocalRemoteRepositories => {
                 SettingValue::Text(DEFAULT_REMOTE_REPOSITORIES.to_string())
             }

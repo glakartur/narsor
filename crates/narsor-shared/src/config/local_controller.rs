@@ -121,6 +121,26 @@ impl LocalMode {
     }
 }
 
+/// The container engine of the Docker work mode (`controller.local.engine`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ContainerEngine {
+    /// The `docker` CLI against a rootful Docker daemon.
+    #[default]
+    Docker,
+    /// The `podman` CLI, rootless or rootful.
+    Podman,
+}
+
+impl ContainerEngine {
+    /// The word in configuration, which is also the CLI program.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ContainerEngine::Docker => "docker",
+            ContainerEngine::Podman => "podman",
+        }
+    }
+}
+
 /// What a local controller serving a control plane beyond this machine
 /// does with a repository address that server sends
 /// (`controller.local.remote_repositories`). Only this computer sets it: no
@@ -256,4 +276,48 @@ pub fn problems(config: &Resolved, mode: LocalMode) -> Vec<Problem> {
         ));
     }
     problems
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::file::value_from_text;
+
+    fn resolved(variables: &[(&str, &str)]) -> Resolved {
+        let environment: Environment = variables
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect();
+        resolve(None, &environment)
+    }
+
+    #[test]
+    fn the_container_engine_is_docker_unless_podman_is_named() {
+        for (variables, expected) in [
+            (vec![], ContainerEngine::Docker),
+            (
+                vec![("NARSOR_CONTROLLER__LOCAL__ENGINE", "podman")],
+                ContainerEngine::Podman,
+            ),
+            (
+                vec![("NARSOR_CONTROLLER__LOCAL__ENGINE", "docker")],
+                ContainerEngine::Docker,
+            ),
+        ] {
+            assert_eq!(
+                resolved(&variables).local_engine(),
+                expected,
+                "{variables:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unknown_container_engine_is_refused_naming_the_allowed_ones() {
+        let error = value_from_text(SettingKey::LocalEngine, "lxc").unwrap_err();
+        assert!(
+            error.contains("docker") && error.contains("podman"),
+            "{error}"
+        );
+    }
 }

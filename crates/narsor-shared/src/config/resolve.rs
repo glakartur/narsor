@@ -33,7 +33,7 @@ use crate::config::{AgentArgs, HarnessHome, HomeMode};
 
 use super::cascade::{CascadeError, ConfigCascade, Resolution};
 use super::file::{self, FileError, FileValues};
-use super::local_controller::LocalMode;
+use super::local_controller::{ContainerEngine, LocalMode};
 use super::scope::Scope;
 use super::settings::{SettingKey, SettingValue, Source, ENV_PREFIX, LOG_OFF, RUST_LOG};
 
@@ -264,6 +264,15 @@ impl Resolved {
         match self.text(SettingKey::LocalMode) {
             Some("docker") => LocalMode::Docker,
             _ => LocalMode::Process,
+        }
+    }
+
+    /// The container engine of the Docker work mode
+    /// (`controller.local.engine`).
+    pub fn local_engine(&self) -> ContainerEngine {
+        match self.text(SettingKey::LocalEngine) {
+            Some("podman") => ContainerEngine::Podman,
+            _ => ContainerEngine::Docker,
         }
     }
 
