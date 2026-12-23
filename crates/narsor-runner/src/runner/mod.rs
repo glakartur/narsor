@@ -546,8 +546,6 @@ async fn work(
         )
         .await);
     }
-    // At every start, fresh or resumed: the task's own git keeps the
-    // repository's credential, with the paths of this start.
     let task_git = match set_task_git(&storage, &spec, &secrets, &git) {
         Ok(task_git) => Arc::new(task_git),
         Err(error) => {

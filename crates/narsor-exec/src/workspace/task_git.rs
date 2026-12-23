@@ -26,14 +26,15 @@
 //! the files and can read the mounted secret. The limit of what it may do
 //! is the scope of the secret on the git host.
 
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use narsor_shared::git::RemoteKind;
 
-use super::git_secret::{credential_helper, shell_quoted, GitSecretError, GitSecretKind};
+use super::git_secret::{
+    credential_helper, ensure_quotable, shell_quoted, GitSecretError, GitSecretKind,
+};
 use super::git_ssh::KnownHostsMode;
 
 /// The environment variable that names the key copy of one `ssh` run, read
@@ -88,7 +89,7 @@ pub fn task_git_config(
     kind.check_fits(remote_kind)?;
     match (remote_kind, credential_helper(kind, secret_file)?) {
         (RemoteKind::Https, Some(helper)) => {
-            let key = format!("credential.{}.helper", https_host_url(remote)?);
+            let key = format!("credential.{}.helper", https_host_url(remote, kind)?);
             Ok(TaskGitConfig {
                 entries: vec![(key.clone(), String::new()), (key, helper)],
                 ssh_config: None,
@@ -104,7 +105,6 @@ pub fn task_git_config(
             ],
             ssh_config: Some((ssh.config.clone(), ssh_config(host, ssh)?)),
         }),
-        // `check_fits` lets no other pair through.
         _ => Err(GitSecretError::KindMismatch {
             kind,
             remote: "this remote",
@@ -113,9 +113,9 @@ pub fn task_git_config(
 }
 
 /// `scheme://host[:port]` of an `https` remote: no user, no path.
-fn https_host_url(remote: &str) -> Result<String, GitSecretError> {
+fn https_host_url(remote: &str, kind: GitSecretKind) -> Result<String, GitSecretError> {
     let unusable = || GitSecretError::KindMismatch {
-        kind: GitSecretKind::Token,
+        kind,
         remote: "a remote without a host",
     };
     let url = reqwest::Url::parse(remote).map_err(|_| unusable())?;
@@ -169,15 +169,8 @@ fn ssh_config(host: &str, ssh: &SshFiles) -> Result<String, GitSecretError> {
 /// `path` in double quotes for an ssh config, or a refusal when it holds a
 /// quote or a newline.
 fn config_quoted(path: &Path) -> Result<String, GitSecretError> {
-    let text = path.to_string_lossy();
-    if text.contains('"') {
-        return Err(GitSecretError::UnsafePath {
-            path: path.to_path_buf(),
-        });
-    }
-    // Refuses a single quote or a newline the same way.
-    shell_quoted(path)?;
-    Ok(format!("\"{text}\""))
+    ensure_quotable(path, &['"', '\'', '\n'])?;
+    Ok(format!("\"{}\"", path.to_string_lossy()))
 }
 
 /// Writes a [`TaskGitConfig`] into a repository.
@@ -196,7 +189,8 @@ pub struct GitConfigFile;
 impl TaskGitWriter for GitConfigFile {
     fn write(&self, repository: &Path, config: &TaskGitConfig) -> io::Result<()> {
         if let Some((path, text)) = &config.ssh_config {
-            write_private(path, text)?;
+            narsor_shared::home_files::write_private(path, text.as_bytes(), false)
+                .map_err(io::Error::other)?;
         }
         let file = repository.join(".git").join("config");
         for key in config.keys() {
@@ -230,23 +224,6 @@ fn run_git_config(file: &Path, args: &[&str], accepted: &[i32]) -> io::Result<()
             String::from_utf8_lossy(&output.stderr).trim()
         ))),
     }
-}
-
-/// Writes `text` as the whole file at `path`, readable by its owner only.
-fn write_private(path: &Path, text: &str) -> io::Result<()> {
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(path)?;
-    io::Write::write_all(&mut file, text.as_bytes())?;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600))
 }
 
 #[cfg(test)]

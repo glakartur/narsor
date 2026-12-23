@@ -225,13 +225,19 @@ fn openssh_cipher(blob: &[u8]) -> Option<&[u8]> {
 /// `path` in single quotes for a shell, or a refusal when it holds a quote
 /// or a newline (which the quotes could not keep in).
 pub(crate) fn shell_quoted(path: &Path) -> Result<String, GitSecretError> {
-    let text = path.to_string_lossy();
-    if text.contains('\'') || text.contains('\n') {
+    ensure_quotable(path, &['\'', '\n'])?;
+    Ok(format!("'{}'", path.to_string_lossy()))
+}
+
+/// Refuses `path` when it holds any of `refused` (the characters its
+/// quotes could not keep in).
+pub(crate) fn ensure_quotable(path: &Path, refused: &[char]) -> Result<(), GitSecretError> {
+    if path.to_string_lossy().contains(refused) {
         return Err(GitSecretError::UnsafePath {
             path: path.to_path_buf(),
         });
     }
-    Ok(format!("'{text}'"))
+    Ok(())
 }
 
 /// The credential helper (a `credential.helper` value) that answers git
