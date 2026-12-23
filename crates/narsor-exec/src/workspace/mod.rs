@@ -25,6 +25,7 @@ pub mod git_ssh;
 pub mod known_hosts;
 pub mod provisioner;
 pub mod state;
+pub mod task_git;
 
 pub use checkpoint::{
     capture, materialise, Base, Capture, CaptureRequest, CheckpointError, MaterialiseRequest,
@@ -38,3 +39,4 @@ pub use provisioner::{
     ProvisionedRepository, ProvisionedWorkspace, RepositorySource, RepositorySpec, WorkspaceError,
     WorkspaceProvisioner, WorkspaceRequest, CODE_DIR, TASKS_DIR,
 };
+pub use task_git::{task_git_config, GitConfigFile, SshFiles, TaskGitConfig, TaskGitWriter};

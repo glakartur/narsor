@@ -146,7 +146,7 @@ can stop with at its start are in
 ```yaml
 # {catalog}/repositories/api.yaml (narsor-cli repo add …, then edit)
 remote: https://github.com/acme/api.git
-git_credential: github-token     # optional: the name of the secret used for the clone
+git_credential: github-token     # optional: the secret for the clone and the task's own git
 ```
 
 A repository file refuses a key that it does not know, for example
@@ -222,8 +222,9 @@ receives it:
 * in a profile (`secrets` of `profiles/{id}.yaml`);
 * in a component of `runtime-runner` (`secrets` of its `component.yaml`),
   which the published record carries; not used in the process mode;
-* as a repository's `git_credential` (delivered to git only, for the clone;
-  see [Git access](#git-access)).
+* as a repository's `git_credential` (delivered to git only: for the clone
+  and every later git command of the task in that repository; see
+  [Git access](#git-access)).
 
 The value never is in the catalogue. The controller that runs the task
 finds it by its name:
@@ -337,9 +338,43 @@ token with an SSH remote, is a problem. A key with a passphrase, a token
 with more than one line, and a `username=` line without its `password=`
 line are problems too. No problem text shows the value.
 
-> **Warning:** the task can read its mounted `git_credential`, as it can
-> read a token. Use an SSH key with read access to the repository only, for
-> example a deploy key.
+> **Warning:** the task can read its mounted `git_credential`, and it can
+> fetch and push with it (see [The task's own git](#the-tasks-own-git)).
+> Use a token or an SSH key limited to the repository, and protect its base
+> branch on the git host.
+
+### The task's own git
+
+A repository's `git_credential` is also the git access of the task to that
+repository. Every agent of the task, and the conductor, can run
+`git fetch` and `git push` in the repository with it, with no step of the
+workflow. No `gh auth setup-git` or `glab auth setup-git` is needed to
+push.
+
+| | |
+| --- | --- |
+| Which repositories | Every repository of the task with a `git_credential`, primary and secondary, and the conductor's clones of it (`repo_clone`). A repository without one is used as before. |
+| Which host | Only the host (and port) of the repository's remote. git that asks another host gets nothing from the secret; your own git setup still answers for that host. |
+| Your own helpers | For the repository's host, the secret replaces every credential helper of your git configuration, for example the one of `gh auth setup-git`. |
+| A changed secret | The next git command uses the new value once it is mounted. |
+| A resumed or moved task | Gets the access again at every start, also a task created before this version. |
+| The value | Never on task storage: the repository's `.git/config` holds the path of the mounted secret only. An SSH key is copied for one `ssh` run into a private folder in the workload's temporary folder and removed after it. |
+
+The real limit of what a task does in the repository is the scope of the
+secret on the git host: Narsor sets no local rule that the agent could not
+remove. So:
+
+* give the secret only the repositories the task needs, and the rights it
+  needs (write, if the workflow pushes);
+* protect the base branch on the git host, for example with merge requests
+  or pull requests only;
+* keep `GH_TOKEN` or `GITLAB_TOKEN` (a profile or `runtime-runner` secret
+  with `env` delivery) only for what needs the forge API, such as opening a
+  merge request or reading CI.
+
+An SSH key needs OpenSSH 8.4 or later in the task image. The task's ssh
+reads, for the repository's host, the key and the recorded host keys
+first, and then your own `~/.ssh/config`.
 
 ### SSH host keys
 
@@ -542,7 +577,7 @@ already uses a set workflow keeps the definition it sealed at creation.
 | --- | --- | --- |
 | The fetch secret (`secret`) | A file of the automations' secrets directory (`narsor-cli secret set <name> --runtime automation`, see [Tokens](local-docker.md#tokens)). On Kubernetes, a key of the Secret `narsor-observer-secrets`. | The server, for the fetch. |
 | The secrets of a set automation | The same directory, as for a local automation (see [Secrets of automations](#secrets-of-automations)). | The observer worker. |
-| A set repository's `git_credential` | The task secrets (see [Secrets](#secrets)). | The task, for the clone. |
+| A set repository's `git_credential` | The task secrets (see [Secrets](#secrets)). | The task, for the clone and its own git (see [The task's own git](#the-tasks-own-git)). |
 
 * A set automation that declares the fetch secret of any registered set is
   refused. A publication of `runtime-automation` in which a set component

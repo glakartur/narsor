@@ -225,24 +225,45 @@ fn openssh_cipher(blob: &[u8]) -> Option<&[u8]> {
 /// `path` in single quotes for a shell, or a refusal when it holds a quote
 /// or a newline (which the quotes could not keep in).
 pub(crate) fn shell_quoted(path: &Path) -> Result<String, GitSecretError> {
-    let text = path.to_string_lossy();
-    if text.contains('\'') || text.contains('\n') {
+    ensure_quotable(path, &['\'', '\n'])?;
+    Ok(format!("'{}'", path.to_string_lossy()))
+}
+
+/// Refuses `path` when it holds any of `refused` (the characters its
+/// quotes could not keep in).
+pub(crate) fn ensure_quotable(path: &Path, refused: &[char]) -> Result<(), GitSecretError> {
+    if path.to_string_lossy().contains(refused) {
         return Err(GitSecretError::UnsafePath {
             path: path.to_path_buf(),
         });
     }
-    Ok(format!("'{text}'"))
+    Ok(())
 }
 
-/// The `credential.helper=...` value of a one-shot credential helper that
-/// prints the user name and password lines of `file` (already checked by
-/// [`secret_kind`]). Like the token helper, it reads the file itself.
-pub fn user_password_credential_helper(file: &Path) -> Result<String, GitSecretError> {
+/// The credential helper (a `credential.helper` value) that answers git
+/// with the secret in `file` of `kind`, reading the file itself at every
+/// call: the value is never an argument, an environment variable or a line
+/// of a git configuration. A token goes with the user name
+/// `x-access-token`, which GitHub and GitLab both accept; a user name and
+/// password (already checked by [`secret_kind`]) are printed as they are.
+/// `None` for an SSH key, which reaches git through `ssh`.
+pub(crate) fn credential_helper(
+    kind: GitSecretKind,
+    file: &Path,
+) -> Result<Option<String>, GitSecretError> {
     let file = shell_quoted(file)?;
-    Ok(format!(
-        "credential.helper=!f() {{ test \"$1\" = get || exit 0; \
-         printf '%s\\n' \"$(cat {file})\"; }}; f"
-    ))
+    Ok(match kind {
+        GitSecretKind::Token => Some(format!(
+            "!f() {{ test \"$1\" = get || exit 0; \
+             printf 'username=x-access-token\\n'; \
+             printf 'password=%s\\n' \"$(cat {file})\"; }}; f"
+        )),
+        GitSecretKind::UserPassword => Some(format!(
+            "!f() {{ test \"$1\" = get || exit 0; \
+             printf '%s\\n' \"$(cat {file})\"; }}; f"
+        )),
+        GitSecretKind::SshKey => None,
+    })
 }
 
 /// A private copy of an SSH key for one git step: a `0600` file in a new
@@ -341,12 +362,9 @@ impl PreparedSecret {
             kind.check_fits(remote)?;
         }
         Ok(match kind {
-            GitSecretKind::Token => Self {
-                helper: Some(token_credential_helper(file)?),
-                key: None,
-            },
-            GitSecretKind::UserPassword => Self {
-                helper: Some(user_password_credential_helper(file)?),
+            GitSecretKind::Token | GitSecretKind::UserPassword => Self {
+                helper: credential_helper(kind, file)?
+                    .map(|helper| format!("credential.helper={helper}")),
                 key: None,
             },
             GitSecretKind::SshKey => {
@@ -372,12 +390,6 @@ impl PreparedSecret {
     pub fn key(&self) -> Option<&Path> {
         self.key.as_ref().map(PrivateKeyCopy::path)
     }
-}
-
-fn token_credential_helper(file: &Path) -> Result<String, GitSecretError> {
-    super::provisioner::pinned_credential_helper(file).map_err(|_| GitSecretError::UnsafePath {
-        path: file.to_path_buf(),
-    })
 }
 
 #[cfg(test)]

@@ -777,7 +777,9 @@ impl From<GitAccess> for GitSetup {
 /// a line of `.git/config`, so nothing about it survives into the work tree.
 /// A token goes with the user name `x-access-token`, which GitHub and
 /// GitLab both accept. An SSH key is copied below `setup.key_dir` for the
-/// clone only.
+/// clone only. The task's later git commands get the secret by path from
+/// the local configuration a runner writes at every start (see
+/// [`super::task_git`]), never from the clone.
 ///
 /// `target` must not exist yet; the caller decides where a half-finished
 /// clone may live (see `narsor-runner`'s `runner::storage`).
@@ -869,27 +871,8 @@ fn clone_without_checkout(
     Ok(target_arg)
 }
 
-/// The `credential.helper=...` value of a one-shot credential helper that
-/// reads the HTTPS token from `file` itself: the token is never an argument,
-/// an environment variable or a line of `.git/config`. The helper answers
-/// with the user name `x-access-token`, which GitHub and GitLab both accept
-/// for a token. Refused when the path holds a quote or a newline.
-pub(crate) fn pinned_credential_helper(file: &Path) -> io::Result<String> {
-    let file = file.to_string_lossy();
-    if file.contains('\'') || file.contains('\n') {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "a credential file path may not contain a quote or a newline",
-        ));
-    }
-    Ok(format!(
-        "credential.helper=!f() {{ test \"$1\" = get || exit 0; \
-         printf 'username=x-access-token\\n'; \
-         printf 'password=%s\\n' \"$(cat '{file}')\"; }}; f"
-    ))
-}
-
-/// The git options that make `helper` (from [`pinned_credential_helper`])
+/// The git options that make `helper` (a `credential.helper=...` option of
+/// [`super::git_secret::credential_helper`])
 /// the only credential helper: the empty value first drops every helper the
 /// image configured, so the pinned credential is the only one git asks.
 pub(crate) fn pinned_credential_args(helper: &str) -> [&str; 4] {

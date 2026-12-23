@@ -4,6 +4,44 @@ This page tells you what to do before and after an update that changes the
 protocol between the processes or the stored data. Updates that are not
 listed here need no special order.
 
+## Update to the repository credential for the task's git
+
+A repository's `git_credential` is now the git access of the whole task to
+that repository: every agent and the conductor fetch and push with it (see
+[The task's own git](../user/catalogue.md#the-tasks-own-git)). Running and
+resumed tasks get it at their next start. Nothing is migrated.
+
+### What changes
+
+| Area | Before | After |
+|---|---|---|
+| `git_credential` | Used for the clone only | Used for the clone and for every later git command of the task in that repository, for the remote's host only |
+| A credential helper of your own for the same host (`gh auth setup-git`, `glab auth setup-git`) | Answered the task's `git push` | Replaced by the repository's secret for that host |
+| The conductor in chat mode | No credentials | The same git access as the agents, also in its own clones |
+| An SSH key secret | Copied during the clone, on task storage | Copied for each `ssh` run into the workload's temporary folder; needs OpenSSH 8.4 or later in the task image |
+
+### Before the update
+
+A task whose workflow pushes with `gh auth setup-git` or `glab auth
+setup-git` and whose `git_credential` can only read **cannot push** after
+its next start. Give the `git_credential` of every repository that a
+workflow pushes to write access to that repository, or let it push through
+the same token: store that token as the `git_credential`.
+
+### Update order
+
+1. Widen the `git_credential` secrets as above.
+2. Update the controllers and the runtime bundle. The server does not
+   change.
+
+### Rollback
+
+An older runner leaves the entries in each repository's `.git/config`: the
+task keeps fetching and pushing with the secret while it stays mounted at
+the same path. Remove the entries with
+`git config --unset-all credential.<url>.helper`, `core.sshCommand` and
+`ssh.variant` if the task must lose the access.
+
 ## Update to separate runtimes for tasks and automations
 
 Tasks and automation scripts no longer share one image and its secrets. Each

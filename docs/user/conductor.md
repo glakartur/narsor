@@ -193,8 +193,18 @@ There is no undo. To go back, ask the conductor to set the old value again.
 
 The conductor never writes in the repositories of the workspace. It works in
 its own directory, `conductor-work/` on the task storage. That directory
-stays between threads. The conductor edits and commits in its own clones. The
-runner does the work that needs the network and credentials.
+stays between threads. The conductor edits and commits in its own clones.
+
+The conductor has the same git access as the agents of the task: in a
+repository with a `git_credential`, and in its own clones of it, it can
+fetch and push with `git` (see
+[The task's own git](catalogue.md#the-tasks-own-git)). The refusals of
+`repo_push_branch` below apply to that operation only. A `git push` of the
+conductor can push any branch that the secret may push, so the branch
+protection on the git host is the limit, also for the branches the task
+works on. A fetch or a push of the conductor in a workspace repository
+changes its remote-tracking branches, and the chat shows a notice of the
+workspace check for it.
 
 - `repo_clone` clones a repository of the workspace on the branch you name,
   or on the default branch of the remote. A clone that exists already is
@@ -206,9 +216,9 @@ runner does the work that needs the network and credentials.
 - `repo_open_merge_request` opens a merge request (GitLab) or a pull request
   (GitHub) from a pushed branch to the default branch of the remote.
 
-The conductor gets no credentials. The runner pushes from a bare repository
-that only narsor writes. The configuration and the hooks of the clone never
-run.
+`repo_push_branch` does not use the clone's configuration: the runner
+pushes from a bare repository that only narsor writes, and the
+configuration and the hooks of the clone never run.
 
 Push uses the git access of the runner, the same one that cloned the
 workspace. On a local host this is your git configuration. In a pinned remote

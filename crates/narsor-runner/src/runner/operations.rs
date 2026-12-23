@@ -378,6 +378,8 @@ pub(super) struct RepositoryWork {
     api: Arc<dyn ChangeRequestApi>,
     sites: Vec<RepoSite>,
     dirs: RepoDirs,
+    /// The repositories' own git access, written into each new clone.
+    task_git: Option<Arc<super::task_git::TaskGit>>,
 }
 
 /// The git access of the repository operations: the runner's own, the
@@ -425,7 +427,7 @@ fn repository_operation_of(request: &OperationRequest) -> Option<OperationName> 
 
 /// The site of a clone: the workspace repository whose name the clone's
 /// directory carries (`app`, or `app-<suffix>`; the longest name wins).
-fn site_of_clone<'a>(sites: &'a [RepoSite], directory: &str) -> Option<&'a RepoSite> {
+pub(super) fn site_of_clone<'a>(sites: &'a [RepoSite], directory: &str) -> Option<&'a RepoSite> {
     sites
         .iter()
         .filter(|site| {
@@ -519,6 +521,10 @@ async fn repository_operation(
                     arguments.name.as_deref(),
                 )
                 .await;
+            if let (CloneOutcome::Cloned { path, .. }, Some(task_git)) = (&outcome, &work.task_git)
+            {
+                task_git.write_clone(&site.name, path);
+            }
             let details = json!({ "repository": site.name });
             match &outcome {
                 CloneOutcome::Cloned {
@@ -888,7 +894,15 @@ impl Operations {
             api: Arc::new(RestChangeRequests),
             sites,
             dirs,
+            task_git: None,
         });
+    }
+
+    /// Sets the git access each new clone of a repository gets.
+    pub(super) fn set_task_git(&mut self, task_git: Arc<super::task_git::TaskGit>) {
+        if let Some(work) = &mut self.repositories {
+            work.task_git = Some(task_git);
+        }
     }
 
     /// Replaces the git access and the tokens the operations use.
@@ -1414,6 +1428,7 @@ mod tests {
                 clones: PathBuf::from("/nonexistent/clones"),
                 mirrors: PathBuf::from("/nonexistent/mirrors"),
             },
+            task_git: None,
         };
 
         let (reply, _) = repository_operation(

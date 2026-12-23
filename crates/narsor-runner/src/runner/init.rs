@@ -90,27 +90,35 @@ impl GitClone {
         }
     }
 
-    /// The setup of one clone on `storage`: the recorded host keys in a
-    /// private file, and a private folder for the copy of an SSH key
-    /// secret, both on the runner's own part of the storage — neither in
-    /// the workspace nor in the agent's HOME.
-    fn setup(&self, storage: &TaskStorage) -> Result<GitSetup, RunnerError> {
-        let dir = storage.git_ssh_dir();
-        let known_hosts = match &self.host_keys {
-            Some(keys) => {
-                let file = dir.join("known_hosts");
-                write_known_hosts(&file, &keys.lines)?;
-                Some(KnownHostsMode::Strict { file })
-            }
-            None => None,
+    /// The recorded host keys, written to a private file on the runner's
+    /// own part of `storage`, neither in the workspace nor in the agent's
+    /// HOME; `None` when the controller recorded none. Written at every
+    /// start, so the task's own SSH connections check this start's keys.
+    pub(super) fn known_hosts(
+        &self,
+        storage: &TaskStorage,
+    ) -> Result<Option<KnownHostsMode>, RunnerError> {
+        let Some(keys) = &self.host_keys else {
+            return Ok(None);
         };
+        let file = storage.git_ssh_dir().join("known_hosts");
+        write_known_hosts(&file, &keys.lines)?;
+        Ok(Some(KnownHostsMode::Strict { file }))
+    }
+
+    /// The setup of one clone on `storage`: the recorded host keys
+    /// ([`Self::known_hosts`]), and a private folder for the copy of an
+    /// SSH key secret in the runner's temporary folder, never on task
+    /// storage.
+    fn setup(&self, storage: &TaskStorage) -> Result<GitSetup, RunnerError> {
+        let known_hosts = self.known_hosts(storage)?;
         Ok(GitSetup {
             access: self.access.clone(),
             ssh: GitSsh {
                 known_hosts,
                 isolate_user_ssh: false,
             },
-            key_dir: Some(dir.join("keys")),
+            key_dir: Some(std::env::temp_dir().join("narsor-clone-keys")),
             local_remotes_for_tests: self.local_remotes_for_tests,
         })
     }
@@ -1127,7 +1135,8 @@ terminal_states: { completed: completed }
     /// Where the controller owns the host keys, the clone checks them
     /// strictly against the recorded lines alone, in a file on the runner's
     /// own part of the storage, and keeps the HOME's SSH config; the copy
-    /// of an SSH key secret is gone once the clone ends.
+    /// of an SSH key secret is never on task storage and is gone once the
+    /// clone ends.
     #[test]
     fn an_ssh_clone_checks_the_recorded_host_keys_and_leaves_no_key_copy() {
         let base = temp("ssh-clone");
@@ -1148,8 +1157,7 @@ terminal_states: { completed: completed }
             "git.example.com ssh-ed25519 AAAArecorded\n"
         );
         let key_dir = setup.key_dir.clone().unwrap();
-        assert!(!key_dir.starts_with(storage.home_dir()));
-        assert!(!key_dir.starts_with(storage.workspace_dir()));
+        assert!(!key_dir.starts_with(storage.root()));
         let command =
             crate::workspace::git_command_with(&["ls-remote"], &setup.access, &setup.ssh, None)
                 .unwrap();

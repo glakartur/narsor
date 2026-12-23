@@ -1,8 +1,9 @@
 //! Repository work for the conductor in chat mode (R20-R24).
 //!
-//! The conductor edits and commits inside its own clone. It never runs git
-//! with credentials. The runner does the three things that need the
-//! network, with its own git access, and this module holds them:
+//! The conductor edits and commits inside its own clone. Its own git has
+//! the task's git access to a repository with a `git_credential` (see
+//! [`super::task_git`]), like every agent of the task. The runner does
+//! three things with its own git access, and this module holds them:
 //!
 //! * [`RepositoryOps::clone_repository`]: a clone of a workspace repository
 //!   into the conductor's directory.
