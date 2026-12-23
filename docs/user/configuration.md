@@ -203,6 +203,7 @@ its new one; the program still starts on the values it found.
 | `controller.local.claude_config_dir` | `NARSOR_CONTROLLER__LOCAL__CLAUDE_CONFIG_DIR` | empty |
 | `controller.local.claude_profile_source` | `NARSOR_CONTROLLER__LOCAL__CLAUDE_PROFILE_SOURCE` | empty |
 | `controller.local.mode` | `NARSOR_CONTROLLER__LOCAL__MODE` (`process` or `docker`) | `process`; `docker` for the local controller of a network server |
+| `controller.local.engine` | `NARSOR_CONTROLLER__LOCAL__ENGINE` (`docker` or `podman`) | `docker`: the container engine of the Docker work mode; see [Podman](local-docker.md#podman) |
 | `controller.local.insecure_process_mode` | `NARSOR_CONTROLLER__LOCAL__INSECURE_PROCESS_MODE` (`false` or `true`) | `false`. `true` lets the local controller of a network server run tasks in the `process` work mode: a task then runs as the server's account and can read the server's state, other tasks and the automation secrets. Without it such a server refuses to start. |
 | `controller.local.workspace_roots` | `NARSOR_CONTROLLER__LOCAL__WORKSPACE_ROOTS` | empty: a controller the server starts uses `server.local_workspace_roots`. The host directories a task of this controller may use as its workspace. |
 | `controller.local.catalog` | `NARSOR_CONTROLLER__LOCAL__CATALOG` | empty: a controller the server starts uses `server.catalog`. The catalogue directory the controller reads `profiles/` from when it assembles a task's environment, and `runtime/runtime-runner.yaml` or `runtime/runtime-automation.yaml` from when it checks a `home` source of a published image. `narsor-controller local image check` and `build` read the runtime definitions there too, else in `server.catalog`. A controller started by hand has no other source: without this setting it cannot assemble an environment, and each task stops at start with a problem that names the setting. |
@@ -270,7 +271,8 @@ that the server found, and gets only the server's `NARSOR_GLOBAL__*` and
 before it starts and refuses to start on its errors.
 
 `controller.local.mode` sets how a local task's runner runs: `process` (a
-process on the host) or `docker` (a container on the local Docker daemon).
+process on the host) or `docker` (a container on the local container
+engine, `controller.local.engine`: rootful Docker or Podman).
 The controller reads it when it starts. In Docker mode the HOME of the tools
 is always the private HOME on task storage: when `controller.local.home` is
 not set, Docker mode uses `private`; an explicitly set

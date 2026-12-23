@@ -4,7 +4,7 @@ By default the local controller of a trusted server runs a task's runner
 as a process on your host: it runs as your user, sees your whole file system and, with
 `controller.local.home: host`, uses your own HOME and logins. The **Docker
 work mode** runs the working runner of each local task in a container on the
-local Docker daemon instead. The container has only the task's storage and a
+local container engine instead: rootful Docker or Podman. The container has only the task's storage and a
 few read-only files mounted, a private HOME, and the tools of the task image
 that you build from your definition and publish.
 
@@ -15,9 +15,13 @@ that a network server starts uses the Docker work mode by default (see
 
 ## Requirements
 
-- Linux with a **rootful** Docker daemon that your user can reach (`docker
-  info` works without `sudo`). Rootless Docker and Podman are not supported:
-  the controller refuses to start a task on them.
+- Linux with one of these container engines, set in
+  `controller.local.engine` (see [Configuration](configuration.md)):
+  - `docker` (the default): a **rootful** Docker daemon that your user can
+    reach (`docker info` works without `sudo`). Rootless Docker is not
+    supported: the controller refuses to start a task on it.
+  - `podman`: Podman 4.4 or newer, rootless or rootful. See
+    [Podman](#podman).
 - A trusted local daemon only. Do not point `DOCKER_HOST` at a remote or
   shared daemon: Narsor mounts host paths into the container by their host
   paths.
@@ -31,7 +35,37 @@ that a network server starts uses the Docker work mode by default (see
 > to the Docker daemon can start a privileged container that mounts `/`. Add
 > only users to that group whom you would give `sudo`. Narsor's own
 > containers are hardened (see [What a container gets](#what-a-container-gets)),
-> but that does not limit what the group itself allows.
+> but that does not limit what the group itself allows. Rootless Podman
+> needs no such group: see [Podman](#podman).
+
+## Podman
+
+With `controller.local.engine: podman` the controller runs the task
+containers with the `podman` CLI. Rootless Podman runs them as your user,
+without a daemon and without a root-equivalent group. `narsor-cli init`
+writes the setting when it finds Podman and no rootful Docker, or when you
+pass `--docker-engine podman`.
+
+| Need | Why | What to do |
+| --- | --- | --- |
+| Podman 4.4 or newer | Older versions lack options the controller uses. An older Podman is refused with both versions in the message. | Install Podman from your distribution (RHEL 8.8 and 9.2 ship 4.4). |
+| systemd linger for your user (rootless) | Without it, logging out or stopping your user's session ends the containers, and with them the running tasks. Narsor resumes them, but the work in progress is lost. | `loginctl enable-linger $USER`. `init` and the controller start warn when it is off. |
+| `skopeo` | The image check reads the digest of a base image in its registry with `skopeo`. Without it the check warns that the base was not checked. | Install `skopeo` (it comes with `container-tools` on RHEL). |
+| `catatonit` | The init process of a container (`--init`). | Installed with the Podman packages of most distributions. |
+
+The container gets the same options as on Docker (see
+[What a container gets](#what-a-container-gets)), plus two:
+
+- `--userns=keep-id` (rootless only): your uid and gid are the same in the
+  container, so the files a task writes on task storage belong to you.
+- `--security-opt label=disable`: no SELinux label separation, as Docker
+  runs by default. Without it SELinux on RHEL and Fedora denies the task
+  storage mounts.
+
+The controller and `narsor-cli image build` must run as the same user:
+rootless Podman keeps one image store per user. A `docker` command that is
+Podman's `podman-docker` shim is refused with `controller.local.engine:
+docker`; set `podman` instead.
 
 ## Setup
 

@@ -58,7 +58,8 @@ A server has exactly one controller, which runs all its tasks
 - **Agent harness:** for workflows with agent steps, the harness CLI (for
   example `claude`, `codex`, `opencode` or `copilot`) on `PATH` where the
   tasks run. Narsor does not install harnesses.
-- **Docker work mode:** a rootful Docker daemon your user can reach (see
+- **Docker work mode:** a rootful Docker daemon your user can reach, or
+  Podman 4.4 or newer (see
   [Local tasks in Docker](../user/local-docker.md#requirements)).
 - **Kubernetes:** Kubernetes 1.30 or newer, Helm 3.8 or newer, and a
   cluster that delivers the
