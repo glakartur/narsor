@@ -85,11 +85,11 @@ impl TaskGit {
                 continue;
             };
             let file = (inputs.secret_file)(reference)?;
-            let secret_error = |source| WorkspaceError::GitSecret {
+            let unusable_git_access = |source| WorkspaceError::GitSecret {
                 repository: repository.name.clone(),
                 source,
             };
-            let kind = (inputs.secret_kind)(&file).map_err(secret_error)?;
+            let kind = (inputs.secret_kind)(&file).map_err(unusable_git_access)?;
             let ssh = SshFiles {
                 config: storage
                     .git_ssh_dir()
@@ -98,7 +98,7 @@ impl TaskGit {
                 known_hosts: inputs.known_hosts.clone(),
             };
             let config = task_git_config(&identity.remote_url, &remote_kind, kind, &file, &ssh)
-                .map_err(secret_error)?;
+                .map_err(unusable_git_access)?;
             configs.insert(repository.name.clone(), config);
         }
         Ok(Self { configs, writer })
