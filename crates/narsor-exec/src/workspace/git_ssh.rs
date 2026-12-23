@@ -47,13 +47,13 @@ pub enum KnownHostsMode {
 }
 
 impl KnownHostsMode {
-    fn file(&self) -> &Path {
+    pub(crate) fn file(&self) -> &Path {
         match self {
             Self::AcceptNew { file } | Self::Strict { file } => file,
         }
     }
 
-    fn strict_checking(&self) -> &'static str {
+    pub(crate) fn strict_checking(&self) -> &'static str {
         match self {
             Self::AcceptNew { .. } => "accept-new",
             Self::Strict { .. } => "yes",
