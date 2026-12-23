@@ -159,7 +159,7 @@ impl FakeDocker {
 
     /// The availability check fails as if `docker` were not installed.
     pub fn set_not_installed(&self) {
-        self.lock().availability = Some(DockerError::NotInstalled);
+        self.lock().availability = Some(DockerError::NotInstalled("docker".into()));
     }
 
     /// The availability check reports a rootless daemon.

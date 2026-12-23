@@ -113,7 +113,9 @@ use narsor_controller_runtime::environment::{
 use narsor_controller_runtime::{Controller, ControllerConfig};
 use narsor_protocol::controller::{ImageUser, RuntimeKind};
 use narsor_shared::automation_secrets::AutomationSecretsDir;
-use narsor_shared::config::local_controller::{self, LocalMode, RemoteRepositories};
+use narsor_shared::config::local_controller::{
+    self, ContainerEngine, LocalMode, RemoteRepositories,
+};
 use narsor_shared::config::{Flags, HarnessHome, HomeMode, Resolved, SettingKey, Source};
 use paths::{ControllerStatePaths, ControllerWorkPaths};
 
@@ -333,10 +335,19 @@ pub struct RepositoryAddressArgs {
 /// What `narsor-controller local docker` can do.
 #[derive(Debug, Clone, clap::Subcommand)]
 pub enum DockerCommand {
-    /// Exits 0 and prints the daemon's version when the docker work mode
-    /// can use the Docker daemon; otherwise prints why on stderr and exits 1
+    /// Exits 0 and prints the engine's version when the docker work mode
+    /// can use it; otherwise prints why on stderr and exits 1
     /// (`narsor-cli init`).
-    Check,
+    Check(DockerCheckArgs),
+}
+
+/// The arguments of `narsor-controller local docker check`.
+#[derive(Debug, Clone, clap::Args)]
+pub struct DockerCheckArgs {
+    /// The engine to check instead of the configured
+    /// `controller.local.engine`.
+    #[arg(long, value_name = "ENGINE", value_parser = ["docker", "podman"])]
+    pub engine: Option<String>,
 }
 
 /// What `narsor-controller local image` can do.
@@ -412,8 +423,15 @@ pub fn run_local_helper(
             command: ImageCommand::Build(args),
         } => image_command::image_build(&args),
         LocalCommand::Docker {
-            command: DockerCommand::Check,
-        } => docker_check(&DockerCli::default()),
+            command: DockerCommand::Check(args),
+        } => {
+            let engine = match args.engine.as_deref() {
+                Some("podman") => ContainerEngine::Podman,
+                Some(_) => ContainerEngine::Docker,
+                None => image_command::configured_engine()?,
+            };
+            docker_check(&DockerCli::new(engine))
+        }
         LocalCommand::RepositoryAddress { command } => {
             repository_address(command, &mut std::io::stdout().lock())
         }
@@ -937,9 +955,13 @@ async fn run(args: LocalArgs) -> Result<(), ControllerError> {
     }
     // Containers are observed and removed in either mode: a process-mode
     // controller still removes what a Docker-mode one left (KTD1).
-    let docker: Arc<dyn DockerTransport> = Arc::new(DockerCli::default());
+    let engine = config.local_engine();
+    let docker: Arc<dyn DockerTransport> = Arc::new(DockerCli::new(engine));
     backend_config.docker = Some(Arc::clone(&docker));
     if setup.mode == LocalMode::Docker {
+        if let Some(warning) = local_controller::host_linger_warning(engine) {
+            tracing::warn!("local backend: {warning}");
+        }
         backend_config.container_mode = Some(container_mode(
             docker,
             &state,
