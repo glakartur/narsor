@@ -22,8 +22,8 @@ use std::process::Command;
 
 use narsor_shared::git::DEFAULT_SSH_PORT;
 
+use super::command::GitAccess;
 use super::git_secret::{shell_quoted, GitSecretError};
-use super::provisioner::GitAccess;
 
 /// How long `ssh` may take to connect, in seconds.
 pub const SSH_CONNECT_TIMEOUT_SECS: u32 = 30;
@@ -47,13 +47,13 @@ pub enum KnownHostsMode {
 }
 
 impl KnownHostsMode {
-    pub(crate) fn file(&self) -> &Path {
+    pub fn file(&self) -> &Path {
         match self {
             Self::AcceptNew { file } | Self::Strict { file } => file,
         }
     }
 
-    pub(crate) fn strict_checking(&self) -> &'static str {
+    pub fn strict_checking(&self) -> &'static str {
         match self {
             Self::AcceptNew { .. } => "accept-new",
             Self::Strict { .. } => "yes",
@@ -186,7 +186,7 @@ impl HostKeyProblem {
 
 impl fmt::Display for HostKeyProblem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let place = super::known_hosts::host_pattern(self.host(), self.port());
+        let place = narsor_shared::git::known_hosts::host_pattern(self.host(), self.port());
         match self {
             Self::Changed { .. } => write!(
                 f,

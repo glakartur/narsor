@@ -45,16 +45,17 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use super::definition::{
+    ScheduleConfig, SecretRef, MAX_CONDITION_BYTES, MAX_SCRIPT_BYTES, MAX_SECRET_REFS,
+};
+use crate::digest::script_digest;
 use crate::domain::catalog_set::{
     qualify, resolve_reference, set_prefix_problem, split_qualified, Lookup, SetItemKind,
 };
 use crate::domain::observer_name::{name_like_problem, param_name_problem, queue_name_problem};
-use crate::observers::store::script_digest;
-use crate::observers::{
-    ObserverMode, ScheduleConfig, SecretRef, MAX_CONDITION_BYTES, MAX_SCRIPT_BYTES, MAX_SECRET_REFS,
-};
 use crate::persistence::CatalogPaths;
-use narsor_controller_runtime::environment::catalog::EXTENSIONS;
+use crate::EXTENSIONS;
+use narsor_protocol::controller::ObserverMode;
 use narsor_shared::catalog_paths::{AUTOMATIONS_DIR, QUEUES_DIR, SETS_DIR};
 
 /// The definition file inside an automation directory.
@@ -262,7 +263,7 @@ impl AutomationCatalogLoad {
 /// one of them fetches a set (`fetch_secrets`, see
 /// [`AutomationCatalog::fetch_secrets`]). When those cannot be told, no
 /// secret is given.
-pub(crate) fn set_secret_problem<'a>(
+pub fn set_secret_problem<'a>(
     who: &str,
     mut names: impl Iterator<Item = &'a str>,
     fetch_secrets: Option<&BTreeSet<String>>,
@@ -288,7 +289,7 @@ pub(crate) fn set_secret_problem<'a>(
 /// The queue whose file `file` (relative to the catalogue root) is:
 /// `queues/<n>.yaml` is queue `<n>`, and `sets/<prefix>/queues/<n>.yaml` is
 /// queue `<prefix>/<n>` of a shared catalog set. `None` for any other file.
-pub(crate) fn problem_queue_name(file: &Path) -> Option<String> {
+pub fn problem_queue_name(file: &Path) -> Option<String> {
     let stem = file.file_stem()?.to_str()?;
     let parent = file.parent()?;
     if parent == Path::new(QUEUES_DIR) {
@@ -300,14 +301,14 @@ pub(crate) fn problem_queue_name(file: &Path) -> Option<String> {
 
 /// Whether the catalogue file `file` (relative to the catalogue root) is the
 /// file of queue `queue`, plain or qualified.
-pub(crate) fn problem_names_queue(file: &Path, queue: &str) -> bool {
+pub fn problem_names_queue(file: &Path, queue: &str) -> bool {
     problem_queue_name(file).as_deref() == Some(queue)
 }
 
 /// The file a problem names for queue `queue` when the catalogue has none:
 /// `queues/<n>.yaml`, or `sets/<prefix>/queues/<n>.yaml` for a qualified
 /// name.
-pub(crate) fn queue_file(queue: &str) -> String {
+pub fn queue_file(queue: &str) -> String {
     match split_qualified(queue) {
         Some((prefix, plain)) => format!("{SETS_DIR}/{prefix}/{QUEUES_DIR}/{plain}.yaml"),
         None => format!("{QUEUES_DIR}/{queue}.yaml"),

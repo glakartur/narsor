@@ -13,8 +13,7 @@
 //!            anything that never fires                     ("0 0 31 2 *")
 //! ```
 
-use super::model::MIN_INTERVAL_SECS;
-use super::{ObserverError, Result};
+use super::definition::{ObserverError, Result, MIN_INTERVAL_SECS};
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use croner::parser::{CronParser, Seconds, Year};
 use croner::Cron;

@@ -30,16 +30,14 @@ use std::time::Duration;
 use narsor_shared::git::{check_git_remote, RemoteKind, RemoteWording};
 use thiserror::Error;
 
-use crate::workspace::bounded_run::{run_bounded, Stopped};
-use crate::workspace::git_secret::PreparedSecret;
-use crate::workspace::git_ssh::{
-    registered_host_key_problem, GitSsh, HostKeyProblem, KnownHostsMode,
-};
-use crate::workspace::known_hosts::host_pattern;
-use crate::workspace::provisioner::{
+use crate::git::bounded_run::{run_bounded, Stopped};
+use crate::git::command::{
     check_ref, check_remote, git_command_with, redact_credentials, redact_remote, GitAccess,
-    WorkspaceError,
 };
+use crate::git::error::WorkspaceError;
+use crate::git::git_secret::PreparedSecret;
+use crate::git::git_ssh::{registered_host_key_problem, GitSsh, HostKeyProblem, KnownHostsMode};
+use narsor_shared::git::known_hosts::host_pattern;
 
 /// The time limit of each git command of a fetch but the fetch step.
 pub const DEFAULT_COMMAND_LIMIT: Duration = Duration::from_secs(120);

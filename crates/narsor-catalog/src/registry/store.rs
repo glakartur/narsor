@@ -46,12 +46,12 @@ use crate::domain::catalog_set::{
 };
 use crate::domain::is_usable_directory_name;
 use crate::domain::{RefOrigin, RepositoryInfo, RepositoryReference};
+use crate::git::command::check_remote;
 use crate::persistence::{write_atomic, write_atomic_exclusive, PersistenceError};
-use crate::workspace::provisioner::check_remote;
 
-use crate::catalog_sets::set_prefixes;
 pub use crate::persistence::paths::REPOSITORIES_DIR;
 use crate::persistence::CatalogPaths;
+use crate::sets::set_prefixes;
 use narsor_shared::git::{check_git_remote, RemoteWording};
 
 /// The file extensions a registry entry may use, in lookup order.
@@ -142,7 +142,7 @@ pub enum RegistryError {
         id: String,
         /// The provisioner's verdict, naming the remote and the reason.
         #[source]
-        source: crate::workspace::WorkspaceError,
+        source: crate::git::WorkspaceError,
     },
 
     /// A write to an entry of a shared catalog set, which is read-only.

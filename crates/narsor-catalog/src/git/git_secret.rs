@@ -224,14 +224,14 @@ fn openssh_cipher(blob: &[u8]) -> Option<&[u8]> {
 
 /// `path` in single quotes for a shell, or a refusal when it holds a quote
 /// or a newline (which the quotes could not keep in).
-pub(crate) fn shell_quoted(path: &Path) -> Result<String, GitSecretError> {
+pub fn shell_quoted(path: &Path) -> Result<String, GitSecretError> {
     ensure_quotable(path, &['\'', '\n'])?;
     Ok(format!("'{}'", path.to_string_lossy()))
 }
 
 /// Refuses `path` when it holds any of `refused` (the characters its
 /// quotes could not keep in).
-pub(crate) fn ensure_quotable(path: &Path, refused: &[char]) -> Result<(), GitSecretError> {
+pub fn ensure_quotable(path: &Path, refused: &[char]) -> Result<(), GitSecretError> {
     if path.to_string_lossy().contains(refused) {
         return Err(GitSecretError::UnsafePath {
             path: path.to_path_buf(),
@@ -247,7 +247,7 @@ pub(crate) fn ensure_quotable(path: &Path, refused: &[char]) -> Result<(), GitSe
 /// `x-access-token`, which GitHub and GitLab both accept; a user name and
 /// password (already checked by [`secret_kind`]) are printed as they are.
 /// `None` for an SSH key, which reaches git through `ssh`.
-pub(crate) fn credential_helper(
+pub fn credential_helper(
     kind: GitSecretKind,
     file: &Path,
 ) -> Result<Option<String>, GitSecretError> {
@@ -381,7 +381,7 @@ impl PreparedSecret {
     /// as the only one, or nothing.
     pub fn config_args(&self) -> Vec<&str> {
         match &self.helper {
-            Some(helper) => super::provisioner::pinned_credential_args(helper).to_vec(),
+            Some(helper) => super::command::pinned_credential_args(helper).to_vec(),
             None => Vec::new(),
         }
     }

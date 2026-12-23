@@ -49,13 +49,13 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-use crate::catalog_sets::{has_file_item, set_prefixes};
 use crate::domain::catalog_set::{
     qualify, resolve_reference, set_prefix_problem, split_qualified, Lookup, SetItemKind,
     QUALIFIED_SEPARATOR,
 };
 use crate::domain::{ActionConfig, RepositorySource, ValidationError, WorkflowDefinition};
 use crate::persistence::CatalogPaths;
+use crate::sets::{has_file_item, set_prefixes};
 use crate::workflow::{load_from_str, validate_source, LoadError};
 
 pub use crate::persistence::paths::WORKFLOWS_DIR;

@@ -14,16 +14,19 @@
 //! Like the environment catalogue, nothing is cached: every load reads the
 //! directories, so a change applies to the next run.
 //!
-//! The schedule, mode and secret types are the observer
-//! types, re-exported here so the catalogue speaks the same language as the
-//! scheduler.
+//! * [`definition`] — the schedule, secret and key types these files use,
+//!   which the scheduler of the engine uses too;
+//! * [`schedule_expr`] — five-field cron expressions of schedules.
 
 pub mod catalog;
+pub mod definition;
+pub mod schedule_expr;
 
-pub use crate::observers::{ObserverMode, ScheduleConfig, SecretRef};
-pub(crate) use catalog::set_secret_problem;
 pub use catalog::{
     pair_definition_digest, Automation, AutomationCatalog, AutomationCatalogError,
     AutomationCatalogLoad, AutomationScript, CatalogProblem, HookPhase, Queue, AUTOMATION_FILE,
 };
-pub(crate) use catalog::{problem_names_queue, problem_queue_name, queue_file};
+pub use catalog::{problem_names_queue, problem_queue_name, queue_file, set_secret_problem};
+pub use definition::*;
+pub use narsor_protocol::controller::ObserverMode;
+pub use schedule_expr::{CronSchedule, MAX_CRON_LEN};

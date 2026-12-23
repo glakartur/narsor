@@ -946,8 +946,8 @@ pub struct TaskImageComponent {
     /// Name, unique in the definition: `[a-z0-9][a-z0-9-]*`, or
     /// `<prefix>/<name>` for a component of a catalog set.
     pub name: String,
-    /// The text of the install script; `None` for a component with only
-    /// secrets, which adds nothing to the image.
+    /// The text of the install script; `None` for a component without one,
+    /// which adds nothing to the image.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub install: Option<String>,
     /// The text of the script that prints the version to install, if any.

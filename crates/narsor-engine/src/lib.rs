@@ -6,7 +6,7 @@
 
 pub use narsor_exec::api;
 pub mod auth;
-pub mod automations;
+pub use narsor_catalog::automations;
 pub use narsor_exec::catalog_sets;
 pub use narsor_exec::conductor;
 pub mod config;

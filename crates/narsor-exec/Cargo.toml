@@ -14,6 +14,7 @@ default = []
 copilot-sdk = ["dep:github-copilot-sdk"]
 
 [dependencies]
+narsor-catalog = { path = "../narsor-catalog" }
 narsor-model = { path = "../narsor-model" }
 narsor-protocol = { path = "../narsor-protocol" }
 narsor-shared = { path = "../narsor-shared" }

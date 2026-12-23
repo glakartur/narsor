@@ -29,9 +29,7 @@ use narsor_model::domain::is_reference_name;
 use narsor_shared::catalog_paths::CatalogPaths;
 
 use super::profile::ProfileRecord;
-
-/// File extensions an entry may use, in lookup order.
-pub const EXTENSIONS: [&str; 2] = ["yaml", "yml"];
+pub use crate::EXTENSIONS;
 
 /// A catalogue file that could not be read.
 #[derive(Debug, Error)]

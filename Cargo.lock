@@ -1863,6 +1863,7 @@ dependencies = [
  "libc",
  "narsor-api-client",
  "narsor-auth",
+ "narsor-catalog",
  "narsor-controller",
  "narsor-controller-client",
  "narsor-controller-runtime",
@@ -1951,6 +1952,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "narsor-catalog"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "chrono",
+ "croner",
+ "libc",
+ "narsor-model",
+ "narsor-protocol",
+ "narsor-shared",
+ "narsor-store",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "sha2 0.11.2",
+ "thiserror 2.0.21",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "narsor-controller"
 version = "0.1.0"
 dependencies = [
@@ -2002,12 +2024,11 @@ name = "narsor-controller-runtime"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "narsor-catalog",
  "narsor-model",
  "narsor-protocol",
  "narsor-shared",
- "serde",
  "serde_json",
- "serde_yaml",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -2036,23 +2057,21 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "chrono",
- "croner",
  "futures",
  "ipnet",
  "jsonwebtoken",
  "libc",
  "narsor-auth",
+ "narsor-catalog",
  "narsor-controller-client",
  "narsor-controller-runtime",
  "narsor-exec",
  "narsor-model",
  "narsor-protocol",
- "narsor-shared",
  "narsor-store",
  "reqwest",
  "serde",
  "serde_json",
- "serde_yaml",
  "sha2 0.11.2",
  "thiserror 2.0.21",
  "tokio",
@@ -2070,6 +2089,7 @@ dependencies = [
  "futures",
  "github-copilot-sdk",
  "libc",
+ "narsor-catalog",
  "narsor-model",
  "narsor-protocol",
  "narsor-shared",

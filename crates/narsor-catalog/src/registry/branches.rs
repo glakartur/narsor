@@ -18,11 +18,10 @@ use std::time::Duration;
 use narsor_shared::git::{check_git_remote, RemoteWording};
 use thiserror::Error;
 
-use crate::workspace::bounded_run::{run_bounded, Finished, Stopped};
-use crate::workspace::git_ssh::{GitSsh, KnownHostsMode};
-use crate::workspace::provisioner::{
-    check_remote, git_command, git_command_with, redact_remote, GitAccess, WorkspaceError,
-};
+use crate::git::bounded_run::{run_bounded, Finished, Stopped};
+use crate::git::command::{check_remote, git_command, git_command_with, redact_remote, GitAccess};
+use crate::git::error::WorkspaceError;
+use crate::git::git_ssh::{GitSsh, KnownHostsMode};
 
 pub const DEFAULT_LISTING_LIMIT: Duration = Duration::from_secs(20);
 

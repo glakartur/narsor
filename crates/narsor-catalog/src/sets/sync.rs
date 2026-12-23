@@ -37,10 +37,10 @@ use sha2::{Digest, Sha256};
 
 use super::fetch::SetFetcher;
 use super::store::{SetMeta, SetStore, SetStoreError, StagingGeneration};
+use crate::digest::hex;
 use crate::domain::catalog_set::{RegisteredSet, Registrations, SetFile, SetItemKind};
-use crate::materials::hex;
+use crate::git::command::redact_remote;
 use crate::persistence::{read_json, write_json_atomic, CatalogPaths, PersistenceError};
-use crate::workspace::provisioner::redact_remote;
 
 /// The next attempt after a successful sync.
 pub const SUCCESS_INTERVAL_HOURS: i64 = 24;
@@ -738,8 +738,8 @@ fn drop_staging(staging: StagingGeneration) {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use crate::catalog_sets::fetch::FetchError;
-    use crate::workspace::git_ssh::HostKeyProblem;
+    use crate::git::git_ssh::HostKeyProblem;
+    use crate::sets::fetch::FetchError;
     use std::collections::HashMap;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;

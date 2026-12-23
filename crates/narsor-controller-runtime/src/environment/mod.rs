@@ -13,9 +13,8 @@
 //! into the sealed environment the task runs in.
 
 pub mod assemble;
-pub mod catalog;
+pub use narsor_catalog::profiles::{profile, reader as catalog};
 pub mod images;
-pub mod profile;
 pub mod secrets;
 
 pub use assemble::{

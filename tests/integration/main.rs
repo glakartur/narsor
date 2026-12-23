@@ -34,6 +34,7 @@ mod bootstrap_enrollment;
 mod branches;
 mod builtin_workflows;
 mod catalog_sets;
+mod catalogue_validation;
 mod claude_code_classification;
 mod cli_catalog_set;
 mod cli_conductor;

@@ -14,7 +14,7 @@ const MAX_OUTPUT_BYTES: u64 = 8 * 1024 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 /// What a process that ended by itself left.
-pub(crate) struct Finished {
+pub struct Finished {
     pub success: bool,
     pub code: Option<i32>,
     pub stdout: String,
@@ -45,7 +45,7 @@ impl Finished {
 }
 
 /// Why a process did not end by itself.
-pub(crate) enum Stopped {
+pub enum Stopped {
     /// The process could not be started.
     Spawn(io::Error),
     /// The process passed the time limit and was killed.
@@ -61,7 +61,7 @@ pub(crate) enum Stopped {
 /// whole group: `git fetch` writes through helper processes (`index-pack`,
 /// `remote-https`) that would otherwise go on writing after their parent is
 /// killed.
-pub(crate) fn run_bounded(mut command: Command, limit: Duration) -> Result<Finished, Stopped> {
+pub fn run_bounded(mut command: Command, limit: Duration) -> Result<Finished, Stopped> {
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
     let mut child = command
