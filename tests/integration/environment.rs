@@ -68,7 +68,8 @@ impl TempRoot {
     /// Resolves `intent` and pins the environment a Kubernetes controller
     /// assembles for it from this catalogue.
     fn resolve(&self, intent: &LaunchIntent) -> Result<TaskLaunchSpec, Refusal> {
-        let spec = resolver(&self.path).resolve(intent)?;
+        let resolver = resolver(&self.path);
+        let spec = resolver.resolve(&resolver.catalogue(), intent)?;
         Ok(pinned_spec(
             &spec,
             &kubernetes_environment(&self.path),
@@ -89,7 +90,8 @@ impl TempRoot {
         intent: &LaunchIntent,
         roots: Vec<PathBuf>,
     ) -> Result<TaskLaunchSpec, Refusal> {
-        let spec = resolver(&self.path).resolve(intent)?;
+        let resolver = resolver(&self.path);
+        let spec = resolver.resolve(&resolver.catalogue(), intent)?;
         Ok(pinned_spec(
             &spec,
             &local_environment(&self.path, roots),

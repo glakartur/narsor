@@ -35,7 +35,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde_json::Value;
@@ -44,20 +43,14 @@ use tokio::sync::watch;
 pub use narsor_protocol::controller::TaskDefaultHarness;
 pub use narsor_protocol::controller::WorkspaceRequest;
 
-use crate::automations::{
-    AutomationCatalog, AutomationCatalogError, AutomationCatalogLoad, AutomationScript, HookPhase,
-};
-use crate::catalog_sets::{has_file_item, set_prefixes};
-use crate::domain::catalog_set::{resolve_reference, Lookup, SetItemKind};
+use crate::catalogue::{CatalogueHandle, CatalogueSnapshot};
 use crate::domain::{
     ActionConfig, Context, EnvironmentRequest, GitIdentity, ProfileRequest, RefOrigin,
     RepositoryDefinition, RepositorySource, SecretDelivery, SecretReference, TaskLaunchSpec,
     TaskRepository, TaskRepositorySource, TaskWorkspace, WorkflowDefinition,
 };
-use crate::persistence::{CatalogPaths, DefaultHarnessSelector, HarnessSelectionSnapshot};
-use crate::registry::RepositoryRegistry;
+use crate::persistence::{DefaultHarnessSelector, HarnessSelectionSnapshot};
 use crate::workflow::TemplateScope;
-use crate::workflows::WorkflowResolver;
 use crate::workspace::provisioner::check_ref;
 use narsor_protocol::display::without_unsafe_chars;
 
@@ -153,11 +146,9 @@ impl OwnerDefaults {
     }
 }
 
-/// The resolver over the on-disk catalogue.
+/// The resolver over the active catalogue.
 pub struct CatalogLaunchResolver {
-    catalog_root: PathBuf,
-    registry: RepositoryRegistry,
-    workflows: WorkflowResolver,
+    catalogue: Arc<dyn CatalogueHandle>,
     owner: OwnerDefaults,
     harness: Arc<dyn HarnessDefaults>,
 }
@@ -165,26 +156,20 @@ pub struct CatalogLaunchResolver {
 impl fmt::Debug for CatalogLaunchResolver {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CatalogLaunchResolver")
-            .field("catalog_root", &self.catalog_root)
             .field("owner", &self.owner)
             .finish_non_exhaustive()
     }
 }
 
 impl CatalogLaunchResolver {
-    /// A resolver over `catalog_root`, finding workflows through
-    /// `workflows`.
+    /// A resolver over the catalogue that `catalogue` gives.
     pub fn new(
-        catalog_root: impl Into<PathBuf>,
-        workflows: WorkflowResolver,
+        catalogue: Arc<dyn CatalogueHandle>,
         owner: OwnerDefaults,
         harness: Arc<dyn HarnessDefaults>,
     ) -> Self {
-        let catalog_root = catalog_root.into();
         Self {
-            registry: RepositoryRegistry::new(&catalog_root),
-            catalog_root,
-            workflows,
+            catalogue,
             owner,
             harness,
         }
@@ -203,40 +188,6 @@ impl CatalogLaunchResolver {
         }
     }
 
-    fn workflow(&self, intent: &LaunchIntent) -> Result<WorkflowDefinition, LaunchError> {
-        let definition = self.catalogue_workflow(&intent.workflow_id)?;
-        if definition.version != intent.workflow_version {
-            return Err(LaunchError::WorkflowVersionMismatch {
-                workflow: intent.workflow_id.clone(),
-                requested: intent.workflow_version,
-                available: definition.version,
-            });
-        }
-        Ok(definition)
-    }
-
-    /// The catalogue's valid definition of workflow `workflow_id`.
-    fn catalogue_workflow(&self, workflow_id: &str) -> Result<WorkflowDefinition, LaunchError> {
-        let unknown = |message: String| LaunchError::UnknownWorkflow {
-            workflow: workflow_id.to_string(),
-            message,
-        };
-        let resolved = self
-            .workflows
-            .resolve_name(workflow_id)
-            .map_err(|error| unknown(error.to_string()))?;
-        let problems = resolved
-            .validate()
-            .map_err(|error| unknown(error.to_string()))?;
-        if !problems.is_empty() {
-            return Err(LaunchError::InvalidWorkflow {
-                workflow: workflow_id.to_string(),
-                problems: problems.iter().map(ToString::to_string).collect(),
-            });
-        }
-        resolved.load().map_err(|error| unknown(error.to_string()))
-    }
-
     /// The repositories the task works on and the workspace it clones: one
     /// [`TaskRepository`] per repository of the definition, primary first.
     ///
@@ -246,7 +197,7 @@ impl CatalogLaunchResolver {
     /// chosen branch, then its `base_branch`. Either falls back to the
     /// registry's default branch, and either may be pinned to a chosen commit.
     fn workspace(
-        &self,
+        catalogue: &CatalogueSnapshot,
         intent: &LaunchIntent,
         definition: &WorkflowDefinition,
     ) -> Result<TaskWorkspace, LaunchError> {
@@ -306,7 +257,8 @@ impl CatalogLaunchResolver {
                     definition_repository.base_branch.clone(),
                 ),
             };
-            let task_repository = self.git_repository(
+            let task_repository = Self::git_repository(
+                catalogue,
                 name,
                 &repository,
                 GitRefs {
@@ -329,12 +281,12 @@ impl CatalogLaunchResolver {
     /// A repository without a chosen commit is pinned by the runner when it
     /// first clones it, on every controller.
     fn git_repository(
-        &self,
+        catalogue: &CatalogueSnapshot,
         name: &str,
         repository: &str,
         refs: GitRefs<'_>,
     ) -> Result<TaskRepository, LaunchError> {
-        let entry = match self.registry.get(repository)? {
+        let entry = match catalogue.repositories().get(repository)? {
             Some(entry) => entry,
             None if std::path::Path::new(repository).is_absolute() => {
                 let commit = refs.commit.map(str::to_string).unwrap_or_default();
@@ -429,12 +381,15 @@ impl CatalogLaunchResolver {
     /// that compatibility at the API boundary while applying exactly the
     /// same workspace, harness and snapshot rules as a control-plane create
     /// request.
+    ///
+    /// `catalogue` is the snapshot `definition` was read from.
     pub fn resolve_definition(
         &self,
+        catalogue: &CatalogueSnapshot,
         intent: &LaunchIntent,
         definition: WorkflowDefinition,
     ) -> Result<TaskLaunchSpec, LaunchError> {
-        let workspace = self.workspace(intent, &definition)?;
+        let workspace = Self::workspace(catalogue, intent, &definition)?;
 
         let profile = match &intent.profile {
             Some(profile) => ProfileRequest::new(profile.clone(), true),
@@ -574,6 +529,10 @@ fn without_blanks(choice: &WorkspaceRequest) -> WorkspaceRequest {
 }
 
 impl LaunchResolver for CatalogLaunchResolver {
+    fn catalogue(&self) -> Arc<CatalogueSnapshot> {
+        self.catalogue.snapshot()
+    }
+
     fn default_harness(&self) -> Option<TaskDefaultHarness> {
         let harness = self.harness.live_default()?;
         Some(TaskDefaultHarness::Available { harness })
@@ -583,51 +542,19 @@ impl LaunchResolver for CatalogLaunchResolver {
         self.harness.live_changes()
     }
 
-    fn resolve(&self, intent: &LaunchIntent) -> Result<TaskLaunchSpec, LaunchError> {
-        let definition = self.workflow(intent)?;
-        self.resolve_definition(intent, definition)
-    }
-
-    fn workflow_definition(&self, workflow_id: &str) -> Result<WorkflowDefinition, LaunchError> {
-        self.catalogue_workflow(workflow_id)
-    }
-
-    fn has_repository(&self, id: &str) -> Result<bool, LaunchError> {
-        Ok(self.registry.get(id)?.is_some())
-    }
-
-    fn resolve_reference(
+    fn resolve(
         &self,
-        kind: SetItemKind,
-        written: &str,
-        lookup: Lookup<'_>,
-    ) -> Result<String, LaunchError> {
-        let resolved = match kind {
-            SetItemKind::Workflow => self.workflows.resolve_reference(written, lookup),
-            _ => resolve_reference(
-                kind.noun(),
-                written,
-                lookup,
-                |set, plain| has_file_item(&self.catalog_root, set, kind, plain),
-                || set_prefixes(&CatalogPaths::new(&self.catalog_root).sets_dir()),
-            ),
-        };
-        resolved.map_err(LaunchError::InvalidReference)
-    }
-
-    fn automation_catalog(&self) -> AutomationCatalogLoad {
-        AutomationCatalog::new(&self.catalog_root).load()
-    }
-
-    fn set_fetch_secrets(&self) -> Option<BTreeSet<String>> {
-        AutomationCatalog::new(&self.catalog_root).fetch_secrets()
-    }
-
-    fn automation_script(
-        &self,
-        automation: &str,
-        phase: HookPhase,
-    ) -> Result<AutomationScript, AutomationCatalogError> {
-        AutomationCatalog::new(&self.catalog_root).script(automation, phase)
+        catalogue: &CatalogueSnapshot,
+        intent: &LaunchIntent,
+    ) -> Result<TaskLaunchSpec, LaunchError> {
+        let definition = catalogue.workflow_definition(&intent.workflow_id)?;
+        if definition.version != intent.workflow_version {
+            return Err(LaunchError::WorkflowVersionMismatch {
+                workflow: intent.workflow_id.clone(),
+                requested: intent.workflow_version,
+                available: definition.version,
+            });
+        }
+        self.resolve_definition(catalogue, intent, definition)
     }
 }

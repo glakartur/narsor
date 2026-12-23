@@ -16,10 +16,10 @@ decisions behind this structure, see `architecture.md`.
 | `narsor-controller-client` | The client side of the controller protocol: `ControllerClient`, `RunnerClient`, the wire types, proof-of-possession signing, and the adapter to `narsor-controller-runtime`. |
 | `narsor-model` | The model layer: domain types, workflow definitions (schema, loading, templates, validation) and shared configuration. No I/O beyond reading workflow files. |
 | `narsor-store` | File-backed storage primitives: `ServerStatePaths` (`state/narsor-server/`; engine stores take it as a parameter, only `narsor-server` constructs it), the task-storage `StatePaths` (execution entries only), atomic writes, file locks, the execution store, event logs and conversation records. |
-| `narsor-catalog` | The catalogue: the workflow resolver, the repository registry, the automations and queues (`automations/`), the profiles (`profiles/`), the shared catalog sets (`sets/`: the git fetch, the copy store with its generations and the sync with its schedule and status) and the `git` command that they and the task workspaces run (`git/`); `git/owner.rs` is git with the owner's own access, for a set fetch on the owner's computer. `layout.rs`: the paths a catalogue may hold. `validate.rs`: the strict check of a complete catalogue, with the file and the source of every problem. It also refuses a set copy that does not come from its registration. |
+| `narsor-catalog` | The catalogue: the workflow resolver, the repository registry, the automations and queues (`automations/`), the profiles (`profiles/`), the shared catalog sets (`sets/`: the git fetch, the copy store with its generations and the sync with its schedule and status) and the `git` command that they and the task workspaces run (`git/`); `git/owner.rs` is git with the owner's own access, for a set fetch on the owner's computer. `layout.rs`: the paths a catalogue may hold. `validate.rs`: the strict check of a complete catalogue, with the file and the source of every problem. It also refuses a set copy that does not come from its registration. `manifest.rs`: the content and the digests of a catalogue version. |
 | `narsor-exec` | The execution layer: the Engine that runs a workflow, the conductor, task workspaces, task definitions, and the API projections of an execution. Re-exports the workflow sources, the repository registry and the catalog sets of `narsor-catalog` under its old module paths. |
-| `narsor-engine` | The control plane: orchestration, controller protocol service, auth, observers, materials, and launch resolution (the sealed task definition; the environment is the controller's). Re-exports `narsor-exec`, `narsor-model`, the automations of `narsor-catalog`, `narsor-store` (as `persistence`) and `narsor-controller-client` under its old module paths. |
-| `narsor-server` | The daemon (control plane): the API server, its lifecycle and the child processes it supervises. It passes the state and work roots to the local controller. |
+| `narsor-engine` | The control plane: orchestration, controller protocol service, auth, observers, materials, and launch resolution (the sealed task definition; the environment is the controller's). `catalogue.rs`: the catalogue snapshot that each operation takes once and reads from. Re-exports `narsor-exec`, `narsor-model`, the automations of `narsor-catalog`, `narsor-store` (as `persistence`) and `narsor-controller-client` under its old module paths. |
+| `narsor-server` | The daemon (control plane): the API server, its lifecycle and the child processes it supervises. It passes the state and work roots to the local controller. `catalogue/`: the store of the approved catalogue versions in `state/narsor-server/catalogue/`; the pointer file `active.json` activates one version and holds the history of all. Until the first version, the server reads `server.catalog`. |
 | `narsor-runner` | The isolated task runner: the Engine run against one portable task storage. It also serves the operation socket of the conductor chat (`runner/operations.rs`), writes `runner-state.json` (`runner/runner_state.rs`) and is the MCP helper of the chat (`narsor-runner conductor-tools`, `conductor_tools.rs`). |
 | `narsor-controller` | The environment controller process: `narsor-controller local` and `narsor-controller kubernetes`. Local: `ControllerStatePaths`/`ControllerWorkPaths` (`local/paths.rs`, `narsor-controller-local/` below the roots it is given) and the wake sources (SIGCHLD of its runners, `docker events`). Kubernetes: the watch of its managed Pods. One-shot subcommands on the user's computer: `local secret set`, and `local image check` and `local image build` (`local/image_command.rs`), which run the `version` scripts, check the base, build and push the image of a runtime, and write the result to its shared state file. |
 | `narsor-docker` | The `docker` CLI behind the `DockerTransport` trait (with push and the registry digest of a tag), its in-memory fake for tests, and the check and build of a runtime image (`task_image.rs`: the findings against a published record, Dockerfile, build context, `version` scripts, the record to publish). Used by the one-shot `narsor-controller local image` and by the local controller's Docker mode (pull, run, garbage collection). |
@@ -50,6 +50,7 @@ graph TD
   server[narsor-server] --> api
   server --> engine[narsor-engine]
   server --> cr[narsor-controller-runtime]
+  server --> catalog
   runner[narsor-runner] --> exec[narsor-exec]
   runner --> cc[narsor-controller-client]
   ctrl[narsor-controller] --> cc
@@ -92,7 +93,7 @@ graph TD
 | `narsor-admin` | protocol, shared |
 | `narsor-gateway` | auth, protocol, shared |
 | `narsor-auth` | protocol, shared |
-| `narsor-server` | api-client, auth, engine, controller-runtime, protocol, shared |
+| `narsor-server` | api-client, auth, catalog, engine, controller-runtime, protocol, shared |
 | `narsor-runner` | exec, controller-client, protocol |
 | `narsor-controller` | model, docker, controller-client, controller-runtime, protocol, shared |
 | `narsor-docker` | model |

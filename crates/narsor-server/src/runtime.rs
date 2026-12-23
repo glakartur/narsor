@@ -28,12 +28,14 @@ use tokio::signal::unix::{signal, SignalKind};
 
 use crate::api::{ApiHandle, ApiServices, ServerSecurity};
 use crate::auth_gate::NetworkAuth;
+use crate::catalogue::CatalogueStore;
 use crate::local_controller::{controller_program, LocalController, LocalControllerSettings};
 use crate::observer_worker::{
     follow_placement, worker_program, ObserverPlan, ObserverWorker, ObserverWorkerSettings,
 };
 use crate::settings::{LocalControllerPlan, ServerSettings};
 use narsor_engine::auth::{OidcVerifier, OwnerStore, SecurityPlan, StartupOwnership};
+use narsor_engine::catalogue::{CatalogueHandle, LiveCatalogue};
 use narsor_engine::config::{local_controller, Resolved, SettingKey};
 use narsor_engine::controller_protocol::{
     AutoResumePass, ProtocolConfig, ProtocolService, SlotReleaseTimings, WorkerPlacement,
@@ -147,9 +149,18 @@ pub async fn run_daemon(config: &Resolved, settings: ServerSettings) -> Result<(
     // Tasks resolve against the same catalogue and start on the same live
     // default harness a local harnessless step would use; their runners
     // follow it afterwards, through the control plane's answers (U7).
-    let launch = Arc::new(CatalogLaunchResolver::new(
+    // `server.catalog` counts only until the first approval.
+    let unapproved = LiveCatalogue::new(
         config.catalog_dir(),
         WorkflowResolver::new(config.catalog_dir()),
+    );
+    let catalogue = Arc::new(
+        CatalogueStore::open(paths.clone(), Arc::new(unapproved)).map_err(|error| {
+            CliError::failure(format!("could not open the approved catalogue: {error}"))
+        })?,
+    );
+    let launch = Arc::new(CatalogLaunchResolver::new(
+        Arc::clone(&catalogue) as Arc<dyn CatalogueHandle>,
         owner_defaults,
         Arc::clone(&selector) as Arc<dyn HarnessDefaults>,
     ));
@@ -216,6 +227,7 @@ pub async fn run_daemon(config: &Resolved, settings: ServerSettings) -> Result<(
             harness_selector: Some(selector),
             control: Some(Arc::clone(&control)),
             local_launch: Some(launch),
+            catalogue: Some(catalogue),
             catalog_sets: Some(catalog_sets),
             internal_routes,
             oidc_client,

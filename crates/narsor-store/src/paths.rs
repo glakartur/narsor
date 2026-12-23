@@ -32,6 +32,12 @@
 //!     materials/…                     -- bounded task materials (U9): manifests
 //!                                        and blobs, outside any workspace
 //!     catalog-sets/{prefix}.json      -- status of each shared catalog set
+//!     catalogue/instance.json         -- the identity of the instance
+//!     catalogue/active.json           -- names the active catalogue version;
+//!                                        the history of all versions
+//!     catalogue/versions/{number}/…   -- one immutable version: manifest.json
+//!                                        and files/
+//!     catalogue/staging/…             -- versions that are being written
 //!     observer-queues/entries/…       -- entries of observer queues (wait
 //!                                        episodes of decision gates)
 //!     observer-queues/automations/{queue}/{automation}/…
@@ -324,6 +330,23 @@ pub const AUTOMATION_ERRORS_DIR: &str = "errors";
 /// attempt times, the next attempt, the registration fingerprint and
 /// problems. The copies themselves live under the catalog root.
 pub const CATALOG_SETS_STATUS_DIR: &str = "catalog-sets";
+
+/// The approved versions of the catalogue (`narsor_server::catalogue`).
+pub const CATALOGUE_DIR: &str = "catalogue";
+
+/// The identity the server gave itself, inside [`CATALOGUE_DIR`].
+pub const CATALOGUE_INSTANCE_FILE: &str = "instance.json";
+
+/// The pointer to the active version with the history of all versions,
+/// inside [`CATALOGUE_DIR`]. Replacing it activates a version.
+pub const CATALOGUE_ACTIVE_FILE: &str = "active.json";
+
+/// One directory per kept version, by number, inside [`CATALOGUE_DIR`].
+pub const CATALOGUE_VERSIONS_DIR: &str = "versions";
+
+/// Versions that are being written, inside [`CATALOGUE_DIR`]. A version is
+/// renamed out of here, so what a start finds here is garbage.
+pub const CATALOGUE_STAGING_DIR: &str = "staging";
 
 /// The runtime state of observer queues, directly under the state root
 /// (see `narsor_engine::observers::store`): the queue entries, and the
@@ -851,6 +874,31 @@ impl ServerStatePaths {
     /// shared catalog sets.
     pub fn catalog_sets_dir(&self) -> PathBuf {
         self.dir.join(CATALOG_SETS_STATUS_DIR)
+    }
+
+    /// `{state}/narsor-server/catalogue`
+    pub fn catalogue_dir(&self) -> PathBuf {
+        self.dir.join(CATALOGUE_DIR)
+    }
+
+    /// `{state}/narsor-server/catalogue/instance.json`
+    pub fn catalogue_instance_file(&self) -> PathBuf {
+        self.catalogue_dir().join(CATALOGUE_INSTANCE_FILE)
+    }
+
+    /// `{state}/narsor-server/catalogue/active.json`
+    pub fn catalogue_active_file(&self) -> PathBuf {
+        self.catalogue_dir().join(CATALOGUE_ACTIVE_FILE)
+    }
+
+    /// `{state}/narsor-server/catalogue/versions`
+    pub fn catalogue_versions_dir(&self) -> PathBuf {
+        self.catalogue_dir().join(CATALOGUE_VERSIONS_DIR)
+    }
+
+    /// `{state}/narsor-server/catalogue/staging`
+    pub fn catalogue_staging_dir(&self) -> PathBuf {
+        self.catalogue_dir().join(CATALOGUE_STAGING_DIR)
     }
 
     /// `{state}/narsor-server/observer-queues`

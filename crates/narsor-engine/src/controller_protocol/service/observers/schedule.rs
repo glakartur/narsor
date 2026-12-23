@@ -100,6 +100,7 @@ use serde::Serialize;
 use crate::automations::{
     pair_definition_digest, Automation, AutomationCatalogLoad, AutomationScript, HookPhase, Queue,
 };
+use crate::catalogue::CatalogueSnapshot;
 use crate::controller_protocol::credentials::{
     observer_run_token_id, token_matches_digest, BearerToken, ControllerIdentity,
 };
@@ -478,10 +479,13 @@ pub(super) fn round_waits_from(record: &mut AutomationRecord, now: DateTime<Utc>
 }
 
 impl ProtocolService {
-    /// The catalogue's automations and queues, read now. A change in the
-    /// list of files that cannot be used is logged, once per change.
-    pub(crate) fn automation_catalog(&self) -> AutomationCatalogLoad {
-        let catalog = self.launch.automation_catalog();
+    /// The automations and queues of `catalogue`. A change in the list of
+    /// files that cannot be used is logged, once per change.
+    pub(crate) fn automation_catalog(
+        &self,
+        catalogue: &CatalogueSnapshot,
+    ) -> AutomationCatalogLoad {
+        let catalog = catalogue.automations();
         let mut logged = self
             .logged_catalog_problems
             .lock()
@@ -499,7 +503,8 @@ impl ProtocolService {
     ///
     /// Failures are logged per pair; the next pass retries.
     pub fn observer_pass(&self) -> ObserverPass {
-        let catalog = self.automation_catalog();
+        let catalogue = self.catalogue();
+        let catalog = self.automation_catalog(&catalogue);
         let pairs = catalog_pairs(&catalog);
         let records: BTreeMap<AutomationKey, AutomationRecord> =
             match self.observers.list_readable() {
@@ -514,7 +519,7 @@ impl ProtocolService {
             };
         let now = self.control.now();
         let mut pass = ObserverPass::default();
-        let held = self.automation_hold().is_some();
+        let held = self.automation_hold(&catalogue).is_some();
         // The entries of the `on_episodes` queues whose tick came are tidied
         // once per queue, before any pair's lock.
         let ticking: BTreeSet<String> = pairs
@@ -548,7 +553,7 @@ impl ProtocolService {
                     } else if record.state.is_stopped() {
                         match catalog.automations.get(&key.automation) {
                             Some(automation) => self.restart_if_definition_changed(
-                                record, queue, automation, now, &mut pass,
+                                &catalogue, record, queue, automation, now, &mut pass,
                             ),
                             None => Ok(()),
                         }
@@ -596,17 +601,19 @@ impl ProtocolService {
     /// does not block the rest. Only pairs the catalogue has now are
     /// claimed.
     pub fn claim_observer_run(&self) -> ProtocolResult<Option<ClaimedObserverRun>> {
-        self.claim_unless_held(self.automation_hold())
+        let catalogue = self.catalogue();
+        self.claim_unless_held(&catalogue, self.automation_hold(&catalogue))
     }
 
     /// [`Self::claim_observer_run`]; with `hold`, the reason no script may
     /// run, only lost runs are recorded.
     fn claim_unless_held(
         &self,
+        catalogue: &CatalogueSnapshot,
         hold: Option<String>,
     ) -> ProtocolResult<Option<ClaimedObserverRun>> {
         let now = self.control.now();
-        let catalog = self.automation_catalog();
+        let catalog = self.automation_catalog(catalogue);
         let pairs = catalog_pairs(&catalog);
         let records = self.observers.list_readable()?;
         let mut candidates: Vec<(DateTime<Utc>, AutomationKey)> = Vec::new();
@@ -625,7 +632,7 @@ impl ProtocolService {
             return Ok(None);
         }
         // Entry scripts first: a gate waits on them (R8).
-        if let Some(claimed) = self.claim_hook_run(&catalog, &pairs, &records, now)? {
+        if let Some(claimed) = self.claim_hook_run(catalogue, &catalog, &pairs, &records, now)? {
             return Ok(Some(claimed));
         }
         candidates.sort();
@@ -636,7 +643,7 @@ impl ProtocolService {
             let Some(automation) = catalog.automations.get(&key.automation) else {
                 continue;
             };
-            match self.claim_from(&key, queue, automation, now) {
+            match self.claim_from(catalogue, &key, queue, automation, now) {
                 Ok(Some(claimed)) => return Ok(Some(claimed)),
                 Ok(None) => {}
                 Err(error) => {
@@ -660,7 +667,8 @@ impl ProtocolService {
         if !self.authenticate_observer_worker(bearer) {
             return Err(ProtocolError::Unauthorized);
         }
-        self.claim_unless_held(self.hold_of_claim(body))
+        let catalogue = self.catalogue();
+        self.claim_unless_held(&catalogue, self.hold_of_claim(&catalogue, body))
     }
 
     /// Clears a queued run while scripts may not run
@@ -874,7 +882,7 @@ impl ProtocolService {
     /// worker is known to be gone.
     pub(crate) fn lose_worker_runs(&self) -> ProtocolResult<()> {
         let records = self.observers.list_readable()?;
-        let catalog = self.automation_catalog();
+        let catalog = self.automation_catalog(&self.catalogue());
         let now = self.control.now();
         for seen in records {
             let active_runs: Vec<_> = seen.runs_in_progress().cloned().collect();
@@ -927,7 +935,7 @@ impl ProtocolService {
     /// The schedule of the catalogue's queue `queue` now, `None` when the
     /// catalogue has no such queue any more.
     fn queue_schedule(&self, queue: &str) -> Option<ScheduleConfig> {
-        self.automation_catalog()
+        self.automation_catalog(&self.catalogue())
             .queues
             .remove(queue)
             .map(|queue| queue.schedule)
@@ -1020,14 +1028,14 @@ impl ProtocolService {
     /// stopped with: the catalogue author changed it.
     fn restart_if_definition_changed(
         &self,
+        catalogue: &CatalogueSnapshot,
         seen: &AutomationRecord,
         queue: &Queue,
         automation: &Automation,
         now: DateTime<Utc>,
         pass: &mut ObserverPass,
     ) -> Result<(), ObserverError> {
-        let check = self
-            .launch
+        let check = catalogue
             .automation_script(&seen.key.automation, HookPhase::Check)
             .map(|script| script.digest)
             .unwrap_or_default();
@@ -1170,6 +1178,7 @@ impl ProtocolService {
     /// after all, or the `check` script could not be read (a failed run).
     fn claim_from(
         &self,
+        catalogue: &CatalogueSnapshot,
         key: &AutomationKey,
         queue: &Queue,
         automation: &Automation,
@@ -1208,7 +1217,7 @@ impl ProtocolService {
             entry: entry.as_ref(),
             exit: None,
         };
-        match self.start_run(&mut record, queue, automation, plan, now) {
+        match self.start_run(catalogue, &mut record, queue, automation, plan, now) {
             Ok((active, claimed)) => {
                 record.active_run = Some(active);
                 self.observers.save(&lock, &mut record, now)?;
@@ -1222,14 +1231,15 @@ impl ProtocolService {
     }
 
     /// Starts the run `plan` of `record`'s pair (its lock held; the record
-    /// is not saved): the next sequence number, the script as the catalogue
-    /// holds it now, the run's token, input and deadline. The caller puts
+    /// is not saved): the next sequence number, the script as `catalogue`
+    /// holds it, the run's token, input and deadline. The caller puts
     /// the run in its slot of the record.
     ///
     /// When the script cannot be read, the run's error comes back, not
     /// recorded yet; its sequence number stays taken.
     pub(super) fn start_run(
         &self,
+        catalogue: &CatalogueSnapshot,
         record: &mut AutomationRecord,
         queue: &Queue,
         automation: &Automation,
@@ -1241,8 +1251,7 @@ impl ProtocolService {
         let sequence = record.last_run_sequence + 1;
         record.last_run_sequence = sequence;
         let run_entry = entry.map(RunEntry::from);
-        let AutomationScript { text, digest } = match self
-            .launch
+        let AutomationScript { text, digest } = match catalogue
             .automation_script(&key.automation, phase)
         {
             Ok(script) => script,

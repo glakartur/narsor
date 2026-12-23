@@ -8,7 +8,8 @@
 //! above this module so the configuration does not depend on the engine or
 //! the workspace provisioner.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use serde_json::Value;
 use thiserror::Error;
@@ -17,11 +18,8 @@ use tokio::sync::watch;
 pub use narsor_protocol::controller::TaskDefaultHarness;
 pub use narsor_protocol::controller::WorkspaceRequest;
 
-use crate::automations::{
-    AutomationCatalogError, AutomationCatalogLoad, AutomationScript, HookPhase,
-};
-use crate::domain::catalog_set::{resolve_reference, Lookup, SetItemKind};
-use crate::domain::{GitIdentityError, ResourceProfile, TaskLaunchSpec, WorkflowDefinition};
+use crate::catalogue::CatalogueSnapshot;
+use crate::domain::{GitIdentityError, ResourceProfile, TaskLaunchSpec};
 use crate::registry::RegistryError;
 
 /// What the owner asked for, before anything is resolved.
@@ -143,9 +141,17 @@ impl LaunchError {
 
 /// Turns a create-task request into a launch spec.
 pub trait LaunchResolver: Send + Sync {
-    /// Resolves and validates `intent` into the sealed launch spec, reading
-    /// but never writing.
-    fn resolve(&self, intent: &LaunchIntent) -> Result<TaskLaunchSpec, LaunchError>;
+    /// The catalogue that is active now. An operation takes it once, at its
+    /// start, and reads all it needs from it.
+    fn catalogue(&self) -> Arc<CatalogueSnapshot>;
+
+    /// Resolves and validates `intent` against `catalogue` into the sealed
+    /// launch spec, reading but never writing.
+    fn resolve(
+        &self,
+        catalogue: &CatalogueSnapshot,
+        intent: &LaunchIntent,
+    ) -> Result<TaskLaunchSpec, LaunchError>;
 
     /// The installation's live default harness as it applies to the
     /// server's tasks (U7): always available from the server's side; the
@@ -159,61 +165,5 @@ pub trait LaunchResolver: Send + Sync {
     /// waiting runner hears of it at once; `None` when there is none.
     fn default_harness_changes(&self) -> Option<watch::Receiver<u64>> {
         None
-    }
-
-    /// Whether the repository registry holds an entry `id`. A resolver
-    /// without a registry holds none.
-    fn has_repository(&self, id: &str) -> Result<bool, LaunchError>;
-
-    /// The catalogue's valid definition of workflow `workflow_id`, as a
-    /// task create request would run it: an automation's task create
-    /// without a version takes its version. A resolver without a catalogue
-    /// knows no workflow.
-    fn workflow_definition(&self, workflow_id: &str) -> Result<WorkflowDefinition, LaunchError> {
-        Err(LaunchError::UnknownWorkflow {
-            workflow: workflow_id.to_string(),
-            message: "this server has no workflow catalogue".to_string(),
-        })
-    }
-
-    /// The name `written`, the workflow id or a repository id of a
-    /// create-task request, stands for by the lookup rule of catalog sets
-    /// (KTD12), as `lookup` says where it is written: the owner's request,
-    /// or the script of a set or a local automation's run. A name that
-    /// is not found is returned as written, for the usual "not found"
-    /// error. A resolver without a catalogue finds no item.
-    fn resolve_reference(
-        &self,
-        kind: SetItemKind,
-        written: &str,
-        lookup: Lookup<'_>,
-    ) -> Result<String, LaunchError> {
-        resolve_reference(kind.noun(), written, lookup, |_, _| false, Vec::new)
-            .map_err(LaunchError::InvalidReference)
-    }
-
-    /// The catalogue's automations and queues, read now (no cache), with a
-    /// problem for each file that cannot be used. A resolver without a
-    /// catalogue has none.
-    fn automation_catalog(&self) -> AutomationCatalogLoad {
-        AutomationCatalogLoad::default()
-    }
-
-    /// The names of the secrets that fetch the registered catalog sets,
-    /// read now; `None` when they cannot be told. A resolver without a
-    /// catalogue has no sets.
-    fn set_fetch_secrets(&self) -> Option<BTreeSet<String>> {
-        Some(BTreeSet::new())
-    }
-
-    /// The text of `automation`'s `phase` script as the catalogue holds it
-    /// now, read when a run is claimed.
-    fn automation_script(
-        &self,
-        automation: &str,
-        phase: HookPhase,
-    ) -> Result<AutomationScript, AutomationCatalogError> {
-        let _ = (automation, phase);
-        Err(AutomationCatalogError::NoCatalogue)
     }
 }

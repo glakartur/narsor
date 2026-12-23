@@ -12,6 +12,8 @@
 //!
 //! [`ServerStatePaths::published_image_file`]: crate::persistence::ServerStatePaths::published_image_file
 
+use std::collections::BTreeSet;
+
 use narsor_protocol::controller::{
     docker_does_not_answer, ImageCapability, PublishTaskImageRequest, PublishedTaskImage,
     RuntimeKind, TaskImageRecord, TaskImageStatus, TASK_IMAGE_GENERATION_CONFLICT_CODE,
@@ -19,6 +21,7 @@ use narsor_protocol::controller::{
 };
 
 use crate::automations::set_secret_problem;
+use crate::catalogue::CatalogueSnapshot;
 use crate::controller_protocol::credentials::ControllerRecord;
 use crate::controller_protocol::error::{ProtocolError, ProtocolResult};
 use crate::controller_protocol::service::ProtocolService;
@@ -40,8 +43,30 @@ impl ProtocolService {
         })
     }
 
-    /// The published record of `kind`; `None` before its first publication.
+    /// The image record of `kind` that is active now; `None` when there is
+    /// none.
     pub fn published_task_image(
+        &self,
+        kind: RuntimeKind,
+    ) -> ProtocolResult<Option<PublishedTaskImage>> {
+        self.image_record(&self.catalogue(), kind)
+    }
+
+    /// The image record of `kind` that belongs to `catalogue`: that of its
+    /// version or, without a version, the one that was published alone.
+    pub(super) fn image_record(
+        &self,
+        catalogue: &CatalogueSnapshot,
+        kind: RuntimeKind,
+    ) -> ProtocolResult<Option<PublishedTaskImage>> {
+        match catalogue.version() {
+            Some(version) => Ok(version.image(kind)),
+            None => self.record_published_alone(kind),
+        }
+    }
+
+    /// The record that [`Self::publish_task_image`] stored.
+    fn record_published_alone(
         &self,
         kind: RuntimeKind,
     ) -> ProtocolResult<Option<PublishedTaskImage>> {
@@ -62,11 +87,9 @@ impl ProtocolService {
         kind: RuntimeKind,
         request: PublishTaskImageRequest,
     ) -> ProtocolResult<PublishedTaskImage> {
-        let mut problems = record_problems(&request.record);
-        problems.extend(publication_problems(kind, &request.record));
-        if kind == RuntimeKind::Automation {
-            problems.extend(self.fetch_secret_problems(&request.record));
-        }
+        let problems = image_problems(kind, &request.record, || {
+            self.catalogue().set_fetch_secrets()
+        });
         if !problems.is_empty() {
             return Err(ProtocolError::bad_request(
                 TASK_IMAGE_INVALID_CODE,
@@ -83,7 +106,7 @@ impl ProtocolService {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let stored = self
-                .published_task_image(kind)?
+                .record_published_alone(kind)?
                 .map(|stored| stored.generation);
             if stored != request.expected_generation {
                 return Err(ProtocolError::conflict(
@@ -108,33 +131,6 @@ impl ProtocolService {
             RuntimeKind::Automation => self.wake_observer_claims(),
         }
         Ok(published)
-    }
-
-    /// The components of catalog sets in `record` that would take the secret
-    /// that fetches a set: the automations and the fetch of the sets share
-    /// one store of values. The rule of the automations of a set.
-    fn fetch_secret_problems(&self, record: &TaskImageRecord) -> Vec<String> {
-        let of_sets: Vec<_> = record
-            .components
-            .iter()
-            .filter(|component| {
-                split_qualified(&component.name).is_some() && !component.secrets.is_empty()
-            })
-            .collect();
-        if of_sets.is_empty() {
-            return Vec::new();
-        }
-        let fetch_secrets = self.launch.set_fetch_secrets();
-        of_sets
-            .into_iter()
-            .filter_map(|component| {
-                set_secret_problem(
-                    &format!("the component '{}' of a catalog set", component.name),
-                    component.secrets.iter().map(|secret| secret.name.as_str()),
-                    fetch_secrets.as_ref(),
-                )
-            })
-            .collect()
     }
 
     /// What image the controller of the instance runs, from its last
@@ -197,13 +193,22 @@ impl ProtocolService {
         }
     }
 
-    /// Whether the runner's record is published; it is not read.
-    pub(super) fn task_image_published(&self) -> bool {
-        self.control
-            .store()
-            .paths()
-            .published_image_file(RuntimeKind::Runner)
-            .exists()
+    /// Whether `catalogue` has an image for the runner; a record that was
+    /// published alone is not read.
+    pub(super) fn has_task_image(&self, catalogue: &CatalogueSnapshot) -> bool {
+        match catalogue.version() {
+            Some(version) => version
+                .manifest()
+                .content
+                .images
+                .contains_key(&RuntimeKind::Runner),
+            None => self
+                .control
+                .store()
+                .paths()
+                .published_image_file(RuntimeKind::Runner)
+                .exists(),
+        }
     }
 
     /// Whether new tasks wait for a published task image
@@ -219,7 +224,7 @@ impl ProtocolService {
     ///
     /// [`QueueReason::TaskImageMissing`]: crate::orchestration::QueueReason::TaskImageMissing
     pub(crate) fn task_image_missing(&self) -> bool {
-        if self.task_image_published() {
+        if self.has_task_image(&self.catalogue()) {
             return false;
         }
         match self.task_image_target() {
@@ -230,6 +235,52 @@ impl ProtocolService {
             }
         }
     }
+}
+
+/// Why `record` may not become the image of the runtime `kind`.
+/// `fetch_secrets` gives the names of the secrets that fetch the catalog
+/// sets of the same catalogue, `None` when they cannot be told.
+pub fn image_problems(
+    kind: RuntimeKind,
+    record: &TaskImageRecord,
+    fetch_secrets: impl FnOnce() -> Option<BTreeSet<String>>,
+) -> Vec<String> {
+    let mut problems = record_problems(record);
+    problems.extend(publication_problems(kind, record));
+    if kind == RuntimeKind::Automation {
+        problems.extend(fetch_secret_problems(record, fetch_secrets));
+    }
+    problems
+}
+
+/// The components of catalog sets in `record` that would take the secret
+/// that fetches a set: the automations and the fetch of the sets share
+/// one store of values. The rule of the automations of a set.
+fn fetch_secret_problems(
+    record: &TaskImageRecord,
+    fetch_secrets: impl FnOnce() -> Option<BTreeSet<String>>,
+) -> Vec<String> {
+    let of_sets: Vec<_> = record
+        .components
+        .iter()
+        .filter(|component| {
+            split_qualified(&component.name).is_some() && !component.secrets.is_empty()
+        })
+        .collect();
+    if of_sets.is_empty() {
+        return Vec::new();
+    }
+    let fetch_secrets = fetch_secrets();
+    of_sets
+        .into_iter()
+        .filter_map(|component| {
+            set_secret_problem(
+                &format!("the component '{}' of a catalog set", component.name),
+                component.secrets.iter().map(|secret| secret.name.as_str()),
+                fetch_secrets.as_ref(),
+            )
+        })
+        .collect()
 }
 
 /// Why a publication based on `expected` does not replace `stored`.

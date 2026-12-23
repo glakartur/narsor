@@ -19,7 +19,7 @@ use crate::controller_protocol::{AutomationWorkerPolicy, SleepVerdict, WorkerPla
 use crate::domain::ExecutionStatus;
 use crate::domain::{
     GitIdentity, ResolvedEnvironment, ResourceProfile, TaskId, TaskLaunchSpec, TaskRepository,
-    TaskRepositorySource, TaskWorkspace, WorkflowDefinition,
+    TaskRepositorySource, TaskWorkspace,
 };
 use crate::observers::{
     queue_entry_id, AutomationKey, AutomationRecord, AutomationState, LastRun, ObserverMode,
@@ -82,7 +82,6 @@ impl Fixture {
             control,
             Arc::new(NoLaunches {
                 catalog: Some(root.join("catalog")),
-                workflows: vec![triage_workflow()],
             }),
             config,
         );
@@ -428,18 +427,6 @@ pub(in crate::controller_protocol::service) fn owner() -> OwnerRef {
 
 fn key(queue: &str, automation: &str) -> AutomationKey {
     AutomationKey::new(queue, automation).unwrap()
-}
-
-fn triage_workflow() -> WorkflowDefinition {
-    serde_json::from_value(json!({
-        "id": "triage",
-        "name": "triage",
-        "version": 1,
-        "inputs": [{"name": "ticket", "required": true}],
-        "states": {},
-        "initial_state": "start",
-    }))
-    .unwrap()
 }
 
 fn exited(code: i32, stdout: &str) -> RunReport {

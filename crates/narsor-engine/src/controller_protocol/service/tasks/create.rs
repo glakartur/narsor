@@ -1,5 +1,6 @@
 //! Creating tasks: fresh, sealed and replayed.
 
+use crate::catalogue::CatalogueSnapshot;
 use crate::controller_protocol::error::{ProtocolError, ProtocolResult};
 use crate::controller_protocol::service::{parse_identifier, ProtocolService};
 use crate::controller_protocol::wire::*;
@@ -21,14 +22,16 @@ impl ProtocolService {
         owner: &OwnerRef,
         request: CreateTaskRequest,
     ) -> ProtocolResult<TaskSummary> {
-        self.create_task_from(owner, request, None)
+        self.create_task_from(&self.catalogue(), owner, request, None)
     }
 
     /// [`Self::create_task`] for an observer, whose task records where it
     /// came from (R19). The provenance is not part of the request digest:
     /// a retry from another run of the observer is the same request.
+    /// The names, the workflow and the repositories come from `catalogue`.
     pub(crate) fn create_task_from(
         &self,
+        catalogue: &CatalogueSnapshot,
         owner: &OwnerRef,
         request: CreateTaskRequest,
         provenance: Option<TaskProvenance>,
@@ -59,26 +62,29 @@ impl ProtocolService {
         let lookup = provenance.as_ref().map_or(Lookup::Request, |provenance| {
             run_lookup(&provenance.observer_name)
         });
-        self.resolve_launch_names(lookup, &mut launch)?;
+        self.resolve_launch_names(catalogue, lookup, &mut launch)?;
         let ticket = normalize_label("ticket", launch.ticket.as_deref(), TICKET_MAX_CHARS)
             .map_err(label_refusal)?;
         let title = normalize_label("title", launch.title.as_deref(), TITLE_MAX_CHARS)
             .map_err(label_refusal)?;
         let spec = self
             .launch
-            .resolve(&LaunchIntent {
-                workflow_id: launch.workflow_id,
-                workflow_version: launch.workflow_version,
-                inputs: launch.inputs,
-                workspaces: launch.workspaces,
-                profile: launch.profile,
-                harness: launch.harness,
-                resources: launch.resources.map(|resources| {
-                    ResourceProfile::new(resources.cpu_millicores, resources.memory_mib)
-                }),
-                ticket,
-                title,
-            })
+            .resolve(
+                catalogue,
+                &LaunchIntent {
+                    workflow_id: launch.workflow_id,
+                    workflow_version: launch.workflow_version,
+                    inputs: launch.inputs,
+                    workspaces: launch.workspaces,
+                    profile: launch.profile,
+                    harness: launch.harness,
+                    resources: launch.resources.map(|resources| {
+                        ResourceProfile::new(resources.cpu_millicores, resources.memory_mib)
+                    }),
+                    ticket,
+                    title,
+                },
+            )
             .map_err(launch_refusal)?;
         self.create_sealed_task_from(owner, task_id, request_digest, spec, provenance)
     }
@@ -89,17 +95,16 @@ impl ProtocolService {
     /// run ([`run_lookup`]). A refused name refuses the task.
     pub(crate) fn resolve_launch_names(
         &self,
+        catalogue: &CatalogueSnapshot,
         lookup: Lookup<'_>,
         launch: &mut LaunchRequest,
     ) -> ProtocolResult<()> {
-        launch.workflow_id = self
-            .launch
+        launch.workflow_id = catalogue
             .resolve_reference(SetItemKind::Workflow, &launch.workflow_id, lookup)
             .map_err(launch_refusal)?;
         for workspace in launch.workspaces.values_mut() {
             if let Some(repository) = &workspace.repository {
-                let resolved = self
-                    .launch
+                let resolved = catalogue
                     .resolve_reference(SetItemKind::Repository, repository, lookup)
                     .map_err(launch_refusal)?;
                 workspace.repository = Some(resolved);

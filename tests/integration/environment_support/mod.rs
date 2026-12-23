@@ -18,6 +18,7 @@ use narsor_controller_runtime::environment::{
     assemble, CatalogLayout, ControllerKind, EnvironmentConfig, EnvironmentProblem, ResourceLimits,
     SecretLocator,
 };
+use narsor_engine::catalogue::LiveCatalogue;
 use narsor_engine::domain::{ResourceProfile, TaskLaunchSpec};
 use narsor_engine::environment::{LaunchResolver, ProfileRecord};
 use narsor_engine::launch::{
@@ -137,8 +138,10 @@ pub fn resolver(root: &Path) -> CatalogLaunchResolver {
 /// selector makes the control plane hand running tasks its default (U7).
 pub fn resolver_with(root: &Path, harness: Arc<dyn HarnessDefaults>) -> CatalogLaunchResolver {
     CatalogLaunchResolver::new(
-        root,
-        WorkflowResolver::with_user_dir(root, None),
+        Arc::new(LiveCatalogue::new(
+            root,
+            WorkflowResolver::with_user_dir(root, None),
+        )),
         OwnerDefaults {
             default_profile: "default".to_string(),
         },

@@ -1,6 +1,7 @@
 //! Shared controller protocol values that do not depend on service internals.
 
 mod catalog_set;
+mod catalogue;
 mod conductor;
 mod control_plane;
 mod enrollment;
@@ -15,6 +16,7 @@ mod usage;
 mod workflow;
 
 pub use catalog_set::*;
+pub use catalogue::*;
 pub use conductor::*;
 pub use control_plane::*;
 pub use enrollment::*;

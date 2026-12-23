@@ -530,6 +530,7 @@ repository registry and the other catalogue files. With the built-in values
 │   │   ├── orchestration/           # task records and events, leases, controllers, enrollments
 │   │   ├── materials/               # task materials
 │   │   ├── observer-queues/         # queue entries, automation state
+│   │   ├── catalogue/               # approved catalogue versions, the instance id
 │   │   ├── agent-harness.json       # the default harness selection
 │   │   ├── task-image.json          # the published record of runtime-runner
 │   │   ├── automation-image.json    # the published record of runtime-automation

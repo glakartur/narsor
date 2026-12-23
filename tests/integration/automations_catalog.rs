@@ -58,14 +58,15 @@ fn an_always_queue_loads_and_one_with_the_removed_tasks_is_a_problem() {
     );
     let resolver = resolver(root.path());
 
-    let load = resolver.automation_catalog();
+    let catalogue = resolver.catalogue();
+    let load = catalogue.automations();
 
     assert!(load.queues.contains_key("jira-intake"));
     assert!(!load.queues.contains_key("old-intake"));
     assert_eq!(load.problems.len(), 1, "{:?}", load.problems);
     assert_eq!(load.problems[0].file, Path::new("queues/old-intake.yaml"));
     assert!(load.problems[0].reason.contains("'tasks' is removed"));
-    let script = resolver
+    let script = catalogue
         .automation_script("jira-new-issues", HookPhase::Check)
         .expect("check script");
     assert_eq!(script.text, "#!/bin/sh\nexit 0\n");
@@ -118,10 +119,10 @@ fn a_set_automation_removed_by_an_update_leaves_its_queue_incomplete() {
         ],
     );
     let resolver = resolver(root.path());
-    let before = resolver.automation_catalog();
+    let before = resolver.catalogue().automations();
 
     commit_team_set(root.path(), &[("queues/review.yaml", queue)]);
-    let after = resolver.automation_catalog();
+    let after = resolver.catalogue().automations();
 
     assert_eq!(before.problems, Vec::new());
     assert_eq!(before.queues["team/review"].automations, ["team/ci-green"]);

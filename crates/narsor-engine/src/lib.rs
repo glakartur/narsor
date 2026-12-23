@@ -8,6 +8,7 @@ pub use narsor_exec::api;
 pub mod auth;
 pub use narsor_catalog::automations;
 pub use narsor_exec::catalog_sets;
+pub mod catalogue;
 pub use narsor_exec::conductor;
 pub mod config;
 pub use narsor_controller_client as controller_client;

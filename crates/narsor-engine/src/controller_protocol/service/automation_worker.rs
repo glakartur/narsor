@@ -34,6 +34,7 @@ use narsor_protocol::controller::{
 };
 use narsor_protocol::display::without_unsafe_chars;
 
+use crate::catalogue::CatalogueSnapshot;
 use crate::controller_protocol::credentials::{BearerToken, ControllerRecord};
 use crate::controller_protocol::error::ProtocolResult;
 use crate::controller_protocol::service::ProtocolService;
@@ -278,7 +279,7 @@ impl ProtocolService {
             return Ok(None);
         }
         Ok(self
-            .published_task_image(RuntimeKind::Automation)?
+            .image_record(&self.catalogue(), RuntimeKind::Automation)?
             .map(|published| WantedAutomationWorker {
                 components: AutomationWorkerComponent::of_record(&published.record),
                 image: published.record.image,
@@ -289,15 +290,19 @@ impl ProtocolService {
     /// While it says something no run falls due, nothing is claimed and
     /// nothing counts as a failure. A store error is logged and holds
     /// nothing back.
-    pub(crate) fn automation_hold(&self) -> Option<String> {
+    pub(crate) fn automation_hold(&self, catalogue: &CatalogueSnapshot) -> Option<String> {
         self.logged_worker_site()
-            .and_then(|site| self.hold_at(&site, self.last_worker_claim().as_ref()))
+            .and_then(|site| self.hold_at(catalogue, &site, self.last_worker_claim().as_ref()))
     }
 
     /// Notes what the worker that holds the current credential says in a
     /// claim, for the views, and returns why this claim gets no run. The
     /// caller holds the worker gate, so the credential does not change.
-    pub(crate) fn hold_of_claim(&self, body: Option<&ObserverClaimRequest>) -> Option<String> {
+    pub(crate) fn hold_of_claim(
+        &self,
+        catalogue: &CatalogueSnapshot,
+        body: Option<&ObserverClaimRequest>,
+    ) -> Option<String> {
         let site = self.logged_worker_site()?;
         // The server's own worker gets nothing of a runtime.
         let claim = self
@@ -307,7 +312,7 @@ impl ProtocolService {
                 incarnation,
                 body: body.map(cleaned_claim),
             });
-        let hold = self.hold_at(&site, claim.as_ref());
+        let hold = self.hold_at(catalogue, &site, claim.as_ref());
         *self.lock_worker_claim() = claim;
         hold
     }
@@ -336,9 +341,12 @@ impl ProtocolService {
 
     /// What the owner must know of the automation worker: why scripts wait,
     /// else why the controller's worker does not run.
-    pub(crate) fn automation_worker_problem(&self) -> Option<String> {
+    pub(crate) fn automation_worker_problem(
+        &self,
+        catalogue: &CatalogueSnapshot,
+    ) -> Option<String> {
         let site = self.logged_worker_site()?;
-        let hold = self.hold_at(&site, self.last_worker_claim().as_ref());
+        let hold = self.hold_at(catalogue, &site, self.last_worker_claim().as_ref());
         hold.or(match site {
             WorkerSite::Controller(record) => record
                 .automation_worker
@@ -357,13 +365,18 @@ impl ProtocolService {
     }
 
     /// Why scripts wait with the worker at `site` that said `claim` last.
-    fn hold_at(&self, site: &WorkerSite, claim: Option<&WorkerClaim>) -> Option<String> {
+    fn hold_at(
+        &self,
+        catalogue: &CatalogueSnapshot,
+        site: &WorkerSite,
+        claim: Option<&WorkerClaim>,
+    ) -> Option<String> {
         match site {
             WorkerSite::Off => None,
             WorkerSite::Server => self.automation_worker.server_problem.clone(),
             WorkerSite::Nowhere => Some(NO_CAPABLE_CONTROLLER.to_string()),
             WorkerSite::Controller(controller) => {
-                match self.published_task_image(RuntimeKind::Automation) {
+                match self.image_record(catalogue, RuntimeKind::Automation) {
                     Ok(None) => Some(AUTOMATION_RUNTIME_MISSING.to_string()),
                     Ok(Some(published)) => {
                         hold_of_worker(&published.record, claim?.body.as_ref(), controller)

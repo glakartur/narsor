@@ -71,6 +71,7 @@ use crate::auth_gate as gate;
 use crate::auth_gate::{NetworkAuth, OwnerAuth};
 use crate::catalog_sets::CatalogSets;
 use narsor_engine::auth::{CorsPolicy, ProxyPolicy};
+use narsor_engine::catalogue::CatalogueHandle;
 use narsor_engine::controller_protocol::ProtocolService;
 use narsor_engine::launch::CatalogLaunchResolver;
 use narsor_engine::persistence::DefaultHarnessSelector;
@@ -234,6 +235,7 @@ pub async fn start_with_harness_selector(
             harness_selector,
             control: None,
             local_launch: None,
+            catalogue: None,
             catalog_sets: None,
             workflows: None,
             connection_name: None,
@@ -257,6 +259,10 @@ pub struct ApiServices {
     /// Resolver shared with the local create facade. It accepts daemon-local
     /// workflow references before sealing them into a control-plane task.
     pub local_launch: Option<Arc<CatalogLaunchResolver>>,
+    /// The active catalogue that the routes read. Defaults to the catalogue
+    /// directory with [`Self::workflows`]; the daemon shares the one of its
+    /// launch resolver.
+    pub catalogue: Option<Arc<dyn CatalogueHandle>>,
     /// The shared catalog sets the owner lists and asks to update; the
     /// routes answer `503` without them. A test names its own, with a fake
     /// fetcher.
@@ -289,6 +295,7 @@ impl fmt::Debug for ApiServices {
             .field("harness_selector", &self.harness_selector)
             .field("control", &self.control.is_some())
             .field("local_launch", &self.local_launch.is_some())
+            .field("catalogue", &self.catalogue.is_some())
             .field("catalog_sets", &self.catalog_sets.is_some())
             .field("workflows", &self.workflows)
             .field("connection_name", &self.connection_name)

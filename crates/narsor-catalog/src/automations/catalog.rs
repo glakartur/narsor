@@ -343,9 +343,6 @@ fn set_part<'a>(dir: &'a Path, kind: &str) -> Option<&'a str> {
 /// Why a script could not be read.
 #[derive(Debug, Error)]
 pub enum AutomationCatalogError {
-    /// This control plane reads no catalogue.
-    #[error("this server has no automation catalogue")]
-    NoCatalogue,
     /// The automation has no script for the phase (or does not exist).
     #[error("automation '{automation}' has no {phase} script")]
     MissingScript {

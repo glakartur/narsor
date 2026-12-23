@@ -27,6 +27,7 @@ mod scheduling;
 mod sleep;
 pub use sleep::{BusyReason, SleepVerdict};
 mod task_image;
+pub use task_image::image_problems;
 mod tasks;
 #[cfg(test)]
 mod test_launches;
@@ -39,6 +40,7 @@ use super::credentials::{
 use super::error::{ProtocolError, ProtocolResult};
 use super::wire::*;
 use crate::automations::CatalogProblem;
+use crate::catalogue::CatalogueSnapshot;
 use crate::domain::TaskId;
 use crate::environment::LaunchResolver;
 use crate::materials::{MaterialLimits, MaterialStore};
@@ -319,6 +321,13 @@ impl ProtocolService {
     pub fn with_installation_owner(mut self, owner: InstallationOwner) -> Self {
         self.installation_owner = owner;
         self
+    }
+
+    /// The catalogue for one operation that starts now. The operation takes
+    /// it once and passes it down; an admission pass of the scheduler is an
+    /// operation of its own.
+    pub fn catalogue(&self) -> Arc<CatalogueSnapshot> {
+        self.launch.catalogue()
     }
 
     /// The control plane.

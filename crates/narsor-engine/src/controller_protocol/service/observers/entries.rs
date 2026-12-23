@@ -421,7 +421,7 @@ impl ProtocolService {
             |catalog: &AutomationCatalogLoad| catalog.gate_queue(&gate.watch.queue).err();
         match catalog {
             Some(catalog) => unserved(catalog),
-            None => unserved(&self.automation_catalog()),
+            None => unserved(&self.automation_catalog(&self.catalogue())),
         }
     }
 }

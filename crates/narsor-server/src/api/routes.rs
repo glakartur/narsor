@@ -38,6 +38,7 @@ use narsor_engine::api::dto::{
     HarnessSelectionSnapshot, RequestErrorResponse, SetHarnessSelectionRequest, StartTaskRequest,
     StartTaskResponse,
 };
+use narsor_engine::catalogue::{CatalogueHandle, LiveCatalogue};
 use narsor_engine::controller_protocol::{ProtocolError, ProtocolService};
 use narsor_engine::domain::catalog_set::{Lookup, SetItemKind};
 use narsor_engine::domain::TaskId;
@@ -57,14 +58,15 @@ pub mod internal;
 
 #[derive(Clone)]
 struct AppState {
+    /// The active catalogue: every read goes through a snapshot of it.
+    catalogue: Arc<dyn CatalogueHandle>,
+    /// `server.catalog`, only for the routes that change a repository entry.
     catalog_dir: PathBuf,
     harness_selector: Option<Arc<DefaultHarnessSelector>>,
     control: Option<Arc<narsor_engine::controller_protocol::ProtocolService>>,
     local_launch: Option<Arc<CatalogLaunchResolver>>,
     /// The shared catalog sets `/control/v1/catalog-sets` lists and updates.
     catalog_sets: Option<Arc<crate::catalog_sets::CatalogSets>>,
-    /// The workflows `GET /control/v1/workflows` lists.
-    workflows: WorkflowResolver,
     /// Whether this is the trusted local daemon: only it serves the files
     /// of its own disk to its owner (U6).
     local: bool,
@@ -135,15 +137,19 @@ pub fn local_controller_router(control: Option<Arc<ProtocolService>>) -> Router 
 /// public URL (docs/operations/server.md, "A computer as a backend"). The
 /// observer routes are not here: see [`router`] and [`internal_router`].
 ///
-/// `catalog_dir` is what workflow-reference resolution ([`WorkflowResolver`])
-/// needs — the daemon's own catalogue (`config::Resolved::catalog_dir`).
+/// `catalog_dir` is the daemon's own catalogue
+/// (`config::Resolved::catalog_dir`): what the routes read when `services`
+/// has no catalogue handle, and what they change.
 pub fn public_router(auth: OwnerAuth, catalog_dir: PathBuf, services: ApiServices) -> Router {
     let control = services.control.clone();
     let local = matches!(auth, OwnerAuth::Trusted { .. });
     let state = AppState {
-        workflows: services
-            .workflows
-            .unwrap_or_else(|| WorkflowResolver::new(catalog_dir.clone())),
+        catalogue: services.catalogue.unwrap_or_else(|| {
+            let workflows = services
+                .workflows
+                .unwrap_or_else(|| WorkflowResolver::new(&catalog_dir));
+            Arc::new(LiveCatalogue::new(&catalog_dir, workflows))
+        }),
         local,
         connection_name: services
             .connection_name
@@ -400,20 +406,22 @@ async fn post_start_task(
         code: error.code(),
         message: error.to_string(),
     };
-    let workflow = launch
+    let catalogue = launch.catalogue();
+    let workflow = catalogue
         .resolve_reference(SetItemKind::Workflow, &body.workflow, Lookup::Request)
         .map_err(invalid_reference)?;
     let mut workspaces = body.workspaces.clone();
     for workspace in workspaces.values_mut() {
         if let Some(repository) = &workspace.repository {
             workspace.repository = Some(
-                launch
+                catalogue
                     .resolve_reference(SetItemKind::Repository, repository, Lookup::Request)
                     .map_err(invalid_reference)?,
             );
         }
     }
-    let resolved = WorkflowResolver::new(state.catalog_dir.clone())
+    let resolved = catalogue
+        .workflows()
         .resolve_name(&workflow)
         .map_err(|error| ProtocolError::BadRequest {
             code: "invalid_workflow",
@@ -443,6 +451,7 @@ async fn post_start_task(
     .map_err(label_refusal)?;
     let sealed = launch
         .resolve_definition(
+            &catalogue,
             &LaunchIntent {
                 workflow_id: definition.id.clone(),
                 workflow_version: definition.version,

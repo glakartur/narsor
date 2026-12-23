@@ -126,12 +126,13 @@ async fn get_capabilities(
 async fn get_workflows(
     State(state): State<AppState>,
 ) -> Result<Json<WorkflowListResponse>, ApiError> {
-    let resolver = state.workflows.clone();
+    let catalogue = state.catalogue.snapshot();
     let workflows = blocking(move || {
+        let resolver = catalogue.workflows();
         resolver
             .list()
             .into_iter()
-            .map(|entry| workflow_view(&resolver, entry))
+            .map(|entry| workflow_view(resolver, entry))
             .collect()
     })
     .await?;
@@ -144,7 +145,7 @@ async fn post_workflow_source(
     State(state): State<AppState>,
     Json(request): Json<WorkflowSourceRequest>,
 ) -> Result<Json<WorkflowSourceResponse>, ApiError> {
-    let resolver = state.workflows.clone();
+    let catalogue = state.catalogue.snapshot();
     let local = state.local;
     Ok(blocking(move || {
         if request.builtin {
@@ -162,7 +163,8 @@ async fn post_workflow_source(
                 WORKFLOW_SOURCE_REASON,
             ));
         }
-        let resolved = resolver
+        let resolved = catalogue
+            .workflows()
             .resolve_name(&request.name)
             .map_err(|_| ProtocolError::NotFound)?;
         Ok(Json(WorkflowSourceResponse {
@@ -344,8 +346,8 @@ fn verdict_on(source: &str) -> ValidateWorkflowResponse {
 async fn get_repositories(
     State(state): State<AppState>,
 ) -> Result<Json<RepositoryListResponse>, ApiError> {
-    let registry = RepositoryRegistry::new(&state.catalog_dir);
-    let listing = blocking(move || registry.list())
+    let catalogue = state.catalogue.snapshot();
+    let listing = blocking(move || catalogue.repositories().list())
         .await?
         .map_err(registry_refusal)?;
     Ok(Json(RepositoryListResponse {
@@ -429,8 +431,8 @@ async fn get_repository_branches(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<RepositoryBranchesResponse>, ApiError> {
-    let registry = RepositoryRegistry::new(&state.catalog_dir);
-    let entry = blocking(move || registry.get(&id))
+    let catalogue = state.catalogue.snapshot();
+    let entry = blocking(move || catalogue.repositories().get(&id))
         .await?
         .map_err(|error| match error {
             // An id that cannot name an entry names none.

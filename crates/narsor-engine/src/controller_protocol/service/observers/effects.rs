@@ -108,15 +108,19 @@ impl ProtocolService {
         mut request: CreateTaskRequest,
     ) -> ProtocolResult<ObserverEffectResponse> {
         let scope = self.effect_scope(run_id)?;
+        let catalogue = self.catalogue();
         // No version given: the catalogue's, as the owner's CLI asks the
         // workflow list for it (a run token cannot list workflows). The
         // names are resolved on a copy: the task's creation resolves the
         // request as written, in the run's set or the local catalogue.
         if request.launch.workflow_version == 0 {
             let mut resolved = request.launch.clone();
-            self.resolve_launch_names(run_lookup(&run_id.key.automation), &mut resolved)?;
-            request.launch.workflow_version = self
-                .launch
+            self.resolve_launch_names(
+                &catalogue,
+                run_lookup(&run_id.key.automation),
+                &mut resolved,
+            )?;
+            request.launch.workflow_version = catalogue
                 .workflow_definition(&resolved.workflow_id)
                 .map_err(launch_refusal)?
                 .version;
@@ -127,7 +131,8 @@ impl ProtocolService {
                 "the installation has no owner yet; tasks of queues belong to the owner",
             )
         })?;
-        let summary = self.create_task_from(&owner, request, Some(scope.provenance()))?;
+        let summary =
+            self.create_task_from(&catalogue, &owner, request, Some(scope.provenance()))?;
         let created = TaskId::parse(summary.task_id.to_string())
             .map_err(|error| ProtocolError::Internal(error.to_string()))?;
         Ok(ObserverEffectResponse {

@@ -31,8 +31,8 @@ impl ProtocolService {
     /// request is refused).
     pub fn clone_draft(&self, owner: &OwnerRef, task_id: &str) -> ProtocolResult<CloneDraft> {
         let record = self.owned_task(owner, task_id)?;
-        let definition = self
-            .launch
+        let catalogue = self.catalogue();
+        let definition = catalogue
             .workflow_definition(&record.launch_spec.workflow_id)
             .map_err(launch_refusal)?;
         draft(
@@ -40,7 +40,7 @@ impl ProtocolService {
             &record.launch_spec,
             task_title(&record),
             &definition,
-            &|id| self.launch.has_repository(id),
+            &|id| catalogue.has_repository(id),
         )
         .map_err(launch_refusal)
     }

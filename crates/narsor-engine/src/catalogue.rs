@@ -1,0 +1,228 @@
+//! The catalogue as one operation of the server reads it.
+//!
+//! A [`CatalogueHandle`] is shared by everything that reads the catalogue and
+//! gives a [`CatalogueSnapshot`]: the directory of one version with its
+//! manifest and its image records. An operation takes one snapshot at its
+//! start and passes it down, so that an activation in the middle of it never
+//! mixes two versions. The `Arc` of the snapshot keeps the files of its
+//! version from removal.
+//!
+//! Until the first approval the server has no version. The handle then gives
+//! snapshots of the directory `server.catalog` ([`LiveCatalogue`]), which its
+//! owner may edit at any time: such a snapshot names the directory and keeps
+//! nothing of its content.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use narsor_catalog::manifest;
+use narsor_protocol::controller::{
+    CatalogueManifest, CatalogueVersionId, PublishedTaskImage, RuntimeKind,
+};
+
+use crate::automations::{
+    AutomationCatalog, AutomationCatalogError, AutomationCatalogLoad, AutomationScript, HookPhase,
+};
+use crate::catalog_sets::{has_file_item, set_prefixes};
+use crate::domain::catalog_set::{resolve_reference, Lookup, SetItemKind};
+use crate::domain::WorkflowDefinition;
+use crate::environment::LaunchError;
+use crate::persistence::CatalogPaths;
+use crate::registry::RepositoryRegistry;
+use crate::workflows::WorkflowResolver;
+
+/// Gives the catalogue that is active now.
+pub trait CatalogueHandle: Send + Sync {
+    /// The snapshot for one operation that starts now.
+    fn snapshot(&self) -> Arc<CatalogueSnapshot>;
+}
+
+/// The directory `server.catalog`, read as it is at each read.
+#[derive(Debug, Clone)]
+pub struct LiveCatalogue {
+    directory: PathBuf,
+    workflows: WorkflowResolver,
+}
+
+impl LiveCatalogue {
+    /// The catalogue in `directory`, whose workflows `workflows` finds.
+    pub fn new(directory: impl Into<PathBuf>, workflows: WorkflowResolver) -> Self {
+        Self {
+            directory: directory.into(),
+            workflows,
+        }
+    }
+}
+
+impl CatalogueHandle for LiveCatalogue {
+    fn snapshot(&self) -> Arc<CatalogueSnapshot> {
+        Arc::new(CatalogueSnapshot::over(
+            self.directory.clone(),
+            self.workflows.clone(),
+            None,
+        ))
+    }
+}
+
+/// An approved version, by its manifest.
+#[derive(Debug, Clone)]
+pub struct CatalogueVersion {
+    id: CatalogueVersionId,
+    manifest: CatalogueManifest,
+}
+
+impl CatalogueVersion {
+    pub fn id(&self) -> &CatalogueVersionId {
+        &self.id
+    }
+
+    pub fn manifest(&self) -> &CatalogueManifest {
+        &self.manifest
+    }
+
+    /// The image record of `kind`. Its generation is the number of the
+    /// version: the two runtimes have no generations of their own.
+    pub fn image(&self, kind: RuntimeKind) -> Option<PublishedTaskImage> {
+        let record = self.manifest.content.images.get(&kind)?;
+        Some(PublishedTaskImage {
+            generation: self.manifest.number,
+            published_at: self.manifest.activated_at,
+            record: record.clone(),
+        })
+    }
+}
+
+/// The catalogue of one operation; see the module documentation.
+#[derive(Debug)]
+pub struct CatalogueSnapshot {
+    directory: PathBuf,
+    workflows: WorkflowResolver,
+    repositories: RepositoryRegistry,
+    version: Option<CatalogueVersion>,
+}
+
+impl CatalogueSnapshot {
+    /// The version of `manifest`, whose files are in `directory`. Only its
+    /// own workflows and the built-in ones count, not those of the user that
+    /// runs the server.
+    pub fn of_version(directory: PathBuf, manifest: CatalogueManifest) -> Self {
+        let workflows = WorkflowResolver::with_user_dir(&directory, None);
+        let version = CatalogueVersion {
+            id: manifest::version_id(&manifest),
+            manifest,
+        };
+        Self::over(directory, workflows, Some(version))
+    }
+
+    fn over(
+        directory: PathBuf,
+        workflows: WorkflowResolver,
+        version: Option<CatalogueVersion>,
+    ) -> Self {
+        Self {
+            repositories: RepositoryRegistry::new(&directory),
+            directory,
+            workflows,
+            version,
+        }
+    }
+
+    /// Where the files are. Valid while the snapshot lives.
+    pub fn directory(&self) -> &Path {
+        &self.directory
+    }
+
+    /// The approved version, `None` for `server.catalog`.
+    pub fn version(&self) -> Option<&CatalogueVersion> {
+        self.version.as_ref()
+    }
+
+    /// The workflows, the built-in ones included.
+    pub fn workflows(&self) -> &WorkflowResolver {
+        &self.workflows
+    }
+
+    /// The registered repositories.
+    pub fn repositories(&self) -> &RepositoryRegistry {
+        &self.repositories
+    }
+
+    /// The valid definition of workflow `workflow_id`, as a task create
+    /// request would run it: an automation's task create without a version
+    /// takes its version.
+    pub fn workflow_definition(
+        &self,
+        workflow_id: &str,
+    ) -> Result<WorkflowDefinition, LaunchError> {
+        let unknown = |message: String| LaunchError::UnknownWorkflow {
+            workflow: workflow_id.to_string(),
+            message,
+        };
+        let resolved = self
+            .workflows
+            .resolve_name(workflow_id)
+            .map_err(|error| unknown(error.to_string()))?;
+        let problems = resolved
+            .validate()
+            .map_err(|error| unknown(error.to_string()))?;
+        if !problems.is_empty() {
+            return Err(LaunchError::InvalidWorkflow {
+                workflow: workflow_id.to_string(),
+                problems: problems.iter().map(ToString::to_string).collect(),
+            });
+        }
+        resolved.load().map_err(|error| unknown(error.to_string()))
+    }
+
+    /// Whether the repository registry holds an entry `id`.
+    pub fn has_repository(&self, id: &str) -> Result<bool, LaunchError> {
+        Ok(self.repositories.get(id)?.is_some())
+    }
+
+    /// The name `written`, the workflow id or a repository id of a
+    /// create-task request, stands for by the lookup rule of catalog sets
+    /// (KTD12), as `lookup` says where it is written: the owner's request,
+    /// or the script of a set or a local automation's run. A name that
+    /// is not found is returned as written, for the usual "not found"
+    /// error.
+    pub fn resolve_reference(
+        &self,
+        kind: SetItemKind,
+        written: &str,
+        lookup: Lookup<'_>,
+    ) -> Result<String, LaunchError> {
+        let resolved = match kind {
+            SetItemKind::Workflow => self.workflows.resolve_reference(written, lookup),
+            _ => resolve_reference(
+                kind.noun(),
+                written,
+                lookup,
+                |set, plain| has_file_item(&self.directory, set, kind, plain),
+                || set_prefixes(&CatalogPaths::new(&self.directory).sets_dir()),
+            ),
+        };
+        resolved.map_err(LaunchError::InvalidReference)
+    }
+
+    /// The automations and queues, with a problem for each file that cannot
+    /// be used.
+    pub fn automations(&self) -> AutomationCatalogLoad {
+        AutomationCatalog::new(&self.directory).load()
+    }
+
+    /// The names of the secrets that fetch the registered catalog sets;
+    /// `None` when they cannot be told.
+    pub fn set_fetch_secrets(&self) -> Option<BTreeSet<String>> {
+        AutomationCatalog::new(&self.directory).fetch_secrets()
+    }
+
+    /// The text of `automation`'s `phase` script.
+    pub fn automation_script(
+        &self,
+        automation: &str,
+        phase: HookPhase,
+    ) -> Result<AutomationScript, AutomationCatalogError> {
+        AutomationCatalog::new(&self.directory).script(automation, phase)
+    }
+}
