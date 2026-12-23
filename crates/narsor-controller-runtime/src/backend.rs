@@ -627,7 +627,7 @@ pub trait ExecutionBackend: Send + Sync + 'static {
     }
 
     /// Whether the backend can run the instance's automation worker from
-    /// the published task image. False by default.
+    /// the published image of `runtime-automation`. False by default.
     fn runs_automation_worker(&self) -> bool {
         false
     }

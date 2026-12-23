@@ -1,7 +1,7 @@
 ---
 title: "feat: Separate runtimes for the runner and the automations"
 type: feat
-status: active
+status: completed
 date: 2026-12-22
 origin: docs/brainstorms/2026-12-22-runner-and-automation-runtimes-requirements.md
 ---

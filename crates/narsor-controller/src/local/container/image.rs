@@ -216,11 +216,16 @@ impl TaskImages {
         }
     }
 
-    /// The pinned published image `reference`: ready when it is in the
+    /// The pinned published image `reference` of `runtime`: ready when it is in the
     /// daemon; a local image id that is not is a failure that names the
     /// fix; a registry image is pulled in a background job, and a failed
     /// pull runs again within its retry window. Returns at once.
-    pub fn prepare(&self, reference: &str, request: ImageRequest) -> ImageState {
+    pub fn prepare(
+        &self,
+        runtime: RuntimeKind,
+        reference: &str,
+        request: ImageRequest,
+    ) -> ImageState {
         let inner = &self.inner;
         let now = SystemTime::now();
         {
@@ -257,11 +262,20 @@ impl TaskImages {
             Err(error) => return ImageState::Failed(error.to_string()),
         }
         if !reference.contains('@') {
+            let (image, next) = match runtime {
+                RuntimeKind::Runner => (
+                    "task image",
+                    "build and publish the task image again (`narsor-cli image build --runtime \
+                     runner`), then run `narsor-cli task refresh-env`",
+                ),
+                RuntimeKind::Automation => (
+                    "image of runtime-automation",
+                    "build and publish it again (`narsor-cli image build --runtime automation`)",
+                ),
+            };
             return ImageState::Failed(format!(
-                "the published task image {reference} is a local image that is not in this \
-                 controller's Docker daemon (it was removed, or built on another computer): \
-                 build and publish the task image again (`narsor-cli image build --runtime \
-                 runner`), then run `narsor-cli task refresh-env`"
+                "the published {image} {reference} is a local image that is not in this \
+                 controller's Docker daemon (it was removed, or built on another computer): {next}"
             ));
         }
         let mut pulls = inner.lock_pulls();

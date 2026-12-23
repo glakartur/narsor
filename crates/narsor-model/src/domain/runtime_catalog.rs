@@ -112,29 +112,8 @@ pub fn load_runtime_file(
     kind: RuntimeKind,
     file: &Path,
 ) -> Result<RuntimeDefinition, RuntimeError> {
-    let unusable = |problems| RuntimeError::Unusable {
-        file: file.to_path_buf(),
-        problems,
-    };
-    let runtime_dir = file.parent().unwrap_or(Path::new("."));
-    if let Some(problem) = old_format_problem(runtime_dir) {
-        return Err(unusable(vec![problem]));
-    }
-    let text = std::fs::read_to_string(file).map_err(|error| match error.kind() {
-        std::io::ErrorKind::NotFound => RuntimeError::NotDefined {
-            kind,
-            file: file.to_path_buf(),
-        },
-        _ => unusable(vec![format!("it cannot be read: {error}")]),
-    })?;
-    let runtime: RuntimeFile = serde_yaml::from_str(&text).map_err(|error| {
-        unusable(vec![if has_old_keys(&text) {
-            migration_text(file)
-        } else {
-            error.to_string()
-        }])
-    })?;
-
+    let runtime = read_runtime_file(kind, file)?;
+    let runtime_dir = runtime_dir_of(file);
     let mut problems = Vec::new();
     if let Err(error) = ImageReference::parse(&runtime.base.reference) {
         problems.push(format!("base: {error}"));
@@ -172,7 +151,7 @@ pub fn load_runtime_file(
         }
     }
     if !problems.is_empty() {
-        return Err(unusable(problems));
+        return Err(unusable(file, problems));
     }
     Ok(RuntimeDefinition {
         kind,
@@ -182,6 +161,75 @@ pub fn load_runtime_file(
             secrets: Vec::new(),
         },
         set_components,
+    })
+}
+
+/// The host files that the components `names` of the runtime `kind` in the
+/// catalogue at `catalog` copy into HOME, by component. One that the runtime
+/// does not list has none, nor has one of a catalog set, which may copy no
+/// host file. Only the files of these components are read, so a problem in
+/// another component, such as one of a set that others push, does not count.
+pub fn load_home_sources(
+    catalog: &Path,
+    kind: RuntimeKind,
+    names: &BTreeSet<&str>,
+) -> Result<BTreeMap<String, Vec<HomeSource>>, RuntimeError> {
+    let file = CatalogPaths::new(catalog).runtime_file(kind);
+    let runtime = read_runtime_file(kind, &file)?;
+    let mut problems = Vec::new();
+    let mut sources = BTreeMap::new();
+    for ComponentName(name) in runtime.components {
+        if !names.contains(name.as_str()) || !is_plain_component_name(&name) {
+            continue;
+        }
+        let dir = runtime_dir_of(&file).join(COMPONENTS_DIR).join(&name);
+        let field = format!("component '{name}'");
+        match read_component(&name, &dir) {
+            Ok(component) => {
+                let home = sealed_home(&field, component.home, &mut problems);
+                sources.insert(name, home);
+            }
+            Err(problem) => problems.push(format!("{field}: {problem}")),
+        }
+    }
+    if !problems.is_empty() {
+        return Err(unusable(&file, problems));
+    }
+    Ok(sources)
+}
+
+fn unusable(file: &Path, problems: Vec<String>) -> RuntimeError {
+    RuntimeError::Unusable {
+        file: file.to_path_buf(),
+        problems,
+    }
+}
+
+fn runtime_dir_of(file: &Path) -> &Path {
+    file.parent().unwrap_or(Path::new("."))
+}
+
+/// Reads the definition `file` of the runtime `kind`, without its
+/// components. The `runtime.yaml` of an older version, also next to it, is
+/// refused.
+fn read_runtime_file(kind: RuntimeKind, file: &Path) -> Result<RuntimeFile, RuntimeError> {
+    if let Some(problem) = old_format_problem(runtime_dir_of(file)) {
+        return Err(unusable(file, vec![problem]));
+    }
+    let text = std::fs::read_to_string(file).map_err(|error| match error.kind() {
+        std::io::ErrorKind::NotFound => RuntimeError::NotDefined {
+            kind,
+            file: file.to_path_buf(),
+        },
+        _ => unusable(file, vec![format!("it cannot be read: {error}")]),
+    })?;
+    serde_yaml::from_str(&text).map_err(|error| {
+        let problem = if has_old_keys(&text) {
+            migration_text(file)
+        } else {
+            error.to_string()
+        };
+        unusable(file, vec![problem])
     })
 }
 
@@ -333,19 +381,7 @@ impl ComponentConfig {
                 "{field} home: a component of a catalog set may not copy files of this computer"
             ));
         }
-        for (index, home) in self.home.iter().enumerate() {
-            let field = format!("{field} home[{index}]");
-            if let Some(problem) = home_from_problem(&home.from) {
-                problems.push(format!("{field}.from: {problem}"));
-            }
-            if !is_relative_inside(&home.to) {
-                problems.push(format!(
-                    "{field}.to: '{}' must be a relative path inside the private HOME, without \
-                     '.' or '..' components",
-                    home.to
-                ));
-            }
-        }
+        let home = sealed_home(&field, self.home, problems);
         (problems.len() == before).then(|| TaskImageComponent {
             name,
             install,
@@ -355,16 +391,37 @@ impl ComponentConfig {
                 .iter()
                 .filter_map(ComponentSecretConfig::sealed)
                 .collect(),
-            home: self
-                .home
-                .into_iter()
-                .map(|home| HomeSource {
-                    from: home.from,
-                    to: home.to,
-                })
-                .collect(),
+            home,
         })
     }
+}
+
+/// The `home` of the component at `field`; adds the problem of every path
+/// that cannot be used to `problems`.
+fn sealed_home(
+    field: &str,
+    home: Vec<HomeSourceConfig>,
+    problems: &mut Vec<String>,
+) -> Vec<HomeSource> {
+    for (index, home) in home.iter().enumerate() {
+        let field = format!("{field} home[{index}]");
+        if let Some(problem) = home_from_problem(&home.from) {
+            problems.push(format!("{field}.from: {problem}"));
+        }
+        if !is_relative_inside(&home.to) {
+            problems.push(format!(
+                "{field}.to: '{}' must be a relative path inside the private HOME, without '.' \
+                 or '..' components",
+                home.to
+            ));
+        }
+    }
+    home.into_iter()
+        .map(|home| HomeSource {
+            from: home.from,
+            to: home.to,
+        })
+        .collect()
 }
 
 /// A component script: a bare string is a path relative to the directory of

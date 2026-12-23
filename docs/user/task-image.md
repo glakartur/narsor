@@ -207,6 +207,10 @@ The options and exit codes of the commands are in
   published after the build started, for example from your other computer.
   The client then drops the build: check again and build from the current
   image.
+- A publication is also refused when the server finds the record not valid,
+  for example because a set component asks for the secret that fetches a
+  catalog set. The client shows the reason and drops the build: correct the
+  cause and build again.
 
 ## A new instance
 

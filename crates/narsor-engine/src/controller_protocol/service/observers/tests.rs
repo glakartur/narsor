@@ -605,16 +605,29 @@ fn a_run_waits_for_what_the_worker_lacks_and_starts_once_it_has_it() {
         missing_secrets: Vec::new(),
         problem: Some(format!("no \u{1b}[31m~/.config{}", "x".repeat(5000))),
     };
+    let many = ObserverClaimRequest {
+        missing_secrets: std::iter::once("\u{1b}[31mred".to_string())
+            .chain((1..=30).map(|index| format!("secret-{index}")))
+            .collect(),
+        problem: None,
+    };
     let cases = [
         (
             "a missing value",
             Some(missing),
             vec!["'gitlab-token'", "'narsor-observer-secrets'"],
+            700,
         ),
-        ("HOME", Some(broken), vec!["~/.config"]),
-        ("an older worker", None, vec!["older"]),
+        ("HOME", Some(broken), vec!["~/.config"], 700),
+        ("an older worker", None, vec!["older"], 700),
+        (
+            "too many names, one of them unsafe",
+            Some(many),
+            vec!["(unreadable name)", "11 more secrets have no value"],
+            3000,
+        ),
     ];
-    for (case, lacking, expected) in cases {
+    for (case, lacking, expected, longest) in cases {
         let fx = Fixture::new();
         fx.queue("jira-intake", "jira-new", ObserverMode::Always);
         let pair = key("jira-intake", "jira-new");
@@ -643,7 +656,7 @@ fn a_run_waits_for_what_the_worker_lacks_and_starts_once_it_has_it() {
             assert!(shown.contains(expected), "{case}: {shown}");
         }
         assert!(
-            !shown.contains('\u{1b}') && shown.len() < 700,
+            !shown.contains('\u{1b}') && shown.len() < longest,
             "{case}: {shown}"
         );
         assert_eq!(

@@ -98,7 +98,7 @@ impl Deliveries {
         match &secret.delivery {
             SecretDelivery::Env(variable) => {
                 let value = secret_text(bytes)?;
-                self.masker.add(&value);
+                self.masker.add_value(&value);
                 self.env.push((variable.clone(), value));
             }
             SecretDelivery::File(target) => {

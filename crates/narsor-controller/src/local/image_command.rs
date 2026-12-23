@@ -41,7 +41,7 @@ use narsor_shared::config::local_controller;
 use narsor_shared::config::{Flags, Resolved, Scope, Section, SettingKey};
 use narsor_shared::task_image_state::{
     is_due, read_baseline_file, Finding, LastCheck, PendingPublication, TaskImageState,
-    TaskImageStateError, TaskImageStateLock, TaskImageStateStore,
+    TaskImageStateError, TaskImageStateLock, TaskImageStateStore, EXIT_OLD_RUNTIME,
 };
 
 use super::container::docker::{DockerCli, DockerResult, DockerTransport};
@@ -324,7 +324,10 @@ pub(super) fn run_check(
     waiting: &mut dyn FnMut(),
 ) -> Result<CheckRun, ControllerError> {
     if let Some(problem) = sources.definition.parent().and_then(old_format_problem) {
-        return Err(ControllerError::failure(problem));
+        return Err(ControllerError {
+            message: problem,
+            code: EXIT_OLD_RUNTIME,
+        });
     }
     let lock = lock_state(&sources.store, waiting)?;
     let mut state = sources.store.read().map_err(state_error)?;
@@ -726,7 +729,14 @@ fn build_image(
         outcome.base_digest.as_deref(),
         &task_image::build_args(&image.components, &outcome.versions),
     );
-    let name = format!("{IMAGE_NAME}:{}-{}", &hash[..12], &content[..12]);
+    // With the runtime: two runtimes of one definition are two images, and
+    // the second build must not take the tag of the first.
+    let name = format!(
+        "{IMAGE_NAME}:{}-{}-{}",
+        sources.kind.as_str(),
+        &hash[..12],
+        &content[..12]
+    );
     let tag = match push {
         Some(prefix) => format!("{prefix}/{name}"),
         None => name,

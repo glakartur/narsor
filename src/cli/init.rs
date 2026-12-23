@@ -937,7 +937,7 @@ const OPTIONAL_SETTINGS: &[(SettingKey, &str, &str)] = &[
     (
         SettingKey::ObserverPlacement,
         "\"\"",
-        "Who runs the observer worker: server, or task_image (the controller, from the published task image); empty follows the controller.",
+        "Who runs the observer worker: server, or task_image (the controller, on the published image of runtime-automation); empty follows the controller.",
     ),
     (
         SettingKey::ObserverServerUrl,

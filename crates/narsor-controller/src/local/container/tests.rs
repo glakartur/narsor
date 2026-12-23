@@ -701,6 +701,39 @@ mod containers {
     }
 
     #[tokio::test]
+    async fn a_worker_that_cannot_start_names_the_step_of_its_own_runtime() {
+        let fixture = Fixture::new();
+        let gone = WorkerSpec {
+            image: format!("sha256:{}", "0".repeat(64)),
+            ..worker_spec(&fixture, serde_json::json!([]))
+        };
+        let without_directory = fixture.backend_with(|config| {
+            config.container_mode.as_mut().unwrap().automation_secrets = None;
+        });
+        let present = worker_spec(&fixture, serde_json::json!([]));
+        let without_secrets = WorkerSpec {
+            secrets: Vec::new(),
+            ..present.clone()
+        };
+
+        let missing_image = fixture.backend_ref().prepare_automation_worker(&gone).await;
+        let no_directory = without_directory.prepare_automation_worker(&present).await;
+
+        for (refused, step) in [
+            (missing_image, "narsor-cli image build --runtime automation"),
+            (no_directory, "--automation-secrets-dir <directory>"),
+        ] {
+            let refused = refused.unwrap_err().to_string();
+            assert!(refused.contains(step), "{refused}");
+            assert!(!refused.contains("refresh-env"), "{refused}");
+        }
+        without_directory
+            .prepare_automation_worker(&without_secrets)
+            .await
+            .expect("needs no directory");
+    }
+
+    #[tokio::test]
     async fn a_process_mode_controller_removes_the_worker_the_docker_mode_left() {
         let mut fixture = Fixture::new();
         automation_secrets(&fixture, &[("jira-token", "jira-1")]);

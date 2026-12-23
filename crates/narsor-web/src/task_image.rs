@@ -126,7 +126,8 @@ enum BuildEnd {
     Published,
     /// Dropped: another record was published meanwhile (KTD10).
     Stale,
-    /// Built, but not published: it waits and is sent at the next tick.
+    /// Built, but not published: it waits and is sent at the next tick,
+    /// unless the server refused it for good and it was dropped.
     NotPublished,
     /// The build failed.
     Failed,
@@ -295,14 +296,13 @@ impl TaskImageService {
             Ok(PublishOutcome::NothingWaiting) => {
                 BuildResult::new(BuildEnd::Published, image, None)
             }
-            Err(error) => BuildResult::new(
-                BuildEnd::NotPublished,
-                image,
-                Some(format!(
-                    "The image is built, but it was not published: {error}. narsor-web tries \
-                     again at its next check."
-                )),
-            ),
+            Err(error) => {
+                let mut message = format!("The image is built, but it was not published: {error}.");
+                if self.flow.waits_for_publication().await {
+                    message.push_str(" narsor-web tries again at its next check.");
+                }
+                BuildResult::new(BuildEnd::NotPublished, image, Some(message))
+            }
         }
     }
 
@@ -451,7 +451,7 @@ fn refusal(error: &TaskImageError) -> Response {
             "task_image_refused",
             &error.message,
         ),
-        TaskImageErrorKind::Failure => {
+        TaskImageErrorKind::Failure | TaskImageErrorKind::OldRuntime => {
             error_body(StatusCode::BAD_GATEWAY, "task_image_failed", &error.message)
         }
     }
@@ -520,7 +520,7 @@ mod tests {
     use narsor_api_client::api::ApiClient;
     use narsor_api_client::task_image::testing::{component_changed, docker, FlowHarness};
     use narsor_api_client::task_image::{ImageFor, ImagePlace, TaskImageSettings};
-    use narsor_protocol::controller::ImageUser;
+    use narsor_protocol::controller::{ImageUser, TASK_IMAGE_INVALID_CODE};
     use narsor_shared::task_image_state::{Finding, LastCheck, TaskImageStateStore};
     use serde_json::Value;
     use tower::ServiceExt as _;
@@ -849,6 +849,30 @@ mod tests {
         let checks = harness.flow.controller.checks();
         assert_eq!(checks.len(), 1);
         assert!(!checks[0].manual, "an automatic check is not a manual one");
+    }
+
+    #[tokio::test]
+    async fn only_a_build_that_still_waits_is_promised_another_try() {
+        for (failure, waits) in [
+            (ClientError::Unavailable("offline".into()), true),
+            (
+                ClientError::Request {
+                    code: TASK_IMAGE_INVALID_CODE.into(),
+                    message: "not valid".into(),
+                },
+                false,
+            ),
+        ] {
+            let harness = Harness::new();
+            *harness.flow.server.publish_failure.lock().unwrap() = Some(failure);
+
+            harness.service.build().await;
+
+            let ended = harness.service.activity().last_build.clone().unwrap();
+            assert_eq!(ended.outcome, BuildEnd::NotPublished);
+            let message = ended.message.unwrap();
+            assert_eq!(message.contains("tries again"), waits, "{message}");
+        }
     }
 
     #[tokio::test]

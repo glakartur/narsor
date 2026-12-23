@@ -407,12 +407,24 @@ mod tests {
 
     #[test]
     fn the_flags_become_the_worker_options() {
+        let root = std::env::temp_dir().join(format!("narsor-worker-{}", uuid::Uuid::new_v4()));
+        let (source, secrets) = (root.join("source"), root.join("secrets"));
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(source.join("gitlab-token"), "glpat").unwrap();
         let args = WorkerArgs::try_parse_from(SERVER.iter().copied().chain([
             "--insecure-same-user",
             "--work-dir",
             "/var/tmp/obs",
             "--script-path",
             "/opt/bin:/bin",
+            "--secrets-dir",
+            secrets.to_str().unwrap(),
+            "--secrets-source",
+            source.to_str().unwrap(),
+            "--deliver-secret",
+            "gitlab-token=env:GITLAB_TOKEN",
+            "--home-source",
+            "/host/glab=.config/glab-cli",
         ]))
         .unwrap();
 
@@ -422,6 +434,17 @@ mod tests {
         assert_eq!(options.work_dir, PathBuf::from("/var/tmp/obs"));
         assert_eq!(options.path, "/opt/bin:/bin");
         assert!(options.script_user.is_none());
+        assert_eq!(options.secrets_dir.as_ref(), Some(&secrets));
+        assert_eq!(options.secrets_source.as_ref(), Some(&source));
+        assert_eq!(
+            options.component_secrets,
+            ["gitlab-token=env:GITLAB_TOKEN".parse().unwrap()]
+        );
+        assert_eq!(
+            options.home_sources,
+            ["/host/glab=.config/glab-cli".parse().unwrap()]
+        );
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

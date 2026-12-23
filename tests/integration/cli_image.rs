@@ -2,14 +2,21 @@
 //! shared task image flow, with doubles of the owner API, the one-shot
 //! controller (it writes the real state file) and the Docker daemon.
 
+use std::os::unix::fs::PermissionsExt as _;
+use std::sync::Arc;
+
 use clap::Parser;
 use narsor::api::ClientError;
 use narsor::cli::commands::operate;
 use narsor::cli::{Cli, ImageCommand};
-use narsor_api_client::task_image::testing::{component_changed, docker, task, FlowHarness};
-use narsor_api_client::task_image::TaskImageSettings;
-use narsor_protocol::controller::{ImageCapability, ImageUser, RuntimeKind};
-use narsor_shared::task_image_state::Finding;
+use narsor_api_client::task_image::testing::{
+    component_changed, docker, task, FakeDocker, FlowHarness,
+};
+use narsor_api_client::task_image::{ControllerProcess, TaskImageFlow, TaskImageSettings};
+use narsor_protocol::controller::{
+    ImageCapability, ImageUser, RuntimeKind, TASK_IMAGE_INVALID_CODE,
+};
+use narsor_shared::task_image_state::{Finding, EXIT_OLD_RUNTIME};
 
 /// A controller of `target`, on this computer's Docker daemon `daemon-a`.
 fn fixture(target: ImageCapability) -> FlowHarness {
@@ -138,6 +145,58 @@ async fn a_build_that_was_not_published_waits_for_image_publish() {
 
     assert_eq!(published.exit_code, 0, "{published:?}");
     assert!(fx.server.record().is_some());
+}
+
+/// The server refuses the same record every time, so nothing tells the user
+/// to send it again.
+#[tokio::test]
+async fn a_build_that_the_server_finds_not_valid_does_not_wait() {
+    let fx = fixture(local_docker());
+    let invalid = || ClientError::Request {
+        code: TASK_IMAGE_INVALID_CODE.into(),
+        message: "tools are not supported".into(),
+    };
+    let publish = ImageCommand::Publish {
+        runtime: RuntimeKind::Runner,
+    };
+    *fx.server.publish_failure.lock().unwrap() =
+        Some(ClientError::Unavailable("connection refused".into()));
+    operate(&fx.flow, build()).await.expect("built");
+
+    for command in [publish, build()] {
+        *fx.server.publish_failure.lock().unwrap() = Some(invalid());
+
+        let refused = operate(&fx.flow, command).await.expect("answered");
+
+        assert_eq!(refused.exit_code, 1);
+        let error = refused.error.unwrap();
+        assert!(error.contains("tools are not supported"), "{error}");
+        assert!(!error.contains("image publish"), "{error}");
+    }
+}
+
+/// An old `runtime.yaml` stops both runtimes for one reason.
+#[tokio::test]
+async fn image_check_of_both_says_once_that_an_old_runtime_yaml_must_go() {
+    let fx = fixture(local_docker());
+    let program = fx.dir.path().join("narsor-controller");
+    let script = format!("#!/bin/sh\necho 'move it by hand' >&2\nexit {EXIT_OLD_RUNTIME}\n");
+    std::fs::write(&program, script).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let flow = TaskImageFlow::new(
+        RuntimeKind::Runner,
+        fx.server.clone(),
+        Arc::new(ControllerProcess::new(program)),
+        Arc::new(FakeDocker(None)),
+        fx.dir.path(),
+        TaskImageSettings::default(),
+    );
+
+    let outcome = operate(&flow, check()).await.expect("answered");
+
+    assert_eq!(outcome.exit_code, 1);
+    let error = outcome.error.unwrap();
+    assert_eq!(error.matches("move it by hand").count(), 1, "{error}");
 }
 
 /// Without `--runtime` both are checked. An instance without automations

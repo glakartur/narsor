@@ -5,8 +5,8 @@
 #   glibc/  narsor-linux-x86_64-gnu.tar.gz unpacked (server, controller, CLI)
 #   musl/   narsor-runtime-linux-x86_64-musl.tar.gz unpacked (static runtime bundle)
 #
-# No image contains a harness (Claude Code, Codex, ...): a harness reaches a
-# task as a tool image chosen by its profile.
+# No image contains a harness (Claude Code, Codex, ...): a harness is in the
+# published image of runtime-runner, installed by a component or in its base.
 
 ARG DEBIAN=debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 ARG BUSYBOX=busybox:1.37@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec

@@ -1135,12 +1135,20 @@ impl ResolvedEnvironment {
 
     /// The secrets and host files of the environment, as the published
     /// record of an image names them. An environment from before the
-    /// component secrets were marked ([`component_secret_tool`]) has them in
-    /// `other_secrets`.
+    /// component secrets were marked ([`component_secret_tool`]) has only
+    /// the name of the component as their tool. A profile's secret for a
+    /// tool of that name then counts as the image's too: a task listed as
+    /// outdated without need is better than a secret that stays unseen.
     pub fn task_image_access(&self) -> TaskImageAccess {
-        let (secrets, other_secrets): (Vec<_>, Vec<_>) = self.secrets.iter().partition(|secret| {
-            secret.tool == IMAGE_SECRET_TOOL || secret.tool.starts_with(COMPONENT_TOOL_PREFIX)
-        });
+        let of_the_image = |tool: &str| {
+            tool == IMAGE_SECRET_TOOL
+                || tool.starts_with(COMPONENT_TOOL_PREFIX)
+                || self.image_components.iter().any(|own| own.name == tool)
+        };
+        let (secrets, other_secrets): (Vec<_>, Vec<_>) = self
+            .secrets
+            .iter()
+            .partition(|secret| of_the_image(&secret.tool));
         let named = |secrets: Vec<&SecretReference>| {
             secrets
                 .into_iter()
@@ -1513,6 +1521,42 @@ mod tests {
             secrets: Vec::new(),
             home: Vec::new(),
         }
+    }
+
+    /// Before the update the tool of a component's secret was only the name
+    /// of the component.
+    #[test]
+    fn a_task_from_before_the_update_is_outdated_once_its_component_loses_the_secret() {
+        let mut environment = ResolvedEnvironment::harness_only("claude-code")
+            .with_image_components(vec![PinnedImageComponent {
+                name: "glab".into(),
+                version: None,
+                home: Vec::new(),
+            }]);
+        environment.secrets = [("gitlab-token", "glab"), ("github-token", "gh")]
+            .map(|(name, tool)| {
+                SecretReference::new(name, tool, name, SecretDelivery::Env("TOKEN".into()))
+            })
+            .to_vec();
+        let record = |secrets: serde_json::Value| -> narsor_protocol::controller::TaskImageRecord {
+            serde_json::from_value(serde_json::json!({
+                "version": 1,
+                "image": { "kind": "registry", "reference": format!("r.example/i@{DIGEST}") },
+                "user": "1000:1000",
+                "base": { "reference": "debian:trixie-slim" },
+                "components": [{
+                    "name": "glab", "script_hash": DIGEST, "secrets": secrets,
+                }],
+                "definition_hash": "ab".repeat(32),
+            }))
+            .unwrap()
+        };
+
+        let access = environment.task_image_access();
+
+        let kept = serde_json::json!([{ "name": "gitlab-token", "env": "TOKEN" }]);
+        assert!(!access.is_outdated(&record(kept)));
+        assert!(access.is_outdated(&record(serde_json::json!([]))));
     }
 
     fn secret(name: &str, variable: &str) -> SecretReference {

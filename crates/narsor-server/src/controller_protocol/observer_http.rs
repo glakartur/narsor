@@ -767,6 +767,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_claim_that_names_a_missing_secret_gets_no_run_until_it_has_it() {
+        let fx = Fixture::new();
+        let (_, credential) = controller_worker_key(&fx);
+        let published = fx.service.published_task_image(RuntimeKind::Automation);
+        let mut record = published.unwrap().unwrap().record;
+        record.components = serde_json::from_value(json!([{
+            "name": "glab",
+            "script_hash": format!("sha256:{}", "c".repeat(64)),
+            "secrets": [{"name": "gitlab-token", "env": "GITLAB_TOKEN"}],
+        }]))
+        .unwrap();
+        let request = narsor_protocol::controller::PublishTaskImageRequest {
+            expected_generation: Some(1),
+            record,
+        };
+        fx.service
+            .publish_task_image(RuntimeKind::Automation, request)
+            .unwrap();
+        fx.jira_queue();
+        fx.service.observer_pass();
+        let claim = |body: Value| fx.send("POST", "/observer/v1/worker/claim", &credential, body);
+
+        let held = claim(json!({"missing_secrets": ["gitlab-token"]})).await;
+
+        assert_eq!(held.status(), StatusCode::OK);
+        assert_eq!(json_body(held).await["run"], Value::Null);
+        let queues = fx
+            .send("GET", "/control/v1/observer-queues", OWNER_TOKEN, json!({}))
+            .await;
+        let problem = json_body(queues).await["queues"][0]["problem"].clone();
+        assert!(
+            problem.as_str().unwrap().contains("'gitlab-token'"),
+            "{problem}"
+        );
+
+        let first = json_body(claim(json!({})).await).await;
+        fx.service.observer_pass();
+        let run = match &first["run"] {
+            Value::Null => json_body(claim(json!({})).await).await["run"].clone(),
+            run => run.clone(),
+        };
+        assert_eq!(run["queue"], "jira-intake");
+    }
+
+    #[tokio::test]
     async fn a_run_of_a_set_pair_is_one_percent_encoded_path_segment() {
         // KTD13, KTD14: the run id of (`team/intake`, `team/ci-green`)
         // holds `/`, sent as `%2F`.

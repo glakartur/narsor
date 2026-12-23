@@ -4,7 +4,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { Api } from '../ui/js/api.js';
-import { BuildResult, Proposal, RUNTIMES, TaskImageBanners, showsProposal } from '../ui/js/ui/task_image.js';
+import {
+  BuildResult, Proposal, RUNTIMES, TASK_IMAGE_RUNNING_POLL_MS, TaskImageBanners, checkTaskImage, showsProposal,
+} from '../ui/js/ui/task_image.js';
 
 /** Every text of a vnode tree (with labels), spaces collapsed. */
 function textOf(node) {
@@ -87,6 +89,37 @@ test('each defined runtime has its own proposal, and its buttons act on it only'
   const builds = elementsOf(banners(true)).filter((item) => item.props?.['aria-label'] === 'Build');
   await builds[1].props.onClick();
   assert.deepEqual(sent, [automation.route]);
+});
+
+test('a check that runs is shown before it ends, and a second click starts no other', async () => {
+  const checks = [];
+  const scheduled = [];
+  const api = {
+    checkTaskImage: () => new Promise((resolve) => { checks.push(resolve); }),
+    taskImage: async () => proposal({ running: 'check' }),
+  };
+  const store = {
+    api,
+    state: { taskImages: { runner: { overview: proposal() } } },
+    set(patch) { this.state = { ...this.state, ...patch }; },
+    mutate: (run) => run(api),
+    schedule: (name, ms, read) => { scheduled.push({ name, ms, read }); },
+  };
+
+  const first = checkTaskImage(store, runner);
+  await checkTaskImage(store, runner);
+
+  assert.equal(checks.length, 1);
+  assert.deepEqual([scheduled[0].name, scheduled[0].ms], [runner.route, TASK_IMAGE_RUNNING_POLL_MS]);
+  await scheduled[0].read();
+  assert.equal(store.state.taskImages.runner.overview.running, 'check');
+
+  checks[0](proposal());
+  await first;
+  const next = checkTaskImage(store, runner);
+  assert.equal(checks.length, 2, 'the next check can start');
+  checks[1](proposal());
+  await next;
 });
 
 test('a ready image is offered as a new version to publish', () => {

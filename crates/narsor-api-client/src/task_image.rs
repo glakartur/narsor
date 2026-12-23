@@ -32,11 +32,13 @@ use futures::future::BoxFuture;
 use narsor_protocol::controller::{
     docker_does_not_answer, ImageCapability, ImageUser, PublishTaskImageRequest,
     PublishedTaskImage, RuntimeKind, TaskActionId, TaskImageReference, TaskImageStatus,
-    TaskSummary, TASK_IMAGE_GENERATION_CONFLICT_CODE,
+    TaskSummary, TASK_IMAGE_GENERATION_CONFLICT_CODE, TASK_IMAGE_INVALID_CODE,
 };
 use narsor_shared::api_error::ClientError;
 use narsor_shared::config::Resolved;
-use narsor_shared::task_image_state::{TaskImageState, TaskImageStateError, TaskImageStateStore};
+use narsor_shared::task_image_state::{
+    PendingPublication, TaskImageState, TaskImageStateError, TaskImageStateStore, EXIT_OLD_RUNTIME,
+};
 use serde::Deserialize;
 use tokio::sync::OnceCell;
 
@@ -62,6 +64,9 @@ pub enum TaskImageErrorKind {
     Usage,
     /// Something failed: the server, the controller, Docker, the state.
     Failure,
+    /// The catalogue still has the `runtime.yaml` of an older version, which
+    /// stops the checks of every runtime alike.
+    OldRuntime,
 }
 
 /// Why a step of the flow failed, in words for the user.
@@ -304,8 +309,9 @@ pub trait ImageController: Send + Sync {
 }
 
 /// Starts `narsor-controller` and reads its JSON summary from stdout.
-/// Exit code 0 is done, 2 a usage error, anything else a failure; the
-/// controller says why on stderr.
+/// Exit code 0 is done, 2 a usage error, [`EXIT_OLD_RUNTIME`] a check that
+/// an old `runtime.yaml` stops, anything else a failure; the controller says
+/// why on stderr.
 #[derive(Debug, Clone)]
 pub struct ControllerProcess {
     program: PathBuf,
@@ -380,6 +386,10 @@ impl ControllerProcess {
             Some(2) => Err(TaskImageError::usage(said(format!(
                 "{CONTROLLER_BINARY} refused the request"
             )))),
+            Some(EXIT_OLD_RUNTIME) => Err(TaskImageError {
+                kind: TaskImageErrorKind::OldRuntime,
+                message: said("the runtime.yaml of an older version must be moved first".into()),
+            }),
             _ => Err(TaskImageError::failure(said(format!(
                 "{CONTROLLER_BINARY} ended with {}",
                 output.status
@@ -938,7 +948,8 @@ impl TaskImageFlow {
 
     /// Publishes the build waiting for publication, if any, based on the
     /// generation it was built against. A newer record on the server drops
-    /// it ([`PublishOutcome::Stale`]); any other failure keeps it.
+    /// it ([`PublishOutcome::Stale`]), and so does a server that finds the
+    /// build itself not valid (an error); any other failure keeps it.
     pub async fn publish_pending(&self) -> Result<PublishOutcome> {
         self.named(self.send_pending()).await
     }
@@ -977,21 +988,43 @@ impl TaskImageFlow {
             Err(ClientError::Refused { code, .. })
                 if code == TASK_IMAGE_GENERATION_CONFLICT_CODE =>
             {
-                let store = self.store.clone();
-                blocking(move || {
-                    store.update(|state| {
-                        if state.pending_publication.as_ref() == Some(&pending) {
-                            state.pending_publication = None;
-                            // The next check runs at once.
-                            state.last_check = None;
-                        }
-                    })
-                })
-                .await?;
+                self.drop_build(pending).await?;
                 Ok(PublishOutcome::Stale)
+            }
+            // The same record is refused every time.
+            Err(ClientError::Request { code, message }) if code == TASK_IMAGE_INVALID_CODE => {
+                self.drop_build(pending).await?;
+                Err(TaskImageError::failure(format!(
+                    "the server refused the build, and it was dropped: {message}. Correct the \
+                     cause and build again"
+                )))
             }
             Err(error) => Err(TaskImageError::server("cannot publish the image", error)),
         }
+    }
+
+    /// Forgets the build `pending`, which can never be published; the next
+    /// check runs at once.
+    async fn drop_build(&self, pending: PendingPublication) -> Result<()> {
+        let store = self.store.clone();
+        blocking(move || {
+            store.update(|state| {
+                if state.pending_publication.as_ref() == Some(&pending) {
+                    state.pending_publication = None;
+                    state.last_check = None;
+                }
+            })
+        })
+        .await?;
+        Ok(())
+    }
+
+    /// Whether a build waits for publication: also after a failed one, unless
+    /// the server refused the build for good.
+    pub async fn waits_for_publication(&self) -> bool {
+        self.state()
+            .await
+            .is_ok_and(|state| state.pending_publication.is_some())
     }
 
     /// For a frontend at its start: publishes a build that waits for
@@ -1286,6 +1319,23 @@ mod tests {
             fx.server.record().unwrap().record.image,
             registry_image('e')
         );
+    }
+
+    #[tokio::test]
+    async fn a_build_that_the_server_finds_not_valid_is_dropped_with_its_reason() {
+        let fx = harness(Some(docker("daemon-a", USER)), Some("daemon-a"), None);
+        *fx.server.publish_failure.lock().unwrap() = Some(ClientError::Request {
+            code: TASK_IMAGE_INVALID_CODE.into(),
+            message: "tools are not supported".into(),
+        });
+
+        let outcome = fx.flow.build(None).await.expect("built");
+
+        let error = outcome.publication.expect_err("refused");
+        assert!(error.message.contains("tools are not supported"), "{error}");
+        let state = fx.flow.state().await.unwrap();
+        assert_eq!((state.pending_publication, state.last_check), (None, None));
+        assert!(fx.flow.publish_pending_at_start().await.is_none());
     }
 
     #[tokio::test]

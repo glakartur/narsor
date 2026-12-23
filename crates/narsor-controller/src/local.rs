@@ -227,9 +227,9 @@ pub struct LocalArgs {
     /// The secrets of the automations, one file per name (what the server
     /// uses: `server.observer.secrets_dir` or its default): in the Docker
     /// mode the automation worker gets a copy, no task does. Without it the
-    /// worker has no secrets: a controller never takes the default directory
-    /// by itself.
-    #[arg(long, hide = true, value_name = "DIRECTORY")]
+    /// worker has no secrets, and does not start when `runtime-automation`
+    /// has some: a controller never takes the default directory by itself.
+    #[arg(long, value_name = "DIRECTORY")]
     pub automation_secrets_dir: Option<PathBuf>,
 }
 

@@ -14,8 +14,14 @@ hand.
 
 > **Warning:** in the Docker mode and on Kubernetes, **all queues wait** after
 > the update until you publish `runtime-automation` and store its values.
-> Nothing counts as a failure during this time. Tasks keep running with the
-> published task image.
+> Nothing counts as a failure during this time. Tasks that run continue, and
+> new tasks use the published task image.
+>
+> **Exception:** if a component of the published image copies host files
+> (`home`, Docker mode only), new tasks and refreshed tasks **do not start**
+> while the old `runtime.yaml` is in the catalogue. The controller needs the
+> new files to confirm the host files. Do step 1 of
+> [After the update](#after-the-update) immediately.
 
 ### What changes
 
@@ -40,8 +46,9 @@ hand.
 ### Before the update
 
 1. Publish a build that waits for publication (`narsor-cli image publish`), or
-   build again after the update. A waiting build with `tools` or
-   `task_image.secrets` cannot be published after the update.
+   build again after the update. After the update the server refuses a
+   waiting build with `tools` or `task_image.secrets`, and the client drops
+   it.
 2. Copy `{catalog}/runtime/` to a place outside the catalogue. A rollback
    needs it.
 3. On Kubernetes, add the secrets of the future `runtime-automation`

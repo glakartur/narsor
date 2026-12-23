@@ -575,7 +575,7 @@ impl<A: WorkerApi, R: ScriptRunner> Worker<A, R> {
             Err(message) => return worker_error(&masker, &message),
         };
         for (_, value) in &secrets {
-            masker.add(value);
+            masker.add_value(value);
         }
         let run_dir = match RunDir::create(&self.options, &run.run_id, &run.script) {
             Ok(run_dir) => run_dir,
@@ -819,18 +819,28 @@ impl Masker {
         self.add_all([value]);
     }
 
+    /// Masks the value of a variable too: one of several lines (a key, a
+    /// JSON document) as [`Self::add_lines`] does, as a script can print one
+    /// line of it.
+    pub fn add_value(&mut self, value: &str) {
+        if value.contains('\n') {
+            self.add_lines(value);
+        } else {
+            self.add(value);
+        }
+    }
+
     /// Masks the file `content` too, each of its lines long enough to be a
     /// secret of its own ([`MIN_MASKED_LINE`]), and the words in them that
     /// look like a token ([`looks_like_token`]): a tool prints the line with
-    /// the token or only the token, not the file.
+    /// the token or only the token, not the file. A line that is only a key
+    /// ([`is_bare_key`]) holds no secret.
     pub fn add_lines(&mut self, content: &str) {
         let lines = content
             .lines()
             .flat_map(|line| [line, line.trim()])
-            .filter(|line| line.trim().len() >= MIN_MASKED_LINE);
-        let words = content
-            .split(|ch: char| ch.is_whitespace() || "\"'`,;:=@{}[]()<>".contains(ch))
-            .filter(|word| looks_like_token(word));
+            .filter(|line| line.trim().len() >= MIN_MASKED_LINE && !is_bare_key(line.trim()));
+        let words = words_of(content).filter(|word| looks_like_token(word));
         self.add_all(
             [content, content.trim_end()]
                 .into_iter()
@@ -866,6 +876,19 @@ impl Masker {
         }
         text
     }
+}
+
+fn words_of(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|ch: char| ch.is_whitespace() || "\"'`,;:=@{}[]()<>".contains(ch))
+}
+
+/// Whether `line` of a secret file is only a YAML key, such as the host
+/// `github.com:` of a login file: masking it would damage an address like
+/// `git@github.com:team/app.git` in a script's output.
+fn is_bare_key(line: &str) -> bool {
+    line.ends_with(':')
+        && !line.contains(char::is_whitespace)
+        && !words_of(line).any(looks_like_token)
 }
 
 /// Whether a word of a secret file is taken for a credential: long enough

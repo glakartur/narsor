@@ -170,18 +170,26 @@ impl ContainerRunners {
     pub(in crate::local) fn prepare_worker(&self, worker: &WorkerSpec) -> BackendResult<()> {
         let mode = self.worker_mode()?;
         self.check_programs()?;
+        // A controller that the server starts always has the directory.
+        if mode.automation_secrets.is_none() && !worker.secrets.is_empty() {
+            return Err(BackendError::rejected(
+                "runtime-automation has secrets, and this controller does not know their \
+                 directory: start `narsor-controller local` with `--automation-secrets-dir \
+                 <directory>`",
+            ));
+        }
         self.host_files(mode, &worker.home)
             .map_err(BackendError::rejected)?;
         let images = &mode.images;
         let image = &worker.image;
-        match images.prepare(image, ImageRequest::Waiting) {
+        match images.prepare(RuntimeKind::Automation, image, ImageRequest::Waiting) {
             ImageState::Ready(_) => Ok(()),
             ImageState::Pending => Err(BackendError::waiting(
                 "the image of runtime-automation is being pulled",
             )),
             ImageState::Failed(problem) => {
                 // A failed pull is remembered until somebody asks anew.
-                images.prepare(image, ImageRequest::Launch);
+                images.prepare(RuntimeKind::Automation, image, ImageRequest::Launch);
                 Err(BackendError::transient(problem))
             }
         }
@@ -282,7 +290,11 @@ impl ContainerRunners {
         let host_files = self
             .host_files(mode, &worker.home)
             .map_err(BackendError::rejected)?;
-        let image = match mode.images.prepare(&worker.image, ImageRequest::Waiting) {
+        let image = match mode.images.prepare(
+            RuntimeKind::Automation,
+            &worker.image,
+            ImageRequest::Waiting,
+        ) {
             ImageState::Ready(id) => id,
             ImageState::Pending | ImageState::Failed(_) => {
                 return Err(BackendError::transient(

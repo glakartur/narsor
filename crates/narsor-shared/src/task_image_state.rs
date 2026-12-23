@@ -37,6 +37,11 @@ use crate::run_paths::{prepare_private_dir, RunDirError};
 /// The state directory's name below the state root.
 pub const TASK_IMAGE_STATE_DIR: &str = "narsor-image";
 
+/// The exit code of `narsor-controller local image check` when the catalogue
+/// still has the `runtime.yaml` of an older version: no runtime can be
+/// checked.
+pub const EXIT_OLD_RUNTIME: i32 = 3;
+
 /// The directory of the automations' state, inside [`TASK_IMAGE_STATE_DIR`].
 const AUTOMATION_DIR: &str = "automation";
 

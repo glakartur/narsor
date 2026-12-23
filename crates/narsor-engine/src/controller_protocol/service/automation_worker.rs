@@ -69,7 +69,7 @@ const MAX_WORKER_PROBLEM: usize = 500;
 pub enum WorkerPlacement {
     /// The server, as its child process.
     Server,
-    /// The controller, from the published task image.
+    /// The controller, from the published image of `runtime-automation`.
     TaskImage,
 }
 

@@ -38,7 +38,7 @@ export function showsProposal(overview, laterAt) {
 
 // ---------------------------------------------------------------------------
 // Reads and actions (state in the store: `taskImages`, by runtime id
-// `{ overview, error, off, later, seenBuild }`)
+// `{ overview, error, off, checking, later, seenBuild }`)
 
 function patchImage(store, { id }, patch) {
   const images = store.state.taskImages ?? {};
@@ -81,8 +81,20 @@ async function act(store, runtime, run, texts) {
   }
 }
 
-export const checkTaskImage = (store, runtime) =>
-  act(store, runtime, (api, route) => api.checkTaskImage(route), { success: 'checked', failure: 'not checked' });
+/**
+ * The answer comes only when the check has ended, so a read runs meanwhile
+ * and shows that it runs. Until the answer a second click starts nothing.
+ */
+export async function checkTaskImage(store, runtime) {
+  if (store.state.taskImages?.[runtime.id]?.checking) return undefined;
+  patchImage(store, runtime, { checking: true });
+  store.schedule(runtime.route, TASK_IMAGE_RUNNING_POLL_MS, () => readTaskImage(store, runtime));
+  try {
+    return await act(store, runtime, (api, route) => api.checkTaskImage(route), { success: 'checked', failure: 'not checked' });
+  } finally {
+    patchImage(store, runtime, { checking: false });
+  }
+}
 export const buildTaskImage = (store, runtime) =>
   act(store, runtime, (api, route) => api.buildTaskImage(route), { success: 'build started', failure: 'build not started' });
 export const skipTaskImage = (store, runtime) =>

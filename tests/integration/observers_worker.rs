@@ -474,6 +474,27 @@ async fn an_automations_own_secret_replaces_the_components_for_that_automation_o
     }
 }
 
+/// A key or a JSON document in a variable: a script can print one line.
+#[tokio::test]
+async fn one_line_of_a_secret_variable_with_two_lines_is_masked() {
+    let fx = Fixture::new();
+    let secrets = fx.secrets_dir(&[
+        ("shared-key", "first shared line\nsecond shared line"),
+        ("own-key", "first own line\nsecond own line"),
+    ]);
+    let (options, _) = delivering(&fx, secrets, &["shared-key=env:SHARED_KEY"]);
+    let api = DueApi::new();
+    let worker = Worker::new(Arc::clone(&api), ProcessRunner, options);
+
+    api.next(
+        "echo \"$SHARED_KEY\" | tail -n 1; echo \"$OWN_KEY\" | tail -n 1\n",
+        &[("own-key", "OWN_KEY")],
+    );
+    let (stdout, _) = output_of(&worker).await;
+
+    assert_eq!(stdout, format!("{MASK}\n{MASK}\n"));
+}
+
 /// Covers R9: whatever one script does to a file in HOME, the next one
 /// finds it as published, and nothing outside HOME is written.
 #[tokio::test]
@@ -980,6 +1001,7 @@ fn the_masker_masks_longest_first_and_strips_control_characters() {
 #[test]
 fn a_token_printed_without_its_line_of_a_secret_file_is_masked() {
     let token = "glpat-4x7Qm2Zk9";
+    let addresses = "gitlab.example.com git@gitlab.example.com:team/app.git";
     for content in [
         format!("hosts:\n  gitlab.example.com:\n    token: {token}\n"),
         format!("machine gitlab.example.com login ci password {token}"),
@@ -989,8 +1011,8 @@ fn a_token_printed_without_its_line_of_a_secret_file_is_masked() {
         let mut masker = Masker::default();
         masker.add_lines(&content);
         assert_eq!(
-            masker.mask(&format!("{token} at gitlab.example.com")),
-            format!("{MASK} at gitlab.example.com"),
+            masker.mask(&format!("{token} at {addresses}")),
+            format!("{MASK} at {addresses}"),
             "{content}"
         );
     }

@@ -19,8 +19,9 @@ use narsor_api_client::task_image::text::{
     blocker_line, finding_lines, record_line, short_digest, target_text, users_line, STALE_BUILD,
 };
 use narsor_api_client::task_image::{
-    self, CheckReport, ControllerProcess, LocalDocker, PublicationTarget, PublishOutcome,
-    TaskImageError, TaskImageErrorKind, TaskImageFlow, TaskImageOverview, TaskImageSettings,
+    self, CheckOutcome, CheckReport, ControllerProcess, LocalDocker, PublicationTarget,
+    PublishOutcome, TaskImageError, TaskImageErrorKind, TaskImageFlow, TaskImageOverview,
+    TaskImageSettings,
 };
 use narsor_protocol::controller::{PublishedTaskImage, RuntimeKind, TaskSummary};
 use narsor_protocol::display::without_unsafe_chars;
@@ -100,7 +101,9 @@ pub async fn image(
 fn cli_error(error: TaskImageError) -> CliError {
     match error.kind {
         TaskImageErrorKind::Usage => CliError::usage(error.message),
-        TaskImageErrorKind::Failure => CliError::failure(error.message),
+        TaskImageErrorKind::Failure | TaskImageErrorKind::OldRuntime => {
+            CliError::failure(error.message)
+        }
     }
 }
 
@@ -135,25 +138,34 @@ pub async fn operate(flow: &TaskImageFlow, command: ImageCommand) -> Result<Imag
                         ..published
                     }
                 }
-                Err(error) => ImageOutcome::failed(
-                    output,
-                    format!(
-                        "The image is built, but it was not published: {error}\nIt waits for \
-                         publication: run `narsor-cli image publish --runtime {runtime}`."
-                    ),
-                ),
+                Err(error) => {
+                    let mut said = format!("The image is built, but it was not published: {error}");
+                    if flow.waits_for_publication().await {
+                        let _ = write!(
+                            said,
+                            "\nIt waits for publication: run `narsor-cli image publish --runtime \
+                             {runtime}`."
+                        );
+                    }
+                    ImageOutcome::failed(output, said)
+                }
             })
         }
         ImageCommand::Publish { runtime } => {
-            match flow.for_runtime(runtime).publish_pending().await {
+            let flow = flow.for_runtime(runtime);
+            match flow.publish_pending().await {
                 Ok(outcome) => Ok(publication(runtime, outcome)),
-                Err(error) => Ok(ImageOutcome::failed(
-                    String::new(),
-                    format!(
-                        "{error}\nThe build still waits: run `narsor-cli image publish --runtime \
-                         {runtime}` again."
-                    ),
-                )),
+                Err(error) => {
+                    let mut said = error.to_string();
+                    if flow.waits_for_publication().await {
+                        let _ = write!(
+                            said,
+                            "\nThe build still waits: run `narsor-cli image publish --runtime \
+                             {runtime}` again."
+                        );
+                    }
+                    Ok(ImageOutcome::failed(String::new(), said))
+                }
             }
         }
         ImageCommand::Skip { runtime } => skip(flow.for_runtime(runtime).store(), runtime).await,
@@ -163,24 +175,30 @@ pub async fn operate(flow: &TaskImageFlow, command: ImageCommand) -> Result<Imag
 /// `image check` of the runtime of `flow`.
 async fn check(flow: &TaskImageFlow, force: bool) -> Result<ImageOutcome> {
     let checked = flow.check(force).await.map_err(cli_error)?;
-    Ok(ImageOutcome {
-        output: check_output(flow.runtime(), &checked.overview, checked.report.as_ref()),
+    Ok(checked_outcome(flow.runtime(), &checked))
+}
+
+fn checked_outcome(runtime: RuntimeKind, checked: &CheckOutcome) -> ImageOutcome {
+    ImageOutcome {
+        output: check_output(runtime, &checked.overview, checked.report.as_ref()),
         exit_code: if checked.overview.needs_attention() {
             EXIT_PROPOSAL
         } else {
             EXIT_SUCCESS
         },
         error: None,
-    })
+    }
 }
 
 /// `image check` of every runtime. A failure of one does not hide the
-/// result of the other, and its exit code wins over a proposal.
+/// result of the other, and its exit code wins over a proposal. An old
+/// `runtime.yaml` stops both for one reason, which is said once.
 async fn check_all(flow: &TaskImageFlow, force: bool) -> Result<ImageOutcome> {
     let mut all = ImageOutcome::done(String::new());
     for runtime in RuntimeKind::ALL {
-        match check(&flow.for_runtime(runtime), force).await {
-            Ok(one) => {
+        match flow.for_runtime(runtime).check(force).await {
+            Ok(checked) => {
+                let one = checked_outcome(runtime, &checked);
                 if !all.output.is_empty() {
                     all.output.push('\n');
                 }
@@ -190,6 +208,8 @@ async fn check_all(flow: &TaskImageFlow, force: bool) -> Result<ImageOutcome> {
                 }
             }
             Err(error) => {
+                let stops_all = error.kind == TaskImageErrorKind::OldRuntime;
+                let error = cli_error(error);
                 let message = match all.error.take() {
                     Some(first) => format!("{first}\n{}", error.message),
                     None => {
@@ -198,6 +218,9 @@ async fn check_all(flow: &TaskImageFlow, force: bool) -> Result<ImageOutcome> {
                     }
                 };
                 all.error = Some(message);
+                if stops_all {
+                    break;
+                }
             }
         }
     }

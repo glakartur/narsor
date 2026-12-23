@@ -655,6 +655,31 @@ fn a_build_for_automations_leaves_the_runner_untouched() {
     assert_eq!(pending(&automation).components.len(), 2);
 }
 
+/// The tag keeps an image from the cleanup of the registry or of Docker, so
+/// the build of one runtime must not take the tag of the other.
+#[test]
+fn equal_definitions_of_both_runtimes_get_two_tags() {
+    let scratch = Scratch::new(&[GLAB]);
+    let docker = docker();
+
+    for kind in RuntimeKind::ALL {
+        run_build(
+            &scratch.sources_of(kind),
+            &docker,
+            &prints_version,
+            &build_request(None),
+            &mut no_wait,
+        )
+        .unwrap();
+    }
+
+    let builds = docker.builds();
+    let [runner, automation] = builds.as_slice() else {
+        panic!("{builds:?}");
+    };
+    assert_ne!(runner.tag, automation.tag);
+}
+
 /// AE7: also a check inside its interval says what to do.
 #[test]
 fn an_old_runtime_yaml_stops_check_and_build_before_anything_is_written() {
@@ -680,6 +705,7 @@ fn an_old_runtime_yaml_stops_check_and_build_before_anything_is_written() {
     )
     .unwrap_err();
 
+    assert_eq!(check.code, EXIT_OLD_RUNTIME);
     for error in [build, check] {
         assert!(
             error.message.contains("components/<name>/component.yaml"),

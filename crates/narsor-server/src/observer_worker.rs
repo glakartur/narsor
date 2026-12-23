@@ -1,5 +1,6 @@
 //! The daemon's observer worker: `narsor-observer-worker` as a child
-//! process, while no controller runs the worker from the task image
+//! process, while no controller runs the worker from the published image of
+//! `runtime-automation`
 //! ([`ProtocolService::server_runs_automation_worker`]). Which of the two
 //! runs it can change while the daemon runs; [`follow_placement`] starts
 //! and stops the child with it.

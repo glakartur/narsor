@@ -181,8 +181,10 @@ for the worker's container. A changed value or host file reaches the next
 script without a restart.
 
 A controller that you start by hand, or that serves a control plane on
-another machine, has no secrets directory. Its worker then has no secrets,
-unless you start it with `--automation-secrets-dir DIRECTORY`.
+another machine, has no secrets directory. Start it with
+`--automation-secrets-dir DIRECTORY`. Without this option its worker has no
+secrets, and does not start when a component of `runtime-automation` has a
+secret.
 
 The server reads one more kind of file from this directory: the fetch secret
 of a [catalog set](../user/catalogue.md#secrets-and-credentials). It reads
@@ -307,8 +309,9 @@ replaced by `[masked]`, error messages included:
 | What a script prints | Masked |
 | --- | --- |
 | The value of a secret | yes |
-| Of a `file` secret: a line of 8 or more characters, or a word of 12 or more characters that has a digit | yes |
-| Of a `file` secret: another part of a line, for example a credential of letters only | only when the script prints the whole line |
+| Of a `file` secret, or of a value with more than one line: a line of 8 or more characters, or a word of 12 or more characters that has a digit | yes |
+| Of such a secret: a line that is only a key, for example `github.com:` | **no**: it is not a secret, and an address in the output stays correct |
+| Of such a secret: another part of a line, for example a credential of letters only | only when the script prints the whole line |
 | The content of host files (`home`) | **no**: deliver a credential as a `file` secret |
 
 Masking is a second line of

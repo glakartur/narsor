@@ -49,7 +49,7 @@ use narsor_controller_runtime::backend::{
 };
 use narsor_controller_runtime::environment::{assemble, EnvironmentConfig};
 use narsor_controller_runtime::LaunchSpecs;
-use narsor_model::domain::runtime_catalog::load_runtime;
+use narsor_model::domain::runtime_catalog::load_home_sources;
 use narsor_model::domain::{PinnedImageComponent, ResolvedEnvironment, TaskId, TaskLaunchSpec};
 use narsor_protocol::controller::{ImageCapability, ImageUser, RuntimeKind, TaskImageRecord};
 
@@ -644,12 +644,13 @@ impl LocalBackend {
 }
 
 /// Refuses host files the published record of `runtime` asks to copy into
-/// HOME, of a task or of the automations' scripts, unless this controller's own definition asks for them: the record
-/// comes from the server, and a `home` source is a path on this computer.
-/// Each `home` entry of a component must be one of the same component in
-/// `runtime` in the catalogue at `catalog_dir`, the definition the
-/// one-shot build of this computer reads. With a control plane beyond this
-/// machine (`remote`) no `home` source is accepted at all.
+/// HOME, of a task or of the automations' scripts, unless this controller's
+/// own definition asks for them: the record comes from the server, and a
+/// `home` source is a path on this computer. Each `home` entry of a
+/// component must be one of the same component in `runtime` in the catalogue
+/// at `catalog_dir`, the definition the one-shot build of this computer
+/// reads. A problem of another component refuses nothing. With a control
+/// plane beyond this machine (`remote`) no `home` source is accepted at all.
 pub(super) fn check_home_sources(
     components: &[PinnedImageComponent],
     catalog_dir: &std::path::Path,
@@ -670,7 +671,12 @@ pub(super) fn check_home_sources(
             first.name
         ));
     }
-    let local = load_runtime(catalog_dir, runtime).map_err(|error| {
+    let names = components
+        .iter()
+        .filter(|component| !component.home.is_empty())
+        .map(|component| component.name.as_str())
+        .collect();
+    let local = load_home_sources(catalog_dir, runtime, &names).map_err(|error| {
         format!(
             "the published {name} copies host files into HOME (component '{}'), and this \
              computer's own definition cannot confirm it: {error}",
@@ -686,14 +692,11 @@ pub(super) fn check_home_sources(
         }
     };
     for component in components {
-        let own = (local.image.components.iter()).find(|own| own.name == component.name);
-        let unknown = component.home.iter().find(|home| {
-            !own.is_some_and(|own| {
-                own.home
-                    .iter()
-                    .any(|mine| mine.from == home.from && mine.to == home.to)
-            })
-        });
+        let own = local.get(&component.name);
+        let unknown = component
+            .home
+            .iter()
+            .find(|home| !own.is_some_and(|own| own.contains(home)));
         if let Some(home) = unknown {
             return Err(format!(
                 "the published {name} copies '{}' into HOME for component '{}', which \
@@ -1021,15 +1024,20 @@ mod tests {
         fs::create_dir_all(catalog.join("runtime/components/glab")).unwrap();
         fs::write(
             catalog.join("runtime/runtime-runner.yaml"),
-            "base: debian:trixie-slim\ncomponents: [glab]\n",
+            "base: debian:trixie-slim\ncomponents: [glab, team/lint]\n",
         )
         .unwrap();
+        let component = catalog.join("runtime/components/glab/component.yaml");
         fs::write(
-            catalog.join("runtime/components/glab/component.yaml"),
+            &component,
             "install: { inline: \"true\" }\n\
              home: [{ from: ~/.config/glab-cli, to: .config/glab-cli }]\n",
         )
         .unwrap();
+        // What others push to a catalog set stops no copy.
+        let of_set = catalog.join("sets/team/components/lint");
+        fs::create_dir_all(&of_set).unwrap();
+        fs::write(of_set.join("component.yaml"), "install: [broken").unwrap();
         let with_home = |from: &str| {
             [PinnedImageComponent {
                 name: "glab".into(),
@@ -1058,6 +1066,21 @@ mod tests {
         assert!(other.contains("runtime-automation"), "{other}");
         let remote = check("~/.config/glab-cli", RuntimeKind::Runner, true).unwrap_err();
         assert!(remote.contains("beyond this machine"), "{remote}");
+
+        let refused = || check("~/.config/glab-cli", RuntimeKind::Runner, false).unwrap_err();
+        fs::write(&component, "home: [broken").unwrap();
+        let unreadable = refused();
+        assert!(unreadable.contains("component 'glab'"), "{unreadable}");
+        fs::write(
+            catalog.join("runtime/runtime-runner.yaml"),
+            "base: debian:trixie-slim\ncomponents: []\n",
+        )
+        .unwrap();
+        let unlisted = refused();
+        assert!(unlisted.contains("does not ask for"), "{unlisted}");
+        fs::write(catalog.join("runtime/runtime.yaml"), "").unwrap();
+        let old = refused();
+        assert!(old.contains("older Narsor"), "{old}");
     }
 
     /// With a control plane beyond this machine a pinned environment is

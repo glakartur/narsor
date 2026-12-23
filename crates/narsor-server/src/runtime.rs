@@ -13,9 +13,10 @@
 //!
 //! With `server.observer.enabled: true` the daemon runs
 //! `narsor-observer-worker` as its child while no controller runs the
-//! worker from the task image ([`crate::observer_worker`]). It starts once
-//! the API listens, after the local controller, and stops first at
-//! shutdown, while the API still takes its results.
+//! worker from the published image of `runtime-automation`
+//! ([`crate::observer_worker`]). It starts once the API listens, after the
+//! local controller, and stops first at shutdown, while the API still takes
+//! its results.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::Path;
