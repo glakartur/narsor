@@ -246,7 +246,7 @@ impl ImageController for FakeController {
             record.user = command.image_for.user;
             let prefix = match &command.image_for.place {
                 ImagePlace::Registry { prefix } => prefix.clone(),
-                ImagePlace::Local => None,
+                ImagePlace::Local { .. } => None,
             };
             let pushed = prefix.is_some();
             TaskImageStateStore::new(&command.state_root, command.runtime)
@@ -277,13 +277,14 @@ impl ImageController for FakeController {
     }
 }
 
-/// A Docker daemon with a fixed id (`None`: Docker is not available).
-pub struct FakeDocker(pub Option<String>);
+/// The container engines of this computer, with fixed daemon ids (none:
+/// neither Docker nor Podman is available).
+pub struct FakeDocker(pub Vec<String>);
 
 impl DockerDaemon for FakeDocker {
-    fn daemon_id(&self) -> BoxFuture<'_, Option<String>> {
-        let id = self.0.clone();
-        Box::pin(async move { id })
+    fn daemon_ids(&self) -> BoxFuture<'_, Vec<String>> {
+        let ids = self.0.clone();
+        Box::pin(async move { ids })
     }
 }
 
@@ -331,6 +332,16 @@ impl FlowHarness {
         local_daemon: Option<&str>,
         settings: TaskImageSettings,
     ) -> Self {
+        Self::with_local_daemons(target, local_daemon.as_slice(), settings)
+    }
+
+    /// [`Self::new`] for a computer with several engines, such as Docker
+    /// and Podman, each with its daemon id.
+    pub fn with_local_daemons(
+        target: Option<ImageCapability>,
+        local_daemons: &[&str],
+        settings: TaskImageSettings,
+    ) -> Self {
         let dir = TempDir::new();
         let server = Arc::new(FakeServer::with_target(target));
         let controller = Arc::new(FakeController::new());
@@ -338,7 +349,9 @@ impl FlowHarness {
             RuntimeKind::Runner,
             server.clone(),
             controller.clone(),
-            Arc::new(FakeDocker(local_daemon.map(str::to_string))),
+            Arc::new(FakeDocker(
+                local_daemons.iter().map(|id| id.to_string()).collect(),
+            )),
             dir.path(),
             settings,
         );

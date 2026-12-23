@@ -35,6 +35,7 @@ use narsor_protocol::controller::{
     TaskSummary, TASK_IMAGE_GENERATION_CONFLICT_CODE, TASK_IMAGE_INVALID_CODE,
 };
 use narsor_shared::api_error::ClientError;
+use narsor_shared::config::local_controller::{self, ContainerEngine};
 use narsor_shared::config::Resolved;
 use narsor_shared::task_image_state::{
     PendingPublication, TaskImageState, TaskImageStateError, TaskImageStateStore, EXIT_OLD_RUNTIME,
@@ -169,8 +170,8 @@ impl TaskImageServer for ApiClient {
 /// Where a build must put the image.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ImagePlace {
-    /// This computer's Docker daemon.
-    Local,
+    /// This computer's container engine `engine`.
+    Local { engine: ContainerEngine },
     /// A registry, below `prefix`. Without one only a build that keeps the
     /// published image can run.
     Registry { prefix: Option<String> },
@@ -188,7 +189,12 @@ impl ImageFor {
     fn args(&self) -> Vec<OsString> {
         let mut args: Vec<OsString> = vec!["--user".into(), self.user.to_string().into()];
         match &self.place {
-            ImagePlace::Local => args.extend(["--target".into(), "local".into()]),
+            ImagePlace::Local { engine } => args.extend([
+                "--target".into(),
+                "local".into(),
+                "--engine".into(),
+                engine.as_str().into(),
+            ]),
             ImagePlace::Registry { prefix } => {
                 args.extend(["--target".into(), "registry".into()]);
                 if let Some(prefix) = prefix {
@@ -408,38 +414,54 @@ impl ImageController for ControllerProcess {
     }
 }
 
-/// This computer's Docker daemon: [`LocalDocker`] in the programs.
+/// This computer's container engines: [`LocalDocker`] in the programs.
 pub trait DockerDaemon: Send + Sync {
-    /// The daemon id (`docker info`); `None` when Docker is not available.
-    fn daemon_id(&self) -> BoxFuture<'_, Option<String>>;
+    /// The daemon id of each engine that answers here: Docker's
+    /// (`docker info`) and the Podman image store's. Empty when neither is
+    /// available.
+    fn daemon_ids(&self) -> BoxFuture<'_, Vec<String>>;
 }
 
-/// How long `docker info` may take before Docker counts as not available.
+/// How long `info` may take before an engine counts as not available.
 const DOCKER_INFO_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// The `docker` CLI on this computer.
+/// The `docker` and `podman` CLIs on this computer.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LocalDocker;
 
 impl DockerDaemon for LocalDocker {
-    fn daemon_id(&self) -> BoxFuture<'_, Option<String>> {
+    fn daemon_ids(&self) -> BoxFuture<'_, Vec<String>> {
         Box::pin(async {
-            // A hung daemon must not block the flow: give up after a while,
-            // and `kill_on_drop` ends the `docker` process.
-            let info = tokio::process::Command::new("docker")
-                .args(["info", "--format", "{{.ID}}"])
-                .stdin(Stdio::null())
-                .stderr(Stdio::null())
-                .kill_on_drop(true)
-                .output();
-            let output = tokio::time::timeout(DOCKER_INFO_TIMEOUT, info)
-                .await
-                .ok()?
-                .ok()?;
-            let id = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            (output.status.success() && !id.is_empty()).then_some(id)
+            let (docker, podman) = tokio::join!(
+                engine_info("docker", "{{.ID}}"),
+                engine_info("podman", local_controller::PODMAN_IDENTITY_FORMAT),
+            );
+            let podman = podman.and_then(|identity| {
+                let machine_id = std::fs::read_to_string(local_controller::MACHINE_ID_FILE).ok()?;
+                local_controller::podman_daemon_id(&machine_id, &identity)
+            });
+            docker.into_iter().chain(podman).collect()
         })
     }
+}
+
+/// What `<program> info --format <format>` printed; `None` when the engine
+/// is missing, fails or does not answer in time.
+async fn engine_info(program: &str, format: &str) -> Option<String> {
+    // A hung engine must not block the flow: give up after a while, and
+    // `kill_on_drop` ends the process.
+    let info = tokio::process::Command::new(program)
+        .args(["info", "--format", format])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    let output = tokio::time::timeout(DOCKER_INFO_TIMEOUT, info)
+        .await
+        .ok()?
+        .ok()?;
+    let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    (output.status.success() && !text.is_empty()).then_some(text)
 }
 
 // ---------------------------------------------------------------------
@@ -458,7 +480,11 @@ pub enum PublicationTarget {
     Unknown,
     /// The controller uses this computer's Docker daemon: publish a local
     /// image id.
-    Local { user: ImageUser },
+    Local {
+        user: ImageUser,
+        /// The engine of this computer whose daemon is the controller's.
+        engine: ContainerEngine,
+    },
     /// The controller runs images from a registry: push and publish a
     /// digest reference.
     Registry { user: ImageUser },
@@ -483,7 +509,10 @@ impl PublicationTarget {
             None | Some(ImageCapability::Unrecognized) => Self::Unknown,
             Some(ImageCapability::Docker { daemon_id, user }) => {
                 if local_daemon == Some(daemon_id.as_str()) {
-                    Self::Local { user: *user }
+                    Self::Local {
+                        user: *user,
+                        engine: ContainerEngine::of_daemon_id(daemon_id),
+                    }
                 } else {
                     Self::Registry { user: *user }
                 }
@@ -639,6 +668,15 @@ struct Remote {
     lasting_target: PublicationTarget,
 }
 
+/// The engine whose daemon id the controller's Docker-mode capability
+/// names; Docker for any other capability.
+fn capability_engine(capability: Option<&ImageCapability>) -> ContainerEngine {
+    match capability {
+        Some(ImageCapability::Docker { daemon_id, .. }) => ContainerEngine::of_daemon_id(daemon_id),
+        _ => ContainerEngine::Docker,
+    }
+}
+
 impl Remote {
     fn of(status: TaskImageStatus, local_daemon: Option<&str>) -> Self {
         let capability = status.target.as_ref();
@@ -650,7 +688,10 @@ impl Remote {
                 if local_daemon.is_none()
                     && published_locally(capability, status.record.as_ref()) =>
             {
-                PublicationTarget::Local { user }
+                PublicationTarget::Local {
+                    user,
+                    engine: capability_engine(capability),
+                }
             }
             lasting => lasting,
         };
@@ -682,8 +723,8 @@ pub struct TaskImageFlow {
     server: Arc<dyn TaskImageServer>,
     controller: Arc<dyn ImageController>,
     docker: Arc<dyn DockerDaemon>,
-    /// This computer's Docker daemon id, once it was read.
-    daemon_id: Arc<OnceCell<String>>,
+    /// The daemon ids of this computer's engines, once they were read.
+    daemon_ids: Arc<OnceCell<Vec<String>>>,
     state_root: PathBuf,
     /// The runtime whose image the flow checks, builds and publishes.
     runtime: RuntimeKind,
@@ -709,7 +750,7 @@ impl TaskImageFlow {
             server,
             controller,
             docker,
-            daemon_id: Arc::default(),
+            daemon_ids: Arc::default(),
             state_root,
             settings,
         }
@@ -773,10 +814,10 @@ impl TaskImageFlow {
             .await
             .map_err(|error| TaskImageError::server("cannot read the published image", error))?;
         let local = match &status.target {
-            Some(ImageCapability::Docker { .. }) => self.local_daemon().await,
+            Some(ImageCapability::Docker { daemon_id, .. }) => self.local_daemon(daemon_id).await,
             _ => None,
         };
-        Ok(Remote::of(status, local))
+        Ok(Remote::of(status, local.as_deref()))
     }
 
     /// The registry prefix of a build: `push`, else the one of the last
@@ -794,8 +835,10 @@ impl TaskImageFlow {
         state: &TaskImageState,
     ) -> Option<ImageFor> {
         let (place, user) = match (target, push) {
-            (PublicationTarget::Local { user }, None) => (ImagePlace::Local, *user),
-            (PublicationTarget::Local { user }, prefix @ Some(_)) => {
+            (PublicationTarget::Local { user, engine }, None) => {
+                (ImagePlace::Local { engine: *engine }, *user)
+            }
+            (PublicationTarget::Local { user, .. }, prefix @ Some(_)) => {
                 (ImagePlace::Registry { prefix }, *user)
             }
             (PublicationTarget::Registry { user }, push) => {
@@ -807,14 +850,26 @@ impl TaskImageFlow {
         Some(ImageFor { place, user })
     }
 
-    /// This computer's Docker daemon id; read once, and again after a
-    /// failure.
-    async fn local_daemon(&self) -> Option<&str> {
-        self.daemon_id
-            .get_or_try_init(|| async { self.docker.daemon_id().await.ok_or(()) })
+    /// The daemon id of this computer to compare with the controller's
+    /// `wanted`: that id when one of this computer's engines has it, else
+    /// any local one. The ids are read once, and again while none answers.
+    async fn local_daemon(&self, wanted: &str) -> Option<String> {
+        let ids = self
+            .daemon_ids
+            .get_or_try_init(|| async {
+                let ids = self.docker.daemon_ids().await;
+                if ids.is_empty() {
+                    Err(())
+                } else {
+                    Ok(ids)
+                }
+            })
             .await
-            .ok()
-            .map(String::as_str)
+            .ok()?;
+        ids.iter()
+            .find(|id| *id == wanted)
+            .or_else(|| ids.first())
+            .cloned()
     }
 
     async fn overview(
@@ -1082,7 +1137,10 @@ mod tests {
     fn the_target_follows_the_controller_and_this_computers_docker() {
         let docker = Some(docker("daemon-a", USER));
         let registry = Some(ImageCapability::Registry { user: USER });
-        let local = PublicationTarget::Local { user: USER };
+        let local = PublicationTarget::Local {
+            user: USER,
+            engine: ContainerEngine::Docker,
+        };
         let cases = [
             (None, None, Some("daemon-a"), PublicationTarget::Unknown),
             (
@@ -1149,6 +1207,80 @@ mod tests {
         }
     }
 
+    /// A computer with Docker and Podman publishes a local image to a
+    /// controller on either of them, and pushes for any other daemon.
+    #[tokio::test]
+    async fn the_target_is_local_when_any_engine_here_is_the_controllers() {
+        let podman = "podman-0123456789abcdef0123456789abcdef";
+        let settings = || TaskImageSettings {
+            check_interval: Some(86_400),
+            registry: None,
+            definition: None,
+        };
+        for (controller, expected) in [
+            (
+                podman,
+                PublicationTarget::Local {
+                    user: USER,
+                    engine: ContainerEngine::Podman,
+                },
+            ),
+            (
+                "daemon-a",
+                PublicationTarget::Local {
+                    user: USER,
+                    engine: ContainerEngine::Docker,
+                },
+            ),
+            ("daemon-b", PublicationTarget::Registry { user: USER }),
+        ] {
+            let fx = FlowHarness::with_local_daemons(
+                Some(docker(controller, USER)),
+                &["daemon-a", podman],
+                settings(),
+            );
+
+            let overview = fx.flow.status().await.unwrap();
+
+            assert_eq!(overview.target, expected, "{controller}");
+        }
+    }
+
+    /// The build goes to the engine whose daemon is the controller's, not
+    /// to the engine the client's own configuration names.
+    #[tokio::test]
+    async fn a_local_build_uses_the_engine_of_the_controllers_daemon() {
+        let podman = "podman-0123456789abcdef0123456789abcdef";
+        let fx = FlowHarness::with_local_daemons(
+            Some(docker(podman, USER)),
+            &["daemon-a", podman],
+            TaskImageSettings {
+                check_interval: Some(86_400),
+                registry: None,
+                definition: None,
+            },
+        );
+
+        fx.flow.build(None).await.expect("built");
+
+        assert_eq!(
+            fx.controller.builds()[0].image_for.place,
+            ImagePlace::Local {
+                engine: ContainerEngine::Podman
+            }
+        );
+        let args: Vec<String> = fx.controller.builds()[0]
+            .args()
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        let engine = args
+            .iter()
+            .position(|arg| arg == "--engine")
+            .expect("--engine");
+        assert_eq!(args[engine + 1], "podman");
+    }
+
     #[tokio::test]
     async fn a_build_is_refused_while_the_controllers_docker_does_not_answer() {
         let fx = harness(Some(docker("daemon-a", USER)), Some("daemon-a"), None);
@@ -1185,7 +1317,9 @@ mod tests {
                 docker("daemon-a", USER),
                 local,
                 Some(false),
-                ImagePlace::Local,
+                ImagePlace::Local {
+                    engine: ContainerEngine::Docker,
+                },
             ),
             (
                 registry,

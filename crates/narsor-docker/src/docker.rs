@@ -9,9 +9,11 @@
 //! The trait is synchronous: a call can last as long as an image build, so
 //! callers run it off the async thread (`spawn_blocking` or a job thread).
 //!
-//! Only rootful Docker is supported: rootless Docker and Podman map the host
-//! uid differently and break the ownership of task storage, so
-//! [`DockerTransport::check_available`] refuses them.
+//! Two engines run behind it ([`ContainerEngine`]): the `docker` CLI against a
+//! rootful daemon, and the `podman` CLI, rootless or rootful. Rootless Docker
+//! maps the host uid differently and breaks the ownership of task storage, so
+//! [`DockerTransport::check_available`] refuses it. Rootless Podman keeps the
+//! host uid in the container with `--userns=keep-id`.
 //!
 //! The container hardening of KTD5 is not a choice of the caller: a
 //! [`RunRequest`] has no field for a privileged container or a host PID, IPC
@@ -23,16 +25,23 @@ use std::ffi::OsString;
 use std::fmt;
 use std::io;
 use std::os::unix::process::CommandExt as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use narsor_shared::config::local_controller::{podman_daemon_id, ContainerEngine, MACHINE_ID_FILE};
 use serde_json::Value;
 
-/// The program every call runs. There is no configurable CLI command in v1.
-const DOCKER: &str = "docker";
+/// The oldest Podman the work mode runs on: the first with every option and
+/// output format this transport uses (`--userns=keep-id`, `--pull never`,
+/// `events --format json`, `push --digestfile`).
+pub const PODMAN_MIN_VERSION: (u64, u64) = (4, 4);
+
+/// The program that reads a registry digest for Podman, which has no
+/// `buildx imagetools`.
+const SKOPEO: &str = "skopeo";
 
 /// How long a short call (`info`, `inspect`, `ls`, `rm`, `logs`, `run`)
 /// may take before it counts as an unreachable daemon.
@@ -55,13 +64,18 @@ pub type DockerResult<T> = Result<T, DockerError>;
 /// Why a transport call failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DockerError {
-    /// The `docker` program is not installed or not on `PATH`.
-    NotInstalled,
+    /// The engine's program (named here) is not installed or not on `PATH`.
+    NotInstalled(String),
     /// The daemon cannot be reached. A container is never reported missing
     /// because of this.
     Unreachable(String),
-    /// The daemon runs rootless, which the work mode does not support.
+    /// The Docker daemon runs rootless, which the work mode does not support.
     Rootless,
+    /// The engine is Docker, but the `docker` command is Podman's
+    /// `podman-docker` shim.
+    PodmanShim,
+    /// The Podman found is older than [`PODMAN_MIN_VERSION`].
+    TooOld { found: String, needed: String },
     /// The container or image does not exist.
     Missing(String),
     /// Any other failure: the command and what it said.
@@ -71,17 +85,29 @@ pub enum DockerError {
 impl fmt::Display for DockerError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NotInstalled => write!(
+            Self::NotInstalled(program) => write!(
                 f,
-                "docker not found: install Docker and put the `docker` command on PATH"
+                "{program} not found: install it and put the `{program}` command on PATH, or \
+                 set controller.local.engine to the engine this host has"
             ),
             Self::Unreachable(message) => {
-                write!(f, "the Docker daemon cannot be reached: {message}")
+                write!(f, "the container engine cannot be reached: {message}")
             }
             Self::Rootless => write!(
                 f,
-                "the Docker daemon runs rootless; the docker work mode needs rootful Docker \
-                 (rootless Docker and Podman map the host user differently)"
+                "the Docker daemon runs rootless; the docker work mode needs rootful Docker or \
+                 Podman (rootless Docker maps the host user differently). Use rootful Docker, \
+                 or install Podman and set controller.local.engine: podman"
+            ),
+            Self::PodmanShim => write!(
+                f,
+                "the `docker` command is Podman (podman-docker); set controller.local.engine: \
+                 podman"
+            ),
+            Self::TooOld { found, needed } => write!(
+                f,
+                "Podman {found} is too old for the docker work mode; it needs Podman {needed} \
+                 or newer"
             ),
             Self::Missing(message) => write!(f, "{message}"),
             Self::Failed { command, message } => write!(f, "`{command}` failed: {message}"),
@@ -98,7 +124,8 @@ pub enum ContainerState {
     Running,
     /// Created but not started yet (`created`, `restarting`).
     Starting,
-    /// The process ended (`exited`, `dead`, `removing`) with this code.
+    /// The process ended (`exited`, `dead`, `removing`; Podman's `stopped`,
+    /// `stopping`) with this code.
     Exited(i32),
     /// No container has this name.
     Missing,
@@ -128,6 +155,10 @@ pub struct ContainerEvent {
 /// The container events [`DockerCli`] follows: the ones that change what an
 /// observation sees.
 const FOLLOWED_EVENTS: [&str; 4] = ["start", "die", "destroy", "oom"];
+
+/// The same events as Podman names them; [`parse_container_event`] reports
+/// them with Docker's names.
+const PODMAN_FOLLOWED_EVENTS: [&str; 4] = ["start", "died", "remove", "oom"];
 
 /// One `docker build`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -259,31 +290,38 @@ pub trait DockerTransport: fmt::Debug + Send + Sync {
     ) -> DockerResult<()>;
 }
 
-/// The transport that runs the `docker` CLI.
+/// The transport that runs the engine's CLI (`docker` or `podman`).
 ///
 /// Every call has a deadline ([`CALL_TIMEOUT`], [`BUILD_TIMEOUT`] for a
 /// pull or a build): a call that does not end in time is killed and reads as
 /// an unreachable daemon, which callers treat as "try again later".
 #[derive(Debug, Clone)]
 pub struct DockerCli {
+    engine: ContainerEngine,
+    /// Whether this process runs as a user other than root: rootless
+    /// Podman then keeps the host uid with `--userns=keep-id`.
+    rootless: bool,
     program: PathBuf,
     call_timeout: Duration,
     build_timeout: Duration,
 }
 
-impl Default for DockerCli {
-    fn default() -> Self {
+impl DockerCli {
+    /// A transport that runs `engine`'s CLI.
+    pub fn new(engine: ContainerEngine) -> Self {
+        // SAFETY: `geteuid` has no preconditions and cannot fail.
+        let euid = unsafe { libc::geteuid() };
         Self {
-            program: PathBuf::from(DOCKER),
+            engine,
+            rootless: euid != 0,
+            program: PathBuf::from(engine.as_str()),
             call_timeout: CALL_TIMEOUT,
             build_timeout: BUILD_TIMEOUT,
         }
     }
-}
 
-impl DockerCli {
-    /// A transport that runs `program` instead of `docker`, with these
-    /// deadlines.
+    /// A Docker transport that runs `program` instead of `docker`, with
+    /// these deadlines.
     #[cfg(test)]
     pub(crate) fn with_program(
         program: impl Into<PathBuf>,
@@ -294,56 +332,140 @@ impl DockerCli {
             program: program.into(),
             call_timeout,
             build_timeout,
+            ..Self::new(ContainerEngine::Docker)
         }
+    }
+
+    /// The engine this transport runs.
+    pub fn engine(&self) -> ContainerEngine {
+        self.engine
+    }
+
+    fn name(&self) -> &'static str {
+        self.engine.as_str()
     }
 
     /// Runs a short call and returns its standard output.
     fn docker<S: AsRef<std::ffi::OsStr>>(&self, args: &[S]) -> DockerResult<String> {
-        docker_output(run(&self.program, args, self.call_timeout)?, args)
+        call_output(
+            self.name(),
+            run(self.name(), &self.program, args, self.call_timeout)?,
+            args,
+        )
     }
 
     /// Runs a pull or a build and returns its standard output.
     fn docker_long<S: AsRef<std::ffi::OsStr>>(&self, args: &[S]) -> DockerResult<String> {
-        docker_output(run(&self.program, args, self.build_timeout)?, args)
+        call_output(
+            self.name(),
+            run(self.name(), &self.program, args, self.build_timeout)?,
+            args,
+        )
+    }
+
+    fn run_flags(&self) -> RunFlags {
+        RunFlags::of(self.engine, self.rootless)
     }
 }
 
 impl DockerTransport for DockerCli {
     fn check_available(&self) -> DockerResult<String> {
-        let output = self.docker(&[
-            "info",
-            "--format",
-            r#"{"version":{{json .ServerVersion}},"security":{{json .SecurityOptions}}}"#,
-        ])?;
-        parse_info(&output)
+        match self.engine {
+            ContainerEngine::Docker => {
+                if is_podman_shim(&self.docker(&["--version"])?) {
+                    return Err(DockerError::PodmanShim);
+                }
+                let output = self.docker(&[
+                    "info",
+                    "--format",
+                    r#"{"version":{{json .ServerVersion}},"security":{{json .SecurityOptions}}}"#,
+                ])?;
+                parse_info(&output)
+            }
+            ContainerEngine::Podman => {
+                let output = self.docker(&[
+                    "info",
+                    "--format",
+                    r#"{"version":{{json .Version.Version}}}"#,
+                ])?;
+                parse_podman_info(&output)
+            }
+        }
     }
 
     fn daemon_id(&self) -> DockerResult<String> {
-        let output = self.docker(&["info", "--format", "{{.ID}}"])?;
-        let id = output.trim();
-        if id.is_empty() {
-            return Err(unexpected("info", "no daemon id"));
+        match self.engine {
+            ContainerEngine::Docker => {
+                let output = self.docker(&["info", "--format", "{{.ID}}"])?;
+                let id = output.trim();
+                if id.is_empty() {
+                    return Err(unexpected("info", "no daemon id"));
+                }
+                Ok(id.to_string())
+            }
+            ContainerEngine::Podman => {
+                let identity = self.docker(&[
+                    "info",
+                    "--format",
+                    narsor_shared::config::local_controller::PODMAN_IDENTITY_FORMAT,
+                ])?;
+                let machine_id = std::fs::read_to_string(MACHINE_ID_FILE).map_err(|error| {
+                    DockerError::Failed {
+                        command: "podman info".into(),
+                        message: format!("cannot read {MACHINE_ID_FILE}: {error}"),
+                    }
+                })?;
+                podman_daemon_id(&machine_id, &identity)
+                    .ok_or_else(|| unexpected("info", "no hostname or graph root"))
+            }
         }
-        Ok(id.to_string())
     }
 
-    /// `docker buildx imagetools inspect` asks the registry for the
+    /// Docker: `docker buildx imagetools inspect` asks the registry for the
     /// descriptor the tag points to, with the user's own `docker login`,
     /// and pulls nothing. `.Manifest` is that root descriptor: the index of
     /// a multi-platform image, else the single manifest. (`docker manifest
     /// inspect` is not used: it shows the platform manifests of an index,
     /// not the index digest.)
+    ///
+    /// Podman has no `imagetools`: `skopeo inspect` reads the digest of the
+    /// root manifest, with the user's own registry login, and pulls nothing.
     fn registry_digest(&self, reference: &str) -> DockerResult<String> {
         check_reference(reference)?;
-        let output = self.docker(&[
-            "buildx",
-            "imagetools",
-            "inspect",
-            "--format",
-            "{{json .Manifest}}",
-            reference,
-        ])?;
-        parse_manifest_digest(&output)
+        match self.engine {
+            ContainerEngine::Docker => {
+                let output = self.docker(&[
+                    "buildx",
+                    "imagetools",
+                    "inspect",
+                    "--format",
+                    "{{json .Manifest}}",
+                    reference,
+                ])?;
+                parse_manifest_digest(&output)
+            }
+            ContainerEngine::Podman => {
+                let args = [
+                    "inspect".to_string(),
+                    "--format".to_string(),
+                    "{{.Digest}}".to_string(),
+                    format!("docker://{reference}"),
+                ];
+                let output = match run(SKOPEO, Path::new(SKOPEO), &args, self.call_timeout) {
+                    Ok(output) => call_output(SKOPEO, output, &args)?,
+                    Err(DockerError::NotInstalled(_)) => {
+                        return Err(DockerError::Failed {
+                            command: "skopeo inspect".into(),
+                            message: "skopeo is not installed; Podman reads registry digests \
+                                      with skopeo"
+                                .into(),
+                        })
+                    }
+                    Err(error) => return Err(error),
+                };
+                parse_skopeo_digest(&output)
+            }
+        }
     }
 
     fn pull_image(&self, reference: &str) -> DockerResult<()> {
@@ -364,6 +486,9 @@ impl DockerTransport for DockerCli {
 
     fn push_image(&self, reference: &str) -> DockerResult<String> {
         check_reference(reference)?;
+        if self.engine == ContainerEngine::Podman {
+            return self.podman_push(reference);
+        }
         let pushed = self.docker_long(&["push", reference])?;
         let repo_digests = if push_output_digest(&pushed).is_some() {
             String::new()
@@ -395,7 +520,7 @@ impl DockerTransport for DockerCli {
 
     fn list_images(&self, labels: &[String]) -> DockerResult<Vec<String>> {
         let output = self.docker(&list_images_args(labels))?;
-        let mut ids: Vec<String> = lines(&output);
+        let mut ids: Vec<String> = lines(&output).iter().map(|id| image_id(id)).collect();
         // One line per tag: an image with two tags is listed twice.
         ids.sort();
         ids.dedup();
@@ -412,7 +537,7 @@ impl DockerTransport for DockerCli {
 
     fn run_container(&self, request: &RunRequest) -> DockerResult<String> {
         check_reference(&request.image)?;
-        let output = self.docker(&run_args(request))?;
+        let output = self.docker(&run_args(request, self.run_flags()))?;
         Ok(output.trim().to_string())
     }
 
@@ -433,22 +558,22 @@ impl DockerTransport for DockerCli {
         label: &str,
         on_event: &mut dyn FnMut(Option<ContainerEvent>) -> bool,
     ) -> DockerResult<()> {
-        let args = container_events_args(label);
+        let args = container_events_args(self.engine, label);
         let mut child = Command::new(&self.program)
             .args(&args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|error| spawn_failure(&error, &args))?;
+            .map_err(|error| spawn_failure(self.name(), &error, &args))?;
         let stderr = read_all(child.stderr.take().expect("stderr is piped"));
         let lines = read_lines(child.stdout.take().expect("stdout is piped"));
         let early = match pump_events(&lines, EVENTS_IDLE_TICK, on_event) {
             PumpEnd::Ended => None,
             PumpEnd::Unwanted => Some(Ok(())),
             PumpEnd::Failed(message) => Some(Err(DockerError::Failed {
-                command: command_line(&args),
-                message: format!("cannot read the docker events: {message}"),
+                command: command_line(self.name(), &args),
+                message: format!("cannot read the {} events: {message}", self.name()),
             })),
         };
         if let Some(outcome) = early {
@@ -458,11 +583,12 @@ impl DockerTransport for DockerCli {
             return outcome;
         }
         let status = child.wait().map_err(|error| DockerError::Failed {
-            command: command_line(&args),
-            message: format!("cannot wait for docker: {error}"),
+            command: command_line(self.name(), &args),
+            message: format!("cannot wait for {}: {error}", self.name()),
         })?;
         let stderr = stderr.join().unwrap_or_default();
-        docker_output(
+        call_output(
+            self.name(),
             CallOutput {
                 status,
                 stdout: Vec::new(),
@@ -475,15 +601,66 @@ impl DockerTransport for DockerCli {
 
     fn container_logs(&self, name: &str, tail: usize) -> DockerResult<String> {
         let args = container_logs_args(name, tail);
-        // `docker logs` replays the container's standard error on its own
-        // standard error, which is where a loader writes.
-        let output = run(&self.program, &args, self.call_timeout)?;
+        // `logs` replays the container's standard error on its own standard
+        // error, which is where a loader writes.
+        let output = run(self.name(), &self.program, &args, self.call_timeout)?;
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
         if output.status.success() {
             return Ok(tail_text(&format!("{stdout}{stderr}")));
         }
-        Err(classify_failure(&command_line(&args), &tail_text(&stderr)))
+        Err(classify_failure(
+            &command_line(self.name(), &args),
+            &tail_text(&stderr),
+        ))
+    }
+}
+
+impl DockerCli {
+    /// `podman push` prints no digest: it writes it to `--digestfile`.
+    fn podman_push(&self, reference: &str) -> DockerResult<String> {
+        let digest_file =
+            std::env::temp_dir().join(format!("narsor-push-{}.digest", uuid::Uuid::new_v4()));
+        let mut args: Vec<OsString> = vec!["push".into(), "--digestfile".into()];
+        args.push(digest_file.clone().into_os_string());
+        args.push(reference.into());
+        let pushed = self.docker_long(&args);
+        let digest = std::fs::read_to_string(&digest_file);
+        let _ = std::fs::remove_file(&digest_file);
+        pushed?;
+        let digest = digest.map_err(|error| {
+            unexpected("push", format!("no digest file after the push: {error}"))
+        })?;
+        let digest = digest.trim();
+        if !is_sha256(digest) {
+            return Err(unexpected(
+                "push",
+                format!("{digest:?} is no sha256 digest"),
+            ));
+        }
+        Ok(format!("{}@{digest}", repository_of(reference)))
+    }
+}
+
+/// What the engine adds to `run` beyond the fixed hardening of KTD5.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RunFlags {
+    /// Rootless Podman: map the host user to the same uid in the container,
+    /// so files on task storage keep their owner.
+    keep_id: bool,
+    /// Podman: no SELinux label separation. Podman confines containers by
+    /// default and SELinux then denies the bind mounts; Docker runs without
+    /// label separation by default, so this matches Docker.
+    no_selinux_label: bool,
+}
+
+impl RunFlags {
+    pub(crate) fn of(engine: ContainerEngine, rootless: bool) -> Self {
+        let podman = engine == ContainerEngine::Podman;
+        Self {
+            keep_id: podman && rootless,
+            no_selinux_label: podman,
+        }
     }
 }
 
@@ -547,29 +724,37 @@ fn pump_events(
     }
 }
 
-pub(crate) fn container_events_args(label: &str) -> Vec<OsString> {
+pub(crate) fn container_events_args(engine: ContainerEngine, label: &str) -> Vec<OsString> {
+    let (format, events) = match engine {
+        ContainerEngine::Docker => ("{{json .}}", FOLLOWED_EVENTS),
+        ContainerEngine::Podman => ("json", PODMAN_FOLLOWED_EVENTS),
+    };
     let mut args: Vec<OsString> = vec![
         "events".into(),
         "--format".into(),
-        "{{json .}}".into(),
+        format.into(),
         "--filter".into(),
         "type=container".into(),
         "--filter".into(),
         format!("label={label}").into(),
     ];
-    for event in FOLLOWED_EVENTS {
+    for event in events {
         args.push("--filter".into());
         args.push(format!("event={event}").into());
     }
     args
 }
 
-/// One line of `docker events --format '{{json .}}'`; `None` when it is no
-/// container event.
+/// One line of `docker events --format '{{json .}}'` or of `podman events
+/// --format json`; `None` when it is no container event. Podman's event
+/// names are reported as Docker's (`died` as `die`, `remove` as `destroy`).
 pub(crate) fn parse_container_event(line: &str) -> Option<ContainerEvent> {
     let event: Value = serde_json::from_str(line).ok()?;
     if event["Type"] != "container" {
         return None;
+    }
+    if event.get("Actor").is_none() {
+        return parse_podman_event(&event);
     }
     let actor = &event["Actor"];
     let attributes: BTreeMap<String, String> = actor["Attributes"]
@@ -584,6 +769,29 @@ pub(crate) fn parse_container_event(line: &str) -> Option<ContainerEvent> {
     Some(ContainerEvent {
         action: event["Action"].as_str()?.to_string(),
         name: attributes.get("name").cloned().unwrap_or_default(),
+        attributes,
+    })
+}
+
+/// A Podman event: `Status`, `Name` and `Attributes` at the top level.
+fn parse_podman_event(event: &Value) -> Option<ContainerEvent> {
+    let action = match event["Status"].as_str()? {
+        "died" => "die",
+        "remove" => "destroy",
+        other => other,
+    };
+    let attributes = event["Attributes"]
+        .as_object()
+        .map(|attributes| {
+            attributes
+                .iter()
+                .filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_string())))
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(ContainerEvent {
+        action: action.to_string(),
+        name: event["Name"].as_str().unwrap_or_default().to_string(),
         attributes,
     })
 }
@@ -610,9 +818,9 @@ pub(crate) fn container_logs_args(name: &str, tail: usize) -> Vec<OsString> {
     ]
 }
 
-/// The `docker` arguments that create and start the container of `request`
-/// with the hardening of KTD5.
-pub(crate) fn run_args(request: &RunRequest) -> Vec<OsString> {
+/// The arguments that create and start the container of `request` with the
+/// hardening of KTD5, plus what the engine adds (`flags`).
+pub(crate) fn run_args(request: &RunRequest, flags: RunFlags) -> Vec<OsString> {
     let mut args: Vec<OsString> = ["run", "--detach", "--pull", "never", "--name"]
         .into_iter()
         .map(OsString::from)
@@ -634,6 +842,13 @@ pub(crate) fn run_args(request: &RunRequest) -> Vec<OsString> {
         "no-new-privileges",
     ] {
         args.push(fixed.into());
+    }
+    if flags.no_selinux_label {
+        args.push("--security-opt".into());
+        args.push("label=disable".into());
+    }
+    if flags.keep_id {
+        args.push("--userns=keep-id".into());
     }
     for mount in &request.mounts {
         args.push("--mount".into());
@@ -796,7 +1011,7 @@ pub(crate) fn repository_of(tag: &str) -> &str {
 fn check_reference(reference: &str) -> DockerResult<()> {
     if reference.is_empty() || reference.starts_with('-') {
         return Err(DockerError::Failed {
-            command: DOCKER.to_string(),
+            command: "image reference".to_string(),
             message: format!("{reference:?} is not an image reference"),
         });
     }
@@ -814,7 +1029,8 @@ struct CallOutput {
 /// `timeout`. A call that does not end in time is killed with its group and
 /// reads as an unreachable daemon.
 fn run<S: AsRef<std::ffi::OsStr>>(
-    program: &std::path::Path,
+    name: &str,
+    program: &Path,
     args: &[S],
     timeout: Duration,
 ) -> DockerResult<CallOutput> {
@@ -825,7 +1041,7 @@ fn run<S: AsRef<std::ffi::OsStr>>(
         .stderr(Stdio::piped())
         .process_group(0)
         .spawn()
-        .map_err(|error| spawn_failure(&error, args))?;
+        .map_err(|error| spawn_failure(name, &error, args))?;
     // Both pipes are read while the call runs, so a call with much output
     // never blocks on a full pipe.
     let stdout = read_all(child.stdout.take().expect("stdout is piped"));
@@ -841,14 +1057,14 @@ fn run<S: AsRef<std::ffi::OsStr>>(
                 // nobody waits for them.
                 return Err(DockerError::Unreachable(format!(
                     "`{}` did not answer within {timeout:?}",
-                    command_line(args)
+                    command_line(name, args)
                 )));
             }
             Err(error) => {
                 kill_group(&mut child);
                 return Err(DockerError::Failed {
-                    command: command_line(args),
-                    message: format!("cannot wait for docker: {error}"),
+                    command: command_line(name, args),
+                    message: format!("cannot wait for {name}: {error}"),
                 });
             }
         }
@@ -880,8 +1096,9 @@ pub(crate) fn kill_group(child: &mut std::process::Child) {
     let _ = child.wait();
 }
 
-/// The standard output of a call that succeeded, else its error.
-fn docker_output<S: AsRef<std::ffi::OsStr>>(
+/// The standard output of a call of `name` that succeeded, else its error.
+fn call_output<S: AsRef<std::ffi::OsStr>>(
+    name: &str,
     output: CallOutput,
     args: &[S],
 ) -> DockerResult<String> {
@@ -894,21 +1111,25 @@ fn docker_output<S: AsRef<std::ffi::OsStr>>(
     } else {
         tail_text(&stderr)
     };
-    Err(classify_failure(&command_line(args), &message))
+    Err(classify_failure(&command_line(name, args), &message))
 }
 
-fn spawn_failure<S: AsRef<std::ffi::OsStr>>(error: &io::Error, args: &[S]) -> DockerError {
+fn spawn_failure<S: AsRef<std::ffi::OsStr>>(
+    name: &str,
+    error: &io::Error,
+    args: &[S],
+) -> DockerError {
     if error.kind() == io::ErrorKind::NotFound {
-        DockerError::NotInstalled
+        DockerError::NotInstalled(name.to_string())
     } else {
         DockerError::Failed {
-            command: command_line(args),
-            message: format!("cannot start docker: {error}"),
+            command: command_line(name, args),
+            message: format!("cannot start {name}: {error}"),
         }
     }
 }
 
-fn command_line<S: AsRef<std::ffi::OsStr>>(args: &[S]) -> String {
+fn command_line<S: AsRef<std::ffi::OsStr>>(name: &str, args: &[S]) -> String {
     // The words before the first option name the operation; the values
     // after them need not repeat in every log line.
     let words: Vec<_> = args
@@ -916,20 +1137,34 @@ fn command_line<S: AsRef<std::ffi::OsStr>>(args: &[S]) -> String {
         .map(|arg| arg.as_ref().to_string_lossy().into_owned())
         .take_while(|word| !word.starts_with('-'))
         .collect();
-    format!("{DOCKER} {}", words.join(" "))
+    if words.is_empty() {
+        // A call that is only an option, such as `--version`.
+        let first = args
+            .first()
+            .map(|arg| arg.as_ref().to_string_lossy().into_owned());
+        return format!("{name} {}", first.unwrap_or_default());
+    }
+    format!("{name} {}", words.join(" "))
 }
 
-/// Maps what a failed `docker` command said to an error.
+/// Maps what a failed `docker` or `podman` command said to an error.
 pub(crate) fn classify_failure(command: &str, stderr: &str) -> DockerError {
     let lower = stderr.to_lowercase();
     let message = stderr.trim().to_string();
-    const UNREACHABLE: [&str; 4] = [
+    const UNREACHABLE: [&str; 6] = [
         "cannot connect to the docker daemon",
         "is the docker daemon running",
         "failed to connect to the docker api",
         "permission denied while trying to connect to the docker",
+        "cannot connect to podman",
+        "unable to connect to podman",
     ];
-    const MISSING: [&str; 3] = ["no such container", "no such object", "no such image"];
+    const MISSING: [&str; 4] = [
+        "no such container",
+        "no such object",
+        "no such image",
+        "image not known",
+    ];
     if UNREACHABLE.iter().any(|marker| lower.contains(marker)) {
         DockerError::Unreachable(message)
     } else if MISSING.iter().any(|marker| lower.contains(marker)) {
@@ -962,6 +1197,65 @@ pub(crate) fn parse_info(output: &str) -> DockerResult<String> {
         .ok_or_else(|| unexpected("info", "no server version"))
 }
 
+/// Whether `docker --version` printed Podman's version: the `docker`
+/// command is the `podman-docker` shim.
+pub(crate) fn is_podman_shim(version_output: &str) -> bool {
+    version_output
+        .trim_start()
+        .to_lowercase()
+        .starts_with("podman")
+}
+
+/// Reads the `podman info` template output of
+/// [`DockerCli::check_available`]: the version, refused below
+/// [`PODMAN_MIN_VERSION`].
+pub(crate) fn parse_podman_info(output: &str) -> DockerResult<String> {
+    let info: Value =
+        serde_json::from_str(output.trim()).map_err(|error| unexpected("info", error))?;
+    let version = info["version"]
+        .as_str()
+        .filter(|version| !version.is_empty())
+        .ok_or_else(|| unexpected("info", "no Podman version"))?;
+    let mut numbers = version
+        .split(['.', '-', '+'])
+        .map(|part| part.parse::<u64>().ok());
+    let found = (
+        numbers.next().flatten().unwrap_or(0),
+        numbers.next().flatten().unwrap_or(0),
+    );
+    if found < PODMAN_MIN_VERSION {
+        let (major, minor) = PODMAN_MIN_VERSION;
+        return Err(DockerError::TooOld {
+            found: version.to_string(),
+            needed: format!("{major}.{minor}"),
+        });
+    }
+    Ok(version.to_string())
+}
+
+/// Reads the digest `skopeo inspect --format '{{.Digest}}'` prints.
+pub(crate) fn parse_skopeo_digest(output: &str) -> DockerResult<String> {
+    let digest = output.trim();
+    if is_sha256(digest) {
+        Ok(digest.to_string())
+    } else {
+        Err(DockerError::Failed {
+            command: "skopeo inspect".into(),
+            message: format!("unexpected output: {digest:?} is no sha256 digest"),
+        })
+    }
+}
+
+/// An image id as Docker writes it, `sha256:<hex>`; Podman leaves the
+/// prefix out.
+fn image_id(id: &str) -> String {
+    if id.starts_with("sha256:") {
+        id.to_string()
+    } else {
+        format!("sha256:{id}")
+    }
+}
+
 /// Reads the root descriptor `{"mediaType":…,"digest":…,"size":…}` that
 /// [`DockerCli::registry_digest`] prints.
 pub(crate) fn parse_manifest_digest(output: &str) -> DockerResult<String> {
@@ -976,10 +1270,11 @@ pub(crate) fn parse_manifest_digest(output: &str) -> DockerResult<String> {
 
 fn parse_image_inspect(output: &str) -> DockerResult<ImageInfo> {
     let image = first_object(output, "image inspect")?;
-    let id = image["Id"]
-        .as_str()
-        .ok_or_else(|| unexpected("image inspect", "no Id"))?
-        .to_string();
+    let id = image_id(
+        image["Id"]
+            .as_str()
+            .ok_or_else(|| unexpected("image inspect", "no Id"))?,
+    );
     let labels = image["Config"]["Labels"]
         .as_object()
         .into_iter()
@@ -1007,8 +1302,13 @@ pub(crate) fn container_state(output: DockerResult<String>) -> DockerResult<Cont
     };
     match state["Status"].as_str() {
         Some("running" | "paused") => Ok(ContainerState::Running),
-        Some("created" | "restarting") => Ok(ContainerState::Starting),
-        Some("exited" | "dead" | "removing") => Ok(ContainerState::Exited(code())),
+        // Podman: `configured` and `initialized` come before `running`.
+        Some("created" | "restarting" | "configured" | "initialized") => {
+            Ok(ContainerState::Starting)
+        }
+        Some("exited" | "dead" | "removing" | "stopped" | "stopping") => {
+            Ok(ContainerState::Exited(code()))
+        }
         other => Err(unexpected(
             "container inspect",
             format!("unknown status {other:?}"),
@@ -1028,7 +1328,7 @@ fn first_object(output: &str, what: &str) -> DockerResult<Value> {
 
 fn unexpected(what: &str, detail: impl fmt::Display) -> DockerError {
     DockerError::Failed {
-        command: format!("{DOCKER} {what}"),
+        command: what.to_string(),
         message: format!("unexpected output: {detail}"),
     }
 }
@@ -1145,34 +1445,12 @@ mod tests {
 
     #[test]
     fn run_builds_a_hardened_container_from_the_request() {
-        let request = RunRequest {
-            name: "narsor-task-1".into(),
-            image: "narsor/task:abc".into(),
-            labels: BTreeMap::from([("narsor.task".into(), "t1".into())]),
-            user: UserIds {
-                uid: 1000,
-                gid: 100,
-            },
-            mounts: vec![
-                Mount {
-                    source: "/srv/tasks/t1".into(),
-                    target: "/srv/tasks/t1".into(),
-                    read_only: false,
-                },
-                Mount {
-                    source: "/home/u/odd,dir".into(),
-                    target: "/opt/odd,dir".into(),
-                    read_only: true,
-                },
-            ],
-            memory_dirs: vec!["/run/home".into()],
-            env: vec![("TERM".into(), "xterm".into())],
-            workdir: Some("/srv/tasks/t1".into()),
-            program: "/opt/narsor/narsor-runner".into(),
-            args: vec!["--task".into(), "t1".into()],
-        };
+        let request = task_request();
 
-        let args = strings(run_args(&request));
+        let args = strings(run_args(
+            &request,
+            RunFlags::of(ContainerEngine::Docker, true),
+        ));
 
         assert_eq!(
             args,
@@ -1216,9 +1494,75 @@ mod tests {
         }
     }
 
+    /// Podman keeps every option Docker gets and adds only what keeps task
+    /// storage usable: the host uid (rootless) and no SELinux label.
+    #[test]
+    fn podman_runs_keep_the_docker_hardening_and_the_host_user() {
+        let request = task_request();
+        let docker = strings(run_args(
+            &request,
+            RunFlags::of(ContainerEngine::Docker, true),
+        ));
+        // (engine run as non-root, keep-id expected)
+        for (rootless, keep_id) in [(true, true), (false, false)] {
+            let podman = strings(run_args(
+                &request,
+                RunFlags::of(ContainerEngine::Podman, rootless),
+            ));
+
+            let added: Vec<&String> = podman.iter().filter(|arg| !docker.contains(arg)).collect();
+            let mut expected = vec!["label=disable"];
+            if keep_id {
+                expected.push("--userns=keep-id");
+            }
+            assert_eq!(added, expected, "rootless {rootless}");
+            assert!(
+                docker.iter().all(|arg| podman.contains(arg)),
+                "rootless {rootless}"
+            );
+            let user = podman.iter().position(|arg| arg == "--user").unwrap();
+            assert_eq!(podman[user + 1], "1000:100");
+            for forbidden in ["--privileged", "--pid", "--ipc", "--cap-add"] {
+                assert!(!podman.iter().any(|arg| arg.starts_with(forbidden)));
+            }
+        }
+    }
+
+    fn task_request() -> RunRequest {
+        RunRequest {
+            name: "narsor-task-1".into(),
+            image: "narsor/task:abc".into(),
+            labels: BTreeMap::from([("narsor.task".into(), "t1".into())]),
+            user: UserIds {
+                uid: 1000,
+                gid: 100,
+            },
+            mounts: vec![
+                Mount {
+                    source: "/srv/tasks/t1".into(),
+                    target: "/srv/tasks/t1".into(),
+                    read_only: false,
+                },
+                Mount {
+                    source: "/home/u/odd,dir".into(),
+                    target: "/opt/odd,dir".into(),
+                    read_only: true,
+                },
+            ],
+            memory_dirs: vec!["/run/home".into()],
+            env: vec![("TERM".into(), "xterm".into())],
+            workdir: Some("/srv/tasks/t1".into()),
+            program: "/opt/narsor/narsor-runner".into(),
+            args: vec!["--task".into(), "t1".into()],
+        }
+    }
+
     #[test]
     fn a_docker_events_line_reads_as_the_containers_event() {
-        let args = strings(container_events_args("io.narsor.managed=true"));
+        let args = strings(container_events_args(
+            ContainerEngine::Docker,
+            "io.narsor.managed=true",
+        ));
         assert!(args.starts_with(&["events".into(), "--format".into(), "{{json .}}".into()]));
         assert!(args.contains(&"label=io.narsor.managed=true".to_string()));
         assert!(args.contains(&"event=die".to_string()));
@@ -1232,6 +1576,29 @@ mod tests {
         let network = r#"{"Type":"network","Action":"connect","Actor":{"ID":"n","Attributes":{}}}"#;
         assert_eq!(parse_container_event(network), None);
         assert_eq!(parse_container_event("not json"), None);
+    }
+
+    /// Podman names the events differently; followers see Docker's names.
+    #[test]
+    fn a_podman_events_line_reads_with_dockers_event_names() {
+        let args = strings(container_events_args(
+            ContainerEngine::Podman,
+            "io.narsor.managed=true",
+        ));
+        assert!(args.starts_with(&["events".into(), "--format".into(), "json".into()]));
+        for event in ["event=start", "event=died", "event=remove", "event=oom"] {
+            assert!(args.contains(&event.to_string()), "{event}");
+        }
+
+        for (status, action) in [("died", "die"), ("remove", "destroy"), ("start", "start")] {
+            let line = format!(
+                r#"{{"ID":"abc","Image":"narsor-task:1","Name":"narsor-local-1","Status":"{status}","Time":"2026-12-23T10:00:00Z","Type":"container","Attributes":{{"io.narsor.managed":"true","image":"narsor-task:1"}}}}"#
+            );
+            let event = parse_container_event(&line).expect("a container event");
+            assert_eq!(event.action, action);
+            assert_eq!(event.name, "narsor-local-1");
+            assert_eq!(event.attributes["io.narsor.managed"], "true");
+        }
     }
 
     /// A quiet stream that stays open still asks whether events are wanted,
@@ -1291,6 +1658,16 @@ mod tests {
             ),
             ("dead", inspected("dead", 1), ContainerState::Exited(1)),
             (
+                "podman configured",
+                inspected("configured", 0),
+                ContainerState::Starting,
+            ),
+            (
+                "podman stopped",
+                inspected("stopped", 143),
+                ContainerState::Exited(143),
+            ),
+            (
                 "no such container",
                 Err(classify_failure(
                     "docker container",
@@ -1336,6 +1713,14 @@ mod tests {
             ),
             ("Error: No such object: narsor-task-1", "missing"),
             (
+                "Error: narsor/task:abc: image not known",
+                "missing",
+            ),
+            (
+                "Error: unable to connect to Podman socket: dial unix /run/user/1000/podman/podman.sock",
+                "unreachable",
+            ),
+            (
                 "Error response from daemon: Conflict. The container name is already in use",
                 "failed",
             ),
@@ -1363,6 +1748,59 @@ mod tests {
             ),
             Err(DockerError::Rootless)
         );
+        assert!(DockerError::Rootless.to_string().contains("Podman"));
+    }
+
+    #[test]
+    fn a_docker_command_that_is_podman_is_recognised() {
+        assert!(is_podman_shim("podman version 4.9.3\n"));
+        assert!(!is_podman_shim("Docker version 29.1.0, build 1234567\n"));
+        assert!(DockerError::PodmanShim
+            .to_string()
+            .contains("controller.local.engine: podman"));
+    }
+
+    #[test]
+    fn podman_older_than_the_minimum_is_refused_naming_both_versions() {
+        assert_eq!(
+            parse_podman_info(r#"{"version":"4.9.3"}"#),
+            Ok("4.9.3".to_string())
+        );
+        assert_eq!(
+            parse_podman_info(r#"{"version":"5.0.0-rc1"}"#),
+            Ok("5.0.0-rc1".to_string())
+        );
+        let too_old = parse_podman_info(r#"{"version":"4.3.1"}"#).unwrap_err();
+        assert_eq!(
+            too_old,
+            DockerError::TooOld {
+                found: "4.3.1".into(),
+                needed: "4.4".into()
+            }
+        );
+        let message = too_old.to_string();
+        assert!(
+            message.contains("4.3.1") && message.contains("4.4"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn podman_image_ids_get_dockers_prefix() {
+        let hex = "a".repeat(64);
+        let inspected = format!(r#"[{{"Id":"{hex}","Config":{{"Labels":{{"a":"b"}}}}}}]"#);
+        assert_eq!(
+            parse_image_inspect(&inspected).unwrap().id,
+            format!("sha256:{hex}")
+        );
+        assert_eq!(image_id(&format!("sha256:{hex}")), format!("sha256:{hex}"));
+    }
+
+    #[test]
+    fn the_skopeo_digest_must_be_a_sha256() {
+        let digest = format!("sha256:{}", "b".repeat(64));
+        assert_eq!(parse_skopeo_digest(&format!("{digest}\n")), Ok(digest));
+        assert!(parse_skopeo_digest("sha256:short").is_err());
     }
 
     #[test]
@@ -1391,7 +1829,7 @@ mod tests {
 
         assert!(
             matches!(&short, Err(DockerError::Unreachable(message))
-                if message.contains("`docker info` did not answer within 200ms")),
+                if message.contains("`docker --version` did not answer within 200ms")),
             "{short:?}"
         );
         assert!(
@@ -1418,18 +1856,90 @@ mod tests {
     #[test]
     #[ignore = "reads a real registry"]
     fn reads_the_index_digest_of_a_public_tag_without_a_pull() {
-        let digest = DockerCli::default()
+        let digest = DockerCli::new(ContainerEngine::Docker)
             .registry_digest("docker.io/library/debian:trixie-slim")
             .unwrap();
 
         assert!(is_sha256(&digest), "{digest}");
     }
 
+    /// Needs Podman 4.4 or newer, `skopeo`, and network access to Docker
+    /// Hub. Run it as a non-root user to check rootless Podman, on an
+    /// SELinux-enforcing host to check the bind mounts.
+    #[test]
+    #[ignore = "runs a real Podman"]
+    fn a_rootless_podman_task_keeps_the_host_owner_and_its_removal_is_seen() {
+        use std::os::unix::fs::MetadataExt as _;
+
+        let podman = DockerCli::new(ContainerEngine::Podman);
+        podman.check_available().expect("Podman is available");
+        let image = "docker.io/library/debian:trixie-slim";
+        podman.pull_image(image).unwrap();
+        assert!(is_sha256(&podman.registry_digest(image).unwrap()));
+        assert!(podman.daemon_id().unwrap().starts_with("podman-"));
+
+        let storage = std::env::temp_dir().join(format!("narsor-podman-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&storage).unwrap();
+        // SAFETY: plain id reads.
+        let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+        let name = format!("narsor-podman-test-{}", uuid::Uuid::new_v4());
+        let mut request = task_request();
+        request.name = name.clone();
+        request.image = image.into();
+        request.user = UserIds { uid, gid };
+        request.labels = BTreeMap::from([("io.narsor.test".into(), name.clone())]);
+        request.mounts = vec![Mount {
+            source: storage.clone(),
+            target: storage.clone(),
+            read_only: false,
+        }];
+        request.memory_dirs = vec![];
+        request.workdir = Some(storage.clone());
+        request.program = "/bin/sh".into();
+        request.args = vec!["-c".into(), "touch written && sleep 30".into()];
+
+        podman.run_container(&request).unwrap();
+        let written = storage.join("written");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !written.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let owner = std::fs::metadata(&written).expect("the task wrote its file");
+
+        let follower = podman.clone();
+        let label = format!("io.narsor.test={name}");
+        let events = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            let started = Instant::now();
+            let _ = follower.follow_container_events(&label, &mut |event| {
+                if let Some(event) = event {
+                    seen.push(event.action);
+                }
+                !seen.iter().any(|action| action == "destroy")
+                    && started.elapsed() < Duration::from_secs(30)
+            });
+            seen
+        });
+        std::thread::sleep(Duration::from_secs(1));
+        podman.remove_container(&name).unwrap();
+        let seen = events.join().unwrap();
+        let state = podman.inspect_container(&name).unwrap();
+        let _ = std::fs::remove_dir_all(&storage);
+
+        assert_eq!((owner.uid(), owner.gid()), (uid, gid));
+        assert!(seen.iter().any(|action| action == "destroy"), "{seen:?}");
+        assert_eq!(state, ContainerState::Missing);
+    }
+
     #[test]
     fn a_missing_docker_binary_reads_as_not_installed() {
-        let error = spawn_failure(&io::Error::from(io::ErrorKind::NotFound), &["info"]);
+        let error = spawn_failure(
+            "podman",
+            &io::Error::from(io::ErrorKind::NotFound),
+            &["info"],
+        );
 
-        assert_eq!(error, DockerError::NotInstalled);
-        assert!(error.to_string().contains("docker not found"));
+        assert_eq!(error, DockerError::NotInstalled("podman".into()));
+        assert!(error.to_string().contains("podman not found"));
     }
 }

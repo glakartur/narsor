@@ -33,7 +33,7 @@ use crate::config::{AgentArgs, HarnessHome, HomeMode};
 
 use super::cascade::{CascadeError, ConfigCascade, Resolution};
 use super::file::{self, FileError, FileValues};
-use super::local_controller::LocalMode;
+use super::local_controller::{ContainerEngine, LocalMode};
 use super::scope::Scope;
 use super::settings::{SettingKey, SettingValue, Source, ENV_PREFIX, LOG_OFF, RUST_LOG};
 
@@ -265,6 +265,14 @@ impl Resolved {
             Some("docker") => LocalMode::Docker,
             _ => LocalMode::Process,
         }
+    }
+
+    /// The container engine of the Docker work mode
+    /// (`controller.local.engine`).
+    pub fn local_engine(&self) -> ContainerEngine {
+        self.text(SettingKey::LocalEngine)
+            .and_then(ContainerEngine::from_name)
+            .unwrap_or_default()
     }
 
     /// How often a client checks the task image for updates at most

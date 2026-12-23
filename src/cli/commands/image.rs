@@ -428,6 +428,7 @@ mod tests {
                     uid: 1000,
                     gid: 1000,
                 },
+                engine: crate::config::local_controller::ContainerEngine::Docker,
             },
             state: TaskImageState {
                 last_check: Some(LastCheck {

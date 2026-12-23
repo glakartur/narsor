@@ -37,7 +37,7 @@ use narsor_protocol::controller::{
 };
 use narsor_shared::catalog_paths::CatalogPaths;
 use narsor_shared::config::file::value_from_text;
-use narsor_shared::config::local_controller;
+use narsor_shared::config::local_controller::{self, ContainerEngine};
 use narsor_shared::config::{Flags, Resolved, Scope, Section, SettingKey};
 use narsor_shared::task_image_state::{
     is_due, read_baseline_file, Finding, LastCheck, PendingPublication, TaskImageState,
@@ -122,6 +122,11 @@ pub struct ImageSourceArgs {
     /// image for a check).
     #[arg(long, value_name = "UID:GID")]
     pub user: Option<String>,
+
+    /// The container engine of a local image: the one whose daemon is the
+    /// controller's (default: `controller.local.engine`).
+    #[arg(long, value_enum, value_name = "ENGINE")]
+    pub engine: Option<ContainerEngine>,
 }
 
 impl ImageSourceArgs {
@@ -198,7 +203,7 @@ pub(super) fn image_check(args: &ImageCheckArgs) -> Result<(), ControllerError> 
     };
     let run = run_check(
         &Sources::of(&root, &args.source, &config),
-        &DockerCli::default(),
+        &DockerCli::new(args.source.engine.unwrap_or(config.local_engine())),
         &run_version_script_checked,
         &request,
         &mut || say_waiting(args.source.runtime),
@@ -214,7 +219,8 @@ pub(super) fn image_check(args: &ImageCheckArgs) -> Result<(), ControllerError> 
 pub(super) fn image_build(args: &ImageBuildArgs) -> Result<(), ControllerError> {
     let root = state_root(args.source.state_root.as_deref(), None)?;
     let target = args.source.build_target()?;
-    let sources = Sources::of(&root, &args.source, &read_config()?);
+    let config = read_config()?;
+    let sources = Sources::of(&root, &args.source, &config);
     let request = BuildRequest {
         place: target.place.unwrap_or(BuildPlace::Local),
         user: target.user.unwrap_or_else(current_user),
@@ -223,7 +229,7 @@ pub(super) fn image_build(args: &ImageBuildArgs) -> Result<(), ControllerError> 
     };
     let built = run_build(
         &sources,
-        &DockerCli::default(),
+        &DockerCli::new(args.source.engine.unwrap_or(config.local_engine())),
         &run_version_script_checked,
         &request,
         &mut || say_waiting(args.source.runtime),
@@ -815,6 +821,12 @@ fn lock_state(
 
 fn state_error(error: TaskImageStateError) -> ControllerError {
     ControllerError::failure(format!("task image state: {error}"))
+}
+
+/// The container engine the configuration names, for
+/// `local docker check`.
+pub(super) fn configured_engine() -> Result<ContainerEngine, ControllerError> {
+    Ok(read_config()?.local_engine())
 }
 
 /// The configuration the commands read, from the usual search.

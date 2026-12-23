@@ -54,19 +54,23 @@ For the `local` role, `narsor-cli init` also asks for the **work mode for
 local tasks**:
 
 - `process` (the default): tasks run on the host as your user;
-- `docker`: each task runs in a hardened container; needs rootful Docker.
+- `docker`: each task runs in a hardened container; needs rootful Docker or
+  Podman.
 
 Pass `--local-mode process|docker` to answer without the question. On an
 update, the mode of the existing configuration is the default answer; in
 non-interactive mode without the option, `init` uses that mode, or
-`process` when there is no configuration yet. When you choose `docker`, `init` checks the Docker daemon, writes
-`controller.local.mode: docker`. When the catalogue has no runtime file yet,
+`process` when there is no configuration yet. When you choose `docker`, `init` checks rootful Docker and Podman and writes
+`controller.local.mode: docker` and `controller.local.engine`: the engine
+that is ready, Docker when both are (the question lets you choose), or the
+one `--docker-engine docker|podman` names. See
+[Podman](../user/local-docker.md#podman) for what Podman needs. When the catalogue has no runtime file yet,
 it also creates the example
 [runtime definitions](../user/local-docker.md#the-runtime-definitions) in
 `{catalog}/runtime/`: `runtime-runner.yaml` (Debian with `base-tools` and
 `claude-code`), `runtime-automation.yaml` (Debian with `base-tools`) and
 `components/`. On an update it takes the catalogue from the existing
-configuration. Existing runtime files are never changed. If Docker is not ready,
+configuration. Existing runtime files are never changed. If the engine is not ready,
 the question asks whether to write the docker mode anyway (default: no, use
 `process`); an explicit `--local-mode docker` is written with a warning.
 The `server` role refuses `--local-mode docker`.
@@ -156,6 +160,7 @@ curl -fsSL https://github.com/glakartur/narsor/releases/latest/download/install.
 | `--data-dir <dir>` | the data directory (default `~/.narsor`) |
 | `--config-file <file>` | the configuration file; default: the effective configuration file, or the user's default path if none exists |
 | `--local-mode process\|docker` | the work mode of local tasks (`local` role) |
+| `--docker-engine docker\|podman` | the container engine of the `docker` work mode |
 | `--with-frontend` | also install the frontend programs (`server` role) |
 | `--stop-running` | stop running Narsor processes without asking |
 | `--update-bashrc` | add the binary directory to `~/.bashrc`; without it, a non-interactive installation never changes a shell startup file |

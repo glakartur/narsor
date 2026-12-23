@@ -267,13 +267,16 @@ impl ContainerRunners {
         let available = docker.check_available();
         match &available {
             Ok(_) => self.docker_check.answered(None),
-            Err(DockerError::Unreachable(_) | DockerError::NotInstalled) => {
+            Err(DockerError::Unreachable(_) | DockerError::NotInstalled(_)) => {
                 self.docker_check.failed()
             }
             Err(_) => {}
         }
         available.map_err(|error| match error {
-            DockerError::NotInstalled | DockerError::Rootless => BackendError::rejected(format!(
+            DockerError::NotInstalled(_)
+            | DockerError::Rootless
+            | DockerError::PodmanShim
+            | DockerError::TooOld { .. } => BackendError::rejected(format!(
                 "the docker work mode cannot start the task: {error}"
             )),
             DockerError::Unreachable(_) | DockerError::Missing(_) | DockerError::Failed { .. } => {

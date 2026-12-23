@@ -121,6 +121,121 @@ impl LocalMode {
     }
 }
 
+/// The container engine of the Docker work mode (`controller.local.engine`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
+pub enum ContainerEngine {
+    /// The `docker` CLI against a rootful Docker daemon.
+    #[default]
+    Docker,
+    /// The `podman` CLI, rootless or rootful.
+    Podman,
+}
+
+impl ContainerEngine {
+    /// The word in configuration, which is also the CLI program.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ContainerEngine::Docker => "docker",
+            ContainerEngine::Podman => "podman",
+        }
+    }
+
+    /// The engine whose image store has the daemon id `daemon_id`: Podman
+    /// for an id [`podman_daemon_id`] made, else Docker.
+    pub fn of_daemon_id(daemon_id: &str) -> Self {
+        if daemon_id.starts_with(PODMAN_DAEMON_ID_PREFIX) {
+            ContainerEngine::Podman
+        } else {
+            ContainerEngine::Docker
+        }
+    }
+
+    /// The engine a configuration word names; `None` for any other word.
+    pub fn from_name(name: &str) -> Option<Self> {
+        [ContainerEngine::Docker, ContainerEngine::Podman]
+            .into_iter()
+            .find(|engine| engine.as_str() == name)
+    }
+}
+
+/// How a Podman daemon id starts; Docker's ids never do.
+const PODMAN_DAEMON_ID_PREFIX: &str = "podman-";
+
+/// The file that tells this machine apart from a clone with the same
+/// hostname, for [`podman_daemon_id`].
+pub const MACHINE_ID_FILE: &str = "/etc/machine-id";
+
+/// The warning for a rootless Podman engine whose user has no systemd
+/// linger: logging out, or the user's service manager stopping, then ends
+/// the user's containers and with them the running tasks. `None` for
+/// Docker, for root, for an unknown user and when linger is on.
+/// `linger_marker_exists` asks whether systemd's linger marker of the
+/// user (`/var/lib/systemd/linger/<user>`) exists.
+pub fn linger_warning(
+    engine: ContainerEngine,
+    euid: u32,
+    user: Option<&str>,
+    linger_marker_exists: &dyn Fn(&Path) -> bool,
+) -> Option<String> {
+    if engine != ContainerEngine::Podman || euid == 0 {
+        return None;
+    }
+    let user = user.filter(|user| !user.is_empty() && !user.contains('/'))?;
+    let marker = Path::new("/var/lib/systemd/linger").join(user);
+    if linger_marker_exists(&marker) {
+        return None;
+    }
+    Some(format!(
+        "rootless Podman runs the task containers in the session of user '{user}', which has \
+         no systemd linger: logging out or stopping that session ends the running tasks. Turn \
+         linger on with: loginctl enable-linger {user}"
+    ))
+}
+
+/// [`linger_warning`] for this process: its effective uid, its user
+/// (`USER`, else `LOGNAME`) and the real linger marker.
+pub fn host_linger_warning(engine: ContainerEngine) -> Option<String> {
+    // SAFETY: `geteuid` has no preconditions and cannot fail.
+    let euid = unsafe { libc::geteuid() };
+    let user = std::env::var("USER")
+        .or_else(|_| std::env::var("LOGNAME"))
+        .ok();
+    linger_warning(engine, euid, user.as_deref(), &|path| path.exists())
+}
+
+/// The `podman info --format` template whose output
+/// [`podman_daemon_id`] reads.
+pub const PODMAN_IDENTITY_FORMAT: &str =
+    r#"{"hostname":{{json .Host.Hostname}},"graph_root":{{json .Store.GraphRoot}}}"#;
+
+/// The daemon id of a Podman image store, from this machine's id and the
+/// output of `podman info --format` [`PODMAN_IDENTITY_FORMAT`]: `podman-`
+/// and 32 hex digits of a SHA-256 over the three. Rootless Podman has no
+/// daemon id of its own; the graph root names the user's image store, the
+/// machine id and hostname the machine. `None` when the output cannot be
+/// read.
+pub fn podman_daemon_id(machine_id: &str, identity_output: &str) -> Option<String> {
+    use sha2::{Digest as _, Sha256};
+
+    let identity: serde_json::Value = serde_json::from_str(identity_output.trim()).ok()?;
+    let hostname = identity["hostname"].as_str()?;
+    let graph_root = identity["graph_root"]
+        .as_str()
+        .filter(|root| !root.is_empty())?;
+    let mut hasher = Sha256::new();
+    for part in [machine_id.trim(), hostname, graph_root] {
+        hasher.update(part.as_bytes());
+        hasher.update([0]);
+    }
+    let hex: String = hasher
+        .finalize()
+        .iter()
+        .take(16)
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    Some(format!("{PODMAN_DAEMON_ID_PREFIX}{hex}"))
+}
+
 /// What a local controller serving a control plane beyond this machine
 /// does with a repository address that server sends
 /// (`controller.local.remote_repositories`). Only this computer sets it: no
@@ -256,4 +371,99 @@ pub fn problems(config: &Resolved, mode: LocalMode) -> Vec<Problem> {
         ));
     }
     problems
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::file::value_from_text;
+    use narsor_protocol::controller::daemon_id_problem;
+
+    fn resolved(variables: &[(&str, &str)]) -> Resolved {
+        let environment: Environment = variables
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect();
+        resolve(None, &environment)
+    }
+
+    #[test]
+    fn the_container_engine_is_docker_unless_podman_is_named() {
+        for (variables, expected) in [
+            (vec![], ContainerEngine::Docker),
+            (
+                vec![("NARSOR_CONTROLLER__LOCAL__ENGINE", "podman")],
+                ContainerEngine::Podman,
+            ),
+            (
+                vec![("NARSOR_CONTROLLER__LOCAL__ENGINE", "docker")],
+                ContainerEngine::Docker,
+            ),
+        ] {
+            assert_eq!(
+                resolved(&variables).local_engine(),
+                expected,
+                "{variables:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_podman_daemon_id_names_the_machine_and_the_image_store() {
+        let identity =
+            r#"{"hostname":"build-1","graph_root":"/home/u/.local/share/containers/storage"}"#;
+        let id = podman_daemon_id("abc123\n", identity).expect("an id");
+
+        assert!(
+            id.starts_with("podman-") && id.len() == "podman-".len() + 32,
+            "{id}"
+        );
+        assert_eq!(daemon_id_problem(&id), None, "{id}");
+        assert_eq!(podman_daemon_id("abc123", identity), Some(id.clone()));
+        let clone = podman_daemon_id("def456", identity).unwrap();
+        assert_ne!(clone, id, "a cloned machine with the same hostname differs");
+        let other_store = podman_daemon_id(
+            "abc123",
+            r#"{"hostname":"build-1","graph_root":"/var/lib/containers/storage"}"#,
+        )
+        .unwrap();
+        assert_ne!(other_store, id);
+        assert_eq!(podman_daemon_id("abc123", "Error: no podman"), None);
+    }
+
+    #[test]
+    fn only_rootless_podman_without_linger_is_warned() {
+        let lingering = "/var/lib/systemd/linger/u";
+        // (engine, effective uid, user, linger marker that exists, warned)
+        let cases = [
+            (ContainerEngine::Podman, 1000, Some("u"), None, true),
+            (
+                ContainerEngine::Podman,
+                1000,
+                Some("u"),
+                Some(lingering),
+                false,
+            ),
+            (ContainerEngine::Podman, 0, Some("root"), None, false),
+            (ContainerEngine::Docker, 1000, Some("u"), None, false),
+            (ContainerEngine::Podman, 1000, None, None, false),
+        ];
+        for (engine, euid, user, marker, warned) in cases {
+            let exists = |path: &Path| marker.is_some_and(|marker| path == Path::new(marker));
+            let warning = linger_warning(engine, euid, user, &exists);
+            assert_eq!(warning.is_some(), warned, "{engine:?} {euid} {user:?}");
+            if let Some(warning) = warning {
+                assert!(warning.contains("loginctl enable-linger u"), "{warning}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_unknown_container_engine_is_refused_naming_the_allowed_ones() {
+        let error = value_from_text(SettingKey::LocalEngine, "lxc").unwrap_err();
+        assert!(
+            error.contains("docker") && error.contains("podman"),
+            "{error}"
+        );
+    }
 }

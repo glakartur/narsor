@@ -187,7 +187,7 @@ async fn image_check_of_both_says_once_that_an_old_runtime_yaml_must_go() {
         RuntimeKind::Runner,
         fx.server.clone(),
         Arc::new(ControllerProcess::new(program)),
-        Arc::new(FakeDocker(None)),
+        Arc::new(FakeDocker(Vec::new())),
         fx.dir.path(),
         TaskImageSettings::default(),
     );
