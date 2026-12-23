@@ -15,8 +15,12 @@ directory (`conductor-work/`) as the working directory. Four things limit it:
   The rules refuse `Edit` and `Write` in the readable directories and the
   workspace repositories. They refuse `Read` in the internal part and in the
   private home. Codex gets `--sandbox workspace-write`.
-- **No credentials.** The runner clones and pushes. The MCP token is valid for
-  one turn and one task.
+- **The task's git access, nothing more.** The conductor runs as the same
+  user, in the same workload, as the workflow agents, so it gets the same
+  git access: a repository's `git_credential`, written into the workspace
+  repositories and its own clones (D105 in `architecture.md`). The
+  repository operations still use the runner's access. The MCP token is
+  valid for one turn and one task.
 - **Operations that the runner checks.** The helper takes no decision. The
   runner checks every call against live state. Only six operations exist.
 - **A workspace check.** The runner compares each workspace repository
@@ -84,6 +88,11 @@ These risks are open. A security review of the repository operations
 - **On claude-code the token is in a private file.** The MCP config is a file
   with mode 0600 in a directory with mode 0700 in the internal part. The
   file is deleted when the run ends. The token is not in argv.
+- **The repository credential is in the conductor's reach.** Through
+  `Bash(git:*)` the conductor can fetch and push with a repository's
+  `git_credential`, to any branch the secret may push, also branches the
+  task works on. The rules of `repo_push_branch` do not apply to such a
+  push. The branch protection on the git host is the only limit.
 - **Forge tokens.** `GH_TOKEN` and `GITLAB_TOKEN` reach git only through a
   one-shot credential helper (`NARSOR_REPO_TOKEN` in the environment of the
   git process). A token goes only to `github.com`, `gitlab.com` and the hosts

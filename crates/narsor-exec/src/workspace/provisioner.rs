@@ -777,7 +777,9 @@ impl From<GitAccess> for GitSetup {
 /// a line of `.git/config`, so nothing about it survives into the work tree.
 /// A token goes with the user name `x-access-token`, which GitHub and
 /// GitLab both accept. An SSH key is copied below `setup.key_dir` for the
-/// clone only.
+/// clone only. The task's later git commands get the secret by path from
+/// the local configuration a runner writes at every start (see
+/// [`super::task_git`]), never from the clone.
 ///
 /// `target` must not exist yet; the caller decides where a half-finished
 /// clone may live (see `narsor-runner`'s `runner::storage`).

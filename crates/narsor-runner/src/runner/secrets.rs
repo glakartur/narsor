@@ -24,9 +24,10 @@
 //! ([`SecretGrant`], `--deliver-secret`): the runner delivers them the same
 //! way and does not need to know why the backend granted them.
 //!
-//! The Git clone credential (R39) is used the same way: by path, through a
-//! credential helper that reads the file itself
-//! ([`crate::workspace::clone_pinned_commit`]).
+//! The Git credential of a repository is used the same way: by path,
+//! through a credential helper that reads the file itself, for the clone
+//! ([`crate::workspace::clone_pinned_commit`]) and for every later git
+//! command of the task ([`super::task_git`]).
 
 use std::fs;
 use std::path::{Path, PathBuf};

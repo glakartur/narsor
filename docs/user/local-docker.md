@@ -456,10 +456,10 @@ the controller reports that Docker does not answer (see
 
 ## Limits
 
-- **No SSH.** There are no SSH keys in the container and `~/.ssh` is not
-  mounted. Clone and push over HTTPS with a token and a credential helper,
-  for example `glab auth setup-git` or `gh auth setup-git` with the token
-  from the store.
+- **No SSH keys of yours.** `~/.ssh` is not mounted. A repository's
+  `git_credential` (a token, or an SSH key) is the task's git access to that
+  repository, for the clone and for every later fetch and push (see
+  [The task's own git](catalogue.md#the-tasks-own-git)).
 - **Host network.** The container shares the host's network: it can reach
   every service the host can, loopback included. It also shares the
   **abstract Unix sockets** of the host (for example an X11 display at
