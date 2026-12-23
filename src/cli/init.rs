@@ -18,8 +18,9 @@ use crate::{
         prompt,
     },
     config::{
-        self, local_controller::PROCESS_MODE_RISK, ConfigCascade, Scope, Section, SettingKey,
-        SettingValue,
+        self,
+        local_controller::{self as local, ContainerEngine, PROCESS_MODE_RISK},
+        ConfigCascade, Scope, Section, SettingKey, SettingValue,
     },
 };
 
@@ -39,9 +40,26 @@ pub enum LocalWorkMode {
     Docker,
 }
 
-/// Asks whether the Docker daemon can run the docker work mode: the
-/// daemon's version, or why not.
-type DockerCheck<'a> = &'a dyn Fn() -> std::result::Result<String, String>;
+/// The container engine of the docker work mode
+/// (`controller.local.engine`), as `--docker-engine` names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum DockerEngineArg {
+    Docker,
+    Podman,
+}
+
+impl From<DockerEngineArg> for ContainerEngine {
+    fn from(engine: DockerEngineArg) -> Self {
+        match engine {
+            DockerEngineArg::Docker => ContainerEngine::Docker,
+            DockerEngineArg::Podman => ContainerEngine::Podman,
+        }
+    }
+}
+
+/// Asks whether an engine can run the docker work mode: its version, or
+/// why not.
+type DockerCheck<'a> = &'a dyn Fn(ContainerEngine) -> std::result::Result<String, String>;
 
 /// The secret the example task image gives Claude Code its token from.
 const CLAUDE_TOKEN_SECRET: &str = "claude-token";
@@ -146,10 +164,16 @@ pub struct InitOptions {
     trusted_proxies: Vec<String>,
 
     /// How local tasks run (local role): process (on the host as your user)
-    /// or docker (in a hardened container; needs rootful Docker). The server
-    /// role runs docker; its process mode needs --insecure-process-mode.
+    /// or docker (in a hardened container; needs rootful Docker or Podman).
+    /// The server role runs docker; its process mode needs
+    /// --insecure-process-mode.
     #[arg(long, value_enum, value_name = "MODE")]
     local_mode: Option<LocalWorkMode>,
+
+    /// The container engine of the docker work mode. Without it, init
+    /// checks both and takes the one that is ready, Docker when both are.
+    #[arg(long, value_enum, value_name = "ENGINE")]
+    docker_engine: Option<DockerEngineArg>,
 
     /// Server role: run tasks as processes on the host instead of in Docker.
     /// A task then runs as the server's account and can read the server's
@@ -205,13 +229,16 @@ fn run_with(
     // mode and the catalogue it names. Values that do not hold up are
     // skipped here; the file itself is left unchanged.
     let existing = keep_existing.then(|| config::file::load(&config_path, &Scope::ALL).values);
-    let local_mode = select_local_mode(
+    let (local_mode, engine) = select_local_mode(
         role,
         options.local_mode,
         options.insecure_process_mode,
         existing.as_ref().and_then(existing_local_mode),
         options.non_interactive,
-        docker_check,
+        &EngineChoice {
+            selected: options.docker_engine.map(ContainerEngine::from),
+            check: docker_check,
+        },
     )?;
 
     let mut config = Value::Mapping(Mapping::new());
@@ -221,13 +248,11 @@ fn run_with(
     // names: the existing one when it is kept.
     let docker_catalog = match local_mode {
         LocalWorkMode::Docker => {
-            insert_text(
-                config
-                    .as_mapping_mut()
-                    .expect("configuration mapping checked"),
-                SettingKey::LocalMode,
-                "docker",
-            );
+            let mapping = config
+                .as_mapping_mut()
+                .expect("configuration mapping checked");
+            insert_text(mapping, SettingKey::LocalMode, "docker");
+            insert_text(mapping, SettingKey::LocalEngine, engine.as_str());
             Some(resolved_directory(
                 existing.as_ref().unwrap_or(&parsed),
                 SettingKey::CatalogDir,
@@ -313,8 +338,8 @@ fn select_local_mode(
     insecure_process_mode: bool,
     existing: Option<LocalWorkMode>,
     non_interactive: bool,
-    docker_check: DockerCheck<'_>,
-) -> Result<LocalWorkMode> {
+    engine: &EngineChoice<'_>,
+) -> Result<(LocalWorkMode, ContainerEngine)> {
     if insecure_process_mode && role != InitRole::Server {
         return Err(CliError::usage(
             "--insecure-process-mode applies to the server role; the local role chooses its work \
@@ -326,9 +351,9 @@ fn select_local_mode(
         (InitRole::Frontend, Some(_)) => return Err(CliError::usage(
             "--local-mode applies to the local and server roles; the frontend role runs no tasks",
         )),
-        (InitRole::Frontend, None) => return Ok(LocalWorkMode::Process),
+        (InitRole::Frontend, None) => return Ok((LocalWorkMode::Process, ContainerEngine::Docker)),
         (InitRole::Server, _) => {
-            return select_server_mode(selected, insecure_process_mode, docker_check)
+            return select_server_mode(selected, insecure_process_mode, engine)
         }
     }
     let ask = selected.is_none() && !non_interactive && prompt::is_available();
@@ -344,7 +369,7 @@ fn select_local_mode(
                 (
                     LocalWorkMode::Docker,
                     "docker",
-                    "in a hardened container; needs rootful Docker",
+                    "in a hardened container; needs rootful Docker or Podman",
                 ),
             ];
             let items: Vec<(&str, &str)> =
@@ -358,42 +383,93 @@ fn select_local_mode(
         None => existing.unwrap_or(LocalWorkMode::Process),
     };
     if mode == LocalWorkMode::Process {
-        return Ok(mode);
+        return Ok((mode, ContainerEngine::Docker));
     }
-    confirm_docker(docker_check, ask)
+    confirm_docker(engine, ask)
 }
 
-/// The docker mode once Docker was checked. When Docker is not ready, `ask`
-/// offers the process mode instead; without it the docker mode is kept,
-/// with a warning.
-fn confirm_docker(docker_check: DockerCheck<'_>, ask: bool) -> Result<LocalWorkMode> {
-    match docker_check() {
+/// The engine `--docker-engine` selected, if any, and how an engine is
+/// checked.
+struct EngineChoice<'a> {
+    selected: Option<ContainerEngine>,
+    check: DockerCheck<'a>,
+}
+
+/// The engine of the docker mode and its check: the selected one, else
+/// the one that is ready (Docker when both are, unless `ask` lets the user
+/// choose), else Docker with its reason.
+fn choose_engine(
+    engine: &EngineChoice<'_>,
+    ask: bool,
+) -> Result<(ContainerEngine, std::result::Result<String, String>)> {
+    if let Some(selected) = engine.selected {
+        return Ok((selected, (engine.check)(selected)));
+    }
+    let docker = (engine.check)(ContainerEngine::Docker);
+    let podman = (engine.check)(ContainerEngine::Podman);
+    Ok(match (docker, podman) {
+        (Ok(docker), Ok(podman)) if ask => {
+            let choices = [
+                ("docker", "rootful Docker"),
+                ("podman", "Podman; no root-equivalent docker group"),
+            ];
+            match prompt::select("Container engine", &choices, 0)? {
+                1 => (ContainerEngine::Podman, Ok(podman)),
+                _ => (ContainerEngine::Docker, Ok(docker)),
+            }
+        }
+        (Ok(docker), _) => (ContainerEngine::Docker, Ok(docker)),
+        (Err(_), Ok(podman)) => (ContainerEngine::Podman, Ok(podman)),
+        (Err(docker), Err(_)) => (ContainerEngine::Docker, Err(docker)),
+    })
+}
+
+/// The name of `engine` in messages.
+fn engine_name(engine: ContainerEngine) -> &'static str {
+    match engine {
+        ContainerEngine::Docker => "Docker",
+        ContainerEngine::Podman => "Podman",
+    }
+}
+
+/// The docker mode once its engine was chosen and checked. When the engine
+/// is not ready, `ask` offers the process mode instead; without it the
+/// docker mode is kept, with a warning.
+fn confirm_docker(
+    engine: &EngineChoice<'_>,
+    ask: bool,
+) -> Result<(LocalWorkMode, ContainerEngine)> {
+    let (chosen, check) = choose_engine(engine, ask)?;
+    let name = engine_name(chosen);
+    if let Some(warning) = local::host_linger_warning(chosen) {
+        eprintln!("warning: {warning}");
+    }
+    let mode = match check {
         Ok(version) => {
-            println!("Docker {version} is ready for the docker work mode.");
-            Ok(LocalWorkMode::Docker)
+            println!("{name} {version} is ready for the docker work mode.");
+            LocalWorkMode::Docker
         }
         Err(reason) if ask => {
-            eprintln!("Docker is not ready: {reason}");
+            eprintln!("{name} is not ready: {reason}");
             let choices = [
                 ("No", "use the process mode"),
                 (
                     "Yes",
-                    "write the docker mode; fix Docker before the first task",
+                    "write the docker mode; fix the engine before the first task",
                 ),
             ];
-            Ok(
-                match prompt::select("Write docker mode anyway?", &choices, 0)? {
-                    1 => LocalWorkMode::Docker,
-                    _ => LocalWorkMode::Process,
-                },
-            )
+            match prompt::select("Write docker mode anyway?", &choices, 0)? {
+                1 => LocalWorkMode::Docker,
+                _ => LocalWorkMode::Process,
+            }
         }
         Err(reason) => {
-            eprintln!("warning: Docker is not ready: {reason}");
-            eprintln!("warning: the docker mode is written; tasks do not start until Docker works");
-            Ok(LocalWorkMode::Docker)
+            eprintln!("warning: {name} is not ready: {reason}");
+            eprintln!("warning: the docker mode is written; tasks do not start until {name} works");
+            LocalWorkMode::Docker
         }
-    }
+    };
+    Ok((mode, chosen))
 }
 
 /// The work mode of a network server's local controller: docker, or
@@ -401,18 +477,18 @@ fn confirm_docker(docker_check: DockerCheck<'_>, ask: bool) -> Result<LocalWorkM
 fn select_server_mode(
     selected: Option<LocalWorkMode>,
     insecure_process_mode: bool,
-    docker_check: DockerCheck<'_>,
-) -> Result<LocalWorkMode> {
+    engine: &EngineChoice<'_>,
+) -> Result<(LocalWorkMode, ContainerEngine)> {
     match (selected, insecure_process_mode) {
         (Some(LocalWorkMode::Docker), true) => Err(CliError::usage(
             "--insecure-process-mode contradicts --local-mode docker",
         )),
-        (_, true) => Ok(LocalWorkMode::Process),
+        (_, true) => Ok((LocalWorkMode::Process, ContainerEngine::Docker)),
         (Some(LocalWorkMode::Process), false) => Err(CliError::usage(format!(
             "the server role runs tasks as processes only with --insecure-process-mode: a task \
              {PROCESS_MODE_RISK}"
         ))),
-        (_, false) => confirm_docker(docker_check, false),
+        (_, false) => confirm_docker(engine, false),
     }
 }
 
@@ -431,12 +507,14 @@ fn existing_local_mode(file: &config::FileValues) -> Option<LocalWorkMode> {
     }
 }
 
-/// `narsor-controller local docker check`, run next to this executable: the
-/// same check the controller makes before a Docker-mode task.
-fn controller_docker_check() -> std::result::Result<String, String> {
-    let program = controller_program("it checks Docker").map_err(|error| error.message)?;
+/// `narsor-controller local docker check --engine <engine>`, run next to
+/// this executable: the same check the controller makes before a
+/// Docker-mode task.
+fn controller_docker_check(engine: ContainerEngine) -> std::result::Result<String, String> {
+    let program =
+        controller_program("it checks the container engine").map_err(|error| error.message)?;
     let output = Command::new(&program)
-        .args(["local", "docker", "check"])
+        .args(["local", "docker", "check", "--engine", engine.as_str()])
         .output()
         .map_err(|error| format!("cannot run {}: {error}", program.display()))?;
     if output.status.success() {
@@ -827,6 +905,11 @@ const OPTIONAL_SETTINGS: &[(SettingKey, &str, &str)] = &[
         SettingKey::LocalMode,
         "process",
         "How local tasks run: process (on the host) or docker (in a container; HOME is private).",
+    ),
+    (
+        SettingKey::LocalEngine,
+        "docker",
+        "Container engine of the docker mode: docker (rootful) or podman (rootless or rootful).",
     ),
     (
         SettingKey::LocalInsecureProcessMode,
@@ -2212,22 +2295,72 @@ mod tests {
         }
     }
 
-    fn docker_ready() -> std::result::Result<String, String> {
+    fn docker_ready(_: ContainerEngine) -> std::result::Result<String, String> {
         Ok("27.0.1".to_string())
     }
 
-    fn docker_missing() -> std::result::Result<String, String> {
-        Err("docker not found".to_string())
+    fn docker_missing(engine: ContainerEngine) -> std::result::Result<String, String> {
+        Err(format!("{} not found", engine.as_str()))
     }
 
-    fn docker_never_checked() -> std::result::Result<String, String> {
+    fn docker_never_checked(_: ContainerEngine) -> std::result::Result<String, String> {
         panic!("Docker must not be checked")
+    }
+
+    fn only_podman_ready(engine: ContainerEngine) -> std::result::Result<String, String> {
+        match engine {
+            ContainerEngine::Podman => Ok("4.9.3".to_string()),
+            ContainerEngine::Docker => Err("docker not found".to_string()),
+        }
+    }
+
+    #[test]
+    fn the_docker_mode_writes_the_engine_that_is_ready() {
+        let text = |value: &str| Some(SettingValue::Text(value.to_string()));
+        // (case, --docker-engine, engine check, engine written)
+        let cases: [(
+            &str,
+            Option<DockerEngineArg>,
+            fn(ContainerEngine) -> _,
+            &str,
+        ); 4] = [
+            ("only podman", None, only_podman_ready, "podman"),
+            ("both", None, docker_ready, "docker"),
+            (
+                "both, podman chosen",
+                Some(DockerEngineArg::Podman),
+                docker_ready,
+                "podman",
+            ),
+            ("neither", None, docker_missing, "docker"),
+        ];
+        for (case, flag, check, engine) in cases {
+            let install = Installation::new(&format!("engine-{}", case.replace([' ', ','], "-")));
+            let options = InitOptions {
+                docker_engine: flag,
+                ..install.options(InitRole::Local, Some(LocalWorkMode::Docker))
+            };
+
+            run_with(options, None, &check).unwrap();
+
+            let config = install.config();
+            assert_eq!(
+                install.written(&config, SettingKey::LocalMode),
+                text("docker"),
+                "{case}"
+            );
+            assert_eq!(
+                install.written(&config, SettingKey::LocalEngine),
+                text(engine),
+                "{case}"
+            );
+        }
     }
 
     #[test]
     fn explicit_docker_mode_writes_the_setting_and_two_runtimes_the_controller_can_load() {
         for (case, check) in [
-            ("ready", docker_ready as fn() -> _),
+            ("ready", docker_ready as fn(ContainerEngine) -> _),
             ("unavailable", docker_missing),
         ] {
             let install = Installation::new(&format!("docker-{case}"));
@@ -2368,7 +2501,12 @@ mod tests {
     fn server_role_starts_its_own_controller_in_docker_unless_the_process_risk_is_accepted() {
         let text = |value: &str| Some(SettingValue::Text(value.to_string()));
         for (insecure, check, mode, consent) in [
-            (false, docker_ready as fn() -> _, "docker", None),
+            (
+                false,
+                docker_ready as fn(ContainerEngine) -> _,
+                "docker",
+                None,
+            ),
             (true, docker_never_checked, "process", text("true")),
         ] {
             let install = Installation::new(&format!("server-{mode}"));
