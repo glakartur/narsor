@@ -31,7 +31,7 @@ use std::sync::mpsc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use narsor_shared::config::local_controller::{podman_daemon_id, ContainerEngine};
+use narsor_shared::config::local_controller::{podman_daemon_id, ContainerEngine, MACHINE_ID_FILE};
 use serde_json::Value;
 
 /// The oldest Podman the work mode runs on: the first with every option and
@@ -42,10 +42,6 @@ pub const PODMAN_MIN_VERSION: (u64, u64) = (4, 4);
 /// The program that reads a registry digest for Podman, which has no
 /// `buildx imagetools`.
 const SKOPEO: &str = "skopeo";
-
-/// The file that tells this machine apart from a clone with the same
-/// hostname, for the Podman daemon id.
-const MACHINE_ID_FILE: &str = "/etc/machine-id";
 
 /// How long a short call (`info`, `inspect`, `ls`, `rm`, `logs`, `run`)
 /// may take before it counts as an unreachable daemon.

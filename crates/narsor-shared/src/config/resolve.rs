@@ -270,10 +270,9 @@ impl Resolved {
     /// The container engine of the Docker work mode
     /// (`controller.local.engine`).
     pub fn local_engine(&self) -> ContainerEngine {
-        match self.text(SettingKey::LocalEngine) {
-            Some("podman") => ContainerEngine::Podman,
-            _ => ContainerEngine::Docker,
-        }
+        self.text(SettingKey::LocalEngine)
+            .and_then(ContainerEngine::from_name)
+            .unwrap_or_default()
     }
 
     /// How often a client checks the task image for updates at most

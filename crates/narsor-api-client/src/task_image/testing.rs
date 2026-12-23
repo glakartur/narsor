@@ -246,7 +246,7 @@ impl ImageController for FakeController {
             record.user = command.image_for.user;
             let prefix = match &command.image_for.place {
                 ImagePlace::Registry { prefix } => prefix.clone(),
-                ImagePlace::Local => None,
+                ImagePlace::Local { .. } => None,
             };
             let pushed = prefix.is_some();
             TaskImageStateStore::new(&command.state_root, command.runtime)

@@ -391,7 +391,7 @@ impl TargetView {
         let (kind, user) = match target {
             PublicationTarget::None => ("none", None),
             PublicationTarget::Unknown => ("unknown", None),
-            PublicationTarget::Local { user } => ("local", Some(user.to_string())),
+            PublicationTarget::Local { user, .. } => ("local", Some(user.to_string())),
             PublicationTarget::Registry { user } => ("registry", Some(user.to_string())),
             PublicationTarget::DockerNotAnswering => ("docker_not_answering", None),
         };
@@ -720,7 +720,9 @@ mod tests {
         assert_eq!(builds.len(), 1);
         assert_eq!(builds[0].definition, None);
         let expected = ImageFor {
-            place: ImagePlace::Local,
+            place: ImagePlace::Local {
+                engine: narsor_shared::config::local_controller::ContainerEngine::Docker,
+            },
             user: USER,
         };
         assert_eq!(builds[0].image_for, expected);

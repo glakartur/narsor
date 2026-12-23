@@ -122,6 +122,11 @@ pub struct ImageSourceArgs {
     /// image for a check).
     #[arg(long, value_name = "UID:GID")]
     pub user: Option<String>,
+
+    /// The container engine of a local image: the one whose daemon is the
+    /// controller's (default: `controller.local.engine`).
+    #[arg(long, value_enum, value_name = "ENGINE")]
+    pub engine: Option<ContainerEngine>,
 }
 
 impl ImageSourceArgs {
@@ -198,7 +203,7 @@ pub(super) fn image_check(args: &ImageCheckArgs) -> Result<(), ControllerError> 
     };
     let run = run_check(
         &Sources::of(&root, &args.source, &config),
-        &DockerCli::new(config.local_engine()),
+        &DockerCli::new(args.source.engine.unwrap_or(config.local_engine())),
         &run_version_script_checked,
         &request,
         &mut || say_waiting(args.source.runtime),
@@ -224,7 +229,7 @@ pub(super) fn image_build(args: &ImageBuildArgs) -> Result<(), ControllerError> 
     };
     let built = run_build(
         &sources,
-        &DockerCli::new(config.local_engine()),
+        &DockerCli::new(args.source.engine.unwrap_or(config.local_engine())),
         &run_version_script_checked,
         &request,
         &mut || say_waiting(args.source.runtime),

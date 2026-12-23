@@ -40,23 +40,6 @@ pub enum LocalWorkMode {
     Docker,
 }
 
-/// The container engine of the docker work mode
-/// (`controller.local.engine`), as `--docker-engine` names it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum DockerEngineArg {
-    Docker,
-    Podman,
-}
-
-impl From<DockerEngineArg> for ContainerEngine {
-    fn from(engine: DockerEngineArg) -> Self {
-        match engine {
-            DockerEngineArg::Docker => ContainerEngine::Docker,
-            DockerEngineArg::Podman => ContainerEngine::Podman,
-        }
-    }
-}
-
 /// Asks whether an engine can run the docker work mode: its version, or
 /// why not.
 type DockerCheck<'a> = &'a dyn Fn(ContainerEngine) -> std::result::Result<String, String>;
@@ -173,7 +156,7 @@ pub struct InitOptions {
     /// The container engine of the docker work mode. Without it, init
     /// checks both and takes the one that is ready, Docker when both are.
     #[arg(long, value_enum, value_name = "ENGINE")]
-    docker_engine: Option<DockerEngineArg>,
+    docker_engine: Option<ContainerEngine>,
 
     /// Server role: run tasks as processes on the host instead of in Docker.
     /// A task then runs as the server's account and can read the server's
@@ -236,7 +219,7 @@ fn run_with(
         existing.as_ref().and_then(existing_local_mode),
         options.non_interactive,
         &EngineChoice {
-            selected: options.docker_engine.map(ContainerEngine::from),
+            selected: options.docker_engine,
             check: docker_check,
         },
     )?;
@@ -2320,7 +2303,7 @@ mod tests {
         // (case, --docker-engine, engine check, engine written)
         let cases: [(
             &str,
-            Option<DockerEngineArg>,
+            Option<ContainerEngine>,
             fn(ContainerEngine) -> _,
             &str,
         ); 4] = [
@@ -2328,7 +2311,7 @@ mod tests {
             ("both", None, docker_ready, "docker"),
             (
                 "both, podman chosen",
-                Some(DockerEngineArg::Podman),
+                Some(ContainerEngine::Podman),
                 docker_ready,
                 "podman",
             ),

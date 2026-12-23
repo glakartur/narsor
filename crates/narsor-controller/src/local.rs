@@ -346,8 +346,8 @@ pub enum DockerCommand {
 pub struct DockerCheckArgs {
     /// The engine to check instead of the configured
     /// `controller.local.engine`.
-    #[arg(long, value_name = "ENGINE", value_parser = ["docker", "podman"])]
-    pub engine: Option<String>,
+    #[arg(long, value_enum, value_name = "ENGINE")]
+    pub engine: Option<ContainerEngine>,
 }
 
 /// What `narsor-controller local image` can do.
@@ -425,9 +425,8 @@ pub fn run_local_helper(
         LocalCommand::Docker {
             command: DockerCommand::Check(args),
         } => {
-            let engine = match args.engine.as_deref() {
-                Some("podman") => ContainerEngine::Podman,
-                Some(_) => ContainerEngine::Docker,
+            let engine = match args.engine {
+                Some(engine) => engine,
                 None => image_command::configured_engine()?,
             };
             docker_check(&DockerCli::new(engine))

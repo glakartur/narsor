@@ -8,6 +8,7 @@
 
 use narsor_protocol::controller::{PublishedTaskImage, RuntimeKind, TaskImageSecret};
 use narsor_protocol::display::without_unsafe_chars;
+use narsor_shared::config::local_controller::ContainerEngine;
 use narsor_shared::task_image_state::{BuildBlocker, Finding, TaskImageState};
 
 use super::PublicationTarget;
@@ -196,8 +197,12 @@ pub fn target_text(target: &PublicationTarget) -> String {
         PublicationTarget::Unknown => {
             "unknown: the controller of the instance has not reported yet".to_string()
         }
-        PublicationTarget::Local { user } => {
-            format!("this computer's Docker (task user {user})")
+        PublicationTarget::Local { user, engine } => {
+            let engine = match engine {
+                ContainerEngine::Docker => "Docker",
+                ContainerEngine::Podman => "Podman",
+            };
+            format!("this computer's {engine} (task user {user})")
         }
         PublicationTarget::Registry { user } => {
             format!("a registry the controller pulls from (task user {user})")

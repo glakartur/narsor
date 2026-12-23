@@ -122,7 +122,7 @@ impl LocalMode {
 }
 
 /// The container engine of the Docker work mode (`controller.local.engine`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
 pub enum ContainerEngine {
     /// The `docker` CLI against a rootful Docker daemon.
     #[default]
@@ -139,7 +139,31 @@ impl ContainerEngine {
             ContainerEngine::Podman => "podman",
         }
     }
+
+    /// The engine whose image store has the daemon id `daemon_id`: Podman
+    /// for an id [`podman_daemon_id`] made, else Docker.
+    pub fn of_daemon_id(daemon_id: &str) -> Self {
+        if daemon_id.starts_with(PODMAN_DAEMON_ID_PREFIX) {
+            ContainerEngine::Podman
+        } else {
+            ContainerEngine::Docker
+        }
+    }
+
+    /// The engine a configuration word names; `None` for any other word.
+    pub fn from_name(name: &str) -> Option<Self> {
+        [ContainerEngine::Docker, ContainerEngine::Podman]
+            .into_iter()
+            .find(|engine| engine.as_str() == name)
+    }
 }
+
+/// How a Podman daemon id starts; Docker's ids never do.
+const PODMAN_DAEMON_ID_PREFIX: &str = "podman-";
+
+/// The file that tells this machine apart from a clone with the same
+/// hostname, for [`podman_daemon_id`].
+pub const MACHINE_ID_FILE: &str = "/etc/machine-id";
 
 /// The warning for a rootless Podman engine whose user has no systemd
 /// linger: logging out, or the user's service manager stopping, then ends
@@ -209,7 +233,7 @@ pub fn podman_daemon_id(machine_id: &str, identity_output: &str) -> Option<Strin
         .take(16)
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    Some(format!("podman-{hex}"))
+    Some(format!("{PODMAN_DAEMON_ID_PREFIX}{hex}"))
 }
 
 /// What a local controller serving a control plane beyond this machine
@@ -409,29 +433,24 @@ mod tests {
 
     #[test]
     fn only_rootless_podman_without_linger_is_warned() {
-        let with_marker = |path: &Path| path == Path::new("/var/lib/systemd/linger/u");
-        let without = |_: &Path| false;
-        let cases: [(
-            ContainerEngine,
-            u32,
-            Option<&str>,
-            &dyn Fn(&Path) -> bool,
-            bool,
-        ); 5] = [
-            (ContainerEngine::Podman, 1000, Some("u"), &without, true),
+        let lingering = "/var/lib/systemd/linger/u";
+        // (engine, effective uid, user, linger marker that exists, warned)
+        let cases = [
+            (ContainerEngine::Podman, 1000, Some("u"), None, true),
             (
                 ContainerEngine::Podman,
                 1000,
                 Some("u"),
-                &with_marker,
+                Some(lingering),
                 false,
             ),
-            (ContainerEngine::Podman, 0, Some("root"), &without, false),
-            (ContainerEngine::Docker, 1000, Some("u"), &without, false),
-            (ContainerEngine::Podman, 1000, None, &without, false),
+            (ContainerEngine::Podman, 0, Some("root"), None, false),
+            (ContainerEngine::Docker, 1000, Some("u"), None, false),
+            (ContainerEngine::Podman, 1000, None, None, false),
         ];
-        for (engine, euid, user, exists, warned) in cases {
-            let warning = linger_warning(engine, euid, user, exists);
+        for (engine, euid, user, marker, warned) in cases {
+            let exists = |path: &Path| marker.is_some_and(|marker| path == Path::new(marker));
+            let warning = linger_warning(engine, euid, user, &exists);
             assert_eq!(warning.is_some(), warned, "{engine:?} {euid} {user:?}");
             if let Some(warning) = warning {
                 assert!(warning.contains("loginctl enable-linger u"), "{warning}");

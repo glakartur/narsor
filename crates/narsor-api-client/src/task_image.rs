@@ -35,7 +35,7 @@ use narsor_protocol::controller::{
     TaskSummary, TASK_IMAGE_GENERATION_CONFLICT_CODE, TASK_IMAGE_INVALID_CODE,
 };
 use narsor_shared::api_error::ClientError;
-use narsor_shared::config::local_controller;
+use narsor_shared::config::local_controller::{self, ContainerEngine};
 use narsor_shared::config::Resolved;
 use narsor_shared::task_image_state::{
     PendingPublication, TaskImageState, TaskImageStateError, TaskImageStateStore, EXIT_OLD_RUNTIME,
@@ -170,8 +170,8 @@ impl TaskImageServer for ApiClient {
 /// Where a build must put the image.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ImagePlace {
-    /// This computer's Docker daemon.
-    Local,
+    /// This computer's container engine `engine`.
+    Local { engine: ContainerEngine },
     /// A registry, below `prefix`. Without one only a build that keeps the
     /// published image can run.
     Registry { prefix: Option<String> },
@@ -189,7 +189,12 @@ impl ImageFor {
     fn args(&self) -> Vec<OsString> {
         let mut args: Vec<OsString> = vec!["--user".into(), self.user.to_string().into()];
         match &self.place {
-            ImagePlace::Local => args.extend(["--target".into(), "local".into()]),
+            ImagePlace::Local { engine } => args.extend([
+                "--target".into(),
+                "local".into(),
+                "--engine".into(),
+                engine.as_str().into(),
+            ]),
             ImagePlace::Registry { prefix } => {
                 args.extend(["--target".into(), "registry".into()]);
                 if let Some(prefix) = prefix {
@@ -432,7 +437,7 @@ impl DockerDaemon for LocalDocker {
                 engine_info("podman", local_controller::PODMAN_IDENTITY_FORMAT),
             );
             let podman = podman.and_then(|identity| {
-                let machine_id = std::fs::read_to_string("/etc/machine-id").ok()?;
+                let machine_id = std::fs::read_to_string(local_controller::MACHINE_ID_FILE).ok()?;
                 local_controller::podman_daemon_id(&machine_id, &identity)
             });
             docker.into_iter().chain(podman).collect()
@@ -475,7 +480,11 @@ pub enum PublicationTarget {
     Unknown,
     /// The controller uses this computer's Docker daemon: publish a local
     /// image id.
-    Local { user: ImageUser },
+    Local {
+        user: ImageUser,
+        /// The engine of this computer whose daemon is the controller's.
+        engine: ContainerEngine,
+    },
     /// The controller runs images from a registry: push and publish a
     /// digest reference.
     Registry { user: ImageUser },
@@ -500,7 +509,10 @@ impl PublicationTarget {
             None | Some(ImageCapability::Unrecognized) => Self::Unknown,
             Some(ImageCapability::Docker { daemon_id, user }) => {
                 if local_daemon == Some(daemon_id.as_str()) {
-                    Self::Local { user: *user }
+                    Self::Local {
+                        user: *user,
+                        engine: ContainerEngine::of_daemon_id(daemon_id),
+                    }
                 } else {
                     Self::Registry { user: *user }
                 }
@@ -656,6 +668,15 @@ struct Remote {
     lasting_target: PublicationTarget,
 }
 
+/// The engine whose daemon id the controller's Docker-mode capability
+/// names; Docker for any other capability.
+fn capability_engine(capability: Option<&ImageCapability>) -> ContainerEngine {
+    match capability {
+        Some(ImageCapability::Docker { daemon_id, .. }) => ContainerEngine::of_daemon_id(daemon_id),
+        _ => ContainerEngine::Docker,
+    }
+}
+
 impl Remote {
     fn of(status: TaskImageStatus, local_daemon: Option<&str>) -> Self {
         let capability = status.target.as_ref();
@@ -667,7 +688,10 @@ impl Remote {
                 if local_daemon.is_none()
                     && published_locally(capability, status.record.as_ref()) =>
             {
-                PublicationTarget::Local { user }
+                PublicationTarget::Local {
+                    user,
+                    engine: capability_engine(capability),
+                }
             }
             lasting => lasting,
         };
@@ -811,8 +835,10 @@ impl TaskImageFlow {
         state: &TaskImageState,
     ) -> Option<ImageFor> {
         let (place, user) = match (target, push) {
-            (PublicationTarget::Local { user }, None) => (ImagePlace::Local, *user),
-            (PublicationTarget::Local { user }, prefix @ Some(_)) => {
+            (PublicationTarget::Local { user, engine }, None) => {
+                (ImagePlace::Local { engine: *engine }, *user)
+            }
+            (PublicationTarget::Local { user, .. }, prefix @ Some(_)) => {
                 (ImagePlace::Registry { prefix }, *user)
             }
             (PublicationTarget::Registry { user }, push) => {
@@ -1111,7 +1137,10 @@ mod tests {
     fn the_target_follows_the_controller_and_this_computers_docker() {
         let docker = Some(docker("daemon-a", USER));
         let registry = Some(ImageCapability::Registry { user: USER });
-        let local = PublicationTarget::Local { user: USER };
+        let local = PublicationTarget::Local {
+            user: USER,
+            engine: ContainerEngine::Docker,
+        };
         let cases = [
             (None, None, Some("daemon-a"), PublicationTarget::Unknown),
             (
@@ -1189,8 +1218,20 @@ mod tests {
             definition: None,
         };
         for (controller, expected) in [
-            (podman, PublicationTarget::Local { user: USER }),
-            ("daemon-a", PublicationTarget::Local { user: USER }),
+            (
+                podman,
+                PublicationTarget::Local {
+                    user: USER,
+                    engine: ContainerEngine::Podman,
+                },
+            ),
+            (
+                "daemon-a",
+                PublicationTarget::Local {
+                    user: USER,
+                    engine: ContainerEngine::Docker,
+                },
+            ),
             ("daemon-b", PublicationTarget::Registry { user: USER }),
         ] {
             let fx = FlowHarness::with_local_daemons(
@@ -1203,6 +1244,41 @@ mod tests {
 
             assert_eq!(overview.target, expected, "{controller}");
         }
+    }
+
+    /// The build goes to the engine whose daemon is the controller's, not
+    /// to the engine the client's own configuration names.
+    #[tokio::test]
+    async fn a_local_build_uses_the_engine_of_the_controllers_daemon() {
+        let podman = "podman-0123456789abcdef0123456789abcdef";
+        let fx = FlowHarness::with_local_daemons(
+            Some(docker(podman, USER)),
+            &["daemon-a", podman],
+            TaskImageSettings {
+                check_interval: Some(86_400),
+                registry: None,
+                definition: None,
+            },
+        );
+
+        fx.flow.build(None).await.expect("built");
+
+        assert_eq!(
+            fx.controller.builds()[0].image_for.place,
+            ImagePlace::Local {
+                engine: ContainerEngine::Podman
+            }
+        );
+        let args: Vec<String> = fx.controller.builds()[0]
+            .args()
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        let engine = args
+            .iter()
+            .position(|arg| arg == "--engine")
+            .expect("--engine");
+        assert_eq!(args[engine + 1], "podman");
     }
 
     #[tokio::test]
@@ -1241,7 +1317,9 @@ mod tests {
                 docker("daemon-a", USER),
                 local,
                 Some(false),
-                ImagePlace::Local,
+                ImagePlace::Local {
+                    engine: ContainerEngine::Docker,
+                },
             ),
             (
                 registry,
