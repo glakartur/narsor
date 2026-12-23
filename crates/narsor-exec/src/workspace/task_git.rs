@@ -223,7 +223,10 @@ fn run_git_config(file: &Path, args: &[&str], accepted: &[i32]) -> io::Result<()
         code => Err(io::Error::other(format!(
             "`git config --file {}` failed with {}: {}",
             file.display(),
-            code.map_or_else(|| "a signal".to_string(), |code| format!("exit status {code}")),
+            code.map_or_else(
+                || "a signal".to_string(),
+                |code| format!("exit status {code}")
+            ),
             String::from_utf8_lossy(&output.stderr).trim()
         ))),
     }
@@ -312,7 +315,10 @@ mod tests {
         );
         assert!(command.contains("umask 077"), "{command}");
         assert!(command.contains("sub(/\\r$/, \"\")"), "{command}");
-        assert!(command.contains("'/secrets/deploy-key' > \"$d/id\""), "{command}");
+        assert!(
+            command.contains("'/secrets/deploy-key' > \"$d/id\""),
+            "{command}"
+        );
         assert!(command.contains("trap 'rm -rf \"$d\"' EXIT"), "{command}");
         assert!(
             command.contains("ssh -F '/storage/narsor/git-ssh/api/ssh_config' \"$@\""),

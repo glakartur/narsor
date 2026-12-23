@@ -106,6 +106,7 @@ pub mod secrets;
 mod session_tests;
 mod snapshot;
 pub mod storage;
+mod task_git;
 mod usage;
 mod workspaces;
 
@@ -545,6 +546,18 @@ async fn work(
         )
         .await);
     }
+    // At every start, fresh or resumed: the task's own git keeps the
+    // repository's credential, with the paths of this start.
+    let task_git = match set_task_git(&storage, &spec, &secrets, &git) {
+        Ok(task_git) => Arc::new(task_git),
+        Err(error) => {
+            let problem = match error {
+                RunnerError::Secret { .. } => PROBLEM_SECRET,
+                _ => PROBLEM_INITIALIZATION,
+            };
+            return Ok(report_problem(&storage, &mut link, &config.timing, problem, error).await);
+        }
+    };
 
     let mut session = assemble_session(
         &config,
@@ -567,7 +580,28 @@ async fn work(
     session
         .operations
         .set_repository_ops(operations::repository_ops(git.access, &environment.secrets));
+    session.operations.set_task_git(task_git);
     session.begin(&spec).await
+}
+
+/// Writes the task's git access into its repositories and the conductor's
+/// clones of them ([`task_git`]), and returns it for later clones.
+fn set_task_git(
+    storage: &TaskStorage,
+    spec: &TaskLaunchSpec,
+    secrets: &MountedSecrets,
+    git: &init::GitClone,
+) -> Result<task_git::TaskGit, RunnerError> {
+    let secret_file = |reference: &crate::domain::SecretReference| secrets.file(reference);
+    let inputs = task_git::TaskGitInputs::mounted(&secret_file, git.known_hosts(storage)?);
+    let task_git = task_git::TaskGit::prepare(
+        storage,
+        spec,
+        &inputs,
+        Arc::new(crate::workspace::GitConfigFile),
+    )?;
+    task_git.apply(storage, &repository_sites(storage, spec))?;
+    Ok(task_git)
 }
 
 /// The Git repositories of the task, as the conductor's repository
