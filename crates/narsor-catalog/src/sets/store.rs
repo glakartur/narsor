@@ -38,7 +38,9 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::domain::catalog_set::{set_prefix_problem, SetItemKind};
+use narsor_shared::git::repository_address;
+
+use crate::domain::catalog_set::{set_prefix_problem, RegisteredSet, SetItemKind};
 use crate::persistence::atomic::{remove_file_if_exists, sync_parent_dir};
 use crate::persistence::{read_json, write_json_atomic, CatalogPaths, PersistenceError};
 
@@ -112,7 +114,7 @@ pub struct SetMeta {
     /// The description from the set file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    /// The repository URL the set was fetched from.
+    /// The repository the set was fetched from, without credentials.
     pub url: String,
     /// The registered ref; `None` means the default branch.
     #[serde(rename = "ref", default, skip_serializing_if = "Option::is_none")]
@@ -121,6 +123,13 @@ pub struct SetMeta {
     pub commit: String,
     /// When the set was fetched.
     pub fetched_at: DateTime<Utc>,
+}
+
+impl SetMeta {
+    /// Whether the copy came from the repository that `set` names now.
+    pub fn is_of_repository(&self, set: &RegisteredSet) -> bool {
+        self.url == repository_address(&set.url)
+    }
 }
 
 /// A generation that is being built. The caller copies `workflows/`,

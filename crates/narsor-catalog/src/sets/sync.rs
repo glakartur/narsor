@@ -31,7 +31,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use chrono::{DateTime, Duration, Utc};
-use narsor_shared::git::without_credentials;
+use narsor_shared::git::{repository_address, without_credentials};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -204,8 +204,9 @@ pub struct SetSync {
 
 impl SetSync {
     /// Syncs the sets registered in `{catalog_root}/catalog-sets.yaml`,
-    /// fetching with `fetcher`. A fetch secret is a file of `secrets_dir`;
-    /// the status files go to `status_dir`.
+    /// fetching with `fetcher`. A fetch secret is a file of `secrets_dir`,
+    /// which a fetcher with the owner's access does not need; the status
+    /// files go to `status_dir`.
     pub fn new(
         catalog_root: impl Into<PathBuf>,
         fetcher: Arc<dyn SetFetcher>,
@@ -433,7 +434,7 @@ impl SetSync {
         // this registration: it is removed as one from another repository.
         let old_url = match self.store.current(&set.prefix) {
             Ok(None) => return Ok(()),
-            Ok(Some(meta)) if meta.url == without_credentials(&set.url) => return Ok(()),
+            Ok(Some(meta)) if meta.is_of_repository(set) => return Ok(()),
             Ok(Some(meta)) => meta.url,
             Err(_) => "an unknown repository".to_string(),
         };
@@ -455,6 +456,9 @@ impl SetSync {
         let Some(secret) = &set.secret else {
             return Ok(None);
         };
+        if !self.fetcher.uses_registered_secret() {
+            return Ok(None);
+        }
         let Some(dir) = &self.secrets_dir else {
             return Err(format!(
                 "the set names the secret '{secret}', but the server has no secrets directory \
@@ -513,7 +517,7 @@ impl SetSync {
         let meta = SetMeta {
             name: set_file.name.clone(),
             description: set_file.description.clone(),
-            url: without_credentials(&set.url),
+            url: repository_address(&set.url),
             git_ref: set.git_ref.clone(),
             commit: commit.clone(),
             fetched_at: now,

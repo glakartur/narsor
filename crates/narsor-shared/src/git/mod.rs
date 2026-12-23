@@ -6,7 +6,8 @@ pub mod known_hosts;
 pub mod remote_policy;
 
 pub use remote_policy::{
-    check_git_remote, without_credentials, RemoteKind, RemoteWording, DEFAULT_SSH_PORT,
+    check_git_remote, repository_address, without_credentials, RemoteKind, RemoteWording,
+    DEFAULT_SSH_PORT,
 };
 
 /// The variables through which git would reach the user's own credentials

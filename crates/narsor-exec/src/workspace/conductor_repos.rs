@@ -942,7 +942,7 @@ impl RepositoryOps {
 
     /// Refuses a remote the runner will not talk to.
     fn check_remote(&self, remote: &str) -> Result<(), String> {
-        let shown_remote = super::provisioner::redact_credentials(remote);
+        let shown_remote = narsor_shared::git::without_credentials(remote);
         if remote.is_empty()
             || remote.starts_with('-')
             || remote

@@ -36,7 +36,10 @@ impl Catalogue {
             ),
             ("runtime/components/notes/start.sh", "cp -r files ~\n"),
             ("runtime/components/notes/files/AGENTS.md", "# Notes\n"),
-            ("sets/team/set.json", "{}"),
+            (
+                "sets/team/set.json",
+                &set_json("https://git.example.com/team/catalog.git", None),
+            ),
             // Plain names: the set's own items.
             ("sets/team/workflows/review.yaml", &workflow("app", "mr")),
             (
@@ -90,6 +93,18 @@ fn copy(from: &Path, to: &Path) {
             fs::copy(entry.path(), target).expect("copy");
         }
     }
+}
+
+/// The metadata of a set copy from `url` at `git_ref`.
+fn set_json(url: &str, git_ref: Option<&str>) -> String {
+    serde_json::json!({
+        "name": "Team",
+        "url": url,
+        "ref": git_ref,
+        "commit": "aaaa1111",
+        "fetched_at": "2026-12-19T10:00:00Z",
+    })
+    .to_string()
 }
 
 /// A workflow in `repository` with one gate on `queue`.
@@ -204,6 +219,27 @@ fn each_problem_names_its_file_and_its_source() {
             "not registered",
         ),
         (
+            "sets/team/set.json",
+            set_json("https://git.example.com/other/catalog.git", None),
+            "sets/team/set.json",
+            team(),
+            "comes from 'https://git.example.com/other/catalog.git'",
+        ),
+        (
+            "sets/team/set.json",
+            set_json("https://git.example.com/team/catalog.git", Some("v1")),
+            "sets/team/set.json",
+            team(),
+            "comes from the ref 'v1'",
+        ),
+        (
+            "sets/team/set.json",
+            "{}".into(),
+            "sets/team/set.json",
+            team(),
+            "does not say where it comes from",
+        ),
+        (
             "runtime/components/notes/files/.GIT/config",
             String::new(),
             "runtime/components/notes/files/.GIT",
@@ -244,21 +280,48 @@ fn each_problem_names_its_file_and_its_source() {
 
 #[cfg(unix)]
 #[test]
-fn a_component_file_that_links_outside_its_folder_is_refused_and_not_read() {
+fn nothing_is_read_when_an_entry_is_dangerous_to_open() {
     let catalogue = Catalogue::new();
-    let link = "sets/team/components/lint/files/passwd";
-    catalogue.write("sets/team/components/lint/files/own", "x");
-    std::os::unix::fs::symlink("/etc/passwd", catalogue.0.join(link)).expect("link");
+    let outside = catalogue.0.with_extension("outside");
+    fs::write(&outside, "name: private-text\nsteps: [private-text\n").expect("write");
+    let component = "sets/team/components/lint/files";
+    let links = [
+        (format!("{component}/passwd"), Some("component 'team/lint'")),
+        ("workflows/leak.yaml".into(), Some("workflow 'leak'")),
+        ("catalog-sets.yaml".into(), None),
+    ];
+    let pipe = "queues/pipe.yaml";
+    let large = "profiles/large.yaml";
+    // A problem of the content: it is not looked for.
+    catalogue.write("workflows/broken.yaml", "name: [");
+    catalogue.write(&format!("{component}/own"), "x");
+    for (link, _) in &links {
+        let link = catalogue.0.join(link);
+        let _ = fs::remove_file(&link);
+        std::os::unix::fs::symlink(&outside, link).expect("link");
+    }
+    catalogue.write("queues/other.yaml", "");
+    let made = std::process::Command::new("mkfifo")
+        .arg(catalogue.0.join(pipe))
+        .status()
+        .expect("mkfifo");
+    assert!(made.success());
+    let file = fs::File::create(catalogue.0.join(large)).expect("file");
+    file.set_len(20 * 1024 * 1024 + 1).expect("size");
 
     let problems = validate(&catalogue.0);
+    fs::remove_file(&outside).expect("remove");
 
-    let [problem] = problems.as_slice() else {
-        panic!("one problem expected: {problems:#?}");
-    };
-    assert_eq!(problem.file, link);
-    assert_eq!(problem.source, Set("team".to_string()));
-    assert_eq!(
-        problem.item.as_ref().map(ToString::to_string).as_deref(),
-        Some("component 'team/lint'")
-    );
+    let mut files: Vec<&str> = links.iter().map(|(link, _)| link.as_str()).collect();
+    files.extend([pipe, large]);
+    files.sort_unstable();
+    let found: Vec<&str> = problems.iter().map(|p| p.file.as_str()).collect();
+    assert_eq!(found, files, "{problems:#?}");
+    for (link, item) in links {
+        let problem = problems.iter().find(|p| p.file == link).expect(&link);
+        assert_eq!(problem.source, CatalogSource::of(&link));
+        let shown = problem.item.as_ref().map(ToString::to_string);
+        assert_eq!(shown.as_deref(), item, "{link}");
+    }
+    assert!(!format!("{problems:?}").contains("private-text"));
 }

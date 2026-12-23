@@ -5,13 +5,19 @@
 
 use std::io::{self, Read};
 use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 /// The most of each output stream that is read.
-const MAX_OUTPUT_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
+
+/// How long the output is read after the process ended. What the process
+/// wrote is in the pipe by then; a longer wait is only for a program that it
+/// left behind, for example a cache of a credential helper.
+const OUTPUT_GRACE: Duration = Duration::from_secs(2);
 
 /// What a process that ended by itself left.
 pub struct Finished {
@@ -64,21 +70,50 @@ pub enum Stopped {
 pub fn run_bounded(mut command: Command, limit: Duration) -> Result<Finished, Stopped> {
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    run(command, Some(limit))
+}
+
+/// [`run_bounded`], and the process has no controlling terminal: a program
+/// that opens `/dev/tty` to ask something fails at once. In a process group
+/// alone it would stop, and wait there until the limit.
+pub fn run_detached(mut command: Command, limit: Duration) -> Result<Finished, Stopped> {
+    #[cfg(unix)]
+    // SAFETY: `setsid` is async-signal-safe, takes nothing and touches no
+    // memory. The new session is also a new process group, so `kill` ends
+    // all of it.
+    unsafe {
+        std::os::unix::process::CommandExt::pre_exec(&mut command, || {
+            if libc::setsid() == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    run(command, Some(limit))
+}
+
+/// Runs `command` for a person who waits for it: it stays in the process
+/// group of this process, so it can ask on the terminal and Ctrl-C reaches
+/// it. It has no time limit.
+pub fn run_attended(command: Command) -> Result<Finished, Stopped> {
+    run(command, None)
+}
+
+fn run(mut command: Command, limit: Option<Duration>) -> Result<Finished, Stopped> {
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(Stopped::Spawn)?;
-    let stdout = drain(child.stdout.take());
-    let stderr = drain(child.stderr.take());
+    let stdout = Drain::start(child.stdout.take());
+    let stderr = Drain::start(child.stderr.take());
 
-    let started = Instant::now();
-    let deadline = started + limit;
+    let deadline = limit.map(|limit| Instant::now() + limit);
     let status = loop {
         let stop = match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() >= deadline => Some(Stopped::TimedOut),
+            Ok(None) if deadline.is_some_and(|at| Instant::now() >= at) => Some(Stopped::TimedOut),
             Ok(None) => None,
             Err(error) => Some(Stopped::Wait(error)),
         };
@@ -89,14 +124,15 @@ pub fn run_bounded(mut command: Command, limit: Duration) -> Result<Finished, St
         }
         thread::sleep(POLL_INTERVAL);
     };
-    let read = |reader: thread::JoinHandle<Drained>| reader.join().unwrap_or_default();
-    let stdout = read(stdout);
+    let read_until = Instant::now() + OUTPUT_GRACE;
+    let stdout = stdout.finish(read_until);
+    let stderr = stderr.finish(read_until);
     Ok(Finished {
         success: status.success(),
         code: status.code(),
         stdout_cut: stdout.cut,
         stdout: String::from_utf8_lossy(&stdout.bytes).into_owned(),
-        stderr: String::from_utf8_lossy(&read(stderr).bytes).into_owned(),
+        stderr: String::from_utf8_lossy(&stderr.bytes).into_owned(),
     })
 }
 
@@ -122,19 +158,41 @@ struct Drained {
 /// Reads a pipe to its end on its own thread, so a full pipe never stops
 /// the process: the first `MAX_OUTPUT_BYTES` are kept, the rest is read and
 /// dropped.
-fn drain(pipe: Option<impl Read + Send + 'static>) -> thread::JoinHandle<Drained> {
-    thread::spawn(move || {
-        let mut drained = Drained::default();
-        if let Some(mut pipe) = pipe {
-            let _ = pipe
-                .by_ref()
-                .take(MAX_OUTPUT_BYTES)
-                .read_to_end(&mut drained.bytes);
-            let rest = io::copy(&mut pipe, &mut io::sink()).unwrap_or(0);
-            drained.cut = rest > 0;
+struct Drain {
+    thread: thread::JoinHandle<()>,
+    drained: Arc<Mutex<Drained>>,
+}
+
+impl Drain {
+    fn start(pipe: Option<impl Read + Send + 'static>) -> Self {
+        let drained = Arc::new(Mutex::new(Drained::default()));
+        let shared = Arc::clone(&drained);
+        let thread = thread::spawn(move || {
+            let Some(mut pipe) = pipe else { return };
+            let mut buffer = [0; 16 * 1024];
+            loop {
+                let read = match pipe.read(&mut buffer) {
+                    Ok(0) => return,
+                    Ok(read) => read,
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(_) => return,
+                };
+                let mut drained = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                let kept = read.min(MAX_OUTPUT_BYTES - drained.bytes.len());
+                drained.bytes.extend_from_slice(&buffer[..kept]);
+                drained.cut |= kept < read;
+            }
+        });
+        Self { thread, drained }
+    }
+
+    /// What was read when the pipe closed, or at `until`.
+    fn finish(self, until: Instant) -> Drained {
+        while !self.thread.is_finished() && Instant::now() < until {
+            thread::sleep(POLL_INTERVAL);
         }
-        drained
-    })
+        std::mem::take(&mut *self.drained.lock().unwrap_or_else(PoisonError::into_inner))
+    }
 }
 
 #[cfg(all(test, unix))]
@@ -179,6 +237,20 @@ mod tests {
     }
 
     #[test]
+    fn a_program_that_stays_behind_with_the_output_does_not_hold_the_answer() {
+        let started = Instant::now();
+
+        let finished = run_detached(shell("sleep 30 & echo $!"), Duration::from_secs(20))
+            .unwrap_or_else(|_| panic!("the process did not end by itself"));
+
+        assert!(finished.success);
+        assert!(started.elapsed() < Duration::from_secs(10));
+        let pid: libc::pid_t = finished.stdout.trim().parse().unwrap();
+        // SAFETY: only a signal to the `sleep` that this test started.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+    }
+
+    #[test]
     fn a_program_that_does_not_exist_is_a_spawn_error() {
         let result = run_bounded(
             Command::new("narsor-no-such-program"),
@@ -197,6 +269,6 @@ mod tests {
 
         assert!(finished.success);
         assert!(finished.stdout_cut);
-        assert_eq!(finished.stdout.len() as u64, MAX_OUTPUT_BYTES);
+        assert_eq!(finished.stdout.len(), MAX_OUTPUT_BYTES);
     }
 }

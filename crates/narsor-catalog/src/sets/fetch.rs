@@ -1,13 +1,27 @@
 //! The fetch of a shared catalog set: a shallow fetch of one ref into a
 //! temporary folder, behind the [`SetFetcher`] trait.
 //!
-//! [`GitSetFetcher`] runs `git` with none of the server user's own git setup
-//! ([`GitAccess::PinnedOnly`]): no global or system configuration, no SSH
-//! config, agent or askpass helper, `https` and `ssh` only and no redirect.
-//! The URL must be `https://` or an SSH remote, to any host
-//! ([`check_git_remote`]).
+//! [`GitSetFetcher`] runs `git` with one of two kinds of access:
 //!
-//! The fetch secret is a token, a user name and password, or an SSH key
+//! | | Pinned (the server) | Owner (a client) |
+//! | --- | --- | --- |
+//! | constructor | [`GitSetFetcher::new`] | [`GitSetFetcher::with_owner_access`] |
+//! | configuration, credential helpers, SSH setup | none ([`GitAccess::PinnedOnly`]) | the owner's, for the fetch step only ([`crate::git::owner`]) |
+//! | fetch secret of the registration | used | not read |
+//! | SSH host keys | recorded in the server's own file | the owner's |
+//!
+//! Both speak `https` and `ssh` only and follow no redirect. The URL must be
+//! `https://` or an SSH remote, to any host ([`check_git_remote`]). That is a
+//! check of the text as it is registered, before git starts, because this
+//! text is what the owner agreed to and what `set.json` records. A
+//! `url.*.insteadOf` of the owner can still change it: that is their own
+//! choice, and git applies the limit to `https` and `ssh` again to the result.
+//!
+//! Every step but the fetch runs without a configuration in both cases. So a
+//! filter that the `.gitattributes` of the set names, such as git-lfs, is not
+//! defined at the checkout: the file stays as it is in the commit.
+//!
+//! The rest is about pinned access. The fetch secret is a token, a user name and password, or an SSH key
 //! ([`PreparedSecret`]). A token or a password reaches git only through the
 //! one-shot credential helper on a file path, never as an argument or a
 //! variable. An SSH key is copied to a private file below
@@ -20,7 +34,7 @@
 //!
 //! A fetch has no size limit. Each git command ends within a time limit:
 //! [`FETCH_STEP_LIMIT`] for the fetch step, [`DEFAULT_COMMAND_LIMIT`] for
-//! each other step. No message carries the credentials of the URL.
+//! each other step. Only a fetch step that may ask a person has none. No message carries the credentials of the URL.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -30,13 +44,14 @@ use std::time::Duration;
 use narsor_shared::git::{check_git_remote, RemoteKind, RemoteWording};
 use thiserror::Error;
 
-use crate::git::bounded_run::{run_bounded, Stopped};
+use crate::git::bounded_run::{run_bounded, Finished, Stopped};
 use crate::git::command::{
     check_ref, check_remote, git_command_with, redact_credentials, redact_remote, GitAccess,
 };
 use crate::git::error::WorkspaceError;
 use crate::git::git_secret::PreparedSecret;
 use crate::git::git_ssh::{registered_host_key_problem, GitSsh, HostKeyProblem, KnownHostsMode};
+use crate::git::owner::{needed_an_answer, OwnerGit, Prompts, REPOSITORY_ENVS};
 use narsor_shared::git::known_hosts::host_pattern;
 
 /// The time limit of each git command of a fetch but the fetch step.
@@ -48,7 +63,7 @@ pub const FETCH_STEP_LIMIT: Duration = Duration::from_secs(10 * 60);
 /// Why a fetch did not give a commit. No message carries credentials.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum FetchError {
-    /// The URL, the ref or the secret is not one this server fetches with;
+    /// The URL, the ref or the secret is not one Narsor fetches with;
     /// git did not run.
     #[error("{0}")]
     Refused(String),
@@ -63,6 +78,14 @@ pub enum FetchError {
     /// `ssh` refused the host key of the remote.
     #[error("{}", host_key_text(.0))]
     HostKey(HostKeyProblem),
+    /// The git host gave no access without a question, and a fetch in the
+    /// background does not ask. The text is what git said.
+    #[error(
+        "the git host needs an answer (a password, a passphrase or the check of a new host \
+         key), and a check in the background does not ask; a manual check in a terminal can \
+         ask: {0}"
+    )]
+    NeedsAnswer(String),
     /// Git ran and failed, or could not be run.
     #[error("{0}")]
     Failed(String),
@@ -105,13 +128,17 @@ pub trait SetFetcher: Send + Sync {
         credential_file: Option<&Path>,
         target: &Path,
     ) -> Result<String, FetchError>;
+
+    /// Whether the fetch uses the secret that the registration names.
+    fn uses_registered_secret(&self) -> bool {
+        true
+    }
 }
 
 /// The URLs a [`GitSetFetcher`] fetches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RemotePolicy {
-    /// Only an `https://` URL or an SSH remote, to any host. The policy of
-    /// a server.
+    /// Only an `https://` URL or an SSH remote, to any host.
     HttpsOrSsh,
     /// Also a path on this disk, for tests against a local bare repository.
     /// Git still runs with none of the user's own git setup.
@@ -151,10 +178,25 @@ impl SetGitFiles {
     }
 }
 
+/// Whose access a fetch has.
+#[derive(Debug, Clone)]
+enum SetAccess {
+    /// Only the fetch secret of the set, with the files of the server.
+    Pinned(SetGitFiles),
+    /// The git setup of the person whose computer this is.
+    Owner(Prompts),
+}
+
+/// The access of one fetch, with its secret prepared.
+enum ReadyAccess {
+    Pinned(PreparedSecret),
+    Owner(Prompts),
+}
+
 /// The [`SetFetcher`] that runs `git`.
 #[derive(Debug, Clone)]
 pub struct GitSetFetcher {
-    files: SetGitFiles,
+    access: SetAccess,
     policy: RemotePolicy,
 }
 
@@ -163,7 +205,16 @@ impl GitSetFetcher {
     /// of `files` are made when missing.
     pub fn new(files: SetGitFiles) -> Self {
         Self {
-            files,
+            access: SetAccess::Pinned(files),
+            policy: RemotePolicy::HttpsOrSsh,
+        }
+    }
+
+    /// A fetcher for a client on the owner's computer, with the owner's git
+    /// configuration and SSH agent. `prompts` says whether git may ask.
+    pub fn with_owner_access(prompts: Prompts) -> Self {
+        Self {
+            access: SetAccess::Owner(prompts),
             policy: RemotePolicy::HttpsOrSsh,
         }
     }
@@ -195,6 +246,8 @@ impl GitSetFetcher {
         Ok(kind)
     }
 
+    /// `git <args>` in `target` with pinned access, or with no access at all
+    /// for the local steps of an owner's fetch.
     fn command(
         &self,
         target: &Path,
@@ -204,17 +257,24 @@ impl GitSetFetcher {
         let target = target.to_string_lossy();
         let mut all = vec!["-C", target.as_ref()];
         all.extend_from_slice(args);
-        let ssh = GitSsh {
-            known_hosts: Some(KnownHostsMode::AcceptNew {
-                file: self.files.known_hosts.clone(),
-            }),
-            isolate_user_ssh: true,
+        let (home, ssh) = match &self.access {
+            SetAccess::Pinned(files) => (
+                files.home.clone(),
+                GitSsh {
+                    known_hosts: Some(KnownHostsMode::AcceptNew {
+                        file: files.known_hosts.clone(),
+                    }),
+                    isolate_user_ssh: true,
+                },
+            ),
+            // No folder: also the attributes file of the HOME is not read.
+            SetAccess::Owner(_) => (PathBuf::from("/dev/null"), GitSsh::default()),
         };
-        let access = GitAccess::PinnedOnly {
-            home: self.files.home.clone(),
-        };
-        let mut command = git_command_with(&all, &access, &ssh, key)
+        let mut command = git_command_with(&all, &GitAccess::PinnedOnly { home }, &ssh, key)
             .map_err(|error| FetchError::Refused(error.to_string()))?;
+        for name in REPOSITORY_ENVS {
+            command.env_remove(name);
+        }
         // English messages, whatever the server's locale.
         command.env("LC_ALL", "C");
         if self.policy == RemotePolicy::LocalPathsForTests {
@@ -225,49 +285,135 @@ impl GitSetFetcher {
 
     /// Runs one git command in `target` within `limit`; its stdout.
     fn run(&self, step: &'static str, target: &Path, git: Step<'_>) -> Result<String, FetchError> {
-        let command = self.command(target, git.args, git.key)?;
-        let finished = run_bounded(command, git.limit).map_err(|stopped| match stopped {
-            Stopped::TimedOut => FetchError::TimedOut {
-                step,
-                limit: git.limit,
-            },
-            Stopped::Spawn(error) => FetchError::Failed(format!("could not run git: {error}")),
-            Stopped::Wait(error) => FetchError::Failed(format!("could not wait for git: {error}")),
-        })?;
+        let ended = run_bounded(self.command(target, git.args, git.key)?, git.limit);
+        let finished = ended_by_itself(ended, step, git.limit)?;
         if !finished.success {
             if let Some(problem) = registered_host_key_problem(&finished.stderr, git.ssh_host) {
                 return Err(FetchError::HostKey(problem));
             }
-            return Err(FetchError::Failed(redact_remote(
-                &finished.failure_text(Some(step)),
-                git.url,
-            )));
         }
-        // No step of a fetch prints much; a cut answer is not trusted.
-        if finished.stdout_cut {
-            return Err(FetchError::Failed(format!(
-                "the output of git {step} was too long"
-            )));
-        }
-        Ok(finished.stdout.trim().to_string())
+        output_of(finished, step, git.url)
     }
 
-    /// Makes the folders git and `ssh` write to.
-    fn make_folders(&self) -> Result<(), FetchError> {
-        let known_hosts_dir = self.files.known_hosts.parent();
-        for dir in [Some(self.files.home.as_path()), known_hosts_dir]
-            .into_iter()
-            .flatten()
-        {
-            fs::create_dir_all(dir).map_err(|error| {
-                FetchError::Failed(format!(
-                    "could not make the folder '{}': {error}",
-                    dir.display()
-                ))
-            })?;
+    /// The fetch step with the owner's access.
+    fn fetch_as_owner(
+        &self,
+        prompts: Prompts,
+        url: &str,
+        wanted: &str,
+        target: &Path,
+    ) -> Result<(), FetchError> {
+        let git = OwnerGit::read(target, prompts)
+            .map_err(|problem| FetchError::Failed(redact_remote(&problem, url)))?;
+        let ended = git.run(&fetch_args(url, wanted), FETCH_STEP_LIMIT);
+        let finished = ended_by_itself(ended, "fetch", FETCH_STEP_LIMIT)?;
+        let needs_answer =
+            prompts == Prompts::Never && !finished.success && needed_an_answer(&finished.stderr);
+        match output_of(finished, "fetch", url) {
+            Err(FetchError::Failed(reason)) if needs_answer => Err(FetchError::NeedsAnswer(reason)),
+            other => other.map(drop),
         }
-        Ok(())
     }
+
+    /// What the fetch step needs, checked before git runs.
+    fn ready_access(
+        &self,
+        kind: Option<&RemoteKind>,
+        credential_file: Option<&Path>,
+    ) -> Result<ReadyAccess, FetchError> {
+        let files = match &self.access {
+            SetAccess::Pinned(files) => files,
+            SetAccess::Owner(prompts) => return Ok(ReadyAccess::Owner(*prompts)),
+        };
+        make_folders(files)?;
+        PreparedSecret::prepare(credential_file, kind, Some(&files.key_dir))
+            .map(ReadyAccess::Pinned)
+            .map_err(|error| FetchError::Refused(format!("the fetch secret: {error}")))
+    }
+
+    /// The fetch step with the fetch secret of the set.
+    fn fetch_pinned(
+        &self,
+        secret: &PreparedSecret,
+        kind: Option<&RemoteKind>,
+        url: &str,
+        wanted: &str,
+        target: &Path,
+    ) -> Result<(), FetchError> {
+        let mut args: Vec<&str> = secret.config_args();
+        args.extend(fetch_args(url, wanted));
+        let step = Step {
+            args: &args,
+            url,
+            key: secret.key(),
+            limit: FETCH_STEP_LIMIT,
+            ssh_host: match kind {
+                Some(RemoteKind::Ssh { host, port }) => Some((host.as_str(), *port)),
+                _ => None,
+            },
+        };
+        self.run("fetch", target, step).map(drop)
+    }
+}
+
+/// Makes the folders that git and `ssh` write to with pinned access.
+fn make_folders(files: &SetGitFiles) -> Result<(), FetchError> {
+    for dir in [Some(files.home.as_path()), files.known_hosts.parent()]
+        .into_iter()
+        .flatten()
+    {
+        fs::create_dir_all(dir).map_err(|error| {
+            FetchError::Failed(format!(
+                "could not make the folder '{}': {error}",
+                dir.display()
+            ))
+        })?;
+    }
+    Ok(())
+}
+
+/// The arguments that fetch the one commit `wanted` of `url`.
+fn fetch_args<'a>(url: &'a str, wanted: &'a str) -> [&'a str; 8] {
+    [
+        "fetch",
+        "--depth",
+        "1",
+        "--no-tags",
+        "--quiet",
+        "--",
+        url,
+        wanted,
+    ]
+}
+
+fn ended_by_itself(
+    ended: Result<Finished, Stopped>,
+    step: &'static str,
+    limit: Duration,
+) -> Result<Finished, FetchError> {
+    ended.map_err(|stopped| match stopped {
+        Stopped::TimedOut => FetchError::TimedOut { step, limit },
+        Stopped::Spawn(error) => FetchError::Failed(format!("could not run git: {error}")),
+        Stopped::Wait(error) => FetchError::Failed(format!("could not wait for git: {error}")),
+    })
+}
+
+/// The stdout of a git command, or why it failed, without the credentials
+/// of `url`.
+fn output_of(finished: Finished, step: &str, url: &str) -> Result<String, FetchError> {
+    if !finished.success {
+        return Err(FetchError::Failed(redact_remote(
+            &finished.failure_text(Some(step)),
+            url,
+        )));
+    }
+    // No step of a fetch prints much; a cut answer is not trusted.
+    if finished.stdout_cut {
+        return Err(FetchError::Failed(format!(
+            "the output of git {step} was too long"
+        )));
+    }
+    Ok(finished.stdout.trim().to_string())
 }
 
 /// One git command of a fetch: its arguments, the SSH key it may use and
@@ -302,39 +448,19 @@ impl SetFetcher for GitSetFetcher {
         target: &Path,
     ) -> Result<String, FetchError> {
         let kind = self.check(url, git_ref)?;
-        self.make_folders()?;
-        // Dropped when the fetch returns: the SSH key copy goes with it.
-        let secret =
-            PreparedSecret::prepare(credential_file, kind.as_ref(), Some(&self.files.key_dir))
-                .map_err(|error| FetchError::Refused(format!("the fetch secret: {error}")))?;
+        let access = self.ready_access(kind.as_ref(), credential_file)?;
 
         self.run("init", target, Step::local(&["init", "--quiet"], url))?;
 
         let wanted = git_ref.unwrap_or("HEAD");
-        let mut fetch: Vec<&str> = secret.config_args();
-        fetch.extend([
-            "fetch",
-            "--depth",
-            "1",
-            "--no-tags",
-            "--quiet",
-            "--",
-            url,
-            wanted,
-        ]);
-        let fetch_step = Step {
-            args: &fetch,
-            url,
-            key: secret.key(),
-            limit: FETCH_STEP_LIMIT,
-            ssh_host: match &kind {
-                Some(RemoteKind::Ssh { host, port }) => Some((host.as_str(), *port)),
-                _ => None,
-            },
-        };
-        self.run("fetch", target, fetch_step)
-            .map_err(|error| with_commit_advice(error, git_ref))?;
-        drop(secret);
+        // The SSH key copy goes with the secret, at the end of the step.
+        match access {
+            ReadyAccess::Pinned(secret) => {
+                self.fetch_pinned(&secret, kind.as_ref(), url, wanted, target)
+            }
+            ReadyAccess::Owner(prompts) => self.fetch_as_owner(prompts, url, wanted, target),
+        }
+        .map_err(|error| with_commit_advice(error, git_ref))?;
 
         self.run(
             "checkout",
@@ -346,6 +472,10 @@ impl SetFetcher for GitSetFetcher {
             target,
             Step::local(&["rev-parse", "HEAD"], url),
         )
+    }
+
+    fn uses_registered_secret(&self) -> bool {
+        matches!(self.access, SetAccess::Pinned(_))
     }
 }
 
@@ -428,8 +558,9 @@ mod tests {
     fn a_token_and_a_user_name_and_password_reach_git_through_the_credential_helper() {
         let dir = std::env::temp_dir().join(format!("narsor-set-fetch-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
-        let fetcher = GitSetFetcher::new(SetGitFiles::under(&dir));
-        fetcher.make_folders().unwrap();
+        let files = SetGitFiles::under(&dir);
+        make_folders(&files).unwrap();
+        let fetcher = GitSetFetcher::new(files);
         // A token file from before (R6) and a user name and password.
         let cases = [
             ("t0ken\n", ["username=x-access-token", "password=t0ken"]),

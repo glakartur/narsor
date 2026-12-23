@@ -19,18 +19,21 @@ use narsor_shared::catalog_paths::{
     CatalogPaths, CATALOG_SETS_FILE, COMPONENTS_DIR, COMPONENT_FILE, REPOSITORIES_DIR, RUNTIME_DIR,
     SETS_DIR,
 };
+use narsor_shared::git::without_credentials;
 
 use crate::automations::{set_secret_problem, AutomationCatalog};
-use crate::domain::catalog_set::{split_qualified, SetItemKind};
+use crate::domain::catalog_set::{split_qualified, RegisteredSet, SetItemKind};
 use crate::domain::runtime_catalog::{
     check_component, check_runtime_file, component_name_problem, old_format_problem, RuntimeError,
 };
 use crate::domain::{ActionConfig, RepositorySource, WorkflowDefinition};
 use crate::layout::{place_of, CatalogItem, CatalogSource, ItemKind};
+use crate::persistence::read_json;
 use crate::profiles::CatalogReader;
 use crate::registry::RepositoryRegistry;
+use crate::sets::store::SET_META_FILE;
 use crate::sets::sync::{MAX_SET_BYTES, MAX_SET_FILES};
-use crate::sets::{has_file_item, ReadRegistrations};
+use crate::sets::{has_file_item, ReadRegistrations, SetMeta};
 use crate::workflows::WorkflowResolver;
 
 /// One reason why a catalogue cannot be approved.
@@ -54,24 +57,35 @@ impl fmt::Display for ValidationProblem {
     }
 }
 
+/// The largest file that a loader opens. A set may have this size in total,
+/// so no set within its limits has a larger one.
+const MAX_FILE_BYTES: u64 = MAX_SET_BYTES;
+
 /// Every problem with the catalogue in `dir`, by file; empty when it can be
 /// approved. Nothing is changed, no script runs and git does not start.
+///
+/// The content is read only when the walk found nothing that is dangerous to
+/// open: a link leads out of the directory, a pipe never answers, and a very
+/// large file fills the memory. Then the problems of the walk are the answer.
 pub fn validate(dir: &Path) -> Vec<ValidationProblem> {
     let mut check = Check {
         root: dir,
         items: BTreeMap::new(),
         sets: BTreeMap::new(),
         refused: Vec::new(),
+        is_unsafe_to_read: false,
         problems: Vec::new(),
     };
     check.files();
-    check.registrations();
-    check.workflows();
-    check.repositories();
-    check.profiles();
-    check.automations();
-    check.runtimes();
-    check.components();
+    if !check.is_unsafe_to_read {
+        check.registrations();
+        check.workflows();
+        check.repositories();
+        check.profiles();
+        check.automations();
+        check.runtimes();
+        check.components();
+    }
     let mut problems = check.problems;
     // One component is read on its own and for each runtime that names it.
     problems.sort();
@@ -95,6 +109,9 @@ struct Check<'a> {
     /// The paths the walk refused. What a loader says about them is only a
     /// consequence.
     refused: Vec<String>,
+    /// Whether the walk found an entry that no loader may open, or did not
+    /// look into.
+    is_unsafe_to_read: bool,
     problems: Vec<ValidationProblem>,
 }
 
@@ -139,6 +156,12 @@ impl Check<'_> {
         self.refused.push(path);
     }
 
+    /// The same for a path that no loader may open.
+    fn refuse_unsafe(&mut self, path: String, reason: impl ToString) {
+        self.refuse_entry(path, reason);
+        self.is_unsafe_to_read = true;
+    }
+
     /// Walks the directory: only files at paths of the layout, no links, one
     /// file for each item, and the limits of a set.
     fn files(&mut self) {
@@ -149,7 +172,7 @@ impl Check<'_> {
             let mut entries = match entries {
                 Ok(entries) => entries,
                 Err(error) => {
-                    self.refuse_entry(folder, format!("it cannot be read: {error}"));
+                    self.refuse_unsafe(folder, format!("it cannot be read: {error}"));
                     continue;
                 }
             };
@@ -164,23 +187,28 @@ impl Check<'_> {
                     format!("{folder}/{shown}")
                 };
                 if name.to_str().is_none() {
-                    self.refuse_entry(path, "the name is not UTF-8");
+                    self.refuse_unsafe(path, "the name is not UTF-8");
                     continue;
                 }
                 match entry.metadata() {
                     Err(error) => {
-                        self.refuse_entry(path, format!("it cannot be read: {error}"));
+                        self.refuse_unsafe(path, format!("it cannot be read: {error}"));
                     }
                     Ok(metadata) if metadata.is_dir() => {
                         // Once, not for each file of a repository.
                         if name.eq_ignore_ascii_case(".git") {
-                            self.refuse_entry(path, "a catalogue may not hold '.git'");
+                            self.refuse_unsafe(path, "a catalogue may not hold '.git'");
                         } else {
                             pending.push(path);
                         }
                     }
+                    Ok(metadata) if metadata.is_file() && metadata.len() > MAX_FILE_BYTES => self
+                        .refuse_unsafe(
+                            path,
+                            format!("it is larger than {} MiB", MAX_FILE_BYTES / (1024 * 1024)),
+                        ),
                     Ok(metadata) if metadata.is_file() => self.file(path, metadata.len()),
-                    Ok(_) => self.refuse_entry(
+                    Ok(_) => self.refuse_unsafe(
                         path,
                         "it is a link or a special file; a catalogue has only files and folders, \
                          and nothing from outside its folder",
@@ -206,7 +234,7 @@ impl Check<'_> {
             })
             .collect();
         for (file, reason) in too_large {
-            self.refuse(&file, reason);
+            self.refuse_unsafe(file, reason);
         }
     }
 
@@ -253,8 +281,8 @@ impl Check<'_> {
             .collect()
     }
 
-    /// The registration file, and that each set copy has a registration. A
-    /// registration belongs to the source of its set.
+    /// The registration file, and that each set copy comes from its
+    /// registration. A registration belongs to the source of its set.
     fn registrations(&mut self) {
         let file = CatalogPaths::new(self.root).catalog_sets_file();
         let read = match std::fs::read_to_string(&file) {
@@ -279,21 +307,55 @@ impl Check<'_> {
                 );
             }
         }
-        let unregistered: Vec<String> = self
-            .sets
-            .keys()
-            .filter(|prefix| {
-                !read
-                    .entries
-                    .iter()
-                    .any(|entry| entry.set.prefix == **prefix)
-            })
-            .cloned()
-            .collect();
-        for prefix in unregistered {
+        for prefix in self.sets.keys().cloned().collect::<Vec<_>>() {
+            let registered = read.entries.iter().find(|entry| entry.set.prefix == prefix);
+            match registered {
+                Some(entry) => self.origin(&entry.set),
+                None => self.refuse(
+                    &format!("{SETS_DIR}/{prefix}"),
+                    format!("the set is not registered in {CATALOG_SETS_FILE}"),
+                ),
+            }
+        }
+    }
+
+    /// That the copy of `set` was fetched from the repository and the ref
+    /// that are registered now. The registration gives rights to the items of
+    /// the copy, so it must not apply to the items of another repository.
+    fn origin(&mut self, set: &RegisteredSet) {
+        let file = format!("{SETS_DIR}/{}/{SET_META_FILE}", set.prefix);
+        let meta: SetMeta = match read_json(&self.root.join(&file)) {
+            Ok(meta) => meta,
+            Err(error) => {
+                return self.refuse(
+                    &file,
+                    format!(
+                        "the copy does not say where it comes from; fetch the set again: {error}"
+                    ),
+                )
+            }
+        };
+        let ref_name = |git_ref: &Option<String>| match git_ref {
+            Some(git_ref) => format!("the ref '{git_ref}'"),
+            None => "the default branch".to_string(),
+        };
+        if !meta.is_of_repository(set) {
             self.refuse(
-                &format!("{SETS_DIR}/{prefix}"),
-                format!("the set is not registered in {CATALOG_SETS_FILE}"),
+                &file,
+                format!(
+                    "the copy comes from '{}', but '{}' is registered; fetch the set again",
+                    without_credentials(&meta.url),
+                    without_credentials(&set.url)
+                ),
+            );
+        } else if meta.git_ref != set.git_ref {
+            self.refuse(
+                &file,
+                format!(
+                    "the copy comes from {}, but {} is registered; fetch the set again",
+                    ref_name(&meta.git_ref),
+                    ref_name(&set.git_ref)
+                ),
             );
         }
     }

@@ -278,9 +278,39 @@ pub fn without_credentials(remote: &str) -> String {
     }
 }
 
+/// The address of an accepted `remote` without its user name and password,
+/// to record it and to compare two of them. [`without_credentials`] is for
+/// messages only: it also shortens an `@` in a path, so that two hosts could
+/// look the same.
+pub fn repository_address(remote: &str) -> String {
+    let (scheme, rest) = match remote.find("://") {
+        Some(index) => remote.split_at(index + 3),
+        None => ("", remote),
+    };
+    // Without a scheme it is `[user@]host:path`.
+    let end = rest
+        .find(|c| matches!(c, '/' | '?' | '#') || (scheme.is_empty() && c == ':'))
+        .unwrap_or(rest.len());
+    let host = rest[..end].rfind('@').map_or(0, |at| at + 1);
+    format!("{scheme}{}", &rest[host..])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_repository_address_keeps_the_host_and_drops_only_the_credentials() {
+        for (remote, expected) in [
+            ("https://bot:t@k@host/a.git", "https://host/a.git"),
+            ("https://host/team@2/a.git", "https://host/team@2/a.git"),
+            ("ssh://git@host:2222/a@b.git", "ssh://host:2222/a@b.git"),
+            ("git@host:team/a@b.git", "host:team/a@b.git"),
+            ("host:a@b.git", "host:a@b.git"),
+        ] {
+            assert_eq!(repository_address(remote), expected, "{remote}");
+        }
+    }
 
     fn ssh(host: &str, port: u16) -> RemoteKind {
         RemoteKind::Ssh {

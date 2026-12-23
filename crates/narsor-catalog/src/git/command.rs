@@ -5,6 +5,8 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use narsor_shared::git::without_credentials;
+
 use super::error::{Result, WorkspaceError};
 use super::git_secret::GitSecretError;
 use super::git_ssh::{apply_ssh, GitSsh};
@@ -97,7 +99,10 @@ pub fn check_remote(repository: &str, remote: &str) -> Result<()> {
         Some("it is empty")
     } else if remote.starts_with('-') {
         Some("a value starting with '-' is read by git as an option")
-    } else if remote.len() >= 5 && remote[..5].eq_ignore_ascii_case("ext::") {
+    } else if remote
+        .get(..5)
+        .is_some_and(|start| start.eq_ignore_ascii_case("ext::"))
+    {
         Some("the ext:: transport makes git execute an arbitrary command")
     } else {
         None
@@ -106,7 +111,7 @@ pub fn check_remote(repository: &str, remote: &str) -> Result<()> {
     match reason {
         Some(reason) => Err(WorkspaceError::UnsafeRemote {
             repository: repository.to_string(),
-            remote: redact_credentials(remote),
+            remote: without_credentials(remote),
             reason: reason.to_string(),
         }),
         None => Ok(()),
@@ -142,12 +147,18 @@ pub fn check_ref(repository: &str, git_ref: &str) -> Result<()> {
     }
 }
 
-/// Replaces the password of any `scheme://user:password@host` URL with `***`.
+/// Replaces the user and password of any `scheme://user:password@host` URL
+/// with `***`.
 ///
 /// `git` echoes the remote back in most of its error messages, so a remote
 /// carrying an embedded token would otherwise write that token into
 /// `state.json` and into the log the moment a clone fails. Redaction happens
 /// where the error is built, so no call site can forget it.
+///
+/// A token is often the user name, so only the user `git` of an SSH remote
+/// stays. The host starts after the last `@`, because a password can hold
+/// one. A password with a `/` is not found here: only [`redact_remote`],
+/// which knows the remote, hides it.
 pub fn redact_credentials(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -163,11 +174,10 @@ pub fn redact_credentials(text: &str) -> String {
             .unwrap_or(after.len());
         let (authority, tail) = after.split_at(end);
 
-        match (authority.find('@'), authority.find(':')) {
-            (Some(at), Some(colon)) if colon < at => {
-                out.push_str(&authority[..=colon]);
-                out.push_str("***");
-                out.push_str(&authority[at..]);
+        match authority.rsplit_once('@') {
+            Some((user, host)) if user != "git" => {
+                out.push_str("***@");
+                out.push_str(host);
             }
             _ => out.push_str(authority),
         }
@@ -182,7 +192,7 @@ pub fn redact_credentials(text: &str) -> String {
 /// in it. Git repeats a remote as it was written, and that may hold a token
 /// in a form [`redact_credentials`] alone does not see.
 pub fn redact_remote(text: &str, url: &str) -> String {
-    redact_credentials(&text.replace(url, &narsor_shared::git::without_credentials(url)))
+    redact_credentials(&text.replace(url, &without_credentials(url)))
 }
 
 #[cfg(test)]
@@ -223,6 +233,56 @@ mod tests {
     fn restricted(mut command: Command, access: &GitAccess) -> Command {
         restrict_git_access(&mut command, access);
         command
+    }
+
+    #[test]
+    fn a_text_of_git_shows_no_user_and_no_password_of_a_url() {
+        // (the remote, what is left of it when it is known, and when a text
+        // only repeats it)
+        for (remote, known, repeated) in [
+            ("https://S3@host/x", "https://host/x", "https://***@host/x"),
+            (
+                "https://S3:x-oauth-basic@host/x",
+                "https://host/x",
+                "https://***@host/x",
+            ),
+            (
+                "https://user:p@S3@host/x",
+                "https://host/x",
+                "https://***@host/x",
+            ),
+            (
+                "https://user:p?S3@host/x",
+                "...@host/x",
+                "https://***@host/x",
+            ),
+            ("https://user:p/S3@host/x", "...@host/x", ""),
+            ("https://user:1/S3@host/x", "...@host/x", ""),
+            ("https://user:p#S3@host", "...@host", "https://***@host"),
+            ("ssh://git@host/x", "ssh://host/x", "ssh://git@host/x"),
+            ("https://host/x", "https://host/x", "https://host/x"),
+        ] {
+            let text = |remote: &str| format!("fatal: '{remote}/' not found; see https://a/b");
+
+            let shown = redact_remote(&text(remote), remote);
+
+            assert_eq!(shown, text(known), "{remote}");
+            assert!(!shown.contains("S3"), "{shown}");
+            if !repeated.is_empty() {
+                assert_eq!(redact_credentials(&text(remote)), text(repeated));
+            }
+        }
+    }
+
+    #[test]
+    fn a_remote_that_git_reads_as_an_option_or_a_command_is_refused() {
+        for remote in ["", "-u", "ext::sh -c id", "EXT::sh"] {
+            assert!(check_remote("r", remote).is_err(), "{remote}");
+        }
+        // Not a boundary of a character after five bytes.
+        for remote in ["https://host/x", "abcdé", "żółw", "ext"] {
+            assert!(check_remote("r", remote).is_ok(), "{remote}");
+        }
     }
 
     #[test]
