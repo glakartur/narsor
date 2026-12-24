@@ -36,12 +36,10 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use narsor_protocol::controller::{is_automation_secret_env, ComponentStartManifest, RuntimeKind};
-use narsor_shared::catalog_paths::{
-    CatalogPaths, COMPONENTS_DIR, COMPONENT_FILE, OLD_RUNTIME_FILES,
-};
+use narsor_shared::catalog_paths::{CatalogPaths, COMPONENT_FILE, OLD_RUNTIME_FILES};
 use serde::{Deserialize, Deserializer};
 
-use crate::domain::catalog_set::{set_prefix_problem, split_qualified, SetItemKind};
+use crate::domain::catalog_set::{set_prefix_problem, split_qualified};
 use crate::domain::{
     is_reference_name, ComponentSecret, ImageReference, ImageSpec, SecretDelivery, TaskImage,
     TaskImageComponent,
@@ -72,10 +70,6 @@ pub struct RuntimeDefinition {
     /// What the components bring to the start of a container, in the order of
     /// `components`; without the components that bring nothing.
     pub start: Vec<ComponentStart>,
-    /// The names of the components that come from a catalog set: files that
-    /// others push. [`Self::image`] keeps only the script texts, so a check
-    /// takes the origin from here.
-    pub set_components: BTreeSet<String>,
 }
 
 /// What a component brings to the start of a container.
@@ -158,9 +152,8 @@ pub fn load_runtime(catalog: &Path, kind: RuntimeKind) -> Result<RuntimeDefiniti
     )
 }
 
-/// [`load_runtime`] from the definition `file`. Its components are in
-/// `components/` next to it; those of catalog sets are in the catalogue at
-/// `catalog`.
+/// [`load_runtime`] from the definition `file`. Its components are those of
+/// the catalogue at `catalog`.
 pub fn load_runtime_file(
     catalog: &Path,
     kind: RuntimeKind,
@@ -204,11 +197,12 @@ pub fn check_runtime_file(
             listed.push(name);
         }
     }
+    let paths = CatalogPaths::new(catalog);
     let mut targets = BTreeMap::new();
     let mut components = Vec::new();
     let mut start = Vec::new();
     for name in &listed {
-        let dir = component_dir(catalog, runtime_dir_of(file), name);
+        let dir = paths.component_dir(name);
         match load_component(name, kind, &dir, &mut targets) {
             Ok(component) => {
                 components.push(component.image);
@@ -241,10 +235,6 @@ pub fn check_runtime_file(
             secrets: Vec::new(),
         },
         start,
-        set_components: listed
-            .into_iter()
-            .filter(|name| split_qualified(name).is_some())
-            .collect(),
     }))
 }
 
@@ -254,23 +244,10 @@ pub fn check_component(
     catalog: &Path,
     name: &str,
 ) -> Result<ComponentDefinition, Vec<RuntimeProblem>> {
-    let dir = component_dir(catalog, &CatalogPaths::new(catalog).runtime_dir(), name);
+    let dir = CatalogPaths::new(catalog).component_dir(name);
     // The runner takes every variable; the rule of the automation scripts
     // applies only when their runtime names the component.
     load_component(name, RuntimeKind::Runner, &dir, &mut BTreeMap::new())
-}
-
-/// The folder of the component `name`: below `runtime_dir`, or in the copy of
-/// its catalog set.
-fn component_dir(catalog: &Path, runtime_dir: &Path, name: &str) -> PathBuf {
-    match split_qualified(name) {
-        Some((prefix, plain)) => CatalogPaths::new(catalog)
-            .sets_dir()
-            .join(prefix)
-            .join(SetItemKind::Component.key())
-            .join(plain),
-        None => runtime_dir.join(COMPONENTS_DIR).join(name),
-    }
 }
 
 /// Reads and checks the component `name` in `dir`. `targets` holds the
@@ -884,7 +861,7 @@ mod tests {
     }
 
     #[test]
-    fn a_set_component_is_read_from_the_copy_of_the_set_and_marked_as_foreign() {
+    fn a_set_component_is_read_from_the_copy_of_the_set() {
         let catalog = Catalog::with_components("team/glab");
         catalog
             .write("sets/team/components/glab/install.sh", "from the set\n")
@@ -898,10 +875,6 @@ mod tests {
         let component = &runtime.image.components[0];
         assert_eq!(component.name, "team/glab");
         assert_eq!(component.install.as_deref(), Some("from the set\n"));
-        assert_eq!(
-            runtime.set_components,
-            BTreeSet::from(["team/glab".to_string()])
-        );
     }
 
     #[test]

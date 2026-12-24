@@ -9,7 +9,7 @@
 // approval would take. `off`: this narsor-web has no approval (its
 // passthrough mode).
 
-/** How often the overview is read; while a check runs, and the running job, faster. */
+/** How often the overview is read, and what is asked faster: whether a check still runs, and the running job. */
 export const CATALOGUE_POLL_MS = 60_000;
 export const CHECK_POLL_MS = 3000;
 export const JOB_POLL_MS = 1000;
@@ -32,7 +32,6 @@ export async function readCatalogue(store) {
   if (store.stopped || off) return;
   const read = (reads.get(store) ?? 0) + 1;
   reads.set(store, read);
-  let next = CATALOGUE_POLL_MS;
   try {
     const overview = await store.api.catalogue(without);
     if (reads.get(store) !== read) return;
@@ -41,7 +40,10 @@ export async function readCatalogue(store) {
       store.schedule(TIMER, JOB_POLL_MS, () => followJob(store));
       return;
     }
-    if (overview.is_checking) next = CHECK_POLL_MS;
+    if (overview.is_checking) {
+      followCheck(store);
+      return;
+    }
   } catch (error) {
     if (reads.get(store) !== read) return;
     if (error?.kind === 'not_found') {
@@ -50,7 +52,30 @@ export async function readCatalogue(store) {
     }
     patch(store, { error: error?.message ?? String(error) });
   }
-  store.schedule(TIMER, next, () => readCatalogue(store));
+  store.schedule(TIMER, CATALOGUE_POLL_MS, () => readCatalogue(store));
+}
+
+/**
+ * Asks only whether the check still runs, and reads everything again at its end: an overview compares
+ * the whole folder. A read that starts meanwhile takes over.
+ */
+export function followCheck(store) {
+  store.schedule(TIMER, CHECK_POLL_MS, async () => {
+    const read = reads.get(store);
+    try {
+      const { is_checking: isChecking } = await store.api.catalogueStatus();
+      if (reads.get(store) !== read) return;
+      if (!isChecking) {
+        await readCatalogue(store);
+        return;
+      }
+      const { overview } = catalogueOf(store.state);
+      patch(store, { overview: { ...overview, is_checking: true } });
+    } catch {
+      if (reads.get(store) !== read) return; /* the connection state shows it; the check goes on */
+    }
+    followCheck(store);
+  });
 }
 
 /** Reads only the job while it runs; at its end says how it ended and reads everything again. */
@@ -92,10 +117,6 @@ export async function change(store, run, texts) {
 
 // ---------------------------------------------------------------------------
 // What an overview says
-
-/** Whether there is nothing in the folder to approve. */
-export const lacksCatalogue = (overview) =>
-  !overview.has_folder || (!overview.has_items && overview.base.state === 'none');
 
 /** The consents that one confirmation gives with the approval: their complete texts are on the page. */
 export const neededConsents = (proposal) => proposal.waiting.filter((waiting) => waiting.blocks_approval);

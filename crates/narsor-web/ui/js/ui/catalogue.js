@@ -11,8 +11,7 @@
 
 import { html, useState } from '../lib.js';
 import {
-  CHECK_POLL_MS, catalogueOf, change, choose, isRunning, jobResultText, lacksCatalogue, neededConsents, readCatalogue,
-  withContext,
+  catalogueOf, change, choose, followCheck, isRunning, jobResultText, neededConsents, withContext,
 } from '../catalogue.js';
 import { dateTime } from '../text.js';
 import { ReadState, useLoaded } from './read.js';
@@ -38,7 +37,7 @@ export function Catalogue({ store, state }) {
   const actions = {
     acceptAddress: () => run((api) => api.acceptAddress(overview.new_address), 'new address accepted', 'address not accepted'),
     check: () => {
-      store.schedule('catalogue', CHECK_POLL_MS, () => readCatalogue(store));
+      followCheck(store);
       return run((api) => api.checkCatalogue(), 'checked for new versions', 'not checked');
     },
     choose: (choice, isTaken) => choose(store, choice, isTaken),
@@ -115,7 +114,7 @@ export function CatalogueView({ catalogue, actions, confirming = null, restoring
       return html`<${Unsent} unsent=${overview.unsent} locked=${locked} actions=${actions} />`;
     }
     if (restoring) return html`<${Restore} preview=${restoring} locked=${locked} actions=${actions} />`;
-    if (lacksCatalogue(overview)) return html`<${NoCatalogue} overview=${overview} locked=${locked} actions=${actions} />`;
+    if (overview.lacks_catalogue) return html`<${NoCatalogue} overview=${overview} locked=${locked} actions=${actions} />`;
     return html`
       ${overview.conflicts.length > 0 && html`<${Conflicts} conflicts=${overview.conflicts} locked=${locked} actions=${actions} />`}
       ${overview.conflicts.length === 0 && overview.base.state === 'newer' && html`<section class="card" aria-label="Merge">
@@ -143,7 +142,7 @@ function Facts({ overview, locked, actions }) {
     other_history: `version ${base.number}, which the server does not know: it has an older or another history`,
   };
   const problems = check?.problems ?? [];
-  const canDownload = !moved && active && base.state === 'none' && !lacksCatalogue(overview);
+  const canDownload = !moved && active && base.state === 'none' && !overview.lacks_catalogue;
   return html`<section class="card" aria-label="Instance and folder">
     <dl class="facts compact">
       <dt>instance</dt><dd class="mono">${overview.instance}</dd>
@@ -274,7 +273,7 @@ function Proposal({ catalogue, locked, confirming, actions }) {
   const isOld = shown !== without;
   const asks = confirming === proposal.id;
   const question = () => {
-    if (!proposal.has_changes) return html`<p class="muted">There is nothing to approve.</p>`;
+    if (proposal.is_up_to_date) return html`<p class="muted">There is nothing to approve.</p>`;
     if (proposal.blockers.length > 0) {
       return html`<strong class="role-problem">An approval is not possible now</strong>
         <ul class="violations">${proposal.blockers.map((blocker) => html`<li key=${blocker}>${blocker}</li>`)}</ul>`;

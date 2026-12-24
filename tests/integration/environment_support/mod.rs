@@ -33,10 +33,11 @@ use narsor_engine::launch::{
 };
 use narsor_engine::persistence::ServerStatePaths;
 use narsor_protocol::controller::{
-    ActiveRuntime, CatalogueContent, CatalogueFile, CatalogueFileBytes, CatalogueSetOrigin,
-    ImageCapability, ImageUser, PublishedTaskImage, RuntimeKind, TaskImageRecord,
+    ActiveRuntime, CatalogueCommitResponse, CatalogueContent, CatalogueFile, CatalogueFileBytes,
+    CatalogueSetOrigin, ImageCapability, ImageUser, PublishedTaskImage, RuntimeKind,
+    TaskImageRecord,
 };
-use narsor_server::catalogue::{CatalogueStore, CommittedVersion};
+use narsor_server::catalogue::CatalogueStore;
 use narsor_shared::catalog_paths::{
     AUTOMATIONS_DIR, CATALOG_SETS_FILE, PROFILES_DIR, QUEUES_DIR, REPOSITORIES_DIR, RUNTIME_DIR,
     SETS_DIR, WORKFLOWS_DIR,
@@ -143,7 +144,7 @@ pub fn store(root: &Path) -> Arc<CatalogueStore> {
 
 /// Approves the catalogue at `root`, as it is now, on top of the active
 /// version.
-pub fn approve(root: &Path) -> CommittedVersion {
+pub fn approve(root: &Path) -> CatalogueCommitResponse {
     let store = store(root);
     let (content, files) = catalogue_of(root);
     let staged = store.stage().expect("a place for the files");

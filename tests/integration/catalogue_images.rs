@@ -278,7 +278,8 @@ async fn a_finished_build_is_sent_again_without_a_new_one_and_its_images_are_kno
     assert!(matches!(failed, JobResult::Failed { is_kept: true, .. }));
     let unsent = unsent_images(&state).remove(&id).unwrap();
 
-    owner.client.send_unsent().await.unwrap();
+    let kept = owner.overview().await.unsent.unwrap();
+    owner.client.send_unsent(kept.built_at).await.unwrap();
     let sent = owner.client.wait_job().await.unwrap();
     assert!(matches!(sent, JobResult::Approved { .. }), "{sent:?}");
     assert_eq!(docker_fake.builds().len(), 2, "no new build");

@@ -24,7 +24,7 @@ use clap::Subcommand;
 use futures::future::BoxFuture;
 use narsor_catalog_client::{
     BaseView, CatalogueClient, Choice, ClientOptions, ConsentId, ConsentKind, Error, JobResult,
-    Overview, Prompts, Proposal, Selection, StopSignals, Waiting,
+    Overview, Prompts, Proposal, Selection, Shown, StopSignals, Waiting,
 };
 
 use super::catalog_text as text;
@@ -282,13 +282,13 @@ impl Owner<'_> {
             }));
         }
         self.show(text::new_address(&overview));
-        if !self
-            .confirms("Is it the same instance, and do you accept the new address?")
-            .await?
-        {
+        if !self.confirms(text::ADDRESS_QUESTION).await? {
             return Err(CliError::failure("Nothing was done."));
         }
-        self.client.accept_address().await.map_err(cli_error)?;
+        self.client
+            .accept_address(&address)
+            .await
+            .map_err(cli_error)?;
         let overview = self.refresh(selection).await?;
         self.show(format!("\n{}", text::header(&overview)));
         Ok(overview)
@@ -302,20 +302,20 @@ impl Owner<'_> {
             self.show("`narsor-cli catalog approve` asks whether you accept it.\n");
             return Ok(());
         }
-        if lacks_catalogue(&overview) {
+        if overview.lacks_catalogue {
             self.show(text::no_folder(&overview));
         }
         self.show(text::status(&overview));
-        let waits = overview.proposal.as_ref().filter(|it| !is_up_to_date(it));
+        let waits = overview.proposal.as_ref().filter(|it| !it.is_up_to_date);
         if let Some(proposal) = waits {
-            self.show(text::blockers(proposal));
+            self.show(text::blockers(&proposal.blockers));
         }
         Ok(())
     }
 
     async fn diff(&self, selection: &Selection) -> Result<()> {
         let overview = self.look(selection).await?;
-        if lacks_catalogue(&overview) {
+        if overview.lacks_catalogue {
             self.show(text::no_folder(&overview));
         }
         self.show(text::conflicts(&overview.conflicts));
@@ -323,11 +323,12 @@ impl Owner<'_> {
             return Ok(());
         };
         self.show(text::proposal(&overview, proposal, false));
-        if is_up_to_date(proposal) {
+        let blockers = blockers(proposal, selection);
+        if proposal.is_up_to_date && blockers == proposal.blockers {
             self.show(NOTHING_TO_APPROVE);
             return Ok(());
         }
-        self.show(text::blockers(proposal));
+        self.show(text::blockers(&blockers));
         Err(stopped(EXIT_PROPOSAL))
     }
 
@@ -398,15 +399,7 @@ impl Owner<'_> {
                 continue;
             }
             self.show(text::consent(waiting));
-            let question = match waiting.kind {
-                ConsentKind::RunScripts => {
-                    format!("May the scripts of {} run on this computer?", waiting.item)
-                }
-                ConsentKind::FetchRepository => {
-                    format!("May git fetch {} with your access?", waiting.source)
-                }
-            };
-            if self.confirms(&question).await? {
+            if self.confirms(&text::consent_question(waiting)).await? {
                 agreed.push(waiting.id.clone());
             } else {
                 refused.push(waiting.id.clone());
@@ -435,7 +428,7 @@ impl Owner<'_> {
                 }
                 continue;
             }
-            if lacks_catalogue(&overview) {
+            if overview.lacks_catalogue {
                 return self.offer_folder(&overview).await;
             }
             if !overview.conflicts.is_empty() {
@@ -463,26 +456,25 @@ impl Owner<'_> {
                 return Err(CliError::failure("There is nothing to approve."));
             };
             self.show(text::proposal(&overview, proposal, true));
-            if is_up_to_date(proposal) {
+            let blockers = blockers(proposal, selection);
+            if proposal.is_up_to_date && blockers == proposal.blockers {
                 self.show(NOTHING_TO_APPROVE);
                 return Ok(());
             }
-            if !proposal.blockers.is_empty() {
-                self.show(text::blockers(proposal));
+            if !blockers.is_empty() {
+                self.show(text::blockers(&blockers));
                 return Err(CliError::failure("Nothing was approved."));
             }
             match self.decide(&overview, proposal).await? {
                 Decision::Approve => {}
                 Decision::Skip => {
-                    self.skip_upstream(proposal).await?;
+                    self.skip_upstream(proposal, selection).await?;
                     continue;
                 }
                 Decision::Leave => return Err(CliError::failure("Nothing was approved.")),
             }
             let agreed: Vec<ConsentId> = proposal
-                .waiting
-                .iter()
-                .filter(|waiting| waiting.blocks_approval)
+                .needed_consents()
                 .map(|waiting| waiting.id.clone())
                 .collect();
             let started = self.client.approve(&proposal.id, selection, &agreed).await;
@@ -513,20 +505,7 @@ impl Owner<'_> {
     /// because the differences above can be long.
     async fn decide(&self, overview: &Overview, proposal: &Proposal) -> Result<Decision> {
         self.show(format!("\n{}", text::header(overview)));
-        let scripts: Vec<&str> = proposal
-            .waiting
-            .iter()
-            .filter(|waiting| waiting.blocks_approval)
-            .map(|waiting| waiting.item.as_str())
-            .collect();
-        let question = if scripts.is_empty() {
-            "Approve these changes?".to_string()
-        } else {
-            format!(
-                "Approve these changes, and agree that the scripts of {} run on this computer?",
-                scripts.join(", ")
-            )
-        };
+        let question = text::approval_question(proposal);
         if !proposal.upstream.iter().any(|item| item.is_selected) {
             return Ok(if self.confirms(&question).await? {
                 Decision::Approve
@@ -543,17 +522,33 @@ impl Owner<'_> {
         })
     }
 
-    async fn skip_upstream(&self, proposal: &Proposal) -> Result<()> {
-        for item in proposal.upstream.iter().filter(|item| item.is_selected) {
-            if let Choice::Upstream(runtime) = &item.choice {
-                self.client
-                    .skip_upstream(*runtime)
-                    .await
-                    .map_err(cli_error)?;
-                self.show(format!("\nSkipped the new versions for {runtime}.\n\n"));
+    /// Skips the new versions that the owner saw. When they are not the same
+    /// any more, the next round shows the new ones.
+    async fn skip_upstream(&self, proposal: &Proposal, selection: &Selection) -> Result<()> {
+        let selected = proposal.upstream.iter().filter(|item| item.is_selected);
+        let runtimes: Vec<_> = selected
+            .filter_map(|item| match &item.choice {
+                Choice::Upstream(runtime) => Some(*runtime),
+                _ => None,
+            })
+            .collect();
+        let skipped = self
+            .client
+            .skip_upstream(&proposal.id, selection, &runtimes)
+            .await;
+        match skipped {
+            Ok(()) => {
+                for runtime in runtimes {
+                    self.show(format!("\nSkipped the new versions for {runtime}.\n\n"));
+                }
+                Ok(())
             }
+            Err(error @ Error::Changed) => {
+                self.show(format!("\nNothing was skipped: {error}.\n\n"));
+                Ok(())
+            }
+            Err(error) => Err(cli_error(error)),
         }
-        Ok(())
     }
 
     /// Prints the output of the job until it ends.
@@ -589,7 +584,10 @@ impl Owner<'_> {
         };
         match self.ask(question).await?.as_str() {
             "s" | "send" if unsent.refusal.is_none() => {
-                self.client.send_unsent().await.map_err(cli_error)?;
+                self.client
+                    .send_unsent(unsent.built_at)
+                    .await
+                    .map_err(cli_error)?;
                 let result = self.follow().await?;
                 if !is_active(&result) {
                     return Err(CliError::failure(text::job_result(&result)));
@@ -604,7 +602,10 @@ impl Owner<'_> {
                 Ok(true)
             }
             "d" | "discard" => {
-                self.client.discard_unsent().await.map_err(cli_error)?;
+                self.client
+                    .discard_unsent(unsent.built_at)
+                    .await
+                    .map_err(cli_error)?;
                 self.show("The version was discarded.\n\n");
                 Ok(false)
             }
@@ -643,7 +644,7 @@ impl Owner<'_> {
              into it. Your own changes stay, and an item that both sides changed is not \
              written.\n",
         );
-        if !self.confirms("Merge the active version now?").await? {
+        if !self.confirms(text::MERGE_QUESTION).await? {
             return Err(CliError::failure(
                 "Nothing was approved: merge the active version first.",
             ));
@@ -715,11 +716,7 @@ impl Owner<'_> {
         let preview = self.client.restore_preview().await.map_err(cli_error)?;
         self.show(text::restore(&preview));
         self.show(format!("\n{}", text::header(&overview)));
-        let question = format!(
-            "Activate the content of version {} again?",
-            preview.previous.number
-        );
-        if !self.confirms(&question).await? {
+        if !self.confirms(&text::restore_question(&preview)).await? {
             return Err(CliError::failure("Nothing was changed."));
         }
         let version = self
@@ -749,14 +746,16 @@ fn is_active(result: &JobResult) -> bool {
     )
 }
 
-/// Whether the owner has nothing yet: no folder, or an empty one that never
-/// had a catalogue. An empty folder with a base is a catalogue whose items
-/// the owner removed.
-pub(crate) fn lacks_catalogue(overview: &Overview) -> bool {
-    !overview.has_folder || (!overview.has_items && overview.base == BaseView::None)
-}
-
-/// Whether the only reason against an approval is that nothing changed.
-pub(crate) fn is_up_to_date(proposal: &Proposal) -> bool {
-    !proposal.has_changes && proposal.blockers.len() == 1
+/// The reasons against an approval of `selection`. The client ignores a set
+/// that is not registered, because a window can still leave one out that the
+/// owner removed. Here the owner typed it, so it is a typing error.
+fn blockers(proposal: &Proposal, selection: &Selection) -> Vec<Shown> {
+    let is_known = |choice: &Choice| proposal.sources.iter().any(|it| it.choice == *choice);
+    let unknown = selection.without.iter().filter_map(|choice| match choice {
+        Choice::Set(prefix) if !is_known(choice) => {
+            Some(Shown::line(format!("there is no catalog set '{prefix}'")))
+        }
+        _ => None,
+    });
+    unknown.chain(proposal.blockers.iter().cloned()).collect()
 }

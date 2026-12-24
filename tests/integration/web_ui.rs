@@ -454,6 +454,7 @@ fn catalogue_routes() -> Vec<(Method, &'static str, Value)> {
     let version = json!({ "expected": { "number": 1, "manifest_digest": "sha256:x" } });
     vec![
         (Method::GET, "", Value::Null),
+        (Method::GET, "/status", Value::Null),
         (Method::GET, "/job", Value::Null),
         (Method::GET, "/note", Value::Null),
         (Method::GET, "/branches?repository=team/app", Value::Null),

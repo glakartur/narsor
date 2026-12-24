@@ -526,8 +526,8 @@ the controller reports that Docker does not answer (see
 
 ## Cleaning up
 
-The controller removes old images by itself: at its start and after a new image
-is first used. It looks only at images that an approval built for this instance
+The controller removes old images by itself: at its start, when another version
+of the catalogue becomes active, and then once an hour. It looks only at images that an approval built for this instance
 (label `io.narsor.instance`). It keeps, for both runtimes, the image of the
 active version, the images of a version that you approved on this computer and
 that was not sent yet, every image a task runs on or last ran on, the images of a

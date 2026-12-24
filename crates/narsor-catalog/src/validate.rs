@@ -53,6 +53,18 @@ pub struct ValidationProblem {
     pub reason: String,
 }
 
+impl ValidationProblem {
+    /// A problem of `file`, with the source and the item that its path names.
+    pub fn of_file(file: &str, reason: impl ToString) -> Self {
+        Self {
+            file: file.to_string(),
+            source: CatalogSource::of(file),
+            item: place_of(file).ok().and_then(|place| place.item),
+            reason: reason.to_string(),
+        }
+    }
+}
+
 impl From<ValidationProblem> for CatalogueProblem {
     fn from(problem: ValidationProblem) -> Self {
         Self {
@@ -170,10 +182,8 @@ impl Check<'_> {
             .to_string()
             .replace(&format!("{}/", self.root.display()), "");
         self.problems.push(ValidationProblem {
-            file: file.to_string(),
             source,
-            item: place_of(file).ok().and_then(|place| place.item),
-            reason,
+            ..ValidationProblem::of_file(file, reason)
         });
     }
 

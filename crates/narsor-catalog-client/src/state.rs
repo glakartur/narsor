@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, Utc};
 use narsor_catalog::domain::catalog_set::RegisteredSet;
 use narsor_protocol::controller::{
-    CatalogueCommitRequest, CatalogueVersionId, InstanceId, RuntimeKind,
+    CatalogueCommitRequest, CatalogueVersionId, InstanceId, RuntimeKind, TaskImageRecord,
 };
 use narsor_shared::private_files::{self, PrivateFileError, PrivateFileLock};
 use narsor_shared::run_paths::prepare_private_dir;
@@ -151,6 +151,23 @@ pub(crate) struct Unsent {
     pub has_own_folder: bool,
 }
 
+/// The part of [`Unsent`] with its images. The other parts are the files of a
+/// complete catalogue, which are not kept.
+#[derive(Deserialize)]
+struct UnsentImages {
+    request: RequestImages,
+}
+
+#[derive(Deserialize)]
+struct RequestImages {
+    content: ContentImages,
+}
+
+#[derive(Deserialize)]
+struct ContentImages {
+    images: BTreeMap<RuntimeKind, TaskImageRecord>,
+}
+
 /// Reads and writes the files of one instance.
 #[derive(Debug, Clone)]
 pub(crate) struct StateStore {
@@ -197,7 +214,7 @@ impl StateStore {
     }
 
     pub fn base(&self) -> Result<Option<Base>> {
-        read_optional(&self.paths.base_file())
+        private_files::read_json_or_default(&self.paths.base_file())
     }
 
     pub fn write_base(&self, base: &Base) -> Result<()> {
@@ -206,7 +223,7 @@ impl StateStore {
     }
 
     pub fn unsent(&self) -> Result<Option<Unsent>> {
-        read_optional(&self.paths.unsent_file())
+        private_files::read_json_or_default(&self.paths.unsent_file())
     }
 
     pub fn write_unsent(&self, unsent: &Unsent) -> Result<()> {
@@ -258,7 +275,8 @@ pub fn unsent_images(state_root: &Path) -> BTreeMap<InstanceId, BTreeSet<String>
         .filter_map(|entry| InstanceId::try_from(entry.file_name().into_string().ok()?).ok());
     let mut images = BTreeMap::new();
     for instance in instances {
-        match StateStore::new(state_root, &instance).unsent() {
+        let file = CatalogueStatePaths::new(state_root, &instance).unsent_file();
+        match private_files::read_json_or_default::<Option<UnsentImages>>(&file) {
             Ok(unsent) => {
                 let records = unsent
                     .iter()
@@ -304,18 +322,6 @@ fn sweep(staging: &Path) {
             let _ = fs::remove_dir_all(lock_file.with_extension(""));
             let _ = fs::remove_file(&lock_file);
         }
-    }
-}
-
-fn read_optional<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
-    match private_files::read_json(path) {
-        Ok(value) => Ok(Some(value)),
-        Err(PrivateFileError::Io { source, .. })
-            if source.kind() == std::io::ErrorKind::NotFound =>
-        {
-            Ok(None)
-        }
-        Err(error) => Err(error),
     }
 }
 

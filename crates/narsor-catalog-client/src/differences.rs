@@ -14,7 +14,7 @@ use narsor_shared::git::repository_address;
 use serde::Serialize;
 
 use crate::choice::{Choice, Selection};
-use crate::compose::registrations;
+use crate::compose::{registrations, sets_of};
 use crate::facts::{item_of, Facts, ItemRef, Secrets, REGISTRATION_KEY};
 use crate::files::{set_dir, FileEntry, Files};
 use crate::folder::REGISTRATIONS;
@@ -120,10 +120,18 @@ pub(crate) fn compare(
     selection: &Selection,
     scripts_run_in_containers: bool,
 ) -> Vec<SourceDifferences> {
+    let (old_read, new_read) = (registrations(before.files), registrations(after.files));
+    let has_problems = old_read.has_problems() || new_read.has_problems();
+    let (old_sets, new_sets) = (sets_of(old_read), sets_of(new_read));
+    // The registration file itself is a difference when its entries say the
+    // same and the text does not, or when nobody can read them. Otherwise each
+    // changed entry is with its set.
+    let shows_registration_file = has_problems || old_sets == new_sets;
+
     let mut items: BTreeMap<ItemRef, Vec<FileDifference>> = BTreeMap::new();
     let paths: BTreeSet<&String> = before.files.keys().chain(after.files.keys()).collect();
     for path in paths {
-        if path == REGISTRATIONS && !shows_registration_file(before.files, after.files) {
+        if path == REGISTRATIONS && !shows_registration_file {
             continue;
         }
         let (old, new) = (before.files.get(path), after.files.get(path));
@@ -131,7 +139,6 @@ pub(crate) fn compare(
             items.entry(item_of(path)).or_default().push(difference);
         }
     }
-    let (old_sets, new_sets) = (sets_of(before.files), sets_of(after.files));
     for prefix in prefixes {
         let (old, new) = (old_sets.get(prefix), new_sets.get(prefix));
         if let Some(change) = Change::between(old, new) {
@@ -168,17 +175,10 @@ pub(crate) fn compare(
     for prefix in prefixes {
         sources.insert(CatalogSource::Set(prefix.clone()), Vec::new());
     }
+    let old_items = items_of(before.files, &old_sets);
+    let new_items = items_of(after.files, &new_sets);
     for (item, files) in items {
-        let has = |side: Side<'_>| {
-            side.files.keys().any(|path| item_of(path) == item)
-                || (item.key == REGISTRATION_KEY && {
-                    let CatalogSource::Set(prefix) = &item.source else {
-                        return false;
-                    };
-                    sets_of(side.files).contains_key(prefix)
-                })
-        };
-        let change = match (has(before), has(after)) {
+        let change = match (old_items.contains(&item), new_items.contains(&item)) {
             (false, _) => Change::Added,
             (_, false) => Change::Removed,
             _ => Change::Changed,
@@ -210,20 +210,16 @@ pub(crate) fn compare(
         .collect()
 }
 
-/// Whether the registration file itself is a difference: its entries say the
-/// same and the text does not, or nobody can read them. Otherwise each
-/// changed entry is with its set.
-fn shows_registration_file(before: &Files, after: &Files) -> bool {
-    registrations(before).has_problems()
-        || registrations(after).has_problems()
-        || sets_of(before) == sets_of(after)
-}
-
-fn sets_of(files: &Files) -> BTreeMap<String, RegisteredSet> {
-    registrations(files)
-        .entries
-        .into_iter()
-        .map(|entry| (entry.set.prefix.clone(), entry.set))
+/// Every item of a catalogue with these `files` and registered `sets`.
+fn items_of(files: &Files, sets: &BTreeMap<String, RegisteredSet>) -> BTreeSet<ItemRef> {
+    let registered = sets.keys().map(|prefix| ItemRef {
+        source: CatalogSource::Set(prefix.clone()),
+        key: REGISTRATION_KEY.to_string(),
+    });
+    files
+        .keys()
+        .map(|path| item_of(path))
+        .chain(registered)
         .collect()
 }
 

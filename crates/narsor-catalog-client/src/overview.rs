@@ -28,6 +28,10 @@ pub struct Overview {
     /// Whether the folder has a file of a catalogue. `false` with a
     /// [`new address`](Self::new_address): the folder was not read.
     pub has_items: bool,
+    /// Whether the owner has nothing yet: no folder, or an empty one that
+    /// never had a catalogue. An empty folder with a [`base`](Self::base) is a
+    /// catalogue whose items the owner removed.
+    pub lacks_catalogue: bool,
     /// What the folder holds beside the catalogue.
     pub left_out: Vec<LeftOut>,
     /// The instance is known under another address. Until the owner accepts
@@ -157,6 +161,8 @@ pub struct Proposal {
     pub digest: String,
     /// Whether the approval changes anything.
     pub has_changes: bool,
+    /// The only [blocker](Self::blockers) is that nothing changed.
+    pub is_up_to_date: bool,
     /// Every source, the own folder first, also those without a change.
     pub sources: Vec<SourceDifferences>,
     pub images: Vec<ImageView>,
@@ -173,6 +179,16 @@ pub struct Proposal {
     /// Why the approval is refused now, except for a missing consent that the
     /// approval itself can bring. Empty: it is possible.
     pub blockers: Vec<Shown>,
+}
+
+impl Proposal {
+    /// The consents that the confirmation of this proposal must bring: the
+    /// approval runs their scripts.
+    pub fn needed_consents(&self) -> impl Iterator<Item = &Waiting> {
+        self.waiting
+            .iter()
+            .filter(|waiting| waiting.blocks_approval)
+    }
 }
 
 /// The image of one runtime.

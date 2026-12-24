@@ -17,8 +17,8 @@ use narsor_engine::persistence::atomic::{
 use narsor_engine::persistence::paths::ServerStatePaths;
 use narsor_engine::persistence::PersistenceError;
 use narsor_protocol::controller::{
-    CatalogueContent, CatalogueFileBytes, CatalogueManifest, CatalogueVersionId,
-    CatalogueVersionRecord, CatalogueVersionResponse, InstanceId, KeptImages,
+    CatalogueCommitResponse, CatalogueContent, CatalogueFileBytes, CatalogueManifest,
+    CatalogueVersionId, CatalogueVersionRecord, CatalogueVersionResponse, InstanceId, KeptImages,
     CATALOGUE_MANIFEST_FORMAT,
 };
 use serde::{Deserialize, Serialize};
@@ -76,16 +76,6 @@ fn shown(version: &Option<CatalogueVersionId>) -> String {
 fn lines(problems: &[ValidationProblem]) -> String {
     let lines: Vec<_> = problems.iter().map(ToString::to_string).collect();
     lines.join("; ")
-}
-
-/// The answer to a commit or a restore that succeeded.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CommittedVersion {
-    /// The version that holds the content.
-    pub version: CatalogueVersionRecord,
-    /// The version that is active now: a newer one when the request is a
-    /// late repeat.
-    pub active: CatalogueVersionId,
 }
 
 /// The versions, all read at one moment.
@@ -294,7 +284,7 @@ impl CatalogueStore {
         &self,
         expected: Option<&CatalogueVersionId>,
         content_digest: &str,
-    ) -> Result<Option<CommittedVersion>, CatalogueError> {
+    ) -> Result<Option<CatalogueCommitResponse>, CatalogueError> {
         let state = self.read_state();
         let active = state.active_id();
         if let Some(active) = active {
@@ -302,7 +292,7 @@ impl CatalogueStore {
                 record.base.as_ref() == expected && record.content_digest == content_digest
             });
             if let Some(version) = repeated {
-                return Ok(Some(CommittedVersion {
+                return Ok(Some(CatalogueCommitResponse {
                     version: version.clone(),
                     active: active.clone(),
                 }));
@@ -323,7 +313,7 @@ impl CatalogueStore {
         &self,
         expected: Option<&CatalogueVersionId>,
         verified: VerifiedCatalogue,
-    ) -> Result<CommittedVersion, CatalogueError> {
+    ) -> Result<CatalogueCommitResponse, CatalogueError> {
         let mut superseded = self.lock_writer();
         if let Some(committed) = self.check_base(expected, &verified.content_digest)? {
             return Ok(committed);
@@ -337,7 +327,7 @@ impl CatalogueStore {
     pub fn restore_previous(
         &self,
         expected: &CatalogueVersionId,
-    ) -> Result<CommittedVersion, CatalogueError> {
+    ) -> Result<CatalogueCommitResponse, CatalogueError> {
         let mut superseded = self.lock_writer();
         let previous = {
             let state = self.read_state();
@@ -397,7 +387,7 @@ impl CatalogueStore {
         &self,
         superseded: &mut Vec<(u64, Weak<CatalogueSnapshot>)>,
         verified: VerifiedCatalogue,
-    ) -> Result<CommittedVersion, CatalogueError> {
+    ) -> Result<CatalogueCommitResponse, CatalogueError> {
         let VerifiedCatalogue {
             staged,
             content,
@@ -451,7 +441,7 @@ impl CatalogueStore {
         superseded.retain(|(_, snapshot)| snapshot.strong_count() > 0);
         let held = superseded.iter().map(|(number, _)| *number).collect();
         self.remove_versions_except(held);
-        Ok(CommittedVersion {
+        Ok(CatalogueCommitResponse {
             active: version.id.clone(),
             version,
         })

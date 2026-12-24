@@ -8,10 +8,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use narsor_catalog::domain::catalog_set::RegisteredSet;
 use narsor_catalog::layout::CatalogSource;
 
-use crate::compose::registrations;
+use crate::compose::{registrations, sets_of};
 use crate::facts::item_of;
 use crate::files::{of_source, Files};
 use crate::folder::{Change, REGISTRATIONS};
@@ -80,14 +79,9 @@ pub(crate) fn plan(base: &Files, folder: &Files, other: &Files) -> Plan {
 fn says_the_same(key: &str, a: &Files, b: &Files) -> bool {
     a == b
         || (key == REGISTRATIONS && {
-            let entries = |files: &Files| -> Option<BTreeMap<String, RegisteredSet>> {
+            let entries = |files: &Files| {
                 let read = registrations(files);
-                (!read.has_problems()).then(|| {
-                    read.entries
-                        .into_iter()
-                        .map(|entry| (entry.set.prefix.clone(), entry.set))
-                        .collect()
-                })
+                (!read.has_problems()).then(|| sets_of(read))
             };
             entries(a).is_some_and(|a| Some(a) == entries(b))
         })

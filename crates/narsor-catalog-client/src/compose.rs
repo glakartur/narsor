@@ -51,6 +51,14 @@ pub(crate) fn registrations(files: &Files) -> ReadRegistrations {
     }
 }
 
+/// The registered sets of `read`, by prefix.
+pub(crate) fn sets_of(read: ReadRegistrations) -> BTreeMap<String, RegisteredSet> {
+    read.entries
+        .into_iter()
+        .map(|entry| (entry.set.prefix.clone(), entry.set))
+        .collect()
+}
+
 /// Every set that the folder or the active version registers. A prefix that is
 /// not valid is a problem of the file, not a source.
 pub(crate) fn set_prefixes(parts: &Parts<'_>) -> BTreeSet<String> {

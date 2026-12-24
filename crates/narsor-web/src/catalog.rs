@@ -22,6 +22,7 @@
 //! | route | what it does |
 //! |---|---|
 //! | `GET  ` | the [`Overview`]; `?without=own,team` leaves parts out |
+//! | `GET  /status` | `{is_checking}`: whether this process checks now, for a page that waits |
 //! | `GET  /job` | the running approval or the last one; `null`: none |
 //! | `GET  /note` | what a new task must say about the folder; `null`: nothing |
 //! | `GET  /branches?repository=team/app` | the branches of a repository of a set |
@@ -68,8 +69,8 @@ use futures::future::BoxFuture;
 use narsor_api_client::api::{CatalogueWriteError, ClientError};
 use narsor_catalog_client::{
     CatalogueClient, CatalogueServer, Choice, ConsentId, Error, ExampleReport, FolderNote, JobView,
-    LastCheckView, MergeReport, NewRepository, Overview, Prompts, ProposalId, RepositoryChange,
-    RestorePreview, Selection, Shown,
+    LastCheckView, MergeReport, NewAddress, NewRepository, Overview, Prompts, ProposalId,
+    RepositoryChange, RestorePreview, Selection, Shown,
 };
 use narsor_protocol::controller::{
     CatalogueCommitRequest, CatalogueCommitResponse, CatalogueStatusResponse, CatalogueVersionId,
@@ -170,6 +171,10 @@ impl CatalogueService {
             .map_err(Refusal::from)
     }
 
+    fn is_checking(&self) -> bool {
+        self.checks.load(Ordering::Relaxed) > 0
+    }
+
     /// Checks at start and then every [`CHECK_TICK`], when the last check of
     /// any client on this computer is older than `interval`.
     pub fn spawn_checks(&self, interval: Duration) {
@@ -246,7 +251,7 @@ impl IntoResponse for Refusal {
             Self::Client(Error::Busy) => (StatusCode::CONFLICT, "catalog_busy"),
             Self::Client(Error::NewAddress { .. }) => (StatusCode::CONFLICT, "catalog_new_address"),
             Self::Client(Error::Changed) => (StatusCode::CONFLICT, "catalog_changed"),
-            Self::Client(Error::Refused(_)) => {
+            Self::Client(Error::Refused(_) | Error::RepositoryId(_)) => {
                 (StatusCode::UNPROCESSABLE_ENTITY, "catalog_refused")
             }
             Self::Client(Error::Server(_)) => (StatusCode::BAD_GATEWAY, "catalog_server"),
@@ -266,6 +271,7 @@ type Service = State<CatalogueService>;
 pub(crate) fn routes(service: CatalogueService, gateway: Arc<Gateway>) -> Router<Arc<Gateway>> {
     let routes = Router::new()
         .route("/", get(overview))
+        .route("/status", get(status))
         .route("/job", get(job))
         .route("/note", get(note))
         .route("/branches", get(branches))
@@ -333,8 +339,21 @@ async fn overview(
     let overview = service.client.refresh(&selection(&without)?).await?;
     Ok(Json(OverviewView {
         overview,
-        is_checking: service.checks.load(Ordering::Relaxed) > 0,
+        is_checking: service.is_checking(),
     }))
+}
+
+/// What a page asks for again and again while a check runs: it reads neither
+/// the folder nor the server.
+#[derive(Serialize)]
+struct Status {
+    is_checking: bool,
+}
+
+async fn status(State(service): Service) -> Json<Status> {
+    Json(Status {
+        is_checking: service.is_checking(),
+    })
 }
 
 async fn job(State(service): Service) -> Json<Option<JobView>> {
@@ -381,16 +400,11 @@ async fn accept_address(
 ) -> Result<StatusCode, Refusal> {
     service
         .act(|client| async move {
-            let overview = client.refresh(&Selection::default()).await?;
-            match overview.new_address {
-                Some(address)
-                    if address.known.as_str() == shown.known
-                        && address.now.as_str() == shown.now =>
-                {
-                    client.accept_address().await
-                }
-                _ => Err(Error::Changed),
-            }
+            let seen = NewAddress {
+                known: Shown::line(shown.known),
+                now: Shown::line(shown.now),
+            };
+            client.accept_address(&seen).await
         })
         .await?;
     Ok(StatusCode::NO_CONTENT)
@@ -443,11 +457,9 @@ async fn skip(State(service): Service, Json(shown): Json<Skip>) -> Result<Status
     };
     service
         .act(move |client| async move {
-            let present = client.refresh(&selection).await?.proposal;
-            if present.is_none_or(|proposal| proposal.id != shown.proposal) {
-                return Err(Error::Changed);
-            }
-            client.skip_upstream(runtime).await
+            client
+                .skip_upstream(&shown.proposal, &selection, &[runtime])
+                .await
         })
         .await?;
     Ok(StatusCode::NO_CONTENT)
@@ -495,26 +507,12 @@ struct Unsent {
     built_at: DateTime<Utc>,
 }
 
-impl Unsent {
-    /// Refuses when another version waits now.
-    async fn is_present(&self, client: &CatalogueClient) -> Result<(), Error> {
-        let present = client.refresh(&Selection::default()).await?.unsent;
-        match present {
-            Some(unsent) if unsent.built_at == self.built_at => Ok(()),
-            _ => Err(Error::Changed),
-        }
-    }
-}
-
 async fn send_unsent(
     State(service): Service,
     Json(shown): Json<Unsent>,
 ) -> Result<StatusCode, Refusal> {
     service
-        .act(|client| async move {
-            shown.is_present(&client).await?;
-            client.send_unsent().await
-        })
+        .act(move |client| async move { client.send_unsent(shown.built_at).await })
         .await?;
     Ok(StatusCode::ACCEPTED)
 }
@@ -524,10 +522,7 @@ async fn discard_unsent(
     Json(shown): Json<Unsent>,
 ) -> Result<StatusCode, Refusal> {
     service
-        .act(|client| async move {
-            shown.is_present(&client).await?;
-            client.discard_unsent().await
-        })
+        .act(move |client| async move { client.discard_unsent(shown.built_at).await })
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }

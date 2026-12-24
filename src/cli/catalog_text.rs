@@ -143,14 +143,53 @@ pub fn status(overview: &Overview) -> String {
     out
 }
 
+/// The question about the new address of an instance (S7).
+pub const ADDRESS_QUESTION: &str = "Is it the same instance, and do you accept the new address?";
+
+/// The question whether to bring a newer version into the folder.
+pub const MERGE_QUESTION: &str = "Merge the active version now?";
+
+/// The one question of an approval. A yes also gives the consents that the
+/// approval needs.
+pub fn approval_question(proposal: &Proposal) -> String {
+    let scripts: Vec<&str> = proposal
+        .needed_consents()
+        .map(|waiting| waiting.item.as_str())
+        .collect();
+    if scripts.is_empty() {
+        "Approve these changes?".to_string()
+    } else {
+        format!(
+            "Approve these changes, and agree that the scripts of {} run on this computer?",
+            scripts.join(", ")
+        )
+    }
+}
+
+/// The question about one consent, below [`consent`].
+pub fn consent_question(waiting: &Waiting) -> String {
+    match waiting.kind {
+        ConsentKind::RunScripts => {
+            format!("May the scripts of {} run on this computer?", waiting.item)
+        }
+        ConsentKind::FetchRepository => {
+            format!("May git fetch {} with your access?", waiting.source)
+        }
+    }
+}
+
+/// The question of a restore, below [`restore`].
+pub fn restore_question(preview: &RestorePreview) -> String {
+    format!(
+        "Activate the content of version {} again?",
+        preview.previous.number
+    )
+}
+
 /// What an approval would do, with the complete texts. `with_consent`: the
 /// owner is asked about it next, so everything the consent covers is here.
 pub fn proposal(overview: &Overview, proposal: &Proposal, with_consent: bool) -> String {
-    let needed: Vec<&Waiting> = proposal
-        .waiting
-        .iter()
-        .filter(|waiting| waiting.blocks_approval)
-        .collect();
+    let needed: Vec<&Waiting> = proposal.needed_consents().collect();
     let shown_below: BTreeSet<&Shown> = needed
         .iter()
         .filter(|_| with_consent)
@@ -191,11 +230,11 @@ pub fn proposal(overview: &Overview, proposal: &Proposal, with_consent: bool) ->
 }
 
 /// The reasons against an approval.
-pub fn blockers(proposal: &Proposal) -> String {
+pub fn blockers(blockers: &[Shown]) -> String {
     let mut out = String::new();
-    if !proposal.blockers.is_empty() {
+    if !blockers.is_empty() {
         out.push_str("\nAn approval is not possible now:\n");
-        for blocker in &proposal.blockers {
+        for blocker in blockers {
             let _ = writeln!(out, "  - {blocker}");
         }
     }

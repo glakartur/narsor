@@ -28,7 +28,7 @@ mod staged;
 mod store;
 
 pub use staged::{StagedCatalogue, VerifiedCatalogue};
-pub use store::{CatalogueError, CatalogueStatus, CatalogueStore, CommittedVersion};
+pub use store::{CatalogueError, CatalogueStatus, CatalogueStore};
 
 /// The mode of each file and folder: script texts and the names of secrets
 /// are for the server alone.

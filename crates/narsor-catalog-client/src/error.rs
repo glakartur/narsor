@@ -20,6 +20,10 @@ pub enum Error {
     /// The action is not possible now, for these reasons.
     #[error("{}", list(.0))]
     Refused(Vec<Shown>),
+    /// The id of a repository cannot be used, or is taken. It is apart from
+    /// [`Self::Refused`] so that a form can show it at the id.
+    #[error("{0}")]
+    RepositoryId(Shown),
     /// The server gave no usable answer.
     #[error("{0}")]
     Server(Shown),

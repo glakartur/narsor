@@ -45,13 +45,13 @@ const buttonsOf = (node) => Object.fromEntries(
 );
 
 const proposal = (patch = {}) => ({
-  id: 'sha256:one', has_changes: true, images: [], upstream: [], secrets: [], unused_components: [],
+  id: 'sha256:one', has_changes: true, is_up_to_date: false, images: [], upstream: [], secrets: [], unused_components: [],
   waiting: [], problems: [], blockers: [],
   sources: [{ choice: 'own', label: 'own folder', is_selected: true, items: [] }],
   ...patch,
 });
 const overview = (patch = {}) => ({
-  instance: 'd41fac05', address: 'https://narsor.example.com', folder: '/home/me/narsor', has_folder: true, has_items: true,
+  instance: 'd41fac05', address: 'https://narsor.example.com', folder: '/home/me/narsor', has_folder: true, has_items: true, lacks_catalogue: false,
   left_out: [], active: { number: 4, digest: 'sha256:4', activated_at: '2026-12-22T09:12:00Z' }, can_restore: false,
   base: { state: 'current', number: 4 }, conflicts: [], proposal: proposal(), is_checking: false, ...patch,
 });
@@ -70,21 +70,24 @@ test('each state of the catalogue offers only the actions that are possible in i
     ['a new address', { new_address: { known: 'https://old', now: 'https://new' }, proposal: undefined, unsent }, ['Accept the new address']],
     ['a version not sent', { unsent }, [CHECK, 'Send', 'Discard', 'Later']],
     ['one that cannot be sent', { unsent: { ...unsent, refusal: 'version 5 is active now' } }, [CHECK, 'Discard', 'Later']],
-    ['no folder', { has_folder: false, has_items: false, base: { state: 'none' }, proposal: undefined },
+    ['no folder', { has_folder: false, has_items: false, lacks_catalogue: true, base: { state: 'none' }, proposal: undefined },
       [CHECK, 'Create an example', 'Download the approved catalogue']],
-    ['no folder and no catalogue', { active: null, has_folder: false, has_items: false, base: { state: 'none' }, proposal: undefined },
+    ['no folder and no catalogue', { active: null, has_folder: false, has_items: false, lacks_catalogue: true, base: { state: 'none' }, proposal: undefined },
       [CHECK, 'Create an example']],
     ['a conflict', { conflicts: [conflict], base: { state: 'newer', number: 3 }, proposal: proposal({ blockers: ['resolve it first'] }) },
       [CHECK, 'Use my version']],
     ['a newer version', { base: { state: 'newer', number: 3 }, proposal: proposal({ blockers: ['merge it first'] }) }, [CHECK, 'Merge']],
     ['changes', { can_restore: true }, [CHECK, 'Restore the previous version…', 'Approve…']],
-    ['no change', { proposal: proposal({ has_changes: false, blockers: ['there is nothing to approve'] }) }, [CHECK]],
+    ['no change', { proposal: proposal({ has_changes: false, is_up_to_date: true, blockers: ['there is nothing to approve'] }) }, [CHECK]],
     ['a running approval', { job: job() }, [CHECK, 'Cancel']],
     ['one that is being sent', { job: job({ step: 'sending', can_cancel: false }) }, [CHECK]],
   ];
   for (const [name, patch, expected] of cases) {
     assert.deepEqual(Object.keys(buttonsOf(view(patch))), expected, name);
   }
+  // Without a change there can still be a reason that the owner must know.
+  const blocked = textOf(view({ proposal: proposal({ has_changes: false, blockers: ['no controller has reported', 'there is nothing to approve'] }) }));
+  assert.match(blocked, /An approval is not possible now no controller has reported/);
   assert.match(textOf(view({ unsent })), /A send takes the version you approved, not the present files/);
   assert.match(textOf(view({ last_check: { at: '2026-12-22T10:00:00Z', problems: ['the git host needs an answer'] } })), /narsor-cli catalog check/);
 });
@@ -164,6 +167,25 @@ test('a new page follows the job that runs, and reads everything again at its en
   await store.timed.catalogue();
   assert.equal(reads, 2);
   assert.match(store.state.notification.text, /Version 5 is active/);
+});
+
+test('a page asks only for the status while a check runs, and reads everything once at its end', async () => {
+  let isChecking = true;
+  let reads = 0;
+  const store = liveStore({
+    catalogue: async () => { reads += 1; return overview({ is_checking: isChecking }); },
+    catalogueStatus: async () => ({ is_checking: isChecking }),
+  });
+
+  await readCatalogue(store);
+  await store.timed.catalogue();
+  await store.timed.catalogue();
+  assert.equal(reads, 1);
+
+  isChecking = false;
+  await store.timed.catalogue();
+  assert.equal(reads, 2);
+  assert.equal(catalogueOf(store.state).overview.is_checking, false);
 });
 
 test('an older answer never replaces the one for the present selection', async () => {

@@ -272,6 +272,8 @@ export class Api {
   catalogue(without = []) {
     return this.get(CATALOGUE, { without: without.length ? without.join(',') : undefined }, { timeoutMs: CATALOGUE_TIMEOUT_MS });
   }
+  /** Only whether a check runs. */
+  catalogueStatus() { return this.get(`${CATALOGUE}/status`); }
   catalogueJob() { return this.get(`${CATALOGUE}/job`); }
   /** What a new task must say about the folder, or `null`. */
   folderNote() { return this.get(`${CATALOGUE}/note`); }

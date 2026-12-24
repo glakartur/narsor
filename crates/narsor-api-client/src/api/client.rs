@@ -55,6 +55,7 @@ use futures::future::FutureExt as _;
 use futures::stream::{self, Stream, StreamExt as _};
 pub use narsor_shared::api_error::ClientError;
 use narsor_shared::api_error::{handle_json_response, service_unavailable};
+use narsor_shared::component_start::has_digest;
 use narsor_shared::qualified_name::{set_prefix_problem, MAX_SET_PREFIX_LEN};
 use reqwest::StatusCode;
 use serde::de::DeserializeOwned;
@@ -1027,7 +1028,7 @@ impl ApiClient {
                         ));
                     }
                     let bytes = response.bytes().await.map_err(Failed::transport)?;
-                    if bytes.len() as u64 != size || sha256_hex(&bytes) != sha256 {
+                    if bytes.len() as u64 != size || !has_digest(&bytes, &sha256) {
                         return Err(Failed::from(ClientError::Server(format!(
                             "blob {sha256} of material '{material_id}' does not match its manifest"
                         ))));
@@ -1141,7 +1142,7 @@ impl ApiClient {
             && version.files.iter().all(|(path, bytes)| {
                 listed
                     .get(path)
-                    .is_some_and(|file| file.sha256 == sha256_hex(&bytes.0))
+                    .is_some_and(|file| has_digest(&bytes.0, &file.sha256))
             });
         if version.id.number != number || !is_complete {
             return Err(ClientError::Server(format!(
@@ -1865,19 +1866,6 @@ fn material_blob_order(files: &[MaterialFile]) -> Vec<(String, u64)> {
         .collect()
 }
 
-/// Lowercase hexadecimal SHA-256 used to verify downloaded material blobs.
-fn sha256_hex(bytes: &[u8]) -> String {
-    use sha2::Digest as _;
-    use std::fmt::Write as _;
-
-    sha2::Sha256::digest(bytes)
-        .iter()
-        .fold(String::with_capacity(64), |mut out, byte| {
-            let _ = write!(out, "{byte:02x}");
-            out
-        })
-}
-
 /// One read of the usage limits, ready to be awaited anywhere.
 pub type UsageRead = std::pin::Pin<
     Box<dyn std::future::Future<Output = Result<HarnessUsageResponse, ClientError>> + Send>,
@@ -1924,7 +1912,7 @@ impl BranchSource for ApiClient {
 
 #[cfg(test)]
 mod material_transfer_tests {
-    use super::{material_blob_order, sha256_hex};
+    use super::material_blob_order;
     use narsor_protocol::api::MaterialFile;
 
     #[test]
@@ -1950,14 +1938,6 @@ mod material_transfer_tests {
         assert_eq!(
             material_blob_order(&files),
             vec![("first".into(), 2), ("second".into(), 3)]
-        );
-    }
-
-    #[test]
-    fn downloaded_blob_digest_uses_lowercase_sha256() {
-        assert_eq!(
-            sha256_hex(b"abc"),
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
     }
 }

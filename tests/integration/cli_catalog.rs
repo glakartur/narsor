@@ -152,6 +152,12 @@ async fn an_approval_shows_the_differences_asks_once_and_does_not_fetch() {
     assert_eq!(repository.fetches(), 1, "only --sets fetches");
     assert_eq!(a.builds(), 1);
     assert_eq!(run_with(&a.client, false, "diff", &[]).await.exit_code, 0);
+    // A typing error is not a set that is left out.
+    for (line, exit_code) in [("diff", EXIT_PROPOSAL), ("approve", 1)] {
+        let typed = run(&a.client, &format!("{line} --without teem"), &[]).await;
+        typed.shows(&["there is no catalog set 'teem'"]);
+        assert_eq!(typed.exit_code, exit_code, "{line}");
+    }
 }
 
 #[tokio::test]
@@ -340,6 +346,7 @@ async fn a_repository_changes_only_the_folder_and_the_next_task_says_so() {
     };
     let refusal = |folder: &OwnerFolder, repository| match folder.add_repository(repository) {
         Err(Error::Refused(reasons)) => reasons[0].to_string(),
+        Err(Error::RepositoryId(reason)) => reason.to_string(),
         other => panic!("not refused: {other:?}"),
     };
     assert!(refusal(&folder, acme()).contains("no catalogue folder"));

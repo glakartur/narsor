@@ -26,10 +26,10 @@ use narsor_engine::orchestration::{
 };
 use narsor_engine::persistence::ServerStatePaths;
 use narsor_protocol::controller::{
-    ActiveRuntimeQuery, AutomationWorkerReport, CatalogueCommitRequest, CatalogueContent,
-    CatalogueFile, CatalogueFileBytes, CatalogueProblem, CatalogueRefusal, CatalogueVersionId,
-    CreateEnrollmentRequest, CreateTaskRequest, HeartbeatRequest, HeartbeatResponse,
-    ImageCapability, ImageUser, LaunchRequest, ObserverWorkerCredentialRequest,
+    ActiveRuntimeQuery, AutomationWorkerReport, CatalogueCommitRequest, CatalogueCommitResponse,
+    CatalogueContent, CatalogueFile, CatalogueFileBytes, CatalogueProblem, CatalogueRefusal,
+    CatalogueVersionId, CreateEnrollmentRequest, CreateTaskRequest, HeartbeatRequest,
+    HeartbeatResponse, ImageCapability, ImageUser, LaunchRequest, ObserverWorkerCredentialRequest,
     RunnerCredentialRequest, RuntimeKind, TaskImageBase, TaskImageRecord, TaskImageReference,
     CATALOGUE_INVALID_CODE, CATALOGUE_NOT_CURRENT_CODE, CATALOGUE_NO_PREVIOUS_CODE,
     CATALOGUE_TOO_LARGE_CODE, COMPONENT_FILE_GONE_CODE, MAX_CATALOGUE_COMMIT_BODY,
@@ -37,7 +37,7 @@ use narsor_protocol::controller::{
 };
 use narsor_server::api::{start_with_services, ApiHandle, ApiServices};
 use narsor_server::catalogue::{
-    CatalogueError, CatalogueStore, CommittedVersion, StagedCatalogue, VerifiedCatalogue,
+    CatalogueError, CatalogueStore, StagedCatalogue, VerifiedCatalogue,
 };
 
 const WORKFLOW: &str = "workflows/wf.yaml";
@@ -383,7 +383,7 @@ fn a_repeated_commit_makes_no_version_and_a_restore_makes_a_new_one() {
     assert_eq!(restored_again, restored);
     assert_eq!(
         late,
-        CommittedVersion {
+        CatalogueCommitResponse {
             version: x.version.clone(),
             active: restored.active.clone(),
         },

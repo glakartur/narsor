@@ -70,18 +70,13 @@ pub enum Stopped {
     Wait(io::Error),
 }
 
-/// Runs `command` with no input, kills it after `limit`, and returns its
-/// exit status and output.
+/// Runs `command` with no input, kills it after `limit` or on `cancel`, and
+/// returns its exit status and output.
 ///
 /// The process runs in its own process group and a stop kills the whole
 /// group: `git fetch` writes through helper processes (`index-pack`,
 /// `remote-https`) that would otherwise go on writing after their parent is
 /// killed.
-pub fn run_bounded(command: Command, limit: Duration) -> Result<Finished, Stopped> {
-    run_bounded_until(command, limit, &CancelToken::default())
-}
-
-/// [`run_bounded`], which `cancel` stops too.
 pub fn run_bounded_until(
     mut command: Command,
     limit: Duration,
@@ -239,7 +234,11 @@ mod tests {
         let script = format!("sleep 30 & echo $! > '{}'; wait", pid_file.display());
 
         let started = Instant::now();
-        let result = run_bounded(shell(&script), Duration::from_millis(200));
+        let result = run_bounded_until(
+            shell(&script),
+            Duration::from_millis(200),
+            &CancelToken::default(),
+        );
 
         assert!(matches!(result, Err(Stopped::TimedOut)));
         assert!(started.elapsed() < Duration::from_secs(5));
@@ -277,9 +276,10 @@ mod tests {
 
     #[test]
     fn a_program_that_does_not_exist_is_a_spawn_error() {
-        let result = run_bounded(
+        let result = run_bounded_until(
             Command::new("narsor-no-such-program"),
             Duration::from_secs(5),
+            &CancelToken::default(),
         );
 
         assert!(matches!(result, Err(Stopped::Spawn(_))));
@@ -289,8 +289,12 @@ mod tests {
     fn output_over_the_limit_is_cut_and_the_process_still_ends() {
         let script = format!("head -c {} /dev/zero", MAX_OUTPUT_BYTES + 100_000);
 
-        let finished = run_bounded(shell(&script), Duration::from_secs(20))
-            .unwrap_or_else(|_| panic!("the process did not end by itself"));
+        let finished = run_bounded_until(
+            shell(&script),
+            Duration::from_secs(20),
+            &CancelToken::default(),
+        )
+        .unwrap_or_else(|_| panic!("the process did not end by itself"));
 
         assert!(finished.success);
         assert!(finished.stdout_cut);

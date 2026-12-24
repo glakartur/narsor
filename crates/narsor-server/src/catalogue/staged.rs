@@ -6,7 +6,7 @@ use std::io::{ErrorKind, Write as _};
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 
-use narsor_catalog::layout::{place_of, CatalogSource};
+use narsor_catalog::layout::place_of;
 use narsor_catalog::manifest::{content_digest, content_of};
 use narsor_catalog::validate::{validate, ValidationProblem};
 use narsor_engine::automations::AutomationCatalog;
@@ -52,7 +52,9 @@ impl StagedCatalogue {
         bytes: &[u8],
         executable: bool,
     ) -> Result<(), CatalogueError> {
-        let refuse = |reason: String| CatalogueError::Invalid(vec![problem_of(path, reason)]);
+        let refuse = |reason: String| {
+            CatalogueError::Invalid(vec![ValidationProblem::of_file(path, reason)])
+        };
         place_of(path).map_err(refuse)?;
         let target = self.files_dir().join(path);
         let written = target
@@ -120,7 +122,7 @@ impl StagedCatalogue {
             .into_iter()
             .filter_map(|path| {
                 let reason = difference(content.files.get(path), found.files.get(path))?;
-                Some(problem_of(path, reason.to_string()))
+                Some(ValidationProblem::of_file(path, reason.to_string()))
             })
             .collect();
         problems.extend(
@@ -132,7 +134,7 @@ impl StagedCatalogue {
                 .into_iter()
                 .filter(|prefix| content.sets.get(*prefix) != found.sets.get(*prefix))
                 .map(|prefix| {
-                    problem_of(
+                    ValidationProblem::of_file(
                         &format!("{SETS_DIR}/{prefix}"),
                         "the manifest names another origin than the copy of the set".to_string(),
                     )
@@ -195,7 +197,7 @@ fn problems_of_images(files: &Path, content: &CatalogueContent) -> Vec<Validatio
     for (kind, record) in &content.images {
         let file = definition_file(*kind);
         if !content.files.contains_key(&file) {
-            problems.push(problem_of(
+            problems.push(ValidationProblem::of_file(
                 &file,
                 format!("{} has an image but no definition", kind.definition_name()),
             ));
@@ -203,11 +205,9 @@ fn problems_of_images(files: &Path, content: &CatalogueContent) -> Vec<Validatio
         let of_record = image_problems(*kind, record, || {
             AutomationCatalog::new(files).fetch_secrets()
         });
-        problems.extend(
-            of_record
-                .into_iter()
-                .map(|reason| problem_of(&file, format!("the image record: {reason}"))),
-        );
+        problems.extend(of_record.into_iter().map(|reason| {
+            ValidationProblem::of_file(&file, format!("the image record: {reason}"))
+        }));
     }
     problems
 }
@@ -215,13 +215,4 @@ fn problems_of_images(files: &Path, content: &CatalogueContent) -> Vec<Validatio
 /// The definition of the runtime `kind`, relative to the catalogue.
 fn definition_file(kind: RuntimeKind) -> String {
     format!("{RUNTIME_DIR}/{}.yaml", kind.definition_name())
-}
-
-fn problem_of(file: &str, reason: String) -> ValidationProblem {
-    ValidationProblem {
-        file: file.to_string(),
-        source: CatalogSource::of(file),
-        item: place_of(file).ok().and_then(|place| place.item),
-        reason,
-    }
 }

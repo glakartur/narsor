@@ -185,14 +185,11 @@ async fn post_restore(
 /// does it again, because the first one may have ended before it did.
 fn announced(
     control: &ProtocolService,
-    committed: crate::catalogue::CommittedVersion,
+    committed: CatalogueCommitResponse,
 ) -> CatalogueCommitResponse {
     control.reschedule();
     control.wake_observer_claims();
-    CatalogueCommitResponse {
-        version: committed.version,
-        active: committed.active,
-    }
+    committed
 }
 
 fn received(body: Result<Bytes, BytesRejection>) -> Result<Bytes, ApiError> {

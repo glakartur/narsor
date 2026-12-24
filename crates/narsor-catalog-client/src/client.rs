@@ -21,10 +21,9 @@ use narsor_shared::config::Resolved;
 use narsor_shared::private_files::PrivateFileLock;
 
 use crate::choice::{Choice, Selection};
-use crate::compose::{registrations, set_prefixes, Parts};
+use crate::compose::registrations;
 use crate::consent::{registration_id, ConsentId};
-use crate::differences::{compare, Side};
-use crate::draft::{compared_with, components_of, draft, upstream_key, Active, Draft, Situation};
+use crate::draft::{compared_with, draft, upstream_key, Active, Draft, Situation};
 use crate::error::Error;
 use crate::facts::Facts;
 use crate::files::{FileEntry, Files, Version};
@@ -44,7 +43,9 @@ use crate::owner_folder::{registry_refusal, OwnerFolder};
 use crate::secrets::LocalSecrets;
 use crate::server::CatalogueServer;
 use crate::shown::Shown;
-use crate::state::{Base, LastCheckState, Merging, StateStore, Unsent, UpstreamState};
+use crate::state::{
+    Base, InstanceState, LastCheckState, Merging, StateStore, Unsent, UpstreamState,
+};
 
 /// Makes the fetcher of catalog sets for a check that may ask or not.
 /// Its fetches end when the token is cancelled.
@@ -182,6 +183,7 @@ impl CatalogueClient {
             folder: Shown::line(folder.to_string_lossy()),
             has_folder: folder::exists(folder),
             has_items: false,
+            lacks_catalogue: false,
             left_out: Vec::new(),
             new_address: None,
             active: status.history.last().map(VersionView::from),
@@ -197,25 +199,33 @@ impl CatalogueClient {
             Ok(situation) => situation,
             Err(Error::NewAddress { known, now }) => {
                 overview.new_address = Some(NewAddress { known, now });
+                overview.lacks_catalogue = lacks_catalogue(&overview);
                 return Ok(overview);
             }
             Err(error) => return Err(error),
         };
-        // An answer that was lost: the version is active all the same.
-        if let Some((unsent, id)) = lost_answer(&situation)? {
-            // Without the lock its send can still be running.
-            if let Some(_lock) = store.try_job_lock()? {
-                settle(&store, &unsent, &id)?;
-                situation.base = self.base(&store)?;
-            }
-        }
-        let selection = selection.clone();
+        let (folder, selection) = (folder.clone(), selection.clone());
         blocking(move || {
+            let mut unsent = store.unsent()?;
+            // An answer that was lost: the version is active all the same.
+            if let Some((sent, id)) = unsent
+                .as_ref()
+                .and_then(|unsent| Some((unsent, id_in_history(&situation.status, unsent)?)))
+            {
+                // Without the lock its send can still be running.
+                if let Some(_lock) = store.try_job_lock()? {
+                    settle(&store, sent, id)?;
+                    situation.base = base_of(&store, &folder)?;
+                    unsent = None;
+                }
+            }
             overview.base = situation.base_view();
             overview.last_check = situation.state.last_check.as_ref().map(last_check_view);
-            overview.unsent = unsent_view(&situation)?;
+            overview.unsent = unsent
+                .map(|unsent| unsent_view(&situation, &unsent))
+                .transpose()?;
             if let Some(folder) = &situation.folder {
-                overview.has_items = !(folder.files.is_empty() && folder.problems.is_empty());
+                overview.has_items = !folder.is_empty();
                 overview.left_out = folder
                     .left_out
                     .iter()
@@ -227,6 +237,7 @@ impl CatalogueClient {
                 overview.conflicts = conflicts(&situation, folder);
                 overview.proposal = Some(draft(&situation, folder, &selection)?.proposal);
             }
+            overview.lacks_catalogue = lacks_catalogue(&overview);
             Ok(overview)
         })
         .await
@@ -242,10 +253,15 @@ impl CatalogueClient {
         }
         let status = self.status().await?;
         let store = self.store(&status.instance_id);
-        // The state of an instance with a new address is not used (S7).
-        let is_known = store.read()?.address.as_ref() == Some(&self.inner.options.address);
-        let base = if is_known { self.base(&store)? } else { None };
+        let address = self.inner.options.address.clone();
         blocking(move || {
+            // The state of an instance with a new address is not used (S7).
+            let is_known = store.read()?.address.as_ref() == Some(&address);
+            let base = if is_known {
+                base_of(&store, &folder)?
+            } else {
+                None
+            };
             let folder = folder::collect(&folder).map_err(Error::disk)?;
             Ok(folder_note(&status, base.as_ref(), &folder))
         })
@@ -308,12 +324,6 @@ impl CatalogueClient {
         Ok(self.inner.options.server.status().await?)
     }
 
-    /// The base of the present folder. Another folder has none.
-    fn base(&self, store: &StateStore) -> Result<Option<Base>, Error> {
-        let folder = folder::canonical(&self.inner.options.folder);
-        Ok(store.base()?.filter(|base| base.folder == folder))
-    }
-
     /// Reads everything a decision needs. The state of an instance with a new
     /// address is not used.
     async fn situation(&self, status: CatalogueStatusResponse) -> Result<Situation, Error> {
@@ -334,12 +344,13 @@ impl CatalogueClient {
             Some(id) => Some(self.active(&store, id).await?),
             None => None,
         };
-        let base = self.base(&store)?;
         let folder = self.inner.options.folder.clone();
-        let folder = blocking(move || {
-            folder::exists(&folder)
+        let base_store = store.clone();
+        let (base, folder) = blocking(move || {
+            let collected = folder::exists(&folder)
                 .then(|| folder::collect(&folder).map_err(Error::disk))
-                .transpose()
+                .transpose()?;
+            Ok((base_of(&base_store, &folder)?, collected))
         })
         .await?;
         let images = active.as_ref().map(|active: &Arc<Active>| {
@@ -426,25 +437,64 @@ impl CatalogueClient {
         .await
     }
 
-    /// Uses the stored state of the instance with its new address (S7).
-    pub async fn accept_address(&self) -> Result<(), Error> {
+    /// Uses the stored state of the instance with its new address (S7), which
+    /// is the one that the owner saw as `seen`.
+    pub async fn accept_address(&self, seen: &NewAddress) -> Result<(), Error> {
         let status = self.status().await?;
-        let address = self.inner.options.address.clone();
-        self.store(&status.instance_id)
-            .update(|state| state.address = Some(address))?;
-        Ok(())
-    }
-
-    /// Hides the present upstream versions of `runtime` until others come.
-    pub async fn skip_upstream(&self, runtime: RuntimeKind) -> Result<(), Error> {
-        let situation = self.present().await?;
-        situation.store.update(|state| {
-            if let Some(found) = state.upstream.get(&runtime) {
-                let key = upstream_key(&found.changes);
-                state.skipped.insert(runtime, key);
+        let address = &self.inner.options.address;
+        let mut is_same = false;
+        self.store(&status.instance_id).update(|state| {
+            is_same = state.address.as_ref().is_some_and(|known| {
+                known != address
+                    && Shown::line(known) == seen.known
+                    && Shown::line(address) == seen.now
+            });
+            if is_same {
+                state.address = Some(address.clone());
             }
         })?;
-        Ok(())
+        is_same.then_some(()).ok_or(Error::Changed)
+    }
+
+    /// Hides the present upstream versions of `runtimes` until others come:
+    /// those of the proposal that the owner saw as `seen`, with the same
+    /// `selection`.
+    pub async fn skip_upstream(
+        &self,
+        seen: &ProposalId,
+        selection: &Selection,
+        runtimes: &[RuntimeKind],
+    ) -> Result<(), Error> {
+        let situation = self.present().await?;
+        let (seen, selection) = (seen.clone(), selection.clone());
+        let runtimes = runtimes.to_vec();
+        blocking(move || {
+            let draft = draft(&situation, require_folder(&situation)?, &selection)?;
+            if draft.proposal.id != seen {
+                return Err(Error::Changed);
+            }
+            let key_in = |state: &InstanceState, runtime: &RuntimeKind| {
+                let found = state.upstream.get(runtime)?;
+                Some(upstream_key(&found.changes))
+            };
+            let mut is_same = true;
+            situation.store.update(|state| {
+                // A check can have ended after the situation was read.
+                is_same = runtimes
+                    .iter()
+                    .all(|runtime| key_in(state, runtime) == key_in(&situation.state, runtime));
+                if !is_same {
+                    return;
+                }
+                for runtime in &runtimes {
+                    if let Some(key) = key_in(state, runtime) {
+                        state.skipped.insert(*runtime, key);
+                    }
+                }
+            })?;
+            is_same.then_some(()).ok_or(Error::Changed)
+        })
+        .await
     }
 
     // -----------------------------------------------------------------
@@ -540,9 +590,8 @@ impl CatalogueClient {
             }
             let missing: Vec<Shown> = draft
                 .proposal
-                .waiting
-                .iter()
-                .filter(|waiting| waiting.blocks_approval && !agreed.contains(&waiting.id))
+                .needed_consents()
+                .filter(|waiting| !agreed.contains(&waiting.id))
                 .map(|waiting| {
                     Shown::line(format!(
                         "{} waits for your consent to run its scripts on this computer",
@@ -633,22 +682,20 @@ impl CatalogueClient {
     // A finished version that was not sent
     // -----------------------------------------------------------------
 
-    /// Sends the finished version as it was approved, also when the folder
-    /// has changed since. The result is that of the [job](Self::wait_job).
-    pub async fn send_unsent(&self) -> Result<(), Error> {
+    /// Sends the finished version that the owner saw, which was built at
+    /// `built_at`, as it was approved, also when the folder has changed since.
+    /// The result is that of the [job](Self::wait_job).
+    pub async fn send_unsent(&self, built_at: DateTime<Utc>) -> Result<(), Error> {
         let stop = self.stop_token();
         let (lock, situation) = self.begin().await?;
         let (situation, unsent) = blocking(move || {
-            let unsent = situation
-                .store
-                .unsent()?
-                .ok_or_else(|| Error::refused("there is no finished version to send"))?;
+            let unsent = seen_unsent(&situation.store, built_at)?;
             // The server answers a repeated send with the version it has.
-            let was_sent = lost_answer(&situation)?.is_some();
-            match unsent_refusal(&situation, &unsent)? {
-                Some(reason) if !was_sent => Err(Error::refused(reason)),
-                _ => Ok((situation, unsent)),
+            if id_in_history(&situation.status, &unsent).is_none() {
+                unsent_facts(&situation, &unsent, &unsent_files(&unsent))?
+                    .map_err(Error::refused)?;
             }
+            Ok((situation, unsent))
         })
         .await?;
         let job = Arc::new(Job::new());
@@ -664,10 +711,16 @@ impl CatalogueClient {
         Ok(())
     }
 
-    /// Forgets the finished version.
-    pub async fn discard_unsent(&self) -> Result<(), Error> {
-        let (_lock, situation) = self.begin().await?;
-        Ok(situation.store.remove_unsent()?)
+    /// Forgets the finished version that the owner saw, which was built at
+    /// `built_at`.
+    pub async fn discard_unsent(&self, built_at: DateTime<Utc>) -> Result<(), Error> {
+        let (lock, situation) = self.begin().await?;
+        blocking(move || {
+            let _lock = lock;
+            seen_unsent(&situation.store, built_at)?;
+            Ok(situation.store.remove_unsent()?)
+        })
+        .await
     }
 
     // -----------------------------------------------------------------
@@ -718,8 +771,7 @@ impl CatalogueClient {
                 .clone();
             let empty = Collected::default();
             let mine = situation.folder.as_ref().unwrap_or(&empty);
-            let is_empty = mine.files.is_empty() && mine.problems.is_empty();
-            if !is_empty && situation.base.is_some() {
+            if !mine.is_empty() && situation.base.is_some() {
                 return Err(Error::refused(
                     "the folder already belongs to a version of this instance: merge the active \
                      version, or download into an empty folder",
@@ -765,33 +817,10 @@ impl CatalogueClient {
         let situation = self.present().await?;
         let (expected, record, previous) = self.previous(&situation).await?;
         blocking(move || {
-            let active = situation
-                .active
-                .as_ref()
-                .expect("a previous version has a next");
-            let (old, new) = (&active.version.files, &previous.version.files);
-            let prefixes = set_prefixes(&Parts {
-                folder: new,
-                active: old,
-                fetched: &BTreeMap::new(),
-            });
-            let runs_images = runs_images(&situation.status);
             Ok(RestorePreview {
                 expected,
                 previous: VersionView::from(&record),
-                sources: compare(
-                    Side {
-                        files: old,
-                        facts: &active.facts,
-                    },
-                    Side {
-                        files: new,
-                        facts: &previous.facts,
-                    },
-                    &prefixes,
-                    &Selection::default(),
-                    runs_images,
-                ),
+                sources: situation.differences_of_version(&previous.version.files, &previous.facts),
             })
         })
         .await
@@ -873,11 +902,14 @@ fn was_restored(status: &CatalogueStatusResponse, expected: &CatalogueVersionId)
     )
 }
 
-fn runs_images(status: &CatalogueStatusResponse) -> bool {
-    !matches!(
-        status.target,
-        Some(narsor_protocol::controller::ImageCapability::None)
-    )
+/// The base of `folder`. Another folder has none.
+fn base_of(store: &StateStore, folder: &std::path::Path) -> Result<Option<Base>, Error> {
+    let folder = folder::canonical(folder);
+    Ok(store.base()?.filter(|base| base.folder == folder))
+}
+
+fn lacks_catalogue(overview: &Overview) -> bool {
+    !overview.has_folder || (!overview.has_items && overview.base == BaseView::None)
 }
 
 fn require_folder(situation: &Situation) -> Result<&Collected, Error> {
@@ -1144,11 +1176,25 @@ fn unsent_files(unsent: &Unsent) -> Files {
         .collect()
 }
 
-/// Why the finished version cannot be sent now, if it cannot.
-fn unsent_refusal(situation: &Situation, unsent: &Unsent) -> Result<Option<String>, Error> {
+/// The finished version of the store, when it is still the one that was built
+/// at `built_at`.
+fn seen_unsent(store: &StateStore, built_at: DateTime<Utc>) -> Result<Unsent, Error> {
+    store
+        .unsent()?
+        .filter(|unsent| unsent.built_at == built_at)
+        .ok_or(Error::Changed)
+}
+
+/// What the `files` of the finished version mean, or why it cannot be sent
+/// now.
+fn unsent_facts(
+    situation: &Situation,
+    unsent: &Unsent,
+    files: &Files,
+) -> Result<Result<Facts, String>, Error> {
     let expected = &unsent.request.expected;
     if situation.status.active_id() != expected.as_ref() {
-        return Ok(Some(match situation.status.active_id() {
+        return Ok(Err(match situation.status.active_id() {
             Some(active) => format!(
                 "version {} is active now, and this one was approved against another version",
                 active.number
@@ -1156,12 +1202,11 @@ fn unsent_refusal(situation: &Situation, unsent: &Unsent) -> Result<Option<Strin
             None => "the instance has no approved catalogue any more".to_string(),
         }));
     }
-    let files = unsent_files(unsent);
-    let staged = situation.store.stage(&files)?;
     let Some(target) = &situation.status.target else {
-        return Ok(Some("no controller has reported to this instance".into()));
+        return Ok(Err("no controller has reported to this instance".into()));
     };
-    let facts = Facts::read(&staged.dir, &files);
+    let staged = situation.store.stage(files)?;
+    let facts = Facts::read(&staged.dir, files);
     let images = &unsent.request.content.images;
     let cannot_run = facts.runtimes.iter().any(|(kind, definition)| {
         matches!(
@@ -1169,45 +1214,20 @@ fn unsent_refusal(situation: &Situation, unsent: &Unsent) -> Result<Option<Strin
             Some(ImageNeed::Build(_))
         )
     });
-    Ok(cannot_run.then(|| "the controller of the instance cannot run its images".to_string()))
+    Ok(if cannot_run {
+        Err("the controller of the instance cannot run its images".to_string())
+    } else {
+        Ok(facts)
+    })
 }
 
-fn unsent_view(situation: &Situation) -> Result<Option<UnsentView>, Error> {
-    let Some(unsent) = situation.store.unsent()? else {
-        return Ok(None);
+fn unsent_view(situation: &Situation, unsent: &Unsent) -> Result<UnsentView, Error> {
+    let files = unsent_files(unsent);
+    let (sources, refusal) = match unsent_facts(situation, unsent, &files)? {
+        Ok(facts) => (situation.differences_of_version(&files, &facts), None),
+        Err(reason) => (Vec::new(), Some(reason)),
     };
-    let refusal = unsent_refusal(situation, &unsent)?;
-    let files = unsent_files(&unsent);
-    let sources = if refusal.is_none() {
-        let staged = situation.store.stage(&files)?;
-        let facts = Facts::read(&staged.dir, &files);
-        let active_files = situation.active_files();
-        let empty = Facts::default();
-        let prefixes = set_prefixes(&Parts {
-            folder: &files,
-            active: &active_files,
-            fetched: &BTreeMap::new(),
-        });
-        compare(
-            Side {
-                files: &active_files,
-                facts: situation
-                    .active
-                    .as_ref()
-                    .map_or(&empty, |active| &active.facts),
-            },
-            Side {
-                files: &files,
-                facts: &facts,
-            },
-            &prefixes,
-            &Selection::default(),
-            runs_images(&situation.status),
-        )
-    } else {
-        Vec::new()
-    };
-    Ok(Some(UnsentView {
+    Ok(UnsentView {
         built_at: unsent.built_at,
         base: unsent.request.expected.as_ref().map(|id| id.number),
         refusal: refusal.map(Shown::line),
@@ -1216,21 +1236,21 @@ fn unsent_view(situation: &Situation) -> Result<Option<UnsentView>, Error> {
             .as_ref()
             .is_some_and(|folder| own_items(&folder.files) != own_items(&files)),
         sources,
-    }))
+    })
 }
 
-/// The finished version with its id, when the history of the server has it
-/// already: the answer of its send was lost.
-fn lost_answer(situation: &Situation) -> Result<Option<(Unsent, CatalogueVersionId)>, Error> {
-    let Some(unsent) = situation.store.unsent()? else {
-        return Ok(None);
-    };
+/// The id of the finished version `unsent`, when the history of the server has
+/// it already: the answer of its send was lost.
+fn id_in_history<'a>(
+    status: &'a CatalogueStatusResponse,
+    unsent: &Unsent,
+) -> Option<&'a CatalogueVersionId> {
     let digest = content_digest(&unsent.request.content);
-    let known =
-        situation.status.history.iter().find(|record| {
-            record.base == unsent.request.expected && record.content_digest == digest
-        });
-    Ok(known.map(|record| (unsent, record.id.clone())))
+    status
+        .history
+        .iter()
+        .find(|record| record.base == unsent.request.expected && record.content_digest == digest)
+        .map(|record| &record.id)
 }
 
 /// Records that the version `id` has the content of `unsent`.
@@ -1365,16 +1385,12 @@ impl Approval {
             staged,
             files,
             builds,
-            scripts,
+            build_scripts,
             ..
         } = draft;
         let (Some(target), false) = (&self.situation.status.target, builds.is_empty()) else {
             return Ok((staged, files));
         };
-        let may_run: BTreeSet<String> = components_of(&builds)
-            .filter(|name| scripts.contains_key(*name))
-            .cloned()
-            .collect();
         let (engine, job) = (self.engine.clone(), self.job.clone());
         let instance = self.situation.status.instance_id.clone();
         let registry_prefix = self.situation.state.registry_prefix.clone();
@@ -1390,7 +1406,7 @@ impl Approval {
                 scratch: &scratch.dir,
                 target: &thread_target,
                 runtimes,
-                may_run,
+                may_run: build_scripts,
                 registry_prefix,
                 cancel: job.cancel.clone(),
                 output: &|line| job.print(line),

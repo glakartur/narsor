@@ -115,10 +115,10 @@ impl OwnerFolder {
         if let Some((prefix, _)) =
             split_qualified(id).filter(|(prefix, _)| set_prefix_problem(prefix).is_none())
         {
-            return Err(Error::refused(format!(
+            return Err(Error::RepositoryId(Shown::line(format!(
                 "'{id}' names a repository of the catalog set '{prefix}': change it in the \
                  repository of the set"
-            )));
+            ))));
         }
         Ok(RepositoryRegistry::new(&self.path))
     }
@@ -140,6 +140,9 @@ fn has_hidden(text: &str) -> bool {
 pub(crate) fn registry_refusal(error: RegistryError) -> Error {
     match error {
         RegistryError::Storage { .. } => Error::disk(error),
+        RegistryError::InvalidId { .. } | RegistryError::DuplicateId { .. } => {
+            Error::RepositoryId(Shown::line(error.to_string()))
+        }
         _ => Error::refused(error.to_string()),
     }
 }

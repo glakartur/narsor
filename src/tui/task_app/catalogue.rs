@@ -41,7 +41,6 @@ use ratatui::widgets::{Clear, Paragraph};
 use ratatui::Frame;
 use tokio::sync::watch;
 
-use crate::cli::catalog::{is_up_to_date, lacks_catalogue};
 use crate::cli::catalog_text as text;
 
 use super::super::chooser::{self, Chooser, ChooserAction, ChooserItem, ListMouse};
@@ -163,7 +162,8 @@ enum Entry {
     Agree(ConsentId),
     /// Takes the part into the approval, or leaves it out.
     Take(Choice, bool),
-    SkipUpstream(RuntimeKind),
+    /// Skips the new versions for a runtime, as this proposal shows them.
+    SkipUpstream(ProposalId, RuntimeKind),
     Check,
     Restore,
 }
@@ -418,7 +418,7 @@ fn window_text(catalogue: &Catalogue, is_approving: bool) -> String {
         out.push_str(&text::unsent(unsent));
         return out;
     }
-    if lacks_catalogue(overview) {
+    if overview.lacks_catalogue {
         out.push_str("\nThere is no catalogue in the folder.\n");
         out.push_str(match overview.active {
             Some(_) => {
@@ -442,10 +442,10 @@ fn window_text(catalogue: &Catalogue, is_approving: bool) -> String {
     }
     if let Some(proposal) = &overview.proposal {
         out.push_str(&text::proposal(overview, proposal, false));
-        if is_up_to_date(proposal) {
+        if proposal.is_up_to_date {
             out.push_str("\nNothing waits for an approval: the active version is the same.\n");
         } else {
-            out.push_str(&text::blockers(proposal));
+            out.push_str(&text::blockers(&proposal.blockers));
         }
     }
     out.push_str(&check_text(overview.last_check.as_ref()));
@@ -508,7 +508,7 @@ fn first_decision(overview: &Overview) -> Option<&'static str> {
         Some("the instance has another address than before: accept it first")
     } else if overview.unsent.is_some() {
         Some("an approved version was built and not sent: send or discard it")
-    } else if overview.active.is_none() && lacks_catalogue(overview) {
+    } else if overview.active.is_none() && overview.lacks_catalogue {
         Some("the instance has no approved catalogue, and your folder is empty: create an example")
     } else if !overview.conflicts.is_empty() {
         Some("items changed here and on another computer: resolve the conflicts")
@@ -517,16 +517,6 @@ fn first_decision(overview: &Overview) -> Option<&'static str> {
     } else {
         None
     }
-}
-
-/// The consents that the one confirmation of `proposal` gives.
-fn blocking(proposal: &Proposal) -> (Vec<ConsentId>, Vec<&str>) {
-    proposal
-        .waiting
-        .iter()
-        .filter(|waiting| waiting.blocks_approval)
-        .map(|waiting| (waiting.id.clone(), waiting.item.as_str()))
-        .unzip()
 }
 
 // ---------------------------------------------------------------------
@@ -582,7 +572,7 @@ fn entries(
             ),
         )
     });
-    if lacks_catalogue(overview) {
+    if overview.lacks_catalogue {
         if overview.active.is_some() {
             out.push((
                 Entry::Download,
@@ -646,7 +636,7 @@ fn proposal_entries(
     is_checking: bool,
 ) -> Vec<(Entry, ChooserItem)> {
     let mut out = Vec::new();
-    if !is_up_to_date(proposal) {
+    if !proposal.is_up_to_date {
         let approve = ChooserItem::new(
             "Approve",
             "Shows everything that changes and asks once. Then the images are built and the \
@@ -708,7 +698,7 @@ fn proposal_entries(
             format!("new versions for {}", news.choice),
         ));
         out.push((
-            Entry::SkipUpstream(*runtime),
+            Entry::SkipUpstream(proposal.id.clone(), *runtime),
             ChooserItem::new(
                 format!("Skip these versions for {}", news.choice),
                 "Hides exactly these versions until others come.",
@@ -872,18 +862,6 @@ impl TaskApp {
             Ok(overview) => {
                 catalogue.failure = None;
                 catalogue.has_folder = overview.has_folder;
-                // A set that was left out and is not registered any more
-                // would block every approval.
-                if let Some(proposal) = &overview.proposal {
-                    let sets: Vec<&Choice> = proposal
-                        .sources
-                        .iter()
-                        .map(|source| &source.choice)
-                        .collect();
-                    catalogue.selection.without.retain(|choice| {
-                        !matches!(choice, Choice::Set(_)) || sets.contains(&choice)
-                    });
-                }
                 // An answer that is already old leaves it to the next one.
                 if !catalogue.read_again && catalogue.announce != Announce::Nothing {
                     tells = Some(std::mem::replace(
@@ -1174,8 +1152,8 @@ impl TaskApp {
                     )),
                 )
             }),
-            Entry::SkipUpstream(runtime) => self.start_change(async move {
-                client.skip_upstream(runtime).await?;
+            Entry::SkipUpstream(seen, runtime) => self.start_change(async move {
+                client.skip_upstream(&seen, &selection, &[runtime]).await?;
                 Ok(Done::new(format!(
                     "skipped these versions for {}",
                     Choice::Upstream(runtime)
@@ -1229,7 +1207,7 @@ impl TaskApp {
         dialog.ask(
             "Restore the previous version",
             format!("{header}{}", text::restore(&preview)),
-            format!("Activate the content of version {number} again?"),
+            text::restore_question(&preview),
             Asked::Restore {
                 expected: preview.expected,
                 number,
@@ -1256,13 +1234,15 @@ impl TaskApp {
             }) => {
                 self.start_approval(async move { client.approve(&seen, &selection, &agreed).await })
             }
-            Some(Asked::Send(_)) => self.start_approval(async move { client.send_unsent().await }),
-            Some(Asked::Address(_)) => self.start_change(async move {
-                client.accept_address().await?;
+            Some(Asked::Send(unsent)) => {
+                self.start_approval(async move { client.send_unsent(unsent.built_at).await })
+            }
+            Some(Asked::Address(seen)) => self.start_change(async move {
+                client.accept_address(&seen).await?;
                 Ok(Done::new("the new address is accepted"))
             }),
-            Some(Asked::Discard(_)) => self.start_change(async move {
-                client.discard_unsent().await?;
+            Some(Asked::Discard(unsent)) => self.start_change(async move {
+                client.discard_unsent(unsent.built_at).await?;
                 Ok(Done::new("the finished version was discarded"))
             }),
             Some(Asked::Resolve(conflict)) => self.start_change(async move {
@@ -1498,7 +1478,7 @@ fn question_of(
         Entry::AcceptAddress => (
             "New address",
             text::new_address(overview),
-            "Is it the same instance, and do you accept the new address?".to_string(),
+            text::ADDRESS_QUESTION.to_string(),
             Asked::Address(overview.new_address.clone()?),
         ),
         Entry::SendUnsent => {
@@ -1533,25 +1513,19 @@ fn question_of(
             "\nA merge writes the changes of the newer version into your folder. Your own changes \
              stay, and an item that both sides changed is not written.\n"
                 .to_string(),
-            "Merge the active version now?".to_string(),
+            text::MERGE_QUESTION.to_string(),
             Asked::Merge(overview.active.clone()),
         ),
         Entry::Approve => {
             let proposal = proposal?;
-            let (agreed, scripts) = blocking(proposal);
-            let question = if scripts.is_empty() {
-                "Approve these changes?".to_string()
-            } else {
-                format!(
-                    "Approve these changes, and agree that the scripts of {} run on this \
-                     computer?",
-                    scripts.join(", ")
-                )
-            };
+            let agreed = proposal
+                .needed_consents()
+                .map(|waiting| waiting.id.clone())
+                .collect();
             (
                 "Approve the catalogue",
                 text::proposal(overview, proposal, true),
-                question,
+                text::approval_question(proposal),
                 Asked::Approve {
                     seen: proposal.id.clone(),
                     selection,
@@ -1561,18 +1535,10 @@ fn question_of(
         }
         Entry::Agree(id) => {
             let waiting = proposal?.waiting.iter().find(|waiting| waiting.id == id)?;
-            let question = match waiting.kind {
-                ConsentKind::RunScripts => {
-                    format!("May the scripts of {} run on this computer?", waiting.item)
-                }
-                ConsentKind::FetchRepository => {
-                    format!("May git fetch {} with your access?", waiting.source)
-                }
-            };
             (
                 "Your consent",
                 text::consent(waiting),
-                question,
+                text::consent_question(waiting),
                 Asked::Agree { id, selection },
             )
         }
@@ -1580,7 +1546,7 @@ fn question_of(
         | Entry::Download
         | Entry::CreateExample
         | Entry::Take(..)
-        | Entry::SkipUpstream(_)
+        | Entry::SkipUpstream(..)
         | Entry::Check
         | Entry::Restore => return None,
     })

@@ -218,22 +218,6 @@ fn repository_of(submission: &Submission) -> Option<NewRepository> {
     })
 }
 
-/// Which field of the form a refusal is about: the id when it is no good or
-/// taken, otherwise the remote.
-fn field_of_refusal(message: &str) -> &'static str {
-    let said = message.to_ascii_lowercase();
-    let about_id = said.starts_with("the id")
-        || said.starts_with("repository id")
-        || said.contains("usable file name")
-        || said.contains("already registered")
-        || said.contains("names a repository of the catalog set");
-    if about_id {
-        ID
-    } else {
-        REMOTE
-    }
-}
-
 // ---------------------------------------------------------------------
 // The application's part
 // ---------------------------------------------------------------------
@@ -476,7 +460,10 @@ impl TaskApp {
             }
             Err(error) => {
                 let message = one_line(&error.to_string());
-                let field = field_of_refusal(&message);
+                let field = match error {
+                    Error::RepositoryId(_) => ID,
+                    _ => REMOTE,
+                };
                 let is_shown = match &mut self.view {
                     View::Repositories(repositories) => repositories
                         .adding

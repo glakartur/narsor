@@ -103,7 +103,9 @@
 //! When the active version changes, and every [`COPIES_INTERVAL`], the
 //! controller lets the backend create the copies of the new components and
 //! remove the ones that nothing uses any more
-//! ([`ExecutionBackend::keep_component_copies`]).
+//! ([`ExecutionBackend::keep_component_copies`]). In the same pass it lets the
+//! backend remove its old images ([`ExecutionBackend::collect_images`]), but
+//! only for a new active version and every [`IMAGES_INTERVAL`].
 //!
 //! The controller never replaces a lost workload by itself (R13). A
 //! replacement comes only with a new desired generation: an owner's
@@ -263,6 +265,11 @@ const WORKER_STOP_TIMEOUT: Duration = Duration::from_secs(4);
 /// active catalogue version stays the same: a copy that a container still
 /// used goes away after it.
 const COPIES_INTERVAL: Duration = Duration::from_secs(60);
+
+/// How often the old images are looked at while the active catalogue version
+/// stays the same. It is longer than [`COPIES_INTERVAL`]: a look lists every
+/// image of the engine, and nothing waits for the space.
+const IMAGES_INTERVAL: Duration = Duration::from_secs(3600);
 
 /// How many answers about the active catalogue one start asks for while
 /// each names files that an activation removed meanwhile.
@@ -543,6 +550,9 @@ pub struct Controller<B, L> {
     /// For which version, and when, the backend's copies of components were
     /// brought in line last.
     copies_kept: Option<(Option<CatalogueVersionId>, Instant)>,
+    /// The same for the old images. It stays as it is while the images that
+    /// are needed are not all known, so the next pass tries again.
+    images_collected: Option<(Option<CatalogueVersionId>, Instant)>,
 }
 
 /// The cached desired state and where it was read.
@@ -623,6 +633,7 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
             component_files: ComponentFiles::default(),
             catalogue: None,
             copies_kept: None,
+            images_collected: None,
         }
     }
 
@@ -829,16 +840,22 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
     /// with the versions of the catalogue, when that is due. A failure is
     /// tried again at the next time.
     async fn keep_component_copies(&mut self) -> Result<(), Interrupt> {
-        let due = self.copies_kept.as_ref().is_none_or(|(version, at)| {
-            *version != self.catalogue || at.elapsed() >= COPIES_INTERVAL
-        });
-        if !due || !self.runs_images() {
+        let is_due = |last: &Option<(Option<CatalogueVersionId>, Instant)>, interval| {
+            last.as_ref()
+                .is_none_or(|(version, at)| *version != self.catalogue || at.elapsed() >= interval)
+        };
+        let collects_images = is_due(&self.images_collected, IMAGES_INTERVAL);
+        if !is_due(&self.copies_kept, COPIES_INTERVAL) || !self.runs_images() {
             return Ok(());
         }
         self.copies_kept = Some((self.catalogue.clone(), Instant::now()));
         // Before the question to the server: a version that is sent in between
         // is in one of the two answers, or in both.
-        let mut unsent = self.backend.unsent_images().await;
+        let mut unsent = if collects_images {
+            self.backend.unsent_images().await
+        } else {
+            BTreeMap::new()
+        };
         let asked = self
             .link
             .active_runtime(&ActiveRuntimeQuery::default())
@@ -850,11 +867,12 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
                 return Ok(());
             }
         };
-        if let Some(mut kept) = active.kept_images {
+        if let Some(mut kept) = active.kept_images.filter(|_| collects_images) {
             // Without both answers an image that is needed could go.
             if let Some(unsent) = unsent.remove(&kept.instance) {
                 kept.images.extend(unsent);
                 self.backend.collect_images(kept).await;
+                self.images_collected = Some((self.catalogue.clone(), Instant::now()));
             }
         }
         let manifests: Vec<_> = active.start.into_values().flatten().collect();
@@ -2140,6 +2158,7 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
         self.reader_retry_at.clear();
         self.launch_retry_at.clear();
         self.copies_kept = None;
+        self.images_collected = None;
     }
 }
 
@@ -3823,6 +3842,31 @@ mod tests {
         let mut both = kept("approved");
         both.images.insert("unsent".to_string());
         assert_eq!(rig.backend.state().collected, [both]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn old_images_are_looked_at_for_each_new_version_and_then_once_an_hour() {
+        let mut rig = Rig::new(desired(RunnerState::Stopped, DesiredAction::Hold, false));
+        let instance = InstanceId::generate();
+        rig.backend.state().unsent_images = [(instance.clone(), BTreeSet::new())].into();
+        let activate = |rig: &mut Rig, number| {
+            let mut active = rig.activates(number, Vec::new());
+            active.kept_images = Some(KeptImages {
+                instance: instance.clone(),
+                images: BTreeSet::new(),
+            });
+            *rig.link.active.lock().unwrap() = active;
+        };
+        let looks = |rig: &Rig| rig.backend.state().collected.len();
+
+        activate(&mut rig, 1);
+        rig.steps_for(IMAGES_INTERVAL / 2).await;
+        assert_eq!(looks(&rig), 1);
+        activate(&mut rig, 2);
+        rig.steps_for(IMAGES_INTERVAL / 2).await;
+        assert_eq!(looks(&rig), 2);
+        rig.steps_for(IMAGES_INTERVAL).await;
+        assert_eq!(looks(&rig), 3);
     }
 
     /// R6, R7: a change of whether the backend's Docker answers is sent at

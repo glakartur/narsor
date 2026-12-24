@@ -23,7 +23,8 @@ use narsor_catalog_client::images::{
 };
 use narsor_catalog_client::{
     BaseView, CatalogueClient, CatalogueServer, Choice, ClientOptions, ConsentId, ConsentKind,
-    Error, ItemDifference, JobResult, Overview, Prompts, Proposal, Selection,
+    Error, ItemDifference, JobResult, NewAddress, Overview, Prompts, Proposal, ProposalId,
+    Selection,
 };
 use narsor_docker::task_image::{published_record, BuiltTaskImage};
 use narsor_engine::controller_protocol::{ProtocolConfig, ProtocolService};
@@ -593,6 +594,27 @@ async fn only_the_chosen_set_is_approved_and_unfinished_own_work_stays_out() {
 }
 
 #[tokio::test]
+async fn a_set_that_was_left_out_and_is_no_longer_registered_blocks_no_approval() {
+    let root = TempDir::new();
+    let instance = Instance::start(root.0.join("server")).await;
+    let a = Computer::new(&root.0, "a", instance.clone());
+    a.write("workflows/wf.yaml", &workflow("wf", 1));
+    let registration =
+        format!("sets:\n  - prefix: team\n    url: {SET_URL}\n    file: narsor-set.yaml\n");
+    a.write("catalog-sets.yaml", &registration);
+    // A window keeps its selection after the owner removes the set.
+    let selection = without(team());
+    assert_eq!(a.proposal(&selection).await.blockers, []);
+    fs::remove_file(a.folder.join("catalog-sets.yaml")).unwrap();
+
+    let result = a.approve(&selection).await;
+
+    assert!(matches!(result, JobResult::Approved { .. }), "{result:?}");
+    let done = a.proposal(&selection).await;
+    assert!(done.is_up_to_date, "{:?}", done.blockers);
+}
+
+#[tokio::test]
 async fn on_a_new_computer_nothing_runs_or_is_fetched_before_the_owner_agrees() {
     let root = TempDir::new();
     let instance = Instance::start(root.0.join("server")).await;
@@ -999,7 +1021,18 @@ async fn the_controller_decides_whether_images_are_needed() {
     assert!(news.has_changes && news.upstream[0].is_selected);
     let choice = without(news.upstream[0].choice.clone());
     assert!(!a.proposal(&choice).await.has_changes);
-    a.client.skip_upstream(RuntimeKind::Runner).await.unwrap();
+    let skip = |seen: ProposalId| {
+        let (client, all) = (a.client.clone(), Selection::default());
+        async move {
+            client
+                .skip_upstream(&seen, &all, &[RuntimeKind::Runner])
+                .await
+        }
+    };
+    // The proposal without the new versions is not the one that shows them.
+    let other = a.proposal(&choice).await.id;
+    assert_eq!(skip(other).await, Err(Error::Changed));
+    skip(news.id).await.unwrap();
     assert!(!a.proposal(&Selection::default()).await.has_changes);
 }
 
@@ -1030,7 +1063,11 @@ async fn a_finished_version_is_sent_later_as_it_was_approved_and_a_cancelled_one
     let a = Computer::new(&root.0, "a", instance.clone());
     let unsent = a.overview().await.unsent.unwrap();
     assert!(unsent.refusal.is_none() && unsent.folder_differs);
-    a.client.send_unsent().await.unwrap();
+    // Only the version that the owner saw is sent or forgotten.
+    let other = unsent.built_at + chrono::TimeDelta::seconds(1);
+    assert_eq!(a.client.send_unsent(other).await, Err(Error::Changed));
+    assert_eq!(a.client.discard_unsent(other).await, Err(Error::Changed));
+    a.client.send_unsent(unsent.built_at).await.unwrap();
     let sent = a.client.wait_job().await.unwrap();
     assert!(matches!(sent, JobResult::Approved { .. }), "{sent:?}");
     assert_eq!(a.builds(), 0, "no second build");
@@ -1067,7 +1104,13 @@ async fn a_known_instance_with_a_new_address_is_not_used_before_the_owner_accept
     let merge = new.client.merge().await;
     assert!(matches!(merge, Err(Error::NewAddress { .. })));
 
-    new.client.accept_address().await.unwrap();
+    let older = NewAddress {
+        known: addresses.now.clone(),
+        ..addresses.clone()
+    };
+    let refused = new.client.accept_address(&older).await;
+    assert_eq!(refused, Err(Error::Changed));
+    new.client.accept_address(&addresses).await.unwrap();
     assert_eq!(new.overview().await.base, BaseView::Current { number: 1 });
     assert!(new.client.check_if_due(always).await.unwrap().is_some());
     let day = Some(std::time::Duration::from_secs(24 * 3600));

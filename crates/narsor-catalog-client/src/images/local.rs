@@ -18,7 +18,6 @@
 
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc};
 
 use chrono::Utc;
@@ -39,7 +38,6 @@ use narsor_shared::cancel::CancelToken;
 use narsor_shared::catalog_paths::CatalogPaths;
 use narsor_shared::config::local_controller::ContainerEngine;
 use narsor_shared::config::Resolved;
-use narsor_shared::qualified_name::split_qualified;
 
 use super::{Built, EngineError, ImageEngine, RuntimeWork, Upstream, Work};
 
@@ -137,8 +135,10 @@ impl ImageEngine for LocalEngine {
         let engine = ContainerEngine::of_daemon_id(daemon_id);
         // The calls below write no output.
         let docker = (self.connect)(engine, cancel.clone(), mpsc::channel().0);
-        docker.daemon_id().is_ok_and(|here| here == *daemon_id)
-            && matches!(docker.inspect_image(id), Ok(None))
+        // An image that is there answers the question alone. A missing one can
+        // also mean that this is another daemon.
+        matches!(docker.inspect_image(id), Ok(None))
+            && docker.daemon_id().is_ok_and(|here| here == *daemon_id)
     }
 
     fn upstream(&self, work: &Work<'_>) -> Result<BTreeMap<RuntimeKind, Upstream>, EngineError> {
@@ -387,7 +387,7 @@ impl Session<'_> {
         let Some(script) = &component.version else {
             return Ok(Version::Empty);
         };
-        let dir = component_dir(self.work.catalogue, &component.name);
+        let dir = CatalogPaths::new(self.work.catalogue).component_dir(&component.name);
         let run = ScriptRun {
             dir: Some(&dir),
             timeout: VERSION_SCRIPT_TIMEOUT,
@@ -557,15 +557,6 @@ impl Session<'_> {
 
 fn unread(component: &str, why: &str) -> String {
     format!("the version of the component '{component}' cannot be read: {why}")
-}
-
-/// The folder of a component in the catalogue.
-fn component_dir(catalogue: &Path, name: &str) -> PathBuf {
-    let paths = CatalogPaths::new(catalogue);
-    match split_qualified(name) {
-        Some((prefix, plain)) => paths.sets_dir().join(prefix).join("components").join(plain),
-        None => paths.runtime_components_dir().join(name),
-    }
 }
 
 /// The digest in `reference`, when it names one: such a base cannot move.

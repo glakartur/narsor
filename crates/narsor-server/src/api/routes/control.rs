@@ -335,7 +335,7 @@ async fn get_repositories(
     let catalogue = catalogue(&state)?;
     let listing = blocking(move || catalogue.repositories().list())
         .await?
-        .map_err(registry_refusal)?;
+        .map_err(unreadable_registry)?;
     Ok(Json(RepositoryListResponse {
         repositories: listing.entries.iter().map(repository_view).collect(),
         unreadable: listing
@@ -365,11 +365,7 @@ async fn get_repository_branches(
     let catalogue = catalogue(&state)?;
     let entry = blocking(move || catalogue.repositories().get(&id))
         .await?
-        .map_err(|error| match error {
-            // An id that cannot name an entry names none.
-            RegistryError::InvalidId { .. } => ProtocolError::NotFound,
-            other => registry_refusal(other),
-        })?
+        .map_err(unreadable_registry)?
         .ok_or(ProtocolError::NotFound)?;
     // A remote a set's author wrote never reaches the server user's own
     // git setup.
@@ -448,26 +444,10 @@ fn without_userinfo(remote: &str) -> String {
     }
 }
 
-/// What a refused registry operation is to the caller.
-fn registry_refusal(error: RegistryError) -> ProtocolError {
-    match error {
-        RegistryError::DuplicateId { id, .. } => ProtocolError::conflict(
-            "repository_exists",
-            format!("repository '{id}' is already registered"),
-        ),
-        RegistryError::NotFound { .. } => ProtocolError::NotFound,
-        RegistryError::SetEntry { .. } => ProtocolError::conflict(
-            "repository_in_set",
-            without_unsafe_chars(&error.to_string()),
-        ),
-        RegistryError::InvalidId { .. }
-        | RegistryError::InvalidRemote { .. }
-        | RegistryError::InvalidGitCredential { .. } => ProtocolError::bad_request(
-            "invalid_repository",
-            without_unsafe_chars_multiline(&error.to_string()),
-        ),
-        other => ProtocolError::Internal(other.to_string()),
-    }
+/// A registry whose files cannot be read. A read has no other failure: an id
+/// that cannot name an entry names none.
+fn unreadable_registry(error: RegistryError) -> ProtocolError {
+    ProtocolError::Internal(error.to_string())
 }
 
 mod catalogue;

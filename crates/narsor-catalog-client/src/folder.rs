@@ -121,13 +121,14 @@ pub(crate) fn collect(folder: &Path) -> io::Result<Collected> {
 }
 
 impl Collected {
+    /// Whether the folder has nothing of a catalogue, also nothing that cannot
+    /// be used.
+    pub fn is_empty(&self) -> bool {
+        self.files.is_empty() && self.problems.is_empty()
+    }
+
     fn refuse(&mut self, path: &str, reason: impl ToString) {
-        self.problems.push(ValidationProblem {
-            file: path.to_string(),
-            source: CatalogSource::Own,
-            item: place_of(path).ok().and_then(|place| place.item),
-            reason: reason.to_string(),
-        });
+        self.problems.push(ValidationProblem::of_file(path, reason));
     }
 }
 

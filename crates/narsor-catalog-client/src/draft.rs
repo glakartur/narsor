@@ -2,6 +2,7 @@
 //! its own, validated and compared with the active version.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::LazyLock;
 
 use chrono::{DateTime, Utc};
 use narsor_catalog::manifest::{content_digest, content_of};
@@ -19,7 +20,7 @@ use crate::compose::{compose, registrations, set_prefixes, FetchedSet, Parts};
 use crate::consent::{
     components_with_scripts, waiting_components, waiting_registrations, ConsentId,
 };
-use crate::differences::{compare, Side};
+use crate::differences::{compare, Side, SourceDifferences};
 use crate::error::Error;
 use crate::facts::Facts;
 use crate::files::{read_tree, set_dir, Files, Version};
@@ -78,6 +79,46 @@ impl Situation {
             .as_ref()
             .map(|active| active.version.files.clone())
             .unwrap_or_default()
+    }
+
+    pub fn active_facts(&self) -> &Facts {
+        static NOTHING: LazyLock<Facts> = LazyLock::new(Facts::default);
+        self.active
+            .as_ref()
+            .map_or(&*NOTHING, |active| &active.facts)
+    }
+
+    /// Whether the controller of the instance runs images. One that has not
+    /// reported counts as such.
+    pub fn runs_images(&self) -> bool {
+        !matches!(self.status.target, Some(ImageCapability::None))
+    }
+
+    /// What `files` with `facts` change in the active version.
+    pub fn differences(
+        &self,
+        files: &Files,
+        facts: &Facts,
+        prefixes: &BTreeSet<String>,
+        selection: &Selection,
+    ) -> Vec<SourceDifferences> {
+        let before = Side {
+            files: &self.active_files(),
+            facts: self.active_facts(),
+        };
+        let after = Side { files, facts };
+        compare(before, after, prefixes, selection, self.runs_images())
+    }
+
+    /// [`Self::differences`] of a complete version, from which nothing is left
+    /// out.
+    pub fn differences_of_version(&self, files: &Files, facts: &Facts) -> Vec<SourceDifferences> {
+        let prefixes = set_prefixes(&Parts {
+            folder: files,
+            active: &self.active_files(),
+            fetched: &BTreeMap::new(),
+        });
+        self.differences(files, facts, &prefixes, &Selection::default())
     }
 
     fn approved_image(&self, kind: RuntimeKind) -> Option<&TaskImageRecord> {
@@ -140,6 +181,9 @@ pub(crate) struct Draft {
     pub kept: Vec<RuntimeWork>,
     /// Every component with a script for this computer.
     pub scripts: BTreeMap<String, ConsentId>,
+    /// The components whose scripts the builds run. The approval needs a
+    /// consent for each, and runs no other script.
+    pub build_scripts: BTreeSet<String>,
 }
 
 /// Composes, stages, validates and compares. It runs no script and no git.
@@ -217,13 +261,16 @@ pub(crate) fn draft(
         });
     }
 
-    let runs_images = !matches!(target, Some(ImageCapability::None));
+    let runs_images = situation.runs_images();
     let scripts = if runs_images {
         components_with_scripts(&composed.files, &facts)
     } else {
         BTreeMap::new()
     };
-    let needed: BTreeSet<String> = components_of(&builds)
+    let build_scripts: BTreeSet<String> = builds
+        .iter()
+        .flat_map(|work| &work.definition.image.components)
+        .map(|component| &component.name)
         .filter(|name| scripts.contains_key(*name))
         .cloned()
         .collect();
@@ -233,7 +280,7 @@ pub(crate) fn draft(
         &composed.files,
         &scripts,
         agreed,
-        &needed,
+        &build_scripts,
     ));
 
     let has_changes = !builds.is_empty() || !is_active(situation, &content, runs_images);
@@ -244,11 +291,6 @@ pub(crate) fn draft(
              approve --sets`, or leave it out with `--without {prefix}`"
         )
     }));
-    let unknown = selection.without.iter().filter_map(|choice| match choice {
-        Choice::Set(prefix) if !prefixes.contains(prefix) => Some(prefix),
-        _ => None,
-    });
-    blockers.extend(unknown.map(|prefix| format!("there is no catalog set '{prefix}'")));
     if !problems.is_empty() {
         blockers.push("the catalogue is not valid: correct the listed problems".to_string());
     }
@@ -260,6 +302,7 @@ pub(crate) fn draft(
     if bytes > MAX_CATALOGUE_BYTES {
         blockers.push(CatalogueRefusal::too_large().message);
     }
+    let is_up_to_date = !has_changes && blockers.is_empty();
     if !has_changes {
         blockers.push("there is nothing to approve: the active version is the same".to_string());
     }
@@ -271,28 +314,17 @@ pub(crate) fn draft(
         "builds": images,
         "upstream": reasons,
     }));
-    let empty = Facts::default();
-    let before = Side {
-        files: &active_files,
-        facts: situation
-            .active
-            .as_ref()
-            .map_or(&empty, |active| &active.facts),
-    };
-    let after = Side {
-        files: &composed.files,
-        facts: &facts,
-    };
     let proposal = Proposal {
         id: ProposalId(id),
         digest,
         has_changes,
-        sources: compare(before, after, &prefixes, selection, runs_images),
+        is_up_to_date,
+        sources: situation.differences(&composed.files, &facts, &prefixes, selection),
         images,
         upstream,
         secrets: needs(
-            before.facts,
-            after.facts,
+            situation.active_facts(),
+            &facts,
             target,
             situation.local_secrets.as_ref(),
         ),
@@ -313,15 +345,8 @@ pub(crate) fn draft(
         builds,
         kept,
         scripts,
+        build_scripts,
     })
-}
-
-/// The names of the components of `works`.
-pub(crate) fn components_of(works: &[RuntimeWork]) -> impl Iterator<Item = &String> {
-    works
-        .iter()
-        .flat_map(|work| &work.definition.image.components)
-        .map(|component| &component.name)
 }
 
 fn upstream_view(
