@@ -246,3 +246,22 @@ async fn the_server_lists_no_branches_of_a_repository_of_a_set() {
         )]
     );
 }
+
+#[test]
+fn only_the_trusted_local_server_reads_a_repository_on_its_own_disk() {
+    let cases = [
+        ("https://git.example.com/app.git", true),
+        ("git@git.example.com:team/app.git", true),
+        ("/srv/git/app.git", false),
+        ("file:///srv/git/app.git", false),
+        ("ext::sh -c id", false),
+    ];
+    for (remote, on_a_network) in cases {
+        assert_eq!(
+            super::listable(false, remote).is_ok(),
+            on_a_network,
+            "{remote}"
+        );
+        assert!(super::listable(true, remote).is_ok(), "{remote}");
+    }
+}

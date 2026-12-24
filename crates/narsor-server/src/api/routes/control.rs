@@ -37,6 +37,7 @@ use narsor_engine::registry::{BranchListError, ListingAccess, RegistryError, Rep
 use narsor_engine::tasks::{self, TaskError};
 use narsor_engine::workflows::{WorkflowEntry, WorkflowOrigin, WorkflowResolver};
 use narsor_protocol::controller::RuntimeKind;
+use narsor_shared::git::{check_git_remote, RemoteWording};
 
 /// The largest workflow source validation parses. A definition is a few
 /// kilobytes; anything near this is not one.
@@ -380,6 +381,7 @@ async fn get_repository_branches(
         )
         .into());
     }
+    listable(state.local, &entry.remote)?;
     let lister = Arc::clone(&state.branch_lister);
     let branches = blocking(move || lister.list_branches(&entry.remote, &ListingAccess::User))
         .await?
@@ -390,6 +392,20 @@ async fn get_repository_branches(
             .map(|name| without_unsafe_chars(name))
             .collect(),
     }))
+}
+
+/// Refuses a remote that git must not read for this server. Only the trusted
+/// local daemon (`is_local`) reads repositories on its own disk. An approved
+/// catalogue can name one, so the rule is applied where the remote is used.
+fn listable(is_local: bool, remote: &str) -> Result<(), ProtocolError> {
+    if is_local {
+        return Ok(());
+    }
+    check_git_remote(remote, &RemoteWording::TASK_REPOSITORY)
+        .map(|_| ())
+        .map_err(|reason| {
+            ProtocolError::bad_request("branches_refused", without_unsafe_chars(&reason))
+        })
 }
 
 /// What a listing that gave no branches is to the caller.
