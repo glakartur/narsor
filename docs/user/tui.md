@@ -50,12 +50,12 @@ Press `?` at any time to see the keys that work where you are.
 | *Tasks* | `Alt+1` | The task list and the details of the selected task. |
 | *History* | `Alt+2` | Archived tasks: outcome, dates, cost, steps. |
 | *Automations* | `Alt+3` | The queues and their automations (read only). See [Automations and queues](automations.md#9-queue-views). |
-| *Repositories* | `Alt+4` | The registered repositories. `a` adds, `d` removes. |
+| *Repositories* | `Alt+4` | The repositories of the approved catalogue. `a` adds one to your catalogue folder, `d` deletes one from it; then [approve the catalogue](#the-catalogue). On a computer without the folder the view is read only. |
 
-The **view menu** lists the views and also *Harness*, *Limit*, *Task image*,
-*Help* and *Quit*. *Task image* is listed only when the TUI checks the task
-image (see below). To open it, press `Esc` on the list of a view, `Alt+0`, or click the
+The **view menu** lists the views and also *Harness*, *Limit*, *Catalogue*,
+*Help* and *Quit*. To open it, press `Esc` on the list of a view, `Alt+0`, or click the
 view name in the header. `q` opens it on *Quit*; press `q` again to quit.
+While an [approval](#the-catalogue) runs, the TUI asks before it quits.
 
 > **Note:** Some terminals use `Alt+digit` for their own functions. There, use
 > `Esc` and the view menu.
@@ -164,6 +164,9 @@ path of a workflow file), fill in the inputs, choose a repository and branch
 for each workspace, then press `Enter`. The new task shows at the end of the
 list as `↻ sending…` until the server lists it.
 
+The task uses the approved catalogue. When your catalogue folder has changes
+without an approval, a note above the fields says so.
+
 ## Default harness and task limit
 
 - **Harness** (view menu): choose the default agent harness of the
@@ -173,32 +176,48 @@ list as `↻ sending…` until the server lists it.
 - **Limit** (view menu): raise or lower the number of tasks that run at the
   same time. The change stays until the server restarts.
 
-## The runtime images
+## The catalogue
 
-At start the TUI publishes builds that wait for publication, then checks the
-image of each [runtime](task-image.md) in the background (at most once per
-`client.image.check_interval`). It needs `narsor-controller` next to
-`narsor`, and a controller that runs images. A proposal shows as a
-notification that names the image, and its item in the view menu gets a
-marker.
+*Catalogue* (view menu) shows what of your catalogue folder waits for an
+approval, and approves it. It does the same as
+[`narsor-cli catalog`](cli.md#catalog). The instance uses nothing of the
+folder before you approve it.
 
-*Runner image* and *Automation image* (view menu) each open a dialog with the
-published image, the last check, the changes and the warnings, and these
-choices:
+The window has two parts: a text with the state and all differences
+(`PgDn` / `PgUp`, `Home` / `End`), and the entries for that state. An entry
+that changes something asks first (`y` / `n`), under the complete text that
+the question is about.
 
-| Choice | Shown when | What it does |
+| Entry | Shown when | What it does |
 | --- | --- | --- |
-| **Build** | a proposal waits and can be built | Builds, pushes when needed, and publishes. |
-| **Publish new version** | a proposal waits that [needs no image build](task-image.md#changes-without-an-image-build), or the image is a ready one | Publishes the change. |
-| **Skip these versions** | a proposal waits that has only new versions or a new base | Hides these values. Any other value shows the proposal again. |
-| **Later** | always | Closes the dialog. The proposal stays. |
-| **Check now** | always; first in the list when a set waits for your consent | Checks at once, whatever the interval says, and [accepts what catalog sets changed](task-image.md#changes-of-catalog-sets). |
-| **Publish** | a build waits for publication | Sends the build to the server. |
-| **Refresh environment** | *Runner image* only: stopped tasks use the older runtime | Refreshes the environment of each of these tasks. |
+| **Accept the new address** | the instance has another address than before | Nothing else is offered before you accept it. |
+| **Send the finished version** / **Discard the finished version** | an approved version was built and not sent | Sends it without a build, or forgets it. To decide later, close the window. |
+| **Download the approved catalogue** / **Create an example** | your folder is missing or empty | Fills the folder. Change the example, then approve it. |
+| **Resolve** *item* | an item changed here and on another computer | Shows the three texts and closes the conflict. Edit your file before that. |
+| **Merge the newer version** | another computer approved a newer version | Writes its changes into your folder. Your own changes stay. |
+| **Approve** | something changed | Shows everything that changes, asks once, builds the images, and activates the version. |
+| **Consent:** … | a catalog set or a script waits for you | Shows the repository or the complete scripts, and asks. See [Consent](cli.md#consent). |
+| `[x]` *source*, `[x]` new versions for *runtime* | always, for each source | Takes the part into the approval, or leaves it out. |
+| **Skip these versions for** *runtime* | the tools have new versions | Hides exactly these versions. |
+| **Check for new versions** | you have a folder | Fetches the catalog sets and reads the versions of the tools. |
+| **Restore the previous version** | there is a previous version | Shows the differences, and asks. Your folder does not change. |
 
-When a build would be refused, for example without Docker, the dialog gives
-the reason and offers no **Build**. See
-[The runtime images: check, build and publish](task-image.md).
+- An open question closes only when the content that it shows changes. The
+  bar gives the reason.
+- One approval runs at a time, in the background. The window shows the
+  output and **Cancel the approval**, until the version is sent.
+- When you quit during an approval, the TUI asks first. A build then stops,
+  and nothing is sent.
+- At start, the bar tells you what waits: for example, a folder with changes
+  that are not approved. The item in the view menu gets a `!`. The new-task
+  form shows the note about the folder too.
+- At start, the TUI also checks for new versions when the last check is older
+  than `client.image.check_interval`. This check never asks, and it activates
+  nothing.
+
+> **Note:** Git cannot ask for a password, a passphrase or a host key in the
+> TUI. When the problems of a check say that git needs an answer, run
+> `narsor-cli catalog check` in a terminal.
 
 ## Connection
 

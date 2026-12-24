@@ -24,7 +24,7 @@ pub struct OwnerFolder {
 }
 
 /// A repository to register.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NewRepository {
     /// What a workflow writes in `globals.workspaces.<name>.repository`.
     pub id: String,
@@ -90,13 +90,13 @@ impl OwnerFolder {
             repository.description,
         );
         let change = self.change(&entry);
-        registry.add(entry).map_err(refusal)?;
+        registry.add(entry).map_err(registry_refusal)?;
         Ok(change)
     }
 
     /// Removes the file of the repository `id`.
     pub fn remove_repository(&self, id: &str) -> Result<RepositoryChange, Error> {
-        let removed = self.registry(id)?.remove(id).map_err(refusal)?;
+        let removed = self.registry(id)?.remove(id).map_err(registry_refusal)?;
         Ok(self.change(&removed))
     }
 
@@ -150,7 +150,7 @@ fn has_login(remote: &str) -> bool {
     login.is_some_and(|(user, _)| is_http || user.contains(':'))
 }
 
-fn refusal(error: RegistryError) -> Error {
+pub(crate) fn registry_refusal(error: RegistryError) -> Error {
     match error {
         RegistryError::Storage { .. } => Error::disk(error),
         _ => Error::refused(error.to_string()),

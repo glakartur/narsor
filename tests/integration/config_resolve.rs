@@ -12,8 +12,10 @@
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use clap::Parser as _;
+use narsor_catalog_client::ClientOptions;
 use narsor_controller::local::LocalArgs;
 use narsor_engine::config::cascade::ConfigCascade;
 use narsor_engine::config::local_controller;
@@ -695,6 +697,20 @@ fn the_tui_refresh_interval_defaults_to_ten_seconds_and_the_environment_beats_th
     );
     assert!(resolved.is_ok(), "{:?}", resolved.errors());
     assert_eq!(resolved.tui_refresh_interval(), None, "none turns it off");
+}
+
+/// A setting that is not in the scope of the program panics when it is read.
+#[test]
+fn the_settings_of_the_tui_are_enough_for_its_catalogue_client() {
+    let root = TempRoot::new();
+    let resolved = root.resolve(&Flags::default(), &[], Scope::TUI);
+    assert!(resolved.is_ok(), "{:?}", resolved.errors());
+    for server in [None, Some("https://narsor.example.com")] {
+        let api = narsor::api::ApiClient::new("127.0.0.1:9".parse().unwrap(), "token");
+        let options = ClientOptions::of(&resolved, server, Arc::new(api));
+        assert_eq!(options.local_secrets.is_some(), server.is_none());
+    }
+    assert_eq!(resolved.image_check_interval(), Some(24 * 3600));
 }
 
 #[test]

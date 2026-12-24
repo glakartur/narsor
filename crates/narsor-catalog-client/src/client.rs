@@ -9,7 +9,8 @@ use chrono::Utc;
 use narsor_api_client::api::CatalogueWriteError;
 use narsor_catalog::git::owner::Prompts;
 use narsor_catalog::manifest::{content_digest, content_of};
-use narsor_catalog::sets::{GitSetFetcher, SetFetcher, SetSync, SyncTrigger};
+use narsor_catalog::registry::{BranchLister, GitBranchLister, ListingAccess, RepositoryRegistry};
+use narsor_catalog::sets::{GitSetFetcher, SetFetcher, SetGitFiles, SetSync, SyncTrigger};
 use narsor_docker::task_image::definition_hash;
 use narsor_protocol::controller::{
     CatalogueCommitRequest, CatalogueContent, CatalogueFileBytes, CatalogueStatusResponse,
@@ -40,7 +41,7 @@ use crate::overview::{
     BaseView, Conflict, ConflictFile, LastCheckView, LeftOut, MergeReport, NewAddress, Overview,
     ProblemView, ProposalId, RestorePreview, UnsentView, VersionView,
 };
-use crate::owner_folder::OwnerFolder;
+use crate::owner_folder::{registry_refusal, OwnerFolder};
 use crate::secrets::LocalSecrets;
 use crate::server::CatalogueServer;
 use crate::shown::Shown;
@@ -130,6 +131,9 @@ struct Inner {
     stop: Mutex<CancelToken>,
     /// Held while a check runs git and scripts.
     checking: Arc<tokio::sync::Mutex<()>>,
+    /// Held for reading by each listing of branches, so that
+    /// [`CatalogueClient::shutdown`] can wait for all of them.
+    listing: Arc<tokio::sync::RwLock<()>>,
 }
 
 fn guard<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -158,6 +162,7 @@ impl CatalogueClient {
                 job: Mutex::new(None),
                 stop: Mutex::new(CancelToken::default()),
                 checking: Arc::default(),
+                listing: Arc::default(),
             }),
         }
     }
@@ -244,6 +249,44 @@ impl CatalogueClient {
         blocking(move || {
             let folder = folder::collect(&folder).map_err(Error::disk)?;
             Ok(folder_note(&status, base.as_ref(), &folder))
+        })
+        .await
+    }
+
+    /// The branches of the repository `id` (`team/tools`), which a catalog set
+    /// of the active version names. Its remote was written by the author of
+    /// the set, so git gets nothing of the owner: a private HOME, no SSH
+    /// configuration, agent or key, and a known-hosts file of this client.
+    /// The server lists the branches of the repositories of the owner.
+    pub async fn branches(&self, id: &str) -> Result<Vec<Shown>, Error> {
+        let cancel = self.stop_token();
+        let situation = self.situation(self.status().await?).await?;
+        let listing = self.inner.listing.clone();
+        let id = id.to_string();
+        blocking(move || {
+            let staged = situation.store.stage(&situation.active_files())?;
+            let entry = RepositoryRegistry::new(&staged.dir)
+                .get(&id)
+                .map_err(registry_refusal)?
+                .filter(|entry| entry.is_from_set())
+                .ok_or_else(|| {
+                    Error::refused(format!(
+                        "no catalog set of the approved catalogue names a repository '{id}'"
+                    ))
+                })?;
+            let git = SetGitFiles::under(&situation.store.paths.git_dir());
+            let access = ListingAccess::Pinned {
+                home: git.home,
+                known_hosts: git.known_hosts,
+            };
+            // Before git looks at the token: `shutdown` cancels first and
+            // then waits here.
+            let _listing = listing.blocking_read();
+            let branches = GitBranchLister::default()
+                .cancelled_by(cancel)
+                .list_branches(&entry.remote, &access)
+                .map_err(|error| Error::refused(error.to_string()))?;
+            Ok(branches.iter().map(Shown::line).collect())
         })
         .await
     }
@@ -541,8 +584,8 @@ impl CatalogueClient {
     }
 
     /// Stops what can be stopped and waits until nothing that this client
-    /// started runs any more: the job with its builds, and a check with its
-    /// git and its scripts. Call it before the program ends, also after a
+    /// started runs any more: the job with its builds, a check with its git
+    /// and its scripts, and a listing of branches. Call it before the program ends, also after a
     /// signal ([`Self::until_signal`]). A version that is being sent is sent
     /// to the end.
     pub async fn shutdown(&self) {
@@ -550,6 +593,7 @@ impl CatalogueClient {
         self.cancel();
         self.wait_job().await;
         let _checking = self.inner.checking.lock().await;
+        let _listing = self.inner.listing.write().await;
     }
 
     fn stop_token(&self) -> CancelToken {

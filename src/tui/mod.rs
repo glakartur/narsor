@@ -78,8 +78,7 @@ use crossterm::terminal::{
 use tokio::sync::mpsc;
 
 use crate::api::ApiClient;
-use narsor_api_client::task_image::{TaskImageFlow, TaskImageSettings};
-use narsor_protocol::controller::RuntimeKind;
+use narsor_catalog_client::{CatalogueClient, StopSignal, StopSignals};
 
 use screen::Screen;
 use style::Styles;
@@ -299,30 +298,31 @@ impl Drop for TerminalGuard {
 /// events and the next due read at once. Frames are written on another
 /// thread too ([`screen`]): a terminal that stops reading never stops the
 /// loop. `connection_name` is what the header
-/// calls the server until the server says its own name. With `task_image`
-/// (the state directory and the image settings) the interface checks the
-/// image of each runtime at start and offers its build ([`task_app::task_image`]),
-/// when `narsor-controller` is installed next to it.
+/// calls the server until the server says its own name. `catalogue`
+/// makes the client of the owner's catalogue ([`task_app::catalogue`]) over the
+/// client that the interface uses; a last check older than `check_interval` is
+/// repeated at the start.
+///
+/// Returns the signal that ended the interface, if one did. Before it returns
+/// the terminal is given back and nothing that it started runs any more.
 pub async fn run(
     client: ApiClient,
     connection_name: String,
     refresh_interval: Option<Duration>,
-    task_image: Option<(std::path::PathBuf, TaskImageSettings)>,
-) -> io::Result<()> {
+    catalogue: impl FnOnce(&ApiClient) -> CatalogueClient,
+    check_interval: Option<Duration>,
+) -> io::Result<Option<StopSignal>> {
     install_panic_hook();
+    // From here a signal does not end the process by itself: the terminal is
+    // given back and a build is stopped first.
+    let mut signals = StopSignals::listen()?;
+    let mut stopped = None;
 
     let styles = Styles::from_env();
     let mut app = TaskApp::new(client, connection_name, refresh_interval);
-    if let Some((state, settings)) = task_image {
-        // Without the controller nothing can be checked or built: the
-        // interface then shows nothing about the images.
-        let server = Arc::new(app.client().clone());
-        if let Ok(flow) = TaskImageFlow::local(RuntimeKind::Runner, server, state, settings) {
-            app = app
-                .with_task_image(flow.for_runtime(RuntimeKind::Automation))
-                .with_task_image(flow);
-        }
-    }
+    // The observed client, so that its failed calls are in the problem log.
+    let catalogue = catalogue(app.client());
+    app = app.with_catalogue(catalogue, check_interval);
     app.set_spinner(spinner::Spinner::from_env());
     app.detail_mut()
         .set_hyperlinks(detail::hyperlinks_supported(|name| {
@@ -344,63 +344,84 @@ pub async fn run(
     // `take_screen`.
     let mut mouse_on = true;
 
-    while !app.should_quit() {
-        guard
-            .screen()
-            .draw(|frame| layout::render(frame, &mut app, &styles, Instant::now()))?;
+    // Not `?` out of the function: a build must be stopped after an error too.
+    let ended: io::Result<()> = async {
+        while !app.should_quit() {
+            guard
+                .screen()
+                .draw(|frame| layout::render(frame, &mut app, &styles, Instant::now()))?;
 
-        if first_read_pending {
-            first_read_pending = false;
-            app.start_refresh();
-            app.start_usage_if_due(Instant::now());
-            app.start_task_image_checks();
+            if first_read_pending {
+                first_read_pending = false;
+                app.start_refresh();
+                app.start_usage_if_due(Instant::now());
+                app.start_catalogue();
+                feed.ensure_open(&app);
+                continue;
+            }
+
+            let wait = wait_until_next_due(&app, Instant::now());
+            tokio::select! {
+                incoming = keys_rx.recv() => match incoming {
+                    Some(TerminalEvent::Key(key)) if key.kind == KeyEventKind::Press => {
+                        let request = app.on_key(key);
+                        app.dispatch(request).await;
+                    }
+                    // A paste is text for the field being typed in, never keys.
+                    Some(TerminalEvent::Paste(text)) => app.on_paste(&text),
+                    Some(TerminalEvent::Mouse(mouse)) => {
+                        let request = app.on_mouse(mouse);
+                        app.dispatch(request).await;
+                    }
+                    // A resize needs no state change: the next draw re-derives the
+                    // whole layout from the new area.
+                    Some(_) => {}
+                    None => break,
+                },
+                received = feed.next() => app.on_stream(received),
+                // The terminal took the last frame: what was drawn meanwhile goes
+                // with the next draw.
+                _ = written.notified() => {}
+                Some(outcome) = app.next_outcome(), if app.has_running() => app.on_outcome(outcome),
+                _ = tokio::time::sleep(wait) => app.advance_animation(),
+                signal = signals.next() => {
+                    stopped = Some(signal);
+                    break;
+                }
+            }
+
+            if app.mouse_captured() != mouse_on {
+                mouse_on = app.mouse_captured();
+                guard.screen().queue_control(&mouse_capture_bytes(mouse_on));
+            }
+
             feed.ensure_open(&app);
-            continue;
+            app.start_refresh_if_due(Instant::now());
+            app.start_usage_if_due(Instant::now());
+            app.retry_outgoing_if_due(Instant::now()).await;
+            app.start_detail_reads();
+            feed.ensure_open(&app);
         }
-
-        let wait = wait_until_next_due(&app, Instant::now());
-        tokio::select! {
-            incoming = keys_rx.recv() => match incoming {
-                Some(TerminalEvent::Key(key)) if key.kind == KeyEventKind::Press => {
-                    let request = app.on_key(key);
-                    app.dispatch(request).await;
-                }
-                // A paste is text for the field being typed in, never keys.
-                Some(TerminalEvent::Paste(text)) => app.on_paste(&text),
-                Some(TerminalEvent::Mouse(mouse)) => {
-                    let request = app.on_mouse(mouse);
-                    app.dispatch(request).await;
-                }
-                // A resize needs no state change: the next draw re-derives the
-                // whole layout from the new area.
-                Some(_) => {}
-                None => break,
-            },
-            received = feed.next() => app.on_stream(received),
-            // The terminal took the last frame: what was drawn meanwhile goes
-            // with the next draw.
-            _ = written.notified() => {}
-            Some(outcome) = app.next_outcome(), if app.has_running() => app.on_outcome(outcome),
-            _ = tokio::time::sleep(wait) => app.advance_animation(),
-        }
-
-        if app.mouse_captured() != mouse_on {
-            mouse_on = app.mouse_captured();
-            guard.screen().queue_control(&mouse_capture_bytes(mouse_on));
-        }
-
-        feed.ensure_open(&app);
-        app.start_refresh_if_due(Instant::now());
-        app.start_usage_if_due(Instant::now());
-        app.retry_outgoing_if_due(Instant::now()).await;
-        app.start_detail_reads();
-        feed.ensure_open(&app);
+        Ok(())
     }
+    .await;
 
     stop.store(true, Ordering::SeqCst);
     drop(guard);
     let _ = reader.join();
-    Ok(())
+    if app.is_approving() {
+        say("Narsor ends when the approval has stopped…");
+    }
+    if let Some(result) = app.stop_catalogue().await {
+        say(&result);
+    }
+    ended.map(|()| stopped)
+}
+
+/// Writes a line on the terminal that was given back. After a hangup there is
+/// none, which is no reason to end in another way.
+fn say(line: &str) {
+    let _ = writeln!(io::stderr(), "{line}");
 }
 
 /// How long the loop may sleep: until the next due read (the list or the

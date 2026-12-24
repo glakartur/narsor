@@ -7192,7 +7192,7 @@ mod task_app_create_render {
     /// grey.
     #[test]
     fn the_repositories_are_bracketed_by_the_focus_of_their_chooser() {
-        let mut app = app();
+        let mut app = crate::task_app_support::with_owner_folder(app());
         alt(&mut app, '4');
         app.open_repositories(registry(vec![
             repository("docs", "git@github.com:acme/docs.git"),
@@ -7833,7 +7833,7 @@ mod task_app_create_render {
     /// no task list beside them.
     #[test]
     fn the_repositories_are_a_list_and_a_description_and_the_form_shows_its_refusal() {
-        let mut app = app();
+        let mut app = crate::task_app_support::with_owner_folder(app());
         alt(&mut app, '4');
         app.open_repositories(registry(vec![
             repository("docs", "git@github.com:acme/docs.git"),
@@ -7872,7 +7872,7 @@ mod task_app_create_render {
 
     #[test]
     fn removing_a_repository_asks_in_the_window_of_every_action_with_a_bang() {
-        let mut app = app();
+        let mut app = crate::task_app_support::with_owner_folder(app());
         alt(&mut app, '4');
         app.open_repositories(registry(vec![repository(
             "docs",
@@ -10252,5 +10252,135 @@ mod popup_padding {
             }
         }
         assert!(touching.is_empty(), "{}", touching.join("\n\n"));
+    }
+}
+
+/// The window of the owner's catalogue.
+mod task_app_catalogue_render {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    use crate::catalogue_approval::{workflow, Computer, Instance, TempDir};
+    use crate::tui_english_sweep::assert_english;
+    use crate::tui_state::task_app_catalogue::{app_on, choose, fill, opened, press};
+
+    fn draw(app: &mut narsor::tui::task_app::TaskApp, width: u16, height: u16) -> String {
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
+        terminal
+            .draw(|frame| {
+                narsor::tui::task_app::layout::render(
+                    frame,
+                    app,
+                    &narsor::tui::style::Styles::new(false),
+                    std::time::Instant::now(),
+                )
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        let rows = buffer.content().chunks(usize::from(width));
+        rows.map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>() + "\n")
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn the_owner_can_read_everything_before_the_answer_in_a_small_terminal() {
+        let root = TempDir::new();
+        let instance = Instance::start(root.0.join("server")).await;
+        let computer = Computer::new(&root.0, "a", instance);
+        fill(&computer);
+        computer.approve_all().await;
+        // A script with a line that is longer than the window, a control
+        // character, and more lines than rows.
+        let steps: String = (0..40).map(|line| format!("# line {line}\n")).collect();
+        let script = format!(
+            "# {} the-end-of-it\n# \u{1b}[2Jhidden\n{steps}",
+            "word ".repeat(30)
+        );
+        computer.write(
+            "runtime/runtime-runner.yaml",
+            "base: debian:trixie-slim\ncomponents: [tool]\n",
+        );
+        computer.write(
+            "runtime/components/tool/component.yaml",
+            "install: install.sh\nversion: version.sh\n",
+        );
+        computer.write("runtime/components/tool/install.sh", &script);
+        computer.write("runtime/components/tool/version.sh", "echo 1\n");
+        let mut app = app_on(&computer, None);
+        opened(&mut app).await;
+        let page = draw(&mut app, 80, 24);
+        for expected in [
+            "Catalogue",
+            "1 Approve",
+            "Check for new versions",
+            "Enter",
+            "▼ more",
+        ] {
+            assert!(page.contains(expected), "{expected}:\n{page}");
+        }
+
+        assert_english("catalogue", &page);
+        press(&mut app, KeyCode::Char('?'));
+        let help = draw(&mut app, 100, 40);
+        assert!(help.contains("pick an entry by its number"), "{help}");
+        assert_english("help of the catalogue", &help);
+        press(&mut app, KeyCode::Esc);
+
+        choose(&mut app, "Approve");
+        let first = draw(&mut app, 80, 24);
+        assert_english("a question of the catalogue", &first);
+        for expected in [
+            "Approve the catalogue",
+            "agree that the scripts of",
+            " y ",
+            "n/Esc no",
+            "▼ more",
+        ] {
+            assert!(first.contains(expected), "{expected}:\n{first}");
+        }
+        let mut seen = first;
+        for _ in 0..20 {
+            press(&mut app, KeyCode::PageDown);
+            seen.push_str(&draw(&mut app, 80, 24));
+        }
+        assert!(seen.contains("the-end-of-it"), "{seen}");
+        assert!(seen.contains("[2Jhidden"), "{seen}");
+        for line in 0..40 {
+            assert!(seen.contains(&format!("# line {line} ")), "{line}:\n{seen}");
+        }
+        assert!(!seen.contains('\u{1b}'));
+        let last = draw(&mut app, 80, 24);
+        assert!(last.contains("agree that the scripts of") && !last.contains("▼ more"));
+    }
+
+    #[tokio::test]
+    async fn the_view_menu_marks_a_catalogue_that_waits_and_the_form_says_why() {
+        let root = TempDir::new();
+        let instance = Instance::start(root.0.join("server")).await;
+        let computer = Computer::new(&root.0, "a", instance);
+        fill(&computer);
+        computer.approve_all().await;
+        let mut app = app_on(&computer, None);
+        let marked = |app: &mut narsor::tui::task_app::TaskApp| {
+            app.on_key(KeyEvent::new(KeyCode::Char('0'), KeyModifiers::ALT));
+            let screen = draw(app, 100, 30);
+            press(app, KeyCode::Esc);
+            let row = screen.lines().find(|row| row.contains("Catalogue"));
+            row.expect("the item").contains('!')
+        };
+        app.start_catalogue();
+        app.drain_jobs().await;
+        assert!(!marked(&mut app));
+        computer.write("workflows/wf.yaml", &workflow("wf", 2));
+        app.start_catalogue();
+        app.drain_jobs().await;
+        assert!(marked(&mut app));
+
+        app.open_new_task(
+            crate::task_app_support::catalogue(vec![]),
+            crate::task_app_support::registry(vec![]),
+        );
+        let form = draw(&mut app, 100, 30);
+        assert!(form.contains("without an approval"), "{form}");
     }
 }

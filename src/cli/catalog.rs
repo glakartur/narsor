@@ -752,11 +752,11 @@ fn is_active(result: &JobResult) -> bool {
 /// Whether the owner has nothing yet: no folder, or an empty one that never
 /// had a catalogue. An empty folder with a base is a catalogue whose items
 /// the owner removed.
-fn lacks_catalogue(overview: &Overview) -> bool {
+pub(crate) fn lacks_catalogue(overview: &Overview) -> bool {
     !overview.has_folder || (!overview.has_items && overview.base == BaseView::None)
 }
 
 /// Whether the only reason against an approval is that nothing changed.
-fn is_up_to_date(proposal: &Proposal) -> bool {
+pub(crate) fn is_up_to_date(proposal: &Proposal) -> bool {
     !proposal.has_changes && proposal.blockers.len() == 1
 }

@@ -1,0 +1,1709 @@
+//! The catalogue of the owner (S1–S7): what waits for an approval, and the
+//! approval itself.
+//!
+//! The rules are in [`narsor_catalog_client`]; this module decides what the
+//! TUI offers and when. Everything that reads the folder, the server or git
+//! is a job ([`super::background`]) with a key of its own, so no key press
+//! waits for a slow host and no action runs twice at once:
+//!
+//! | [`CatalogueJob`] | what |
+//! | --- | --- |
+//! | `Note` | the cheap look at the folder (R23) |
+//! | `Read` | the present state with the differences for the selection |
+//! | `Check` | the fetch of the sets and the new versions; it never asks |
+//! | `Approval` | the approval or the send that runs, until its result |
+//! | `Change` | one short action: a merge, a consent, a restore… |
+//! | `Repository` | an edit of a repository in the folder |
+//!
+//! *Catalogue* in the view menu opens one window: a text that can be long and
+//! the entries for the present state. What changes something asks first, in
+//! the same window, above the complete text that the answer is about. The
+//! question keeps the identity of what the owner saw ([`Asked`]). A read in
+//! the background closes it only when exactly that changed, and says so.
+//!
+//! The TUI owns the terminal, so git never asks here ([`Prompts::Never`]).
+//! `narsor-cli catalog check` is where it can.
+
+use std::fmt::Write as _;
+use std::future::Future;
+use std::time::Duration;
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use narsor_catalog_client::{
+    BaseView, CatalogueClient, Choice, Conflict, ConsentId, ConsentKind, Error, FolderNote,
+    JobResult, JobStep, JobView, LastCheckView, NewAddress, Overview, Prompts, Proposal,
+    ProposalId, RestorePreview, Selection, UnsentView, VersionView,
+};
+use narsor_protocol::controller::{CatalogueVersionId, RuntimeKind};
+use ratatui::layout::Rect;
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Clear, Paragraph};
+use ratatui::Frame;
+use tokio::sync::watch;
+
+use crate::cli::catalog::{is_up_to_date, lacks_catalogue};
+use crate::cli::catalog_text as text;
+
+use super::super::chooser::{self, Chooser, ChooserAction, ChooserItem, ListMouse};
+use super::super::keymap::{self, Action, Context};
+use super::super::scroll::ScrollState;
+use super::super::style::{Role, Styles};
+use super::actions::{Confirmation, Confirmed, Overlay};
+use super::background::{JobKey, Outcome};
+use super::notify::Severity;
+use super::{Request, TaskApp, View};
+
+/// Where the owner finds the window, for a text on the bar.
+const PLACE: &str = "Catalogue in the view menu";
+
+/// The jobs of the catalogue. One of each runs at a time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum CatalogueJob {
+    Note,
+    Read,
+    Check,
+    Approval,
+    Change,
+    Repository,
+}
+
+impl CatalogueJob {
+    /// The name in the problem log.
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Note => "Catalogue — look at the folder",
+            Self::Read => "Catalogue — read the state",
+            Self::Check => "Catalogue — check for new versions",
+            Self::Approval => "Catalogue — approval",
+            Self::Change => "Catalogue — action",
+            Self::Repository => "Repositories — change the folder",
+        }
+    }
+}
+
+const fn key(job: CatalogueJob) -> JobKey {
+    JobKey::Catalogue(job)
+}
+
+/// What a read tells on the bar when it is back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Announce {
+    Nothing,
+    /// The start: what the owner must decide before anything else.
+    Start,
+    /// After a check in the background: also new versions.
+    Check,
+}
+
+/// What the TUI knows of the catalogue.
+pub(super) struct Catalogue {
+    client: CatalogueClient,
+    /// How old the last check may be at the start; `None`: no check.
+    interval: Option<Duration>,
+    selection: Selection,
+    /// The last state that was read, and the selection it was read for.
+    seen: Option<(Selection, Box<Overview>)>,
+    /// Why the last read failed.
+    failure: Option<String>,
+    /// Something changed while a read ran: its answer can be too old.
+    read_again: bool,
+    announce: Announce,
+    has_folder: bool,
+    note: Option<FolderNote>,
+    job: Option<JobView>,
+    /// What the last action did, for the window.
+    report: String,
+}
+
+impl Catalogue {
+    /// The state for the present selection; `None` while it is being read.
+    fn current(&self) -> Option<&Overview> {
+        self.seen
+            .as_ref()
+            .filter(|(selection, _)| *selection == self.selection)
+            .map(|(_, overview)| &**overview)
+    }
+}
+
+/// What an action did: the line on the bar and the text of the window.
+struct Done {
+    notice: String,
+    report: String,
+}
+
+impl Done {
+    fn new(notice: impl Into<String>) -> Self {
+        Self {
+            notice: notice.into(),
+            report: String::new(),
+        }
+    }
+
+    fn with_report(self, report: String) -> Self {
+        Self { report, ..self }
+    }
+}
+
+// ---------------------------------------------------------------------
+// The window
+// ---------------------------------------------------------------------
+
+/// One entry of the window.
+#[derive(Debug, Clone, PartialEq)]
+enum Entry {
+    CancelApproval,
+    AcceptAddress,
+    SendUnsent,
+    DiscardUnsent,
+    Download,
+    CreateExample,
+    Resolve(Conflict),
+    Merge,
+    Approve,
+    Agree(ConsentId),
+    /// Takes the part into the approval, or leaves it out.
+    Take(Choice, bool),
+    SkipUpstream(RuntimeKind),
+    Check,
+    Restore,
+}
+
+/// What a question is about, as the owner saw it.
+#[derive(Debug, Clone)]
+enum Asked {
+    Address(NewAddress),
+    Send(UnsentView),
+    Discard(UnsentView),
+    Resolve(Conflict),
+    Merge(Option<VersionView>),
+    Approve {
+        seen: ProposalId,
+        selection: Selection,
+        agreed: Vec<ConsentId>,
+    },
+    Agree {
+        id: ConsentId,
+        selection: Selection,
+    },
+    Restore {
+        expected: CatalogueVersionId,
+        number: u64,
+    },
+}
+
+impl Asked {
+    /// Whether `overview` still has exactly what the owner saw.
+    fn is_same(&self, overview: &Overview) -> bool {
+        let is_same_unsent = |seen: &UnsentView| {
+            overview
+                .unsent
+                .as_ref()
+                .is_some_and(|now| now.built_at == seen.built_at && now.refusal == seen.refusal)
+        };
+        let proposal = overview.proposal.as_ref();
+        match self {
+            Self::Address(seen) => overview.new_address.as_ref() == Some(seen),
+            Self::Send(seen) | Self::Discard(seen) => is_same_unsent(seen),
+            Self::Resolve(seen) => overview.conflicts.contains(seen),
+            Self::Merge(seen) => {
+                matches!(overview.base, BaseView::Newer { .. }) && overview.active == *seen
+            }
+            Self::Approve { seen, .. } => proposal.is_some_and(|now| now.id == *seen),
+            Self::Agree { id, .. } => {
+                proposal.is_some_and(|now| now.waiting.iter().any(|waiting| waiting.id == *id))
+            }
+            Self::Restore { expected, .. } => overview.active.as_ref().is_some_and(|active| {
+                active.number == expected.number
+                    && active.digest.as_str() == expected.manifest_digest
+            }),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Question {
+    heading: &'static str,
+    /// It stands under the text, so it is visible at every scroll position.
+    question: String,
+    asked: Asked,
+}
+
+/// The window of the catalogue.
+#[derive(Debug, Clone)]
+pub struct CatalogueDialog {
+    text: LongText,
+    entries: Vec<Entry>,
+    chooser: Chooser,
+    question: Option<Question>,
+}
+
+impl CatalogueDialog {
+    fn new() -> Self {
+        Self {
+            text: LongText::default(),
+            entries: Vec::new(),
+            chooser: Chooser::new(Vec::new()),
+            question: None,
+        }
+    }
+
+    /// The entries of the present state.
+    pub fn chooser(&self) -> &Chooser {
+        &self.chooser
+    }
+
+    /// The complete text, also the part that is scrolled out of view.
+    pub fn text(&self) -> &str {
+        &self.text.text
+    }
+
+    /// The question that is open.
+    pub fn question(&self) -> Option<&str> {
+        self.question.as_ref().map(|it| it.question.as_str())
+    }
+
+    /// The keys that apply now.
+    pub(super) fn context(&self) -> Context {
+        match self.question {
+            Some(_) => Context::CatalogueConfirm,
+            None => Context::Catalogue,
+        }
+    }
+
+    /// Shows the entries of a new state. The cursor stays on its entry.
+    fn set_entries(&mut self, entries: Vec<(Entry, ChooserItem)>) {
+        let selected = self.entries.get(self.chooser.selected());
+        let index = entries
+            .iter()
+            .position(|(entry, _)| Some(entry) == selected)
+            .unwrap_or(0);
+        let (entries, items) = entries.into_iter().unzip();
+        self.entries = entries;
+        self.chooser = Chooser::new(items).selecting(index);
+    }
+
+    fn ask(
+        &mut self,
+        heading: &'static str,
+        text: String,
+        question: impl Into<String>,
+        asked: Asked,
+    ) {
+        self.text = LongText::default();
+        self.text.set(text);
+        self.question = Some(Question {
+            heading,
+            question: question.into(),
+            asked,
+        });
+    }
+
+    /// A notch or a click: on the entries, or on the text.
+    pub(super) fn on_mouse(&mut self, mouse: ListMouse, column: u16, row: u16) {
+        if self.question.is_none() && self.chooser.on_mouse(mouse, column, row) {
+            return;
+        }
+        match mouse {
+            ListMouse::WheelUp => self.text.on_action(Action::Up),
+            ListMouse::WheelDown => self.text.on_action(Action::Down),
+            ListMouse::Click => {}
+        }
+    }
+}
+
+/// A text that is wrapped to the window and scrolled by screen rows. Nothing
+/// of it is cut: the owner agrees to what it says.
+#[derive(Debug, Clone, Default)]
+struct LongText {
+    text: String,
+    rows: Vec<String>,
+    /// The width that `rows` were made for; 0: none yet.
+    width: usize,
+    scroll: ScrollState,
+}
+
+impl LongText {
+    fn set(&mut self, text: String) {
+        if self.text != text {
+            self.text = text;
+            self.width = 0;
+        }
+    }
+
+    /// Wraps for an area of `width` × `height` and keeps the position.
+    fn fit(&mut self, width: usize, height: usize) {
+        if self.width != width.max(1) {
+            self.width = width.max(1);
+            self.rows = self
+                .text
+                .lines()
+                .flat_map(|line| wrap(line, self.width))
+                .collect();
+        }
+        self.scroll.set_viewport(height);
+        self.scroll.clamp(self.rows.len());
+    }
+
+    fn on_action(&mut self, action: Action) {
+        let total = self.rows.len();
+        match action {
+            Action::Down => self.scroll.line_down(total),
+            Action::Up => self.scroll.line_up(total),
+            Action::PageDown => self.scroll.page_down(total),
+            Action::PageUp => self.scroll.page_up(total),
+            Action::Top => self.scroll.to_top(),
+            Action::Bottom => self.scroll.to_bottom(total),
+            _ => {}
+        }
+    }
+
+    fn has_more_below(&self) -> bool {
+        self.scroll.offset() + self.scroll.viewport() < self.rows.len()
+    }
+}
+
+/// The rows of `line` in `width` columns, by the width a terminal gives each
+/// character. A row that continues a line is indented more than the line: the
+/// text of a file then never stands where this program writes.
+fn wrap(line: &str, width: usize) -> Vec<String> {
+    let line = line.replace('\t', "    ");
+    let indent = line.len() - line.trim_start_matches(' ').len() + 2;
+    let indent = " ".repeat(indent.min(width / 2));
+    let mut rows = Vec::new();
+    let mut row = String::new();
+    let mut used = 0;
+    let mut buffer = [0; 4];
+    for character in line.chars() {
+        let cells = Span::raw(&*character.encode_utf8(&mut buffer)).width();
+        if used + cells > width && used > 0 {
+            rows.push(std::mem::replace(&mut row, indent.clone()));
+            used = indent.len();
+        }
+        row.push(character);
+        used += cells;
+    }
+    rows.push(row);
+    rows
+}
+
+// ---------------------------------------------------------------------
+// The texts
+// ---------------------------------------------------------------------
+
+/// The text of the window without a question.
+fn window_text(catalogue: &Catalogue, is_approving: bool) -> String {
+    let mut out = String::new();
+    if let Some(failure) = &catalogue.failure {
+        let _ = writeln!(out, "The state cannot be read: {failure}\n");
+    }
+    if let (true, Some(job)) = (is_approving, &catalogue.job) {
+        out.push_str(&job_text(job));
+        return out;
+    }
+    if !catalogue.report.is_empty() {
+        let _ = writeln!(out, "{}\n", catalogue.report.trim());
+    }
+    let Some(overview) = catalogue.current() else {
+        if catalogue.failure.is_none() {
+            out.push_str("The state is being read…\n");
+        }
+        return out;
+    };
+    out.push_str(&text::header(overview));
+    if overview.new_address.is_some() {
+        out.push_str(&text::new_address(overview));
+        return out;
+    }
+    if let Some(unsent) = &overview.unsent {
+        out.push_str(&text::unsent(unsent));
+        return out;
+    }
+    if lacks_catalogue(overview) {
+        out.push_str("\nThere is no catalogue in the folder.\n");
+        out.push_str(match overview.active {
+            Some(_) => {
+                "Next: download the approved catalogue, or create an example and change it.\n"
+            }
+            None => "Next: create an example, change it, and approve it here.\n",
+        });
+        return out;
+    }
+    for conflict in &overview.conflicts {
+        out.push_str(&text::conflict_texts(conflict));
+    }
+    if !overview.conflicts.is_empty() {
+        out.push_str(
+            "  Edit your file until it is what you want, then choose \"Resolve\" for the item.\n",
+        );
+    } else if matches!(overview.base, BaseView::Newer { .. }) {
+        out.push_str(
+            "\nYour folder does not have the changes of the newer version. Merge it first.\n",
+        );
+    }
+    if let Some(proposal) = &overview.proposal {
+        out.push_str(&text::proposal(overview, proposal, false));
+        if is_up_to_date(proposal) {
+            out.push_str("\nNothing waits for an approval: the active version is the same.\n");
+        } else {
+            out.push_str(&text::blockers(proposal));
+        }
+    }
+    out.push_str(&check_text(overview.last_check.as_ref()));
+    out
+}
+
+fn job_text(job: &JobView) -> String {
+    let step = match job.step {
+        JobStep::Images => "the images are built and pushed",
+        JobStep::Sending => "the version is being sent; it cannot be cancelled any more",
+        JobStep::Finished => "finished",
+    };
+    let mut out = format!("The approval runs: {step}.\n\n");
+    for line in &job.output {
+        let _ = writeln!(out, "  {line}");
+    }
+    out
+}
+
+fn check_text(check: Option<&LastCheckView>) -> String {
+    let Some(check) = check else {
+        return "\nNever checked for new versions.\n".to_string();
+    };
+    let mut out = format!("\nLast check for new versions: {}\n", text::time(check.at));
+    out.push_str(&text::check_problems(&check.problems));
+    if !check.problems.is_empty() {
+        out.push_str(
+            "  Git cannot ask for a password, a passphrase or a host key here. When it needs an \
+             answer, run `narsor-cli catalog check` in a terminal.\n",
+        );
+    }
+    out
+}
+
+/// The note about the folder (R23), for the bar and the new-task form.
+fn note_text(note: &FolderNote) -> String {
+    match note {
+        FolderNote::NotApproved => "your folder is not approved yet".to_string(),
+        FolderNote::Changed { items } => format!(
+            "your folder has changes without an approval ({}), and tasks use the approved \
+             catalogue",
+            text::some_items(items)
+        ),
+    }
+}
+
+/// The new versions and the consents that a check can bring.
+fn has_news(overview: &Overview) -> bool {
+    overview.proposal.as_ref().is_some_and(|proposal| {
+        let mut sources = proposal.sources.iter();
+        !proposal.waiting.is_empty()
+            || proposal.upstream.iter().any(|item| item.is_selected)
+            || sources.any(|source| source.choice != Choice::Own && !source.items.is_empty())
+    })
+}
+
+/// What the owner must decide before they can approve anything.
+fn first_decision(overview: &Overview) -> Option<&'static str> {
+    if overview.new_address.is_some() {
+        Some("the instance has another address than before: accept it first")
+    } else if overview.unsent.is_some() {
+        Some("an approved version was built and not sent: send or discard it")
+    } else if overview.active.is_none() && lacks_catalogue(overview) {
+        Some("the instance has no approved catalogue, and your folder is empty: create an example")
+    } else if !overview.conflicts.is_empty() {
+        Some("items changed here and on another computer: resolve the conflicts")
+    } else if matches!(overview.base, BaseView::Newer { .. }) {
+        Some("another computer approved a newer version: merge it into your folder")
+    } else {
+        None
+    }
+}
+
+/// The consents that the one confirmation of `proposal` gives.
+fn blocking(proposal: &Proposal) -> (Vec<ConsentId>, Vec<&str>) {
+    proposal
+        .waiting
+        .iter()
+        .filter(|waiting| waiting.blocks_approval)
+        .map(|waiting| (waiting.id.clone(), waiting.item.as_str()))
+        .unzip()
+}
+
+// ---------------------------------------------------------------------
+// The entries
+// ---------------------------------------------------------------------
+
+/// What can be done in the state `overview`, in the order in which the
+/// questions of `narsor-cli catalog approve` come.
+fn entries(
+    overview: &Overview,
+    selection: &Selection,
+    is_checking: bool,
+) -> Vec<(Entry, ChooserItem)> {
+    let item = ChooserItem::new;
+    let mut out = Vec::new();
+    if overview.new_address.is_some() {
+        out.push((
+            Entry::AcceptAddress,
+            item(
+                "Accept the new address",
+                "Nothing that this computer stored about the instance is used before that.",
+            ),
+        ));
+        return out;
+    }
+    if let Some(unsent) = &overview.unsent {
+        if unsent.refusal.is_none() {
+            out.push((
+                Entry::SendUnsent,
+                item(
+                    "Send the finished version",
+                    "Sends the version that you approved, without a build. Close the window to \
+                     decide later.",
+                ),
+            ));
+        }
+        out.push((
+            Entry::DiscardUnsent,
+            item(
+                "Discard the finished version",
+                "Forgets it. Your folder does not change.",
+            )
+            .irreversible(),
+        ));
+        return out;
+    }
+    let restore = overview.can_restore.then(|| {
+        (
+            Entry::Restore,
+            item(
+                "Restore the previous version",
+                "Shows what the previous version changes, and asks. Your folder does not change.",
+            ),
+        )
+    });
+    if lacks_catalogue(overview) {
+        if overview.active.is_some() {
+            out.push((
+                Entry::Download,
+                item(
+                    "Download the approved catalogue",
+                    "Writes it into your folder. No downloaded script runs before you agree.",
+                ),
+            ));
+        }
+        out.push((
+            Entry::CreateExample,
+            item(
+                "Create an example",
+                "Writes an example into your folder. The instance uses nothing of it before an \
+                 approval.",
+            ),
+        ));
+        out.extend(restore);
+        return out;
+    }
+    for conflict in &overview.conflicts {
+        out.push((
+            Entry::Resolve(conflict.clone()),
+            ChooserItem::new(
+                format!("Resolve {}", conflict.item),
+                "Shows the three texts and asks: your file, as it is now, is the one to approve.",
+            ),
+        ));
+    }
+    if overview.conflicts.is_empty() && matches!(overview.base, BaseView::Newer { .. }) {
+        out.push((
+            Entry::Merge,
+            item(
+                "Merge the newer version",
+                "Writes its changes into your folder. Your own changes stay.",
+            ),
+        ));
+    }
+    if let Some(proposal) = &overview.proposal {
+        out.extend(proposal_entries(proposal, selection, is_checking));
+    }
+    let check = item(
+        "Check for new versions",
+        "Fetches the catalog sets and reads the versions of the tools, in the background. Only \
+         what you agreed to is fetched or run.",
+    );
+    out.push((
+        Entry::Check,
+        match is_checking {
+            true => check.unavailable("a check runs"),
+            false => check,
+        },
+    ));
+    out.extend(restore);
+    out
+}
+
+fn proposal_entries(
+    proposal: &Proposal,
+    selection: &Selection,
+    is_checking: bool,
+) -> Vec<(Entry, ChooserItem)> {
+    let mut out = Vec::new();
+    if !is_up_to_date(proposal) {
+        let approve = ChooserItem::new(
+            "Approve",
+            "Shows everything that changes and asks once. Then the images are built and the \
+             whole version becomes active.",
+        );
+        let blocker = proposal.blockers.first().map(|blocker| blocker.to_string());
+        let blocker = blocker.or_else(|| is_checking.then(|| "a check runs".to_string()));
+        out.push((
+            Entry::Approve,
+            match blocker {
+                Some(blocker) => approve.unavailable(blocker),
+                None => approve,
+            },
+        ));
+    }
+    for waiting in &proposal.waiting {
+        let (label, description) = match waiting.kind {
+            ConsentKind::FetchRepository => (
+                format!("Consent: fetch {}", waiting.source),
+                "Shows the repository and asks whether git may connect to it with your access.",
+            ),
+            ConsentKind::RunScripts => (
+                format!("Consent: scripts of {}", waiting.item),
+                "Shows all files and asks whether the scripts may run on this computer.",
+            ),
+        };
+        out.push((
+            Entry::Agree(waiting.id.clone()),
+            ChooserItem::new(label, description),
+        ));
+    }
+    let take = |choice: &Choice, label: String| {
+        let takes = selection.includes(choice);
+        let (mark, description) = if takes {
+            ("[x]", "A part of the approval. Choose it to leave it out.")
+        } else {
+            (
+                "[ ]",
+                "Left out: its approved version stays. Choose it to take it.",
+            )
+        };
+        (
+            Entry::Take(choice.clone(), !takes),
+            ChooserItem::new(format!("{mark} {label}"), description),
+        )
+    };
+    for source in &proposal.sources {
+        out.push(take(&source.choice, source.label.to_string()));
+    }
+    for news in proposal.upstream.iter().filter(|it| !it.changes.is_empty()) {
+        let Choice::Upstream(runtime) = &news.choice else {
+            continue;
+        };
+        if news.is_skipped {
+            continue;
+        }
+        out.push(take(
+            &news.choice,
+            format!("new versions for {}", news.choice),
+        ));
+        out.push((
+            Entry::SkipUpstream(*runtime),
+            ChooserItem::new(
+                format!("Skip these versions for {}", news.choice),
+                "Hides exactly these versions until others come.",
+            ),
+        ));
+    }
+    out
+}
+
+// ---------------------------------------------------------------------
+// The application's part
+// ---------------------------------------------------------------------
+
+impl TaskApp {
+    /// Shows the catalogue of `client`. A last check that is older than
+    /// `interval` is repeated at the start; `None`: never by itself.
+    pub fn with_catalogue(mut self, client: CatalogueClient, interval: Option<Duration>) -> Self {
+        self.catalogue = Some(Catalogue {
+            has_folder: client.owner_folder().exists(),
+            client,
+            interval,
+            selection: Selection::default(),
+            seen: None,
+            failure: None,
+            read_again: false,
+            announce: Announce::Nothing,
+            note: None,
+            job: None,
+            report: String::new(),
+        });
+        self
+    }
+
+    /// The window of the catalogue, while it is open.
+    pub fn catalogue_dialog(&self) -> Option<&CatalogueDialog> {
+        match &self.overlay {
+            Some(Overlay::Catalogue(dialog)) => Some(dialog),
+            _ => None,
+        }
+    }
+
+    fn catalogue_dialog_mut(&mut self) -> Option<&mut CatalogueDialog> {
+        match &mut self.overlay {
+            Some(Overlay::Catalogue(dialog)) => Some(dialog),
+            _ => None,
+        }
+    }
+
+    pub(super) fn catalogue_client(&self) -> Option<CatalogueClient> {
+        self.catalogue.as_ref().map(|it| it.client.clone())
+    }
+
+    /// Whether this computer has the folder of the owner. Without it nothing
+    /// that changes the folder is offered (R18).
+    pub(super) fn has_catalogue_folder(&self) -> bool {
+        self.catalogue.as_ref().is_some_and(|it| it.has_folder)
+    }
+
+    /// Whether something waits for the owner: the marker in the view menu.
+    pub(super) fn catalogue_needs_attention(&self) -> bool {
+        self.catalogue.as_ref().is_some_and(|catalogue| {
+            let waits = catalogue.seen.as_ref().is_some_and(|(_, overview)| {
+                first_decision(overview).is_some() || has_news(overview)
+            });
+            waits || catalogue.note.is_some()
+        })
+    }
+
+    /// The note for the new-task form (R23).
+    pub(super) fn folder_note(&self) -> Option<String> {
+        let note = self.catalogue.as_ref()?.note.as_ref()?;
+        Some(format!("Note: {} ({PLACE})", note_text(note)))
+    }
+
+    /// Whether an approval or a send runs.
+    pub fn is_approving(&self) -> bool {
+        self.background.is_running(&key(CatalogueJob::Approval))
+    }
+
+    // -----------------------------------------------------------------
+    // Reading
+    // -----------------------------------------------------------------
+
+    /// The start of the interface: the note about the folder, the state, and
+    /// one check when the last one is old.
+    pub fn start_catalogue(&mut self) {
+        let Some(catalogue) = &mut self.catalogue else {
+            return;
+        };
+        catalogue.announce = Announce::Start;
+        let (client, interval) = (catalogue.client.clone(), catalogue.interval);
+        self.start_folder_note(true);
+        self.start_catalogue_read();
+        self.background.start(key(CatalogueJob::Check), async move {
+            let checked = client.check_if_due(interval).await;
+            Outcome::new(move |app: &mut TaskApp| app.on_background_check(checked))
+        });
+    }
+
+    /// Looks whether the folder has changes without an approval. `tells`: the
+    /// bar says it too.
+    pub(super) fn start_folder_note(&mut self, tells: bool) {
+        let Some(client) = self.catalogue_client() else {
+            return;
+        };
+        self.background.start(key(CatalogueJob::Note), async move {
+            let folder = client.owner_folder();
+            let has_folder = tokio::task::spawn_blocking(move || folder.exists()).await;
+            let note = client.folder_note().await;
+            Outcome::new(move |app: &mut TaskApp| {
+                let Some(catalogue) = &mut app.catalogue else {
+                    return;
+                };
+                if let Ok(has_folder) = has_folder {
+                    catalogue.has_folder = has_folder;
+                }
+                // Without an answer the last note stays: it is a hint.
+                let Ok(note) = note else { return };
+                catalogue.note = note;
+                app.sync_folder_note();
+                if tells {
+                    app.announce_catalogue(false);
+                }
+            })
+        });
+    }
+
+    /// Reads the state for the present selection.
+    pub(super) fn start_catalogue_read(&mut self) {
+        let Some(catalogue) = &mut self.catalogue else {
+            return;
+        };
+        if self.background.is_running(&key(CatalogueJob::Read)) {
+            catalogue.read_again = true;
+            return;
+        }
+        catalogue.read_again = false;
+        let (client, selection) = (catalogue.client.clone(), catalogue.selection.clone());
+        self.background.start(key(CatalogueJob::Read), async move {
+            let read = client.refresh(&selection).await;
+            Outcome::new(move |app: &mut TaskApp| app.on_catalogue_read(selection, read))
+        });
+    }
+
+    /// The period of the task list also keeps the open window up to date.
+    pub(super) fn refresh_open_catalogue(&mut self) {
+        // A read that runs is new enough for this.
+        if self.catalogue_dialog().is_some()
+            && !self.background.is_running(&key(CatalogueJob::Read))
+        {
+            self.start_catalogue_read();
+        }
+    }
+
+    fn on_catalogue_read(&mut self, selection: Selection, read: Result<Overview, Error>) {
+        let Some(catalogue) = &mut self.catalogue else {
+            return;
+        };
+        let mut tells = None;
+        match read {
+            Ok(overview) => {
+                catalogue.failure = None;
+                catalogue.has_folder = overview.has_folder;
+                // A set that was left out and is not registered any more
+                // would block every approval.
+                if let Some(proposal) = &overview.proposal {
+                    let sets: Vec<&Choice> = proposal
+                        .sources
+                        .iter()
+                        .map(|source| &source.choice)
+                        .collect();
+                    catalogue.selection.without.retain(|choice| {
+                        !matches!(choice, Choice::Set(_)) || sets.contains(&choice)
+                    });
+                }
+                // An answer that is already old leaves it to the next one.
+                if !catalogue.read_again && catalogue.announce != Announce::Nothing {
+                    tells = Some(std::mem::replace(
+                        &mut catalogue.announce,
+                        Announce::Nothing,
+                    ));
+                }
+                catalogue.seen = Some((selection, Box::new(overview)));
+            }
+            Err(error) => catalogue.failure = Some(error.to_string()),
+        }
+        let is_old = catalogue.read_again
+            || catalogue
+                .seen
+                .as_ref()
+                .is_some_and(|(selection, _)| *selection != catalogue.selection);
+        if let Some(tells) = tells {
+            self.announce_catalogue(tells == Announce::Check);
+        }
+        self.close_old_question();
+        self.sync_catalogue_dialog();
+        if is_old {
+            self.start_catalogue_read();
+        }
+    }
+
+    /// Says on the bar what waits for the owner. The bar shows one message, so
+    /// each one says all that is known; `with_news`: also new versions.
+    fn announce_catalogue(&mut self, with_news: bool) {
+        let Some(catalogue) = &self.catalogue else {
+            return;
+        };
+        let overview = catalogue.seen.as_ref().map(|(_, overview)| &**overview);
+        let decision = overview.and_then(first_decision).map(str::to_string);
+        let news = (with_news && overview.is_some_and(has_news))
+            .then(|| "new versions or scripts wait for you".to_string());
+        let note = catalogue.note.as_ref().map(note_text);
+        let parts: Vec<String> = [decision, news, note].into_iter().flatten().collect();
+        if !parts.is_empty() {
+            self.notify(Severity::Warning, format!("{} ({PLACE})", parts.join("; ")));
+        }
+    }
+
+    /// Closes the open question when what it is about is not there any more
+    /// as the owner saw it, and says why.
+    fn close_old_question(&mut self) {
+        let Some((_, overview)) = self.catalogue.as_ref().and_then(|it| it.seen.as_ref()) else {
+            return;
+        };
+        let is_old = self
+            .catalogue_dialog()
+            .and_then(|dialog| dialog.question.as_ref())
+            .is_some_and(|question| !question.asked.is_same(overview));
+        if !is_old {
+            return;
+        }
+        let reason = "The question was closed: the content changed after it was shown. Look at \
+                      the new state.";
+        self.end_question();
+        self.report_catalogue(reason.to_string());
+        self.notify(Severity::Warning, reason);
+    }
+
+    fn end_question(&mut self) {
+        if let Some(dialog) = self.catalogue_dialog_mut() {
+            dialog.question = None;
+            dialog.text = LongText::default();
+        }
+    }
+
+    fn report_catalogue(&mut self, report: String) {
+        // The report stands at the start of the text.
+        if let (false, Some(dialog)) = (report.is_empty(), self.catalogue_dialog_mut()) {
+            if dialog.question.is_none() {
+                dialog.text = LongText::default();
+            }
+        }
+        if let Some(catalogue) = &mut self.catalogue {
+            catalogue.report = report;
+        }
+        self.sync_catalogue_dialog();
+    }
+
+    /// Shows the present state in the window. An open question keeps its
+    /// text.
+    fn sync_catalogue_dialog(&mut self) {
+        let is_approving = self.is_approving();
+        let is_checking = self.background.is_running(&key(CatalogueJob::Check));
+        let (Some(catalogue), Some(Overlay::Catalogue(dialog))) =
+            (&self.catalogue, &mut self.overlay)
+        else {
+            return;
+        };
+        // While a new selection is read the old text stays, with its place.
+        let is_waiting =
+            !is_approving && catalogue.failure.is_none() && catalogue.current().is_none();
+        if dialog.question.is_none() && !(is_waiting && !dialog.text().is_empty()) {
+            // The output of a build moves on under the reader who is at its
+            // end, and stays for one who scrolled back.
+            let follows = is_approving && !dialog.text.has_more_below();
+            dialog.text.set(window_text(catalogue, is_approving));
+            if follows {
+                dialog.text.scroll.set_offset(usize::MAX, usize::MAX);
+            }
+        }
+        let shown = match (is_approving, &catalogue.job, catalogue.current()) {
+            (true, job, _) => {
+                let cancel = ChooserItem::new(
+                    "Cancel the approval",
+                    "Stops the build. Nothing is sent, and the previous version stays active.",
+                );
+                vec![(
+                    Entry::CancelApproval,
+                    match job {
+                        Some(job) if job.can_cancel => cancel,
+                        Some(_) => cancel.unavailable("the version is being sent"),
+                        None => cancel.unavailable("the approval is being prepared"),
+                    },
+                )]
+            }
+            (false, _, Some(overview)) => entries(overview, &catalogue.selection, is_checking),
+            // The entries stay while a new selection is read, so the cursor
+            // does too; none of them acts on the old state.
+            (false, _, None) => return,
+        };
+        dialog.set_entries(shown);
+    }
+
+    // -----------------------------------------------------------------
+    // The check
+    // -----------------------------------------------------------------
+
+    fn on_background_check(&mut self, checked: Result<Option<LastCheckView>, Error>) {
+        match checked {
+            Ok(None) => {}
+            Ok(Some(_)) => {
+                if let Some(catalogue) = &mut self.catalogue {
+                    catalogue.announce = Announce::Check;
+                }
+                self.start_catalogue_read();
+            }
+            Err(error) => self.notify(
+                Severity::Warning,
+                format!("the check for new versions failed: {error}"),
+            ),
+        }
+        self.sync_catalogue_dialog();
+    }
+
+    fn start_check(&mut self) {
+        let Some(client) = self.catalogue_client() else {
+            return;
+        };
+        self.background.start(key(CatalogueJob::Check), async move {
+            let checked = client.check(Prompts::Never).await;
+            Outcome::new(move |app: &mut TaskApp| app.on_check(checked))
+        });
+        self.report_catalogue("The check for new versions runs…".to_string());
+    }
+
+    fn on_check(&mut self, checked: Result<LastCheckView, Error>) {
+        let (severity, said) = match checked {
+            Ok(checked) if checked.problems.is_empty() => (
+                Severity::Success,
+                "the check for new versions is done".to_string(),
+            ),
+            Ok(_) => (
+                Severity::Warning,
+                "the check could not do everything: the problems are at the end of the text"
+                    .to_string(),
+            ),
+            Err(error) => (
+                Severity::Error,
+                format!("the check for new versions failed: {error}"),
+            ),
+        };
+        self.report_catalogue(said.clone());
+        self.notify(severity, said);
+        self.start_catalogue_read();
+    }
+
+    // -----------------------------------------------------------------
+    // The window
+    // -----------------------------------------------------------------
+
+    /// *Catalogue* in the view menu.
+    pub(super) fn open_catalogue(&mut self) {
+        let Some(catalogue) = &mut self.catalogue else {
+            return;
+        };
+        catalogue.report.clear();
+        self.overlay = Some(Overlay::Catalogue(Box::new(CatalogueDialog::new())));
+        self.sync_catalogue_dialog();
+        self.start_catalogue_read();
+    }
+
+    /// A key while the window is open.
+    pub(super) fn on_catalogue_key(&mut self, pressed: KeyEvent) -> Request {
+        let Some(dialog) = self.catalogue_dialog_mut() else {
+            return Request::None;
+        };
+        let context = dialog.context();
+        let Some(action) = keymap::lookup(context, &pressed) else {
+            return Request::None;
+        };
+        if context == Context::CatalogueConfirm {
+            match action {
+                Action::Accept => self.on_yes(),
+                Action::Cancel => {
+                    self.end_question();
+                    self.sync_catalogue_dialog();
+                }
+                _ => dialog.text.on_action(action),
+            }
+            return Request::None;
+        }
+        match action {
+            Action::Cancel => self.overlay = None,
+            Action::Up | Action::Down | Action::Pick => {
+                dialog.chooser.on_key(pressed);
+            }
+            Action::Confirm => {
+                let entry = dialog.entries.get(dialog.chooser.selected()).cloned();
+                let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+                match dialog.chooser.on_key(enter) {
+                    ChooserAction::Blocked(reason) => self.notify(Severity::Warning, reason),
+                    ChooserAction::Submit(_) => {
+                        if let Some(entry) = entry {
+                            self.on_entry(entry);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ => dialog.text.on_action(action),
+        }
+        Request::None
+    }
+
+    fn on_entry(&mut self, entry: Entry) {
+        let Some(catalogue) = &mut self.catalogue else {
+            return;
+        };
+        let client = catalogue.client.clone();
+        let selection = catalogue.selection.clone();
+        match entry {
+            Entry::CancelApproval => {
+                if !client.cancel() {
+                    self.notify(Severity::Warning, "too late: the version is being sent");
+                }
+                return;
+            }
+            Entry::Take(choice, takes) => {
+                if takes {
+                    catalogue.selection.without.remove(&choice);
+                } else {
+                    catalogue.selection.without.insert(choice);
+                }
+                self.start_catalogue_read();
+                self.sync_catalogue_dialog();
+                return;
+            }
+            _ => {}
+        }
+        // Everything else is about the state that the window shows.
+        let Some(overview) = catalogue.current().cloned() else {
+            self.notify(
+                Severity::Warning,
+                "wait: the differences for your selection are being read",
+            );
+            return;
+        };
+        match entry {
+            Entry::CancelApproval | Entry::Take(..) => {}
+            Entry::Check => self.start_check(),
+            Entry::Download => self.start_change(async move {
+                let report = client.download().await?;
+                Ok(Done::new("the approved catalogue is in your folder")
+                    .with_report(format!("Downloaded:\n{}", text::merged(&report))))
+            }),
+            Entry::CreateExample => self.start_change(async move {
+                let folder = client.owner_folder();
+                let report = blocking_edit(move || folder.create_example()).await?;
+                Ok(
+                    Done::new("the example is in your folder").with_report(format!(
+                        "{}Next: change it to what your tasks need, then approve it here.",
+                        text::example_files(&report)
+                    )),
+                )
+            }),
+            Entry::SkipUpstream(runtime) => self.start_change(async move {
+                client.skip_upstream(runtime).await?;
+                Ok(Done::new(format!(
+                    "skipped these versions for {}",
+                    Choice::Upstream(runtime)
+                )))
+            }),
+            Entry::Restore => {
+                let started = self
+                    .background
+                    .start(key(CatalogueJob::Change), async move {
+                        let preview = client.restore_preview().await;
+                        Outcome::new(move |app: &mut TaskApp| app.on_restore_preview(preview))
+                    });
+                self.tell_busy(started);
+            }
+            entry => {
+                if let Some((heading, body, question, asked)) =
+                    question_of(entry, &overview, selection)
+                {
+                    let body = format!("{}{body}", text::header(&overview));
+                    if let Some(dialog) = self.catalogue_dialog_mut() {
+                        dialog.ask(heading, body, question, asked);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The differences of a restore are read: the question is over them,
+    /// unless the owner left the window.
+    fn on_restore_preview(&mut self, preview: Result<RestorePreview, Error>) {
+        let preview = match preview {
+            Ok(preview) => preview,
+            Err(error) => {
+                self.on_change(Err(error));
+                return;
+            }
+        };
+        let header = self
+            .catalogue
+            .as_ref()
+            .and_then(Catalogue::current)
+            .map(text::header)
+            .unwrap_or_default();
+        let Some(dialog) = self.catalogue_dialog_mut() else {
+            return;
+        };
+        if dialog.question.is_some() {
+            return;
+        }
+        let number = preview.previous.number;
+        dialog.ask(
+            "Restore the previous version",
+            format!("{header}{}", text::restore(&preview)),
+            format!("Activate the content of version {number} again?"),
+            Asked::Restore {
+                expected: preview.expected,
+                number,
+            },
+        );
+    }
+
+    /// `y`: does exactly what the question showed.
+    fn on_yes(&mut self) {
+        let Some(client) = self.catalogue_client() else {
+            return;
+        };
+        let asked = self
+            .catalogue_dialog_mut()
+            .and_then(|dialog| dialog.question.take())
+            .map(|question| question.asked);
+        self.end_question();
+        match asked {
+            None => {}
+            Some(Asked::Approve {
+                seen,
+                selection,
+                agreed,
+            }) => {
+                self.start_approval(async move { client.approve(&seen, &selection, &agreed).await })
+            }
+            Some(Asked::Send(_)) => self.start_approval(async move { client.send_unsent().await }),
+            Some(Asked::Address(_)) => self.start_change(async move {
+                client.accept_address().await?;
+                Ok(Done::new("the new address is accepted"))
+            }),
+            Some(Asked::Discard(_)) => self.start_change(async move {
+                client.discard_unsent().await?;
+                Ok(Done::new("the finished version was discarded"))
+            }),
+            Some(Asked::Resolve(conflict)) => self.start_change(async move {
+                client.resolve(conflict.item.as_str()).await?;
+                Ok(Done::new(format!(
+                    "the conflict of {} is closed: your file is the one to approve",
+                    conflict.item
+                )))
+            }),
+            Some(Asked::Merge(_)) => self.start_change(async move {
+                let report = client.merge().await?;
+                Ok(Done::new("the newer version is merged into your folder")
+                    .with_report(format!("Merged:\n{}", text::merged(&report))))
+            }),
+            Some(Asked::Agree { id, selection }) => self.start_change(async move {
+                client.agree(&selection, &[id]).await?;
+                Ok(Done::new(
+                    "your consent is stored: check for new versions to use it",
+                ))
+            }),
+            Some(Asked::Restore { expected, number }) => self.start_change(async move {
+                let version = client.restore(&expected).await?;
+                Ok(Done::new(format!(
+                    "version {} is active, with the content of version {number}",
+                    version.number
+                )))
+            }),
+        }
+        self.sync_catalogue_dialog();
+    }
+
+    fn tell_busy(&mut self, started: bool) {
+        if !started {
+            self.notify(
+                Severity::Warning,
+                "wait: another action of the catalogue runs",
+            );
+        }
+    }
+
+    fn start_change(&mut self, work: impl Future<Output = Result<Done, Error>> + Send + 'static) {
+        let started = self
+            .background
+            .start(key(CatalogueJob::Change), async move {
+                let done = work.await;
+                Outcome::new(move |app: &mut TaskApp| app.on_change(done))
+            });
+        self.tell_busy(started);
+    }
+
+    fn on_change(&mut self, done: Result<Done, Error>) {
+        match done {
+            Ok(done) => {
+                self.report_catalogue(done.report);
+                self.notify(Severity::Success, done.notice);
+            }
+            Err(error) => {
+                self.report_catalogue(format!("The action did not finish: {error}"));
+                self.notify(Severity::Error, format!("catalogue: {error}"));
+            }
+        }
+        self.reread_catalogue();
+    }
+
+    /// After a change of the folder, the state or the instance.
+    pub(super) fn reread_catalogue(&mut self) {
+        self.start_catalogue_read();
+        self.start_folder_note(false);
+    }
+
+    // -----------------------------------------------------------------
+    // The approval
+    // -----------------------------------------------------------------
+
+    /// Starts an approval or a send, one at a time, and follows it.
+    fn start_approval(&mut self, start: impl Future<Output = Result<(), Error>> + Send + 'static) {
+        if let (false, Some(catalogue)) = (self.is_approving(), &mut self.catalogue) {
+            catalogue.job = None;
+            catalogue.report.clear();
+        }
+        let started = self
+            .background
+            .start(key(CatalogueJob::Approval), async move {
+                let started = start.await;
+                Outcome::new(move |app: &mut TaskApp| app.on_approval_started(started))
+            });
+        if !started {
+            self.notify(Severity::Warning, "an approval runs already");
+        }
+    }
+
+    fn on_approval_started(&mut self, started: Result<(), Error>) {
+        let job = self
+            .catalogue
+            .as_ref()
+            .and_then(|catalogue| catalogue.client.follow_job());
+        match (started, job) {
+            (Ok(()), Some(job)) => self.on_job(job),
+            (Ok(()), None) => {}
+            (Err(error), _) => self.on_change(Err(error)),
+        }
+    }
+
+    /// The approval moved on: shows it, and waits for the next change.
+    fn on_job(&mut self, mut job: watch::Receiver<JobView>) {
+        let view = job.borrow_and_update().clone();
+        let result = view.result.clone();
+        if let Some(catalogue) = &mut self.catalogue {
+            catalogue.job = Some(view);
+        }
+        if let Some(result) = result {
+            self.on_approval_finished(&result);
+            return;
+        }
+        self.background
+            .start(key(CatalogueJob::Approval), async move {
+                let changed = job.changed().await;
+                Outcome::new(move |app: &mut TaskApp| match changed {
+                    Ok(()) => app.on_job(job),
+                    Err(_) => app.notify(Severity::Error, "the approval ended without a result"),
+                })
+            });
+        self.sync_catalogue_dialog();
+    }
+
+    fn on_approval_finished(&mut self, result: &JobResult) {
+        let mut said = text::job_outcome(result);
+        let severity = match result {
+            JobResult::Approved { .. } => Severity::Success,
+            JobResult::Superseded { .. } | JobResult::Cancelled => Severity::Warning,
+            JobResult::Failed { is_kept, .. } => {
+                if *is_kept {
+                    said.push_str(" The finished version is kept: you can send it again here.");
+                }
+                Severity::Error
+            }
+        };
+        // The question whether to leave a running approval has no object.
+        let asks_to_quit = matches!(
+            self.overlay.as_ref().and_then(Overlay::confirmation),
+            Some(confirmation) if *confirmation.confirmed() == Confirmed::Quit
+        );
+        if asks_to_quit {
+            self.overlay = None;
+        }
+        self.report_catalogue(said.clone());
+        self.notify(severity, said);
+        self.reread_catalogue();
+    }
+
+    // -----------------------------------------------------------------
+    // The end of the program
+    // -----------------------------------------------------------------
+
+    /// Leaves the interface. While an approval runs it asks first.
+    pub(super) fn leave(&mut self) {
+        if !self.is_approving() {
+            self.quit = true;
+            return;
+        }
+        let can_cancel = self
+            .catalogue
+            .as_ref()
+            .and_then(|catalogue| catalogue.job.as_ref())
+            .is_none_or(|job| job.can_cancel);
+        let what = if can_cancel {
+            "The build stops and nothing is sent. The previous version stays active."
+        } else {
+            "The version is being sent. Narsor ends when the server has answered."
+        };
+        self.overlay = Some(Overlay::Confirm(Confirmation::new(
+            "",
+            "Quit while an approval runs !",
+            vec![what.to_string()],
+            Confirmed::Quit,
+        )));
+    }
+
+    /// Stops what the catalogue client started, and waits until it is gone
+    /// and the folder is written. Gives how a running approval ended.
+    pub async fn stop_catalogue(&mut self) -> Option<String> {
+        let client = self.catalogue_client()?;
+        let was_approving = self.is_approving();
+        client.shutdown().await;
+        let is_working = |app: &Self| {
+            [
+                CatalogueJob::Approval,
+                CatalogueJob::Change,
+                CatalogueJob::Repository,
+            ]
+            .into_iter()
+            .any(|job| app.background.is_running(&key(job)))
+        };
+        while is_working(self) {
+            let Some(outcome) = self.next_outcome().await else {
+                break;
+            };
+            self.on_outcome(outcome);
+        }
+        let result = client.job()?.result?;
+        was_approving.then(|| text::job_outcome(&result))
+    }
+
+    /// Puts the present note above the fields of the open new-task form.
+    fn sync_folder_note(&mut self) {
+        let note = self.folder_note();
+        if let View::NewTask(form) = &mut self.view {
+            form.set_folder_note(note);
+        }
+    }
+}
+
+/// Runs an edit of the folder where it may block.
+pub(super) async fn blocking_edit<T: Send + 'static>(
+    edit: impl FnOnce() -> Result<T, Error> + Send + 'static,
+) -> Result<T, Error> {
+    match tokio::task::spawn_blocking(edit).await {
+        Ok(edited) => edited,
+        // A panic of the edit is a fault of the program, as one on the loop.
+        Err(error) => std::panic::resume_unwind(error.into_panic()),
+    }
+}
+
+/// The question of `entry`: its heading, the text it is about, the question
+/// and what it is bound to. `None`: the entry asks nothing.
+fn question_of(
+    entry: Entry,
+    overview: &Overview,
+    selection: Selection,
+) -> Option<(&'static str, String, String, Asked)> {
+    let proposal = overview.proposal.as_ref();
+    Some(match entry {
+        Entry::AcceptAddress => (
+            "New address",
+            text::new_address(overview),
+            "Is it the same instance, and do you accept the new address?".to_string(),
+            Asked::Address(overview.new_address.clone()?),
+        ),
+        Entry::SendUnsent => {
+            let unsent = overview.unsent.clone()?;
+            (
+                "Send the finished version",
+                text::unsent(&unsent),
+                "Send this version? It becomes active.".to_string(),
+                Asked::Send(unsent),
+            )
+        }
+        Entry::DiscardUnsent => {
+            let unsent = overview.unsent.clone()?;
+            (
+                "Discard the finished version !",
+                text::unsent(&unsent),
+                "Discard this version? A new approval builds its images again.".to_string(),
+                Asked::Discard(unsent),
+            )
+        }
+        Entry::Resolve(conflict) => (
+            "Resolve a conflict",
+            text::conflict_texts(&conflict),
+            format!(
+                "Is your file of {} the one to approve, as it is now?",
+                conflict.item
+            ),
+            Asked::Resolve(conflict),
+        ),
+        Entry::Merge => (
+            "Merge the newer version",
+            "\nA merge writes the changes of the newer version into your folder. Your own changes \
+             stay, and an item that both sides changed is not written.\n"
+                .to_string(),
+            "Merge the active version now?".to_string(),
+            Asked::Merge(overview.active.clone()),
+        ),
+        Entry::Approve => {
+            let proposal = proposal?;
+            let (agreed, scripts) = blocking(proposal);
+            let question = if scripts.is_empty() {
+                "Approve these changes?".to_string()
+            } else {
+                format!(
+                    "Approve these changes, and agree that the scripts of {} run on this \
+                     computer?",
+                    scripts.join(", ")
+                )
+            };
+            (
+                "Approve the catalogue",
+                text::proposal(overview, proposal, true),
+                question,
+                Asked::Approve {
+                    seen: proposal.id.clone(),
+                    selection,
+                    agreed,
+                },
+            )
+        }
+        Entry::Agree(id) => {
+            let waiting = proposal?.waiting.iter().find(|waiting| waiting.id == id)?;
+            let question = match waiting.kind {
+                ConsentKind::RunScripts => {
+                    format!("May the scripts of {} run on this computer?", waiting.item)
+                }
+                ConsentKind::FetchRepository => {
+                    format!("May git fetch {} with your access?", waiting.source)
+                }
+            };
+            (
+                "Your consent",
+                text::consent(waiting),
+                question,
+                Asked::Agree { id, selection },
+            )
+        }
+        Entry::CancelApproval
+        | Entry::Download
+        | Entry::CreateExample
+        | Entry::Take(..)
+        | Entry::SkipUpstream(_)
+        | Entry::Check
+        | Entry::Restore => return None,
+    })
+}
+
+// ---------------------------------------------------------------------
+// Drawing
+// ---------------------------------------------------------------------
+
+/// The widest window: a line of a script stays readable.
+const MAX_WIDTH: u16 = 120;
+
+/// Draws the window over `area` and returns where. `loading`: the marker of a
+/// job that runs.
+pub(super) fn render(
+    frame: &mut Frame,
+    area: Rect,
+    dialog: &mut CatalogueDialog,
+    loading: Option<&str>,
+    styles: &Styles,
+) -> Rect {
+    let width = area.width.min(MAX_WIDTH);
+    let place = Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y,
+        width,
+        area.height,
+    );
+    let (heading, role) = match &dialog.question {
+        Some(question) => (question.heading, Role::Problem),
+        None => ("Catalogue", Role::Focus),
+    };
+    let title = match loading {
+        Some(loading) => format!("{heading} {loading}"),
+        None => heading.to_string(),
+    };
+    let mut block = styles.popup(&title, role);
+    let inner = block.inner(place);
+    let columns = usize::from(inner.width);
+    let question: Vec<Line> = dialog
+        .question
+        .iter()
+        .flat_map(|question| wrap(&question.question, columns))
+        .map(|row| Line::styled(row, styles.strong(Role::Attention)))
+        .collect();
+    let lower = match dialog.question {
+        Some(_) => u16::try_from(question.len()).unwrap_or(u16::MAX),
+        None => dialog
+            .chooser
+            .preferred_height(inner.width)
+            .min(inner.height / 2),
+    };
+    // A blank row above the lower part, and the keys under it.
+    let lower = lower.min(inner.height.saturating_sub(3));
+    let text_height = inner.height.saturating_sub(lower + 2);
+    dialog.text.fit(columns, usize::from(text_height));
+    if dialog.text.scroll.offset() > 0 {
+        block = block.title_top(Line::from(" ▲ more ").right_aligned());
+    }
+    frame.render_widget(Clear, place);
+    frame.render_widget(block, place);
+
+    let rows: Vec<Line> = dialog
+        .text
+        .rows
+        .iter()
+        .skip(dialog.text.scroll.offset())
+        .take(usize::from(text_height))
+        .map(|row| Line::styled(row.clone(), row_style(row, styles)))
+        .collect();
+    let text_area = Rect::new(inner.x, inner.y, inner.width, text_height);
+    frame.render_widget(Paragraph::new(rows), text_area);
+    if dialog.text.has_more_below() {
+        let more = Line::styled("▼ more", styles.of(Role::Focus)).right_aligned();
+        let row = Rect::new(inner.x, inner.y + text_height, inner.width, 1);
+        frame.render_widget(Paragraph::new(more), row);
+    }
+    let lower_area = Rect::new(inner.x, inner.y + text_height + 1, inner.width, lower);
+    if dialog.question.is_some() {
+        frame.render_widget(Paragraph::new(question), lower_area);
+    } else {
+        chooser::render(frame, lower_area, &mut dialog.chooser, styles, true);
+    }
+    let keys = Rect::new(
+        inner.x,
+        inner.y + inner.height.saturating_sub(1),
+        inner.width,
+        1,
+    );
+    frame.render_widget(
+        Paragraph::new(keymap::modal_hint_line(dialog.context(), styles, columns)),
+        keys,
+    );
+    place
+}
+
+/// The headings of this program stand at the left edge; every line of a file
+/// is indented.
+fn row_style(row: &str, styles: &Styles) -> ratatui::style::Style {
+    if row.starts_with("== ") || (!row.starts_with(' ') && row.ends_with(':')) {
+        styles.strong(Role::Calm)
+    } else if row.starts_with("  Warning:") || row.starts_with("  problem:") {
+        styles.of(Role::Attention)
+    } else {
+        styles.of(Role::Calm)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_line_of_a_file_loses_nothing_and_never_starts_at_the_left_edge() {
+        let line = format!("    | {}", "漢字 rm -rf / ".repeat(9));
+        let rows = wrap(&line, 20);
+        assert!(rows.iter().all(|row| Span::raw(row).width() <= 20));
+        assert!(rows.iter().all(|row| row.starts_with("    ")), "{rows:?}");
+        let joined: String = rows
+            .iter()
+            .enumerate()
+            .map(|(at, row)| if at == 0 { row } else { &row[6..] })
+            .collect();
+        assert_eq!(joined, line);
+    }
+}

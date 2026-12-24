@@ -602,12 +602,12 @@ components:
 | A new secret, or a new variable or file for it, needs your consent. | A set may not ask for a value without your knowledge. |
 
 In the terminal, `narsor-cli catalog approve` shows the new secret and the
-changed scripts, and asks (see [Consent](cli.md#consent)). In the TUI and the
-web, only **Check now** gives the consent; an automatic check only warns (see
+changed scripts, and asks (see [Consent](cli.md#consent)).
+[*Catalogue*](tui.md#the-catalogue) in the TUI does the same. In the web, only **Check now** gives the consent; an automatic check only warns (see
 [Changes of catalog sets](task-image.md#changes-of-catalog-sets)).
 
-`narsor-cli` fetches the set to your computer itself. The TUI and the web read
+`narsor-cli` and the TUI fetch the set to your computer themselves. The web reads
 the component from `{catalog}/sets/team/components/glab/` of the catalogue on
 your computer (`server.catalog`). Only a local server writes copies of the
-sets there: on a computer without a local server that fetches the set, they
-do not find the component.
+sets there: on a computer without a local server that fetches the set, it
+does not find the component.

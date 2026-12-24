@@ -30,7 +30,7 @@ use narsor_protocol::panel::field_label;
 use crate::task_app_support::{
     archived, archived_step, archived_timeline, at, execution_events, interrupted, listing,
     position, queued, registry, repository, task, timeline, titled, with_conductor,
-    with_controller, with_panel, with_pending, with_runner,
+    with_controller, with_owner_folder, with_panel, with_pending, with_runner,
 };
 
 /// The wire keys that keep their Polish value on purpose.
@@ -109,7 +109,7 @@ fn is_polish(text: &str) -> bool {
 }
 
 /// Fails on the first screen line that holds a Polish letter or word.
-fn assert_english(view: &str, screen: &str) {
+pub(crate) fn assert_english(view: &str, screen: &str) {
     for line in screen.lines() {
         assert!(
             !is_polish(line),
@@ -284,7 +284,7 @@ fn the_main_views_and_their_help_show_no_polish() {
     assert_english("help of the history", &screen(&mut app));
     press(&mut app, KeyCode::Esc);
 
-    let mut app = running_app();
+    let mut app = with_owner_folder(running_app());
     app.open_repositories(registry(vec![
         repository("narsor", "git@github.com:acme/narsor.git"),
         repository("docs", "git@github.com:acme/docs.git"),

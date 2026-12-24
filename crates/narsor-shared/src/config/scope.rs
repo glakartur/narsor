@@ -28,10 +28,16 @@ impl Scope {
     );
 
     /// `narsor` (the terminal interface): it finds the local daemon through
-    /// `server.state`, and a remote server through `client.server`.
+    /// `server.state`, and a remote server through `client.server`. An
+    /// approval looks which secrets the local server has
+    /// (`server.observer.secrets_dir`).
     pub const TUI: Scope = Scope::new(
         &[Section::Global, Section::Tui, Section::Client],
-        &[SettingKey::StateDir, SettingKey::CatalogDir],
+        &[
+            SettingKey::StateDir,
+            SettingKey::CatalogDir,
+            SettingKey::ObserverSecretsDir,
+        ],
     );
 
     /// `narsor-cli`: it also hosts the `tui` command (R25), finds the local

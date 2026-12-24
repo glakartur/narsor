@@ -103,6 +103,7 @@
 
 pub mod actions;
 pub mod background;
+pub mod catalogue;
 pub mod detail;
 pub mod harness;
 pub mod help;
@@ -119,7 +120,6 @@ pub mod problems;
 pub mod queues;
 pub mod repositories;
 pub mod tabs;
-pub mod task_image;
 pub mod usage;
 pub mod view_menu;
 pub mod workspace_rows;
@@ -135,9 +135,9 @@ use crate::api::{
     reconnect_delay, ApiClient, BranchSource, ClientError, HarnessSelectionSnapshot, UsageSource,
 };
 use crate::controller_protocol::{
-    CapabilitiesView, ControlEventEnvelope, CreateRepositoryRequest, MoveTaskRequest,
-    TaskListResponse,
+    CapabilitiesView, ControlEventEnvelope, MoveTaskRequest, TaskListResponse,
 };
+use narsor_catalog_client::NewRepository;
 use narsor_protocol::controller::{HarnessUsageResponse, MoveTaskTarget, TaskState};
 
 use super::connection::Connection;
@@ -520,9 +520,9 @@ pub enum Request {
     /// Send the task being created under this id (the first attempt, or by
     /// hand once it was not sent).
     SendTask(String),
-    /// Register a repository.
-    AddRepository(Box<CreateRepositoryRequest>),
-    /// Remove the repository with this id.
+    /// Write a repository into the owner's folder.
+    AddRepository(Box<NewRepository>),
+    /// Remove the repository with this id from the owner's folder.
     RemoveRepository(String),
     /// Put a queued task elsewhere in the queue.
     Move(MoveRequest),
@@ -546,9 +546,6 @@ pub enum Request {
     /// Make this harness the installation's default; `None` goes back to
     /// the configured one.
     SetHarness(Option<String>),
-    /// Refresh the environment of these stopped tasks, one after another
-    /// (Refresh environment of the Task image dialog).
-    RefreshEnvironments(Vec<ActionRequest>),
 }
 
 impl Request {
@@ -572,7 +569,6 @@ impl Request {
             Self::ReadBranches(_) => "New task — read branches".to_string(),
             Self::SetLimit { limit } => format!("set the task limit to {limit}"),
             Self::SetHarness(_) => "set the default harness".to_string(),
-            Self::RefreshEnvironments(_) => "Runner image — refresh environments".to_string(),
         }
     }
 }
@@ -619,8 +615,8 @@ pub struct TaskApp {
     /// show something else ([`Self::back_to_axis`]).
     step_focus: StepLevel,
     quit: bool,
-    /// The view menu under the view name: views, Harness, Limit, Help,
-    /// Quit. It takes every key while it is open.
+    /// The view menu under the view name: views, Harness, Limit, Catalogue,
+    /// Help, Quit. It takes every key while it is open.
     view_menu: view_menu::ViewMenu,
     /// What the screen shows (U13).
     view: View,
@@ -681,9 +677,9 @@ pub struct TaskApp {
     /// start, `F5` switches it. The loop tells the terminal.
     mouse_captured: bool,
     panels: mouse::Panels,
-    /// The image of each runtime: the last check, the build, the outdated
-    /// stopped tasks ([`task_image`]).
-    task_images: task_image::TaskImages,
+    /// The owner's catalogue and its approval ([`catalogue`]); `None`: this
+    /// interface has no client for it.
+    catalogue: Option<catalogue::Catalogue>,
 }
 
 /// What a read of the list must tell after work was sent to a task without a
@@ -763,7 +759,7 @@ impl TaskApp {
             dump_dir: std::env::temp_dir(),
             mouse_captured: true,
             panels: mouse::Panels::default(),
-            task_images: task_image::TaskImages::default(),
+            catalogue: None,
         }
     }
 
@@ -967,7 +963,12 @@ impl TaskApp {
                     .flatten()
             })
         {
-            return context.into();
+            // Without the owner's folder there is nothing to edit (R18).
+            return if context == Context::Repositories && self.has_catalogue_folder() {
+                Stack::layered(Context::RepositoryEdits, context)
+            } else {
+                context.into()
+            };
         }
         if let Some(stack) = self.history_context() {
             return stack;
@@ -1463,8 +1464,8 @@ impl TaskApp {
             }
             Request::SwitchView(view) => self.switch_view(view),
             Request::SendTask(id) => self.send_task(&id).await,
-            Request::AddRepository(request) => self.add_repository(&request).await,
-            Request::RemoveRepository(id) => self.remove_repository(&id).await,
+            Request::AddRepository(request) => self.add_repository(*request),
+            Request::RemoveRepository(id) => self.remove_repository(id),
             Request::Move(request) => self.move_task(request).await,
             Request::Answer(request) => self.answer(*request).await,
             Request::Act(request) => self.act(*request).await,
@@ -1474,7 +1475,6 @@ impl TaskApp {
             Request::ReadBranches(repositories) => self.start_branch_reads(&repositories),
             Request::SetLimit { limit } => self.change_limit(limit).await,
             Request::SetHarness(harness) => self.change_harness(harness).await,
-            Request::RefreshEnvironments(requests) => self.refresh_environments(requests).await,
         }
     }
 
@@ -1521,7 +1521,7 @@ impl TaskApp {
         match view {
             MainView::Tasks => {}
             MainView::History => self.reload_history(),
-            MainView::Repositories => self.reload_repositories(None),
+            MainView::Repositories => self.reload_repositories(),
             MainView::Queues => self.reload_queues(),
         }
     }
@@ -1731,6 +1731,7 @@ impl TaskApp {
         // The open queues view follows the same period: its entries come and
         // go with the tasks.
         self.reload_queues();
+        self.refresh_open_catalogue();
         let client = self.client.clone();
         let want_capabilities = self.capabilities.is_none();
         self.background.start(JobKey::Refresh, async move {

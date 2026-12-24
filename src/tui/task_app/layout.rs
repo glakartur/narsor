@@ -270,6 +270,7 @@ fn render_view(frame: &mut Frame, area: Rect, app: &mut TaskApp, styles: &Styles
     let glyph = app.loading_glyph();
     let still = app.standing_glyph();
     let loading = app.loading_label("loading…");
+    let can_edit = app.has_catalogue_folder();
     if let View::Opening(kind) = app.view {
         let text = app.loading_label("loading…");
         let inner = styles.render_panel(frame, area, kind.title(), focused);
@@ -296,7 +297,9 @@ fn render_view(frame: &mut Frame, area: Rect, app: &mut TaskApp, styles: &Styles
                 app.panels.record(Panel::Content, content);
             }
         }
-        View::Repositories(open) => repositories::render(frame, area, open, styles, focused),
+        View::Repositories(open) => {
+            repositories::render(frame, area, open, styles, focused, can_edit)
+        }
         View::Queues(open) => {
             crate::tui::queues::render(frame, area, open, styles, focused, &loading)
         }

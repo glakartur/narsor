@@ -145,7 +145,7 @@ worker on it:
 
 ```mermaid
 sequenceDiagram
-    participant C as narsor-cli / TUI / narsor-web
+    participant C as narsor-web
     participant O as narsor-controller local image (one-shot)
     participant S as narsor-server
     participant K as controller of the instance

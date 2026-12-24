@@ -1,5 +1,5 @@
 //! The text `narsor-cli catalog …` prints: pure functions of what the
-//! catalogue client returns.
+//! catalogue client returns. The TUI shows the ones that name no command.
 //!
 //! Every text of a catalogue, of git or of a server arrives as a
 //! [`Shown`](narsor_catalog_client::Shown) and is printed as it is. A line of
@@ -20,7 +20,8 @@ use narsor_catalog_client::{
 /// The equal lines that are shown around a changed one.
 const CONTEXT: usize = 3;
 
-fn time(at: DateTime<Utc>) -> String {
+/// A moment, as every text of the catalogue shows it.
+pub fn time(at: DateTime<Utc>) -> String {
     at.format("%Y-%m-%d %H:%M UTC").to_string()
 }
 
@@ -257,38 +258,43 @@ fn unsent_lines(view: &UnsentView) -> String {
     out
 }
 
-/// The three texts of each file of the open conflicts (S2).
+/// The open conflicts (S2), and the command that closes each.
 pub fn conflicts(conflicts: &[Conflict]) -> String {
     let mut out = String::new();
     for conflict in conflicts {
-        let _ = writeln!(
-            out,
-            "\nConflict: {} changed here and on another computer",
-            conflict.item
-        );
-        for file in &conflict.files {
-            let _ = writeln!(out, "  {}", file.path);
-            for (side, text) in [
-                ("before both changes", &file.base),
-                ("your folder", &file.own),
-                ("the active version", &file.other),
-            ] {
-                match text {
-                    Some(text) => {
-                        let _ = writeln!(out, "  {side}:");
-                        out.push_str(&complete(text));
-                    }
-                    None => {
-                        let _ = writeln!(out, "  {side}: no file");
-                    }
-                }
-            }
-        }
+        out.push_str(&conflict_texts(conflict));
         let _ = writeln!(
             out,
             "  Edit your file until it is what you want, then: narsor-cli catalog resolve '{}'",
             conflict.item
         );
+    }
+    out
+}
+
+/// The three texts of each file of `conflict`.
+pub fn conflict_texts(conflict: &Conflict) -> String {
+    let mut out = format!(
+        "\nConflict: {} changed here and on another computer\n",
+        conflict.item
+    );
+    for file in &conflict.files {
+        let _ = writeln!(out, "  {}", file.path);
+        for (side, text) in [
+            ("before both changes", &file.base),
+            ("your folder", &file.own),
+            ("the active version", &file.other),
+        ] {
+            match text {
+                Some(text) => {
+                    let _ = writeln!(out, "  {side}:");
+                    out.push_str(&complete(text));
+                }
+                None => {
+                    let _ = writeln!(out, "  {side}: no file");
+                }
+            }
+        }
     }
     out
 }
@@ -322,6 +328,16 @@ pub fn merged(report: &MergeReport) -> String {
 }
 
 pub fn example(report: &ExampleReport) -> String {
+    let mut out = example_files(report);
+    out.push_str(
+        "Next: change it to what your tasks need, then approve it with `narsor-cli catalog \
+         approve`. The instance uses nothing of the folder before that.\n",
+    );
+    out
+}
+
+/// What the example wrote.
+pub fn example_files(report: &ExampleReport) -> String {
     let mut out = String::new();
     if report.written.is_empty() {
         let _ = writeln!(
@@ -338,15 +354,22 @@ pub fn example(report: &ExampleReport) -> String {
             let _ = writeln!(out, "  kept as it was: {path}");
         }
     }
-    out.push_str(
-        "Next: change it to what your tasks need, then approve it with `narsor-cli catalog \
-         approve`. The instance uses nothing of the folder before that.\n",
-    );
+    out
+}
+
+/// How an approval ended, and the command for a version that is kept.
+pub fn job_result(result: &JobResult) -> String {
+    let mut out = job_outcome(result);
+    if matches!(result, JobResult::Failed { is_kept: true, .. }) {
+        out.push_str(
+            " The finished version is kept: `narsor-cli catalog approve` offers to send it again.",
+        );
+    }
     out
 }
 
 /// How an approval ended.
-pub fn job_result(result: &JobResult) -> String {
+pub fn job_outcome(result: &JobResult) -> String {
     match result {
         JobResult::Approved { version } => format!("Version {} is active.", version.number),
         JobResult::Superseded { version, active } => format!(
@@ -357,17 +380,11 @@ pub fn job_result(result: &JobResult) -> String {
         JobResult::Failed {
             message,
             problems: found,
-            is_kept,
+            ..
         } => {
             let mut out = format!("The approval failed: {message}\n");
             out.push_str(&problems(found));
             out.push_str("The previous version stays active.");
-            if *is_kept {
-                out.push_str(
-                    " The finished version is kept: `narsor-cli catalog approve` offers to send \
-                     it again.",
-                );
-            }
             out
         }
     }
@@ -379,19 +396,22 @@ pub fn folder_note(note: &FolderNote) -> String {
         FolderNote::NotApproved => "Note: the instance has no approved catalogue, so this task \
              uses nothing of your folder. Approve it with `narsor-cli catalog approve`."
             .to_string(),
-        FolderNote::Changed { items } => {
-            let names: Vec<&str> = items.iter().take(3).map(Shown::as_str).collect();
-            let more = match items.len() - names.len() {
-                0 => String::new(),
-                more => format!(" and {more} more"),
-            };
-            format!(
-                "Note: your folder has changes without an approval ({}{more}). This task uses \
-                 the approved catalogue. See `narsor-cli catalog diff`.",
-                names.join(", ")
-            )
-        }
+        FolderNote::Changed { items } => format!(
+            "Note: your folder has changes without an approval ({}). This task uses the \
+             approved catalogue. See `narsor-cli catalog diff`.",
+            some_items(items)
+        ),
     }
+}
+
+/// The first of `items`, and how many more there are.
+pub fn some_items(items: &[Shown]) -> String {
+    let names: Vec<&str> = items.iter().take(3).map(Shown::as_str).collect();
+    let more = match items.len() - names.len() {
+        0 => String::new(),
+        more => format!(" and {more} more"),
+    };
+    format!("{}{more}", names.join(", "))
 }
 
 fn sign(change: Change) -> char {

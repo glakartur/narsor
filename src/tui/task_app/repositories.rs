@@ -1,9 +1,9 @@
-//! The repositories (U13, origin §3): Repositories in the view menu shows what the server has
-//! registered, in the layout of a list and a description — the same chooser as
-//! the answer panel and the action menu.
+//! The repositories (origin §3): Repositories in the view menu shows those of
+//! the approved catalogue, in the layout of a list and a description — the same
+//! chooser as the answer panel and the action menu.
 //!
 //! ```text
-//! │ Repositories (2) · a add · d delete                                      │
+//! │ Repositories (2)                                                         │
 //! │╭ Actions ─────────╮ ╭ Description ────────────────╮                      │
 //! ││ │ 1 narsor       │ │ narsor                      │                      │
 //! ││   2 docs         │ │ github · branch main         │                      │
@@ -13,13 +13,14 @@
 //! The view takes the whole body, with no task list beside it (R20), and is
 //! kept as it was while another view is shown.
 //!
-//! * `a` opens a form (a chooser with one entry and its fields). The server
-//!   validates what is sent exactly as `narsor repo add` does, and what it
-//!   refuses (`invalid_repository`) is shown next to the field it is about;
-//!   on a server that is not the local daemon only remote git URLs are
-//!   accepted, and the field says so.
+//! * The server only shows them. `a` and `d` change the owner's folder on this
+//!   computer ([`OwnerFolder`]), as `narsor-cli repo` does, and the change
+//!   needs an approval ([`super::catalogue`]). Without the folder the two keys
+//!   are not there ([`Context::RepositoryEdits`]).
+//! * `a` opens a form (a chooser with one entry and its fields). What the
+//!   folder refuses is shown next to the field it is about.
 //! * `d` asks `y` / `n` in the window every action `!` uses, then removes.
-//! * What the server registered is passed through [`one_line`] / the chooser's
+//! * What the server has is passed through [`one_line`] / the chooser's
 //!   sanitising before it is drawn.
 
 use crossterm::event::KeyEvent;
@@ -29,7 +30,8 @@ use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 
 use crate::api::ClientError;
-use crate::controller_protocol::{CreateRepositoryRequest, RepositoryListResponse, RepositoryView};
+use crate::controller_protocol::{RepositoryListResponse, RepositoryView};
+use narsor_catalog_client::{Error, NewRepository, OwnerFolder, RepositoryChange};
 
 use super::super::chooser::{
     self, Chooser, ChooserAction, ChooserField, ChooserItem, ListMouse, Submission,
@@ -39,6 +41,7 @@ use super::super::scroll::one_line;
 use super::super::style::{Role, Styles};
 use super::actions::{chooser_context, Confirmation, Confirmed, Overlay};
 use super::background::{JobKey, OpeningKind, Outcome};
+use super::catalogue::{blocking_edit, CatalogueJob};
 use super::notify::Severity;
 use super::{failure_reason, Focus, Request, TaskApp, View};
 
@@ -77,17 +80,15 @@ impl Repositories {
             adding: None,
             local_paths,
         };
-        repositories.set_listing(listing, None);
+        repositories.set_listing(listing);
         repositories
     }
 
-    /// Takes a new listing in. The highlighted repository stays, or `select`
-    /// is the one to highlight.
-    fn set_listing(&mut self, listing: RepositoryListResponse, select: Option<&str>) {
-        let kept = select.map(str::to_string).or_else(|| {
-            self.selected_repository()
-                .map(|repository| repository.id.clone())
-        });
+    /// Takes a new listing in. The highlighted repository stays.
+    fn set_listing(&mut self, listing: RepositoryListResponse) {
+        let kept = self
+            .selected_repository()
+            .map(|repository| repository.id.clone());
         self.repositories = listing.repositories;
         self.unreadable = listing.unreadable;
         // A repository that is gone gives its place to the nearest one.
@@ -168,7 +169,7 @@ fn item_of(repository: &RepositoryView) -> ChooserItem {
     ChooserItem::new(repository.id.clone(), lines.join("\n"))
 }
 
-/// The form: an id and a remote are required, the rest the server fills in.
+/// The form: an id and a remote are required, the rest has defaults.
 fn add_form(local_paths: bool) -> Chooser {
     let remote = if local_paths {
         "a URL that `git clone` accepts, or a path on the server disk"
@@ -177,8 +178,8 @@ fn add_form(local_paths: bool) -> Chooser {
     };
     let form = Chooser::new(vec![ChooserItem::new(
         ADD_LABEL,
-        "Registers a repository that workflows can refer to by id. The server checks \
-         it the way `narsor repo add` does.",
+        "Writes a repository, which workflows can refer to by id, into your catalogue folder. \
+         New tasks can use it after you approve the catalogue.",
     )
     .with_field(
         ChooserField::text(ID)
@@ -197,8 +198,8 @@ fn add_form(local_paths: bool) -> Chooser {
     form.confirming_submit()
 }
 
-/// The request a submitted form stands for.
-fn request_of(submission: &Submission) -> Option<CreateRepositoryRequest> {
+/// The repository a submitted form stands for.
+fn repository_of(submission: &Submission) -> Option<NewRepository> {
     let value = |name: &str| {
         submission
             .values
@@ -207,7 +208,7 @@ fn request_of(submission: &Submission) -> Option<CreateRepositoryRequest> {
             .map(|(_, value)| value.trim().to_string())
             .filter(|value| !value.is_empty())
     };
-    Some(CreateRepositoryRequest {
+    Some(NewRepository {
         id: value(ID)?,
         remote: value(REMOTE)?,
         name: value(NAME),
@@ -217,14 +218,15 @@ fn request_of(submission: &Submission) -> Option<CreateRepositoryRequest> {
     })
 }
 
-/// Which field of the form a refusal of the server is about: the id when the
-/// server says the id is no good or taken, otherwise the remote.
+/// Which field of the form a refusal is about: the id when it is no good or
+/// taken, otherwise the remote.
 fn field_of_refusal(message: &str) -> &'static str {
     let said = message.to_ascii_lowercase();
     let about_id = said.starts_with("the id")
         || said.starts_with("repository id")
         || said.contains("usable file name")
-        || said.contains("already registered");
+        || said.contains("already registered")
+        || said.contains("names a repository of the catalog set");
     if about_id {
         ID
     } else {
@@ -272,7 +274,7 @@ impl TaskApp {
             .as_ref()
             .is_some_and(|capabilities| capabilities.local_repository_paths);
         if let View::Repositories(repositories) = &mut self.view {
-            repositories.set_listing(listing, None);
+            repositories.set_listing(listing);
             return;
         }
         self.enter_view(
@@ -359,7 +361,7 @@ impl TaskApp {
     }
 
     fn on_repositories_list_key(&mut self, key: KeyEvent) -> Request {
-        let Some(action) = keymap::lookup(Context::Repositories, &key) else {
+        let Some(action) = keymap::lookup(self.key_context(), &key) else {
             return Request::None;
         };
         let View::Repositories(repositories) = &mut self.view else {
@@ -403,102 +405,99 @@ impl TaskApp {
             "Delete the repository !",
             vec![
                 format!(
-                    "Deletes the repository {} from the server registry.",
+                    "Deletes the repository {} from your catalogue folder.",
                     one_line(&id)
                 ),
                 format!("remote: {}", one_line(&repository.remote)),
-                "Workflows that refer to it will stop finding it.".to_string(),
+                "After the next approval, workflows that refer to it stop finding it.".to_string(),
             ],
             Confirmed::RemoveRepository(id),
         )));
     }
 
-    /// `Enter` in the form: the request, once the connection allows it.
+    /// `Enter` in the form: the request for the folder.
     fn submit_repository(&mut self, submission: &Submission) -> Request {
-        let Some(request) = request_of(submission) else {
-            return Request::None;
-        };
-        if !self.mutation_allowed() {
-            return Request::None;
+        match repository_of(submission) {
+            Some(repository) => Request::AddRepository(Box::new(repository)),
+            None => Request::None,
         }
-        Request::AddRepository(Box::new(request))
     }
 
-    /// Registers the repository. The server's verdict on what was typed stays
-    /// next to the field it is about, and the form stays open.
-    pub(super) async fn add_repository(&mut self, request: &CreateRepositoryRequest) {
-        match self.client.control_add_repository(request).await {
-            Ok(added) => {
+    /// Writes the repository into the owner's folder, in the background. The
+    /// instance knows it after an approval.
+    pub(super) fn add_repository(&mut self, repository: NewRepository) {
+        self.start_folder_edit("written to", move |folder| {
+            folder.add_repository(repository)
+        });
+    }
+
+    /// Removes the repository `id` from the owner's folder, in the
+    /// background. The instance keeps it until an approval.
+    pub(super) fn remove_repository(&mut self, id: String) {
+        self.start_folder_edit("deleted from", move |folder| folder.remove_repository(&id));
+    }
+
+    fn start_folder_edit(
+        &mut self,
+        done: &'static str,
+        edit: impl FnOnce(OwnerFolder) -> Result<RepositoryChange, Error> + Send + 'static,
+    ) {
+        let Some(client) = self.catalogue_client() else {
+            return;
+        };
+        let folder = client.owner_folder();
+        let started =
+            self.background
+                .start(JobKey::Catalogue(CatalogueJob::Repository), async move {
+                    let changed = blocking_edit(move || edit(folder)).await;
+                    Outcome::new(move |app: &mut TaskApp| app.on_folder_edited(done, changed))
+                });
+        if !started {
+            self.notify(Severity::Warning, "wait: the folder is being changed");
+        }
+    }
+
+    /// The folder was changed, or not. A verdict on what was typed stays next
+    /// to the field it is about, and the form stays open.
+    fn on_folder_edited(&mut self, done: &str, changed: Result<RepositoryChange, Error>) {
+        match changed {
+            Ok(change) => {
                 if let View::Repositories(repositories) = &mut self.view {
                     repositories.adding = None;
                 }
-                self.reload_repositories(Some(added.id.clone()));
                 self.sync_repository_draft();
                 self.notify(
                     Severity::Success,
-                    format!("repository {} added", one_line(&added.id)),
+                    format!(
+                        "repository {} {done} {}: approve it (Catalogue in the view menu)",
+                        change.id, change.folder
+                    ),
                 );
             }
             Err(error) => {
-                self.note_transport(&error);
-                let message = match &error {
-                    ClientError::Request { message, .. } | ClientError::Refused { message, .. } => {
-                        Some(one_line(message))
-                    }
-                    _ => None,
-                };
-                let shown = match (&mut self.view, &message) {
-                    (View::Repositories(repositories), Some(message)) => {
-                        repositories.adding.as_mut().is_some_and(|form| {
-                            form.set_field_error(0, field_of_refusal(message), message.clone())
-                        })
-                    }
+                let message = one_line(&error.to_string());
+                let field = field_of_refusal(&message);
+                let is_shown = match &mut self.view {
+                    View::Repositories(repositories) => repositories
+                        .adding
+                        .as_mut()
+                        .is_some_and(|form| form.set_field_error(0, field, message.clone())),
                     _ => false,
                 };
-                if !shown {
+                if !is_shown {
                     self.notify(
                         Severity::Error,
-                        format!("adding the repository: {}", failure_reason(&error)),
+                        format!("the folder was not changed: {message}"),
                     );
                 }
             }
         }
+        self.reread_catalogue();
     }
 
-    /// Removes the repository `id` from the registry.
-    pub(super) async fn remove_repository(&mut self, id: &str) {
-        match self.client.control_remove_repository(id).await {
-            Ok(removed) => {
-                self.reload_repositories(None);
-                self.notify(
-                    Severity::Success,
-                    format!("repository {} deleted", one_line(&removed.id)),
-                );
-            }
-            Err(ClientError::NotFound) => {
-                self.reload_repositories(None);
-                self.notify(
-                    Severity::Warning,
-                    format!("repository {} no longer exists", one_line(id)),
-                );
-            }
-            Err(error) => {
-                self.note_transport(&error);
-                self.notify(
-                    Severity::Error,
-                    format!(
-                        "deleting the repository {}: {}",
-                        one_line(id),
-                        failure_reason(&error)
-                    ),
-                );
-            }
-        }
-    }
-
-    /// Starts the read that brings the open list up to date after a write;
-    /// the row `select` is the one to stand on when it is back.
-    pub(super) fn reload_repositories(&mut self, select: Option<String>) {
+    /// Starts the read that brings the open list up to date.
+    pub(super) fn reload_repositories(&mut self) {
+        self.start_folder_note(false);
         let client = self.client.clone();
         self.background
             .start(JobKey::Reload(OpeningKind::Repositories), async move {
@@ -508,7 +507,7 @@ impl TaskApp {
                         return;
                     };
                     if let View::Repositories(repositories) = &mut app.view {
-                        repositories.set_listing(listing, select.as_deref());
+                        repositories.set_listing(listing);
                     }
                 })
             });
@@ -520,7 +519,7 @@ impl TaskApp {
 // ---------------------------------------------------------------------
 
 /// Draws the repositories into `area`: a frame titled with how many there
-/// are, lit while `focused`, and in it the list and the description, or the
+/// are, lit while `focused`, and whether they can be edited here, and in it the list and the description, or the
 /// form that adds one.
 pub fn render(
     frame: &mut Frame,
@@ -528,10 +527,13 @@ pub fn render(
     repositories: &mut Repositories,
     styles: &Styles,
     focused: bool,
+    can_edit: bool,
 ) {
     let mut title = format!(" Repositories ({})", repositories.repositories.len());
     if repositories.adding.is_some() {
         title.push_str(" · new repository");
+    } else if !can_edit {
+        title.push_str(" · read only: no catalogue folder on this computer");
     } else if repositories.repositories.is_empty() {
         title.push_str(" · none registered — a adds");
     }

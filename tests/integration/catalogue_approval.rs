@@ -11,7 +11,7 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use futures::future::BoxFuture;
 use narsor_api_client::api::{ApiClient, CatalogueWriteError, ClientError, TokenSource};
@@ -294,7 +294,7 @@ impl ImageEngine for Engine {
 
 /// The git repository of the set `team`, reached under [`SET_URL`].
 pub(crate) struct SetRepository {
-    dir: PathBuf,
+    pub dir: PathBuf,
     fetches: Mutex<usize>,
 }
 
@@ -323,9 +323,14 @@ impl SetRepository {
         repository
     }
 
-    fn commit(&self) {
+    pub fn commit(&self) {
         git(&self.dir, &["add", "."]);
         git(&self.dir, &["commit", "--quiet", "-m", "next"]);
+    }
+
+    /// The host answers no fetch until the guard is dropped.
+    pub fn hold(&self) -> MutexGuard<'_, usize> {
+        self.fetches.lock().unwrap()
     }
 
     pub fn fetches(&self) -> usize {
@@ -422,7 +427,7 @@ impl Computer {
         write(&self.folder, path, text);
     }
 
-    async fn overview(&self) -> Overview {
+    pub async fn overview(&self) -> Overview {
         self.client.refresh(&Selection::default()).await.unwrap()
     }
 
@@ -438,11 +443,11 @@ impl Computer {
         self.client
             .approve(&proposal.id, selection, &agreed)
             .await
-            .unwrap_or_else(|error| panic!("{error}"));
+            .unwrap_or_else(|error| panic!("{error}: {:?}", proposal.problems));
         self.client.wait_job().await.unwrap()
     }
 
-    async fn approve_all(&self) -> u64 {
+    pub async fn approve_all(&self) -> u64 {
         match self.approve(&Selection::default()).await {
             JobResult::Approved { version } => version.number,
             other => panic!("{other:?}"),
@@ -451,6 +456,16 @@ impl Computer {
 
     pub fn builds(&self) -> usize {
         self.engine.builds.lock().unwrap().len()
+    }
+
+    /// How often the versions of the tools were read.
+    pub fn checks(&self) -> usize {
+        self.engine.checked.lock().unwrap().len()
+    }
+
+    /// Whether a build goes on until it is cancelled or let go.
+    pub fn hold_builds(&self, holds: bool) {
+        *self.engine.waits_for_cancel.lock().unwrap() = holds;
     }
 }
 
@@ -505,7 +520,7 @@ pub(crate) fn fill_with_set(computer: &Computer) {
 }
 
 /// The owner agrees to the registration and fetches the set.
-async fn fetch_set(computer: &Computer) {
+pub(crate) async fn fetch_set(computer: &Computer) {
     let proposal = computer.proposal(&Selection::default()).await;
     let registration: Vec<ConsentId> = proposal
         .waiting

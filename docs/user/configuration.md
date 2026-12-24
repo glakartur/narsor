@@ -52,7 +52,7 @@ section belongs to one program:
 | Section | Read by |
 |---|---|
 | `global` | every program |
-| `server` | `narsor-server` (the daemon); `server.state` and `server.catalog` also by `narsor-cli`, `narsor` and `narsor-web`; `server.observer.secrets_dir` (`secret set`) also by `narsor-cli` |
+| `server` | `narsor-server` (the daemon); `server.state` and `server.catalog` also by `narsor-cli`, `narsor` and `narsor-web`; `server.observer.secrets_dir` also by `narsor-cli` (`secret set`, approvals) and `narsor` (approvals) |
 | `controller` | `narsor-controller local` |
 | `runner` | `narsor-runner` |
 | `tui` | `narsor` and `narsor-cli` (which hosts the `tui` command) |
@@ -63,8 +63,8 @@ section belongs to one program:
 **Section ownership.** A program reads `global` and its own sections, and
 nothing else, with named exceptions: the clients (`narsor-cli`, `narsor`,
 `narsor-web`) read the `client` section, `server.state` (to find the local daemon in `state/run/`) and `server.catalog` (the default of `client.catalog`), `narsor-cli`
-reads `server.observer.secrets_dir`
-(for `secret set --runtime automation`), and `narsor-cli` reads the whole `tui` section. A program checks only what it reads, so an
+and `narsor` read `server.observer.secrets_dir`
+(an approval looks for missing secrets; `secret set --runtime automation` writes them), and `narsor-cli` reads the whole `tui` section. A program checks only what it reads, so an
 error in the `web` section does not stop the server or a runner, and an error
 in `global` stops every program. Each setting has exactly one place in the
 tree: there is no inheritance between sections. A group of settings that
@@ -582,7 +582,7 @@ other program finds its own directory:
 
 - `narsor-server` starts the local controller with `--state-root` and
   `--work-root`;
-- `narsor-cli secret set`, the image checks and builds of the TUI and `narsor-web` run `narsor-controller` with `--state-root`;
+- `narsor-cli secret set`, the image checks and builds of `narsor-web` run `narsor-controller` with `--state-root`;
 - `narsor-server` gives its local controller the automations' secrets
   directory with `--automation-secrets-dir`;
 - the controller gives each runner the paths of one task only (workload

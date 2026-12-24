@@ -78,6 +78,12 @@ impl CatalogueStatePaths {
     pub(crate) fn status_dir(&self) -> PathBuf {
         self.dir.join("status")
     }
+
+    /// The private HOME and the known hosts of a git that must not use the
+    /// access of the owner.
+    pub(crate) fn git_dir(&self) -> PathBuf {
+        self.dir.join("git")
+    }
 }
 
 /// `state.json`.

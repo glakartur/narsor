@@ -15,10 +15,11 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
 
+use narsor_shared::cancel::CancelToken;
 use narsor_shared::git::{check_git_remote, RemoteWording};
 use thiserror::Error;
 
-use crate::git::bounded_run::{run_bounded, Finished, Stopped};
+use crate::git::bounded_run::{run_bounded_until, Finished, Stopped};
 use crate::git::command::{check_remote, git_command, git_command_with, redact_remote, GitAccess};
 use crate::git::error::WorkspaceError;
 use crate::git::git_ssh::{GitSsh, KnownHostsMode};
@@ -68,11 +69,21 @@ pub trait BranchLister: Send + Sync {
 #[derive(Debug, Clone)]
 pub struct GitBranchLister {
     limit: Duration,
+    cancel: CancelToken,
 }
 
 impl GitBranchLister {
     pub fn new(limit: Duration) -> Self {
-        Self { limit }
+        Self {
+            limit,
+            cancel: CancelToken::default(),
+        }
+    }
+
+    /// The same lister, whose git `cancel` stops: a client that ends must not
+    /// leave a git behind that waits for a host.
+    pub fn cancelled_by(self, cancel: CancelToken) -> Self {
+        Self { cancel, ..self }
     }
 }
 
@@ -89,7 +100,7 @@ impl BranchLister for GitBranchLister {
         access: &ListingAccess,
     ) -> Result<Vec<String>, BranchListError> {
         check_listable(remote)?;
-        let answer = run_with_limit(ls_remote_command(remote, access)?, self.limit)?;
+        let answer = run_with_limit(ls_remote_command(remote, access)?, self.limit, &self.cancel)?;
         if !answer.success {
             return Err(BranchListError::Failed(redact_remote(
                 &answer.failure_text(None),
@@ -150,10 +161,13 @@ fn check_listable(remote: &str) -> Result<(), BranchListError> {
     })
 }
 
-fn run_with_limit(command: Command, limit: Duration) -> Result<Finished, BranchListError> {
-    run_bounded(command, limit).map_err(|stopped| match stopped {
+fn run_with_limit(
+    command: Command,
+    limit: Duration,
+    cancel: &CancelToken,
+) -> Result<Finished, BranchListError> {
+    run_bounded_until(command, limit, cancel).map_err(|stopped| match stopped {
         Stopped::TimedOut => BranchListError::TimedOut { limit },
-        // Nothing cancels this run.
         Stopped::Cancelled => BranchListError::Failed("git was cancelled".to_string()),
         Stopped::Spawn(error) => BranchListError::Failed(format!("could not run git: {error}")),
         Stopped::Wait(error) => BranchListError::Failed(format!("could not wait for git: {error}")),

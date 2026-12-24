@@ -1168,9 +1168,13 @@ mod foundations {
                     lookup(stack, &press(KeyCode::Char('?'))),
                     Some(Action::Help)
                 );
+                let (key, action) = match stack.base {
+                    Context::Repositories => (KeyCode::Down, Action::Down),
+                    _ => (KeyCode::Char(']'), Action::NextTab),
+                };
                 assert_eq!(
-                    lookup(stack, &press(KeyCode::Char(']'))),
-                    Some(Action::NextTab),
+                    lookup(stack, &press(key)),
+                    Some(action),
                     "{stack:?}: the base's keys work under every layer"
                 );
             }
@@ -11230,7 +11234,8 @@ mod task_app_create {
 
     use super::task_app_support::{
         archived, archived_step, archived_timeline, capabilities, catalogue, catalogue_workflow,
-        listing, queued, registry, repository, titled, with_workspaces, workflow_input, workspace,
+        listing, queued, registry, repository, titled, with_owner_folder, with_workspaces,
+        workflow_input, workspace,
     };
     use narsor_protocol::controller::WorkspaceRequest;
 
@@ -12873,7 +12878,7 @@ mod task_app_create {
 
         #[test]
         fn a_path_pasted_into_the_repository_form_stays_on_one_line() {
-            let mut app = app_with(vec![]);
+            let mut app = with_owner_folder(app_with(vec![]));
             alt(&mut app, '4');
             app.open_repositories(narsor_registry());
             ch(&mut app, 'a');
@@ -13406,7 +13411,7 @@ mod task_app_create {
         #[test]
         fn the_list_shows_what_is_registered_with_a_description_and_a_remote_only_form_for_a_remote_server(
         ) {
-            let mut app = app_with(vec![]);
+            let mut app = with_owner_folder(app_with(vec![]));
             app.set_capabilities(capabilities(false));
             assert_eq!(
                 alt(&mut app, '4'),
@@ -13442,7 +13447,7 @@ mod task_app_create {
 
         #[test]
         fn d_asks_y_n_and_n_removes_nothing() {
-            let mut app = app_with(vec![]);
+            let mut app = with_owner_folder(app_with(vec![]));
             alt(&mut app, '4');
             app.open_repositories(narsor_registry());
             press(&mut app, KeyCode::Down);
@@ -13470,19 +13475,21 @@ mod task_app_create {
         }
 
         #[test]
-        fn removing_is_blocked_without_a_connection_and_says_why() {
-            let mut app = app_with(vec![]);
+        fn removing_needs_no_connection_because_it_changes_the_folder() {
+            let mut app = with_owner_folder(app_with(vec![]));
             alt(&mut app, '4');
             app.open_repositories(narsor_registry());
             ch(&mut app, 'd');
             app.on_stream(Some(Err(ClientError::Unavailable("gone".to_string()))));
-            assert_eq!(ch(&mut app, 'y'), Request::None);
-            assert_eq!(app.notifier().latest().unwrap().severity, Severity::Warning);
+            assert_eq!(
+                ch(&mut app, 'y'),
+                Request::RemoveRepository("docs".to_string())
+            );
         }
 
         #[test]
         fn esc_leaves_the_form_and_then_opens_the_view_menu() {
-            let mut app = app_with(vec![titled(queued("a", 1), "NAR-1")]);
+            let mut app = with_owner_folder(app_with(vec![titled(queued("a", 1), "NAR-1")]));
             alt(&mut app, '4');
             app.open_repositories(narsor_registry());
             ch(&mut app, 'a');
@@ -14693,5 +14700,510 @@ mod task_app_state {
         )
         .rows()
         .any(|row| row.keys == "Ctrl+R" && row.actions == [Action::RereadState]));
+    }
+}
+
+/// The owner's catalogue in the interface: the notes, the questions, the
+/// approval that runs, and the end of the program. The instance is the real
+/// API; the container engine and the git host are fakes.
+pub(crate) mod task_app_catalogue {
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    use narsor::api::{ApiClient, BranchRead, BranchSource, ClientError};
+    use narsor::tui::keymap::{Context, Stack};
+    use narsor::tui::task_app::view_menu::MenuItem;
+    use narsor::tui::task_app::{MainView, TaskApp};
+
+    use super::task_app_support::{
+        catalogue, catalogue_workflow, listing, queued, registry, repository, titled,
+        with_owner_folder, with_workspaces, workspace,
+    };
+    use crate::catalogue_approval::{
+        fetch_set, fill_with_set, workflow, Computer, Instance, SetRepository, TempDir, Write,
+    };
+
+    const DAY: Option<Duration> = Some(Duration::from_secs(24 * 3600));
+    const ALWAYS: Option<Duration> = Some(Duration::ZERO);
+
+    /// The interface on `computer`, with two tasks.
+    pub fn app_on(computer: &Computer, interval: Option<Duration>) -> TaskApp {
+        let api = ApiClient::new("127.0.0.1:9".parse().unwrap(), "token");
+        let mut app =
+            TaskApp::new(api, "local", None).with_catalogue(computer.client.clone(), interval);
+        app.load(listing(
+            vec![
+                titled(queued("a", 1), "NAR-1"),
+                titled(queued("b", 2), "NAR-2"),
+            ],
+            "c",
+        ));
+        app
+    }
+
+    pub fn press(app: &mut TaskApp, code: KeyCode) {
+        app.on_key(KeyEvent::new(code, KeyModifiers::NONE));
+    }
+
+    /// Applies outcomes until `is_done`. A job that runs does not end this.
+    pub async fn until(app: &mut TaskApp, is_done: impl Fn(&TaskApp) -> bool) {
+        while !is_done(app) {
+            let next = tokio::time::timeout(Duration::from_secs(60), app.next_outcome());
+            let outcome = next.await.expect("in time").expect("a job runs");
+            app.on_outcome(outcome);
+        }
+    }
+
+    /// *Catalogue* in the view menu.
+    pub fn open(app: &mut TaskApp) {
+        app.on_key(KeyEvent::new(KeyCode::Char('0'), KeyModifiers::ALT));
+        while app.view_menu().selected() != Some(MenuItem::Catalogue) {
+            press(app, KeyCode::Down);
+        }
+        press(app, KeyCode::Enter);
+        assert!(app.catalogue_dialog().is_some());
+    }
+
+    pub async fn opened(app: &mut TaskApp) {
+        open(app);
+        app.drain_jobs().await;
+    }
+
+    /// The entry of the window whose label contains `label`, and `Enter`.
+    pub fn choose(app: &mut TaskApp, label: &str) {
+        let chooser = app.catalogue_dialog().expect("the window").chooser();
+        let labels: Vec<&str> = chooser.items().iter().map(|it| it.label.as_str()).collect();
+        let index = labels
+            .iter()
+            .position(|it| it.contains(label))
+            .unwrap_or_else(|| panic!("no entry {label:?} in {labels:?}"));
+        let selected = chooser.selected();
+        for _ in index..selected {
+            press(app, KeyCode::Up);
+        }
+        for _ in selected..index {
+            press(app, KeyCode::Down);
+        }
+        press(app, KeyCode::Enter);
+    }
+
+    fn question(app: &TaskApp) -> Option<&str> {
+        app.catalogue_dialog().and_then(|dialog| dialog.question())
+    }
+
+    fn said(app: &TaskApp) -> String {
+        let latest = app.notifier().latest();
+        latest.map(|it| it.text.clone()).unwrap_or_default()
+    }
+
+    /// An own workflow and a runtime, without a component that needs consent.
+    pub fn fill(computer: &Computer) {
+        computer.write("runtime/runtime-runner.yaml", "base: debian:trixie-slim\n");
+        computer.write("workflows/wf.yaml", &workflow("wf", 1));
+    }
+
+    #[tokio::test]
+    async fn a_start_tells_of_a_changed_folder_and_repeats_one_old_check() {
+        let root = TempDir::new();
+        let instance = Instance::start(root.0.join("server")).await;
+        let computer = Computer::new(&root.0, "a", instance);
+        fill(&computer);
+        computer.approve_all().await;
+        computer.write("workflows/wf.yaml", &workflow("wf", 2));
+        let checks = computer.checks();
+
+        let mut app = app_on(&computer, ALWAYS);
+        app.start_catalogue();
+        app.drain_jobs().await;
+        assert_eq!(computer.checks(), checks + 1, "one check");
+        let note = said(&app);
+        assert!(note.contains("without an approval (workflow/wf)"), "{note}");
+
+        app.open_new_task(catalogue(vec![]), registry(vec![]));
+        let note = app.new_task_form().unwrap().folder_note().unwrap();
+        assert!(note.contains("tasks use the approved catalogue"), "{note}");
+
+        // The form that is open follows the folder.
+        app.drain_jobs().await;
+        computer.write("workflows/wf.yaml", &workflow("wf", 1));
+        app.open_new_task(catalogue(vec![]), registry(vec![]));
+        app.drain_jobs().await;
+        assert_eq!(app.new_task_form().unwrap().folder_note(), None);
+
+        // The check is new enough for the next start.
+        let mut app = app_on(&computer, DAY);
+        app.start_catalogue();
+        app.drain_jobs().await;
+        assert_eq!(computer.checks(), checks + 1);
+    }
+
+    #[tokio::test]
+    async fn a_question_closes_only_when_what_it_shows_changes() {
+        let root = TempDir::new();
+        let instance = Instance::start(root.0.join("server")).await;
+        let computer = Computer::new(&root.0, "a", instance.clone());
+        fill(&computer);
+        let mut app = app_on(&computer, None);
+        opened(&mut app).await;
+        choose(&mut app, "Approve");
+        assert!(question(&app).is_some());
+        let shown = app.catalogue_dialog().unwrap().text().to_string();
+        assert!(shown.contains("new workflow/wf"), "{shown}");
+
+        app.start_refresh();
+        app.drain_jobs().await;
+        assert!(question(&app).is_some(), "nothing changed");
+        assert_eq!(app.catalogue_dialog().unwrap().text(), shown);
+
+        computer.write("workflows/wf.yaml", &workflow("wf", 2));
+        app.start_refresh();
+        app.drain_jobs().await;
+        assert_eq!(question(&app), None);
+        assert!(said(&app).contains("the content changed"), "{}", said(&app));
+        assert_eq!(computer.builds(), 0);
+
+        choose(&mut app, "Approve");
+        press(&mut app, KeyCode::Char('y'));
+        app.drain_jobs().await;
+        assert!(said(&app).contains("ersion 1"), "{}", said(&app));
+        let files = instance.active().await.content.files;
+        assert!(files.contains_key("workflows/wf.yaml"));
+    }
+
+    #[tokio::test]
+    async fn a_content_that_changes_after_the_last_read_is_not_approved() {
+        let root = TempDir::new();
+        let instance = Instance::start(root.0.join("server")).await;
+        let computer = Computer::new(&root.0, "a", instance);
+        fill(&computer);
+        let mut app = app_on(&computer, None);
+        opened(&mut app).await;
+        choose(&mut app, "Approve");
+        computer.write("workflows/wf.yaml", &workflow("wf", 2));
+        press(&mut app, KeyCode::Char('y'));
+        app.drain_jobs().await;
+        assert_eq!(computer.builds(), 0);
+        assert!(computer.overview().await.active.is_none());
+        let text = app.catalogue_dialog().unwrap().text();
+        assert!(text.contains("The action did not finish"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn one_approval_runs_at_a_time_and_quitting_asks_before_it_stops_the_build() {
+        let root = TempDir::new();
+        let instance = Instance::start(root.0.join("server")).await;
+        let computer = Computer::new(&root.0, "a", instance);
+        fill(&computer);
+        computer.hold_builds(true);
+        let mut app = app_on(&computer, None);
+        opened(&mut app).await;
+        choose(&mut app, "Approve");
+        press(&mut app, KeyCode::Char('y'));
+        let shows_output = |app: &TaskApp| {
+            let dialog = app.catalogue_dialog();
+            dialog.is_some_and(|dialog| dialog.text().contains("Step 1"))
+        };
+        until(&mut app, shows_output).await;
+
+        // While it runs the window offers only its cancellation.
+        press(&mut app, KeyCode::Esc);
+        open(&mut app);
+        let items = app.catalogue_dialog().unwrap().chooser().items();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].label, "Cancel the approval");
+
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Char('q'));
+        press(&mut app, KeyCode::Char('q'));
+        assert!(!app.should_quit(), "it asks first");
+        press(&mut app, KeyCode::Char('n'));
+        assert!(app.overlay().is_none() && !app.should_quit());
+        press(&mut app, KeyCode::Char('q'));
+        press(&mut app, KeyCode::Char('q'));
+        press(&mut app, KeyCode::Char('y'));
+        assert!(app.should_quit());
+
+        let result = app.stop_catalogue().await.expect("an approval ran");
+        assert!(result.contains("ancel"), "{result}");
+        assert_eq!(computer.builds(), 1);
+        let overview = computer.overview().await;
+        assert!(overview.active.is_none() && overview.unsent.is_none());
+    }
+
+    #[tokio::test]
+    async fn the_question_to_quit_closes_when_the_approval_ends() {
+        let root = TempDir::new();
+        let instance = Instance::start(root.0.join("server")).await;
+        let computer = Computer::new(&root.0, "a", instance);
+        fill(&computer);
+        computer.hold_builds(true);
+        let mut app = app_on(&computer, None);
+        opened(&mut app).await;
+        choose(&mut app, "Approve");
+        press(&mut app, KeyCode::Char('y'));
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Char('q'));
+        press(&mut app, KeyCode::Char('q'));
+        assert!(app.overlay().is_some());
+        computer.hold_builds(false);
+        app.drain_jobs().await;
+        assert!(app.overlay().is_none() && !app.should_quit());
+        assert!(computer.overview().await.active.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_slow_git_host_blocks_no_key() {
+        let root = TempDir::new();
+        let instance = Instance::start(root.0.join("server")).await;
+        let set = SetRepository::new(&root.0);
+        let url = "https://narsor.example.com";
+        let computer = Computer::at(&root.0, "a", url, instance, Some(set.clone()));
+        fill_with_set(&computer);
+        let mut app = app_on(&computer, None);
+        opened(&mut app).await;
+        choose(&mut app, "Consent: fetch");
+        assert!(
+            question(&app).unwrap().contains("team"),
+            "{:?}",
+            question(&app)
+        );
+        press(&mut app, KeyCode::Char('y'));
+        app.drain_jobs().await;
+
+        {
+            let _host = set.hold();
+            choose(&mut app, "Check for new versions");
+            press(&mut app, KeyCode::Esc);
+            press(&mut app, KeyCode::Down);
+            assert_eq!(app.list().selected_id().unwrap().to_string(), "b");
+            assert!(app.has_running(), "the check waits for the host");
+        }
+        app.drain_jobs().await;
+        assert_eq!(set.fetches(), 1);
+    }
+
+    /// AE12.
+    #[tokio::test]
+    async fn a_new_set_version_waits_for_the_owner_and_never_becomes_active_alone() {
+        let root = TempDir::new();
+        let instance = Instance::start(root.0.join("server")).await;
+        let set = SetRepository::new(&root.0);
+        let url = "https://narsor.example.com";
+        let computer = Computer::at(&root.0, "a", url, instance.clone(), Some(set.clone()));
+        fill_with_set(&computer);
+        fetch_set(&computer).await;
+        computer.approve_all().await;
+        let approved = instance.active().await;
+
+        crate::catalogue_approval::write(&set.dir, "flows/review.yaml", &workflow("review", 2));
+        set.commit();
+        assert_eq!(instance.active().await, approved);
+
+        let mut app = app_on(&computer, ALWAYS);
+        app.start_catalogue();
+        app.drain_jobs().await;
+        assert!(said(&app).contains("new versions"), "{}", said(&app));
+        assert_eq!(instance.active().await, approved);
+
+        // S1: a part that is left out is not a part of the question.
+        opened(&mut app).await;
+        let shown = app.catalogue_dialog().unwrap().text().to_string();
+        assert!(shown.contains("review"), "{shown}");
+        choose(&mut app, "[x] new versions for");
+        app.drain_jobs().await;
+        choose(&mut app, "[x] ");
+        app.drain_jobs().await;
+        let labels = app.catalogue_dialog().unwrap().chooser().items().iter();
+        assert_eq!(labels.filter(|it| it.label.starts_with("[ ]")).count(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_finished_version_is_offered_again_and_the_previous_one_can_be_restored() {
+        let root = TempDir::new();
+        let instance = Instance::start(root.0.join("server")).await;
+        let computer = Computer::new(&root.0, "a", instance.clone());
+        fill(&computer);
+        computer.approve_all().await;
+        computer.write("workflows/wf.yaml", &workflow("wf", 2));
+        *instance.next_write.lock().unwrap() = Write::IsNotReceived;
+        let mut app = app_on(&computer, None);
+        opened(&mut app).await;
+        choose(&mut app, "Approve");
+        press(&mut app, KeyCode::Char('y'));
+        app.drain_jobs().await;
+        let builds = computer.builds();
+
+        choose(&mut app, "Send the finished version");
+        assert!(question(&app).is_some());
+        press(&mut app, KeyCode::Char('y'));
+        app.drain_jobs().await;
+        assert_eq!(computer.builds(), builds, "no second build");
+        assert_eq!(computer.overview().await.active.unwrap().number, 2);
+
+        choose(&mut app, "Restore the previous version");
+        app.drain_jobs().await;
+        assert!(question(&app).unwrap().contains("version 1"));
+        press(&mut app, KeyCode::Char('y'));
+        app.drain_jobs().await;
+        assert_eq!(computer.overview().await.active.unwrap().number, 3);
+    }
+
+    #[tokio::test]
+    async fn a_second_computer_downloads_merges_and_closes_a_conflict() {
+        let root = TempDir::new();
+        let instance = Instance::start(root.0.join("server")).await;
+        let a = Computer::new(&root.0, "a", instance.clone());
+        fill(&a);
+        a.approve_all().await;
+        let b = Computer::new(&root.0, "b", instance);
+        let mut app = app_on(&b, None);
+        opened(&mut app).await;
+        choose(&mut app, "Download the approved catalogue");
+        app.drain_jobs().await;
+        assert!(b.folder.join("workflows/wf.yaml").is_file());
+
+        a.write("workflows/wf.yaml", &workflow("wf", 2));
+        a.approve_all().await;
+        b.write("workflows/wf.yaml", &workflow("wf", 3));
+        opened(&mut app).await;
+        choose(&mut app, "Merge the newer version");
+        press(&mut app, KeyCode::Char('y'));
+        app.drain_jobs().await;
+        let own = std::fs::read_to_string(b.folder.join("workflows/wf.yaml")).unwrap();
+        assert_eq!(own, workflow("wf", 3), "the own file stays");
+        choose(&mut app, "Approve");
+        assert_eq!(question(&app), None, "not with an open conflict");
+
+        choose(&mut app, "Resolve");
+        let text = app.catalogue_dialog().unwrap().text();
+        for side in ["before both changes", "your folder", "the active version"] {
+            assert!(text.contains(side), "{side}:\n{text}");
+        }
+        press(&mut app, KeyCode::Char('y'));
+        app.drain_jobs().await;
+        choose(&mut app, "Approve");
+        assert!(question(&app).is_some());
+    }
+
+    /// AE11, and the edits of repositories that need the folder (R18).
+    #[tokio::test]
+    async fn an_example_makes_the_folder_and_then_repositories_can_be_edited() {
+        let root = TempDir::new();
+        let instance = Instance::start(root.0.join("server")).await;
+        let computer = Computer::new(&root.0, "a", instance);
+        let mut app = app_on(&computer, None);
+        app.open_repositories(registry(vec![]));
+        press(&mut app, KeyCode::Char('a'));
+        assert!(app.repositories().unwrap().form().is_none());
+        assert_eq!(app.key_context(), Context::Repositories.into());
+
+        opened(&mut app).await;
+        choose(&mut app, "Create an example");
+        app.drain_jobs().await;
+        let text = app.catalogue_dialog().unwrap().text();
+        assert!(text.contains("approve it here"), "{text}");
+        press(&mut app, KeyCode::Esc);
+
+        assert_eq!(
+            app.key_context(),
+            Stack::layered(Context::RepositoryEdits, Context::Repositories)
+        );
+        for _ in 0..2 {
+            press(&mut app, KeyCode::Char('a'));
+            press(&mut app, KeyCode::Enter);
+            for character in "docs".chars() {
+                press(&mut app, KeyCode::Char(character));
+            }
+            press(&mut app, KeyCode::Down);
+            app.on_paste("https://git.example.com/docs.git");
+            for _ in 0..10 {
+                let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+                let request = app.on_key(enter);
+                app.perform(request).await;
+            }
+            assert!(computer.folder.join("repositories/docs.yaml").is_file());
+            if app.repositories().unwrap().form().is_none() {
+                assert!(said(&app).contains("approve it"), "{}", said(&app));
+            }
+        }
+        let form = app.repositories().unwrap().form().expect("still open");
+        let error = form.fields_of(0)[0].error();
+        assert!(error.is_some_and(|it| it.contains("already")), "{error:?}");
+    }
+
+    /// A server that must not be asked.
+    #[derive(Default)]
+    struct Asked(Mutex<Vec<String>>);
+
+    impl BranchSource for Asked {
+        fn read_branches(&self, id: &str) -> BranchRead {
+            self.0.lock().unwrap().push(id.to_string());
+            Box::pin(async { Err(ClientError::NotFound) })
+        }
+    }
+
+    #[tokio::test]
+    async fn the_branches_of_a_set_repository_are_listed_by_this_computer() {
+        let root = TempDir::new();
+        let instance = Instance::start(root.0.join("server")).await;
+        let set = SetRepository::new(&root.0);
+        crate::catalogue_approval::write(
+            &set.dir,
+            "narsor-set.yaml",
+            "name: Team tools\nworkflows: [flows/review.yaml]\ncomponents: [components/lint]\n\
+             repositories: [repositories/api.yaml]\n",
+        );
+        // Nothing listens there, so git ends at once.
+        crate::catalogue_approval::write(
+            &set.dir,
+            "repositories/api.yaml",
+            "name: API\nprovider: git\nremote: https://127.0.0.1:1/api.git\n",
+        );
+        set.commit();
+        let url = "https://narsor.example.com";
+        let computer = Computer::at(&root.0, "a", url, instance, Some(set));
+        fill_with_set(&computer);
+        fetch_set(&computer).await;
+        computer.approve_all().await;
+
+        let server = Arc::new(Asked::default());
+        let mut app = app_on(&computer, None).with_branch_source(server.clone());
+        let workflows = catalogue(vec![with_workspaces(
+            catalogue_workflow("build", "Builds.", vec![]),
+            vec![workspace("code", None)],
+        )]);
+        let entry = repository("team/api", "https://127.0.0.1:1/api.git");
+        let request = app.open_new_task(workflows, registry(vec![entry]));
+        app.perform(request).await;
+        assert!(
+            server.0.lock().unwrap().is_empty(),
+            "the server is not asked"
+        );
+        let said = said(&app);
+        assert!(
+            said.contains("branches of the repository team/api"),
+            "{said}"
+        );
+        assert!(!said.contains("no catalog set"), "git was asked: {said}");
+    }
+
+    #[test]
+    fn only_an_interface_with_a_client_lists_the_catalogue() {
+        let api = ApiClient::new("127.0.0.1:9".parse().unwrap(), "token");
+        let without = TaskApp::new(api, "local", None);
+        let api = ApiClient::new("127.0.0.1:9".parse().unwrap(), "token");
+        let with = with_owner_folder(TaskApp::new(api, "local", None));
+        for (mut app, is_listed) in [(without, false), (with, true)] {
+            app.on_key(KeyEvent::new(KeyCode::Char('0'), KeyModifiers::ALT));
+            let mut listed = Vec::new();
+            for _ in 0..MenuItem::ALL.len() {
+                listed.extend(app.view_menu().selected());
+                press(&mut app, KeyCode::Down);
+            }
+            assert!(listed.contains(&MenuItem::View(MainView::Repositories)));
+            assert_eq!(listed.contains(&MenuItem::Catalogue), is_listed);
+        }
     }
 }
