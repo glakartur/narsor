@@ -329,9 +329,8 @@ $ narsor-cli task refresh-env <task>
 $ narsor-cli task resume <task>
 ```
 
-The TUI and the web offer the same action as *Refresh environment*. After a
-publication the web lists the stopped tasks with an older image or other
-component secrets, and offers it for them. Use it also when you publish a new component or secret and want an
+The TUI and the web offer the same action as *Refresh environment*. After an
+approval, refresh the tasks that need the new image. Use it also when you approve a new component or secret and want an
 existing task to get it.
 
 **What a refresh changes.** The control plane marks the task's pinned

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  branchField, buildLaunch, cloneDraftFor, cloneNotices, cloneVersionNote, formFields, inputValues, problemOf, repositoryField,
+  branchField, branchReader, buildLaunch, cloneDraftFor, cloneNotices, cloneVersionNote, formFields, inputValues, problemOf, repositoryField,
 } from '../ui/js/newtask.js';
 
 const repositories = [{ id: 'narsor', default_branch: 'main' }, { id: 'docs', default_branch: 'master' }];
@@ -100,4 +100,12 @@ test('the version note names both versions only when they differ', () => {
   assert.equal(cloneVersionNote(cloneDraft()), null);
   assert.equal(cloneVersionNote(cloneDraft({ source_workflow_version: null })), null);
   assert.deepEqual(cloneNotices(cloneDraft()), ["input 'old' is no longer declared by the workflow; left out"]);
+});
+
+test('the branches of a set repository are listed on this computer or not at all', () => {
+  const known = [...repositories, { id: 'team/app' }];
+  assert.equal(branchReader('narsor', known, true), 'branches');
+  assert.equal(branchReader('https://git.example/a.git', known, true), 'branches');
+  assert.equal(branchReader('team/app', known, true), 'setBranches');
+  assert.equal(branchReader('team/app', known, false), null);
 });

@@ -33,6 +33,7 @@
 //! | `consent` | what may run or be fetched on this computer |
 //! | `merge` | the three-way comparison with another computer's version |
 //! | `images` | when an image is needed, and the container engine that makes it |
+//! | `branches` | the branches of a repository of a set, without the owner's access |
 //! | `owner_folder`, `example` | the edits of the folder that a client offers, and the example |
 //! | `note` | whether the folder has changes without an approval |
 //! | `secrets` | which secrets need a value, and where it is stored |

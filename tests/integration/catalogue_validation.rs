@@ -133,6 +133,31 @@ fn each_problem_names_its_file_and_its_source() {
     // The file that is written, its text, where the problem is, and its text.
     let cases: Vec<(&str, String, &str, CatalogSource, &str)> = vec![
         (
+            "repositories/api.yaml",
+            "name: API\nprovider: git\nremote: https://glpat-0123@git.example.com/api.git\n"
+                .to_string(),
+            "repositories/api.yaml",
+            Own,
+            "a password or a token in it",
+        ),
+        (
+            "sets/team/repositories/app.yaml",
+            "name: App\nprovider: git\nremote: https://glpat-0123@git.example.com/app.git\n"
+                .to_string(),
+            "sets/team/repositories/app.yaml",
+            team(),
+            "a password or a token in it",
+        ),
+        (
+            "catalog-sets.yaml",
+            "sets:\n  - prefix: team\n    url: https://bot:s3cret@git.example.com/team/catalog.git\n    \
+             file: narsor-set.yaml\n    credentials: [team-git]\n"
+                .to_string(),
+            "catalog-sets.yaml",
+            team(),
+            "a password or a token in it",
+        ),
+        (
             "workflows/review.yaml",
             workflow("api", "no-such-queue"),
             "workflows/review.yaml",

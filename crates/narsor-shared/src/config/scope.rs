@@ -22,9 +22,15 @@ impl Scope {
     /// `narsor-web`: it finds the local daemon through `server.state`, and
     /// a remote server through `client.server`. `client.catalog` follows
     /// `server.catalog` when it is not set, here and in the other clients.
+    /// `server.observer.secrets_dir` tells it which secrets of a local
+    /// instance have no value.
     pub const WEB: Scope = Scope::new(
         &[Section::Global, Section::Web, Section::Client],
-        &[SettingKey::StateDir, SettingKey::CatalogDir],
+        &[
+            SettingKey::StateDir,
+            SettingKey::CatalogDir,
+            SettingKey::ObserverSecretsDir,
+        ],
     );
 
     /// `narsor` (the terminal interface): it finds the local daemon through

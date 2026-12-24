@@ -9,6 +9,12 @@
 //! `404`, so `narsor-web` is never an open relay. Requests and answers flow
 //! through as they are; an event stream (SSE) is passed on chunk by chunk.
 //!
+//! A request that can change something passes only below the few names of
+//! [`WRITES`], in the plain spelling. So the server's own routes that write the
+//! catalogue (its versions, the images, the repositories, the catalog sets)
+//! are `404` here in both token modes: the approval is the only way to
+//! change it ([`crate::catalog`]).
+//!
 //! # Tokens
 //!
 //! - [`TokenMode::Server`]: the browser presents the session token of this
@@ -30,10 +36,9 @@
 //!
 //! # Routes of `narsor-web` itself
 //!
-//! `GET /gateway/v1/info`, and in the server mode with `web.image_check`
-//! on, the image routes of [`crate::task_image`] (`/gateway/v1/task-image…`
-//! and `/gateway/v1/automation-image…`, session token required). They are answered
-//! here and never sent to the server.
+//! `GET /gateway/v1/info`, and in the server mode the approval of the
+//! catalogue ([`crate::catalog`], `/gateway/v1/catalog…`, session token
+//! required). They are answered here and never sent to the server.
 
 use std::future::Future;
 use std::sync::Arc;
@@ -49,8 +54,8 @@ use futures::future::BoxFuture;
 use narsor_api_client::api::{ApiClient, ClientError, ForwardAuth};
 use tokio::sync::RwLock;
 
+use crate::catalog::CatalogueService;
 use crate::settings::TokenMode;
-use crate::task_image::TaskImageService;
 
 /// The largest request body passed on (the interface sends small JSON).
 const BODY_LIMIT: usize = 16 * 1024 * 1024;
@@ -153,8 +158,8 @@ pub struct Gateway {
     session: Option<String>,
     /// `Host` values accepted in the server mode.
     hosts: Vec<String>,
-    /// The image check of each runtime, when `web.image_check` is on.
-    task_images: Vec<Arc<TaskImageService>>,
+    /// The approval of the catalogue; the server mode only.
+    catalogue: Option<CatalogueService>,
 }
 
 impl Gateway {
@@ -175,30 +180,30 @@ impl Gateway {
             mode,
             session,
             hosts,
-            task_images: Vec::new(),
+            catalogue: None,
         }
     }
 
-    /// The same gateway with the routes of the runtime of `service` (server
-    /// mode only).
-    pub fn with_task_image(mut self, service: Arc<TaskImageService>) -> Self {
-        self.task_images.push(service);
+    /// The same gateway with the approval of the catalogue. In the
+    /// passthrough mode it stays without: whoever is at the browser is not
+    /// the user of this computer.
+    pub fn with_catalogue(mut self, service: CatalogueService) -> Self {
+        if self.mode == TokenMode::Server {
+            self.catalogue = Some(service);
+        }
         self
     }
 
-    /// The routes: the interface, its mode, the task image routes, the
-    /// proxy.
-    pub fn router(self) -> Router {
-        let mut state = self;
-        let task_images = std::mem::take(&mut state.task_images);
-        let state = Arc::new(state);
+    /// The routes: the interface, its mode, the approval of the catalogue,
+    /// the proxy.
+    pub fn router(mut self) -> Router {
+        let catalogue = self.catalogue.take();
+        let state = Arc::new(self);
         let mut router = Router::new()
             .merge(crate::routes::<Arc<Gateway>>())
             .route("/gateway/v1/info", get(info));
-        if state.mode == TokenMode::Server {
-            for service in task_images {
-                router = router.merge(crate::task_image::routes(service, Arc::clone(&state)));
-            }
+        if let Some(service) = catalogue {
+            router = router.merge(crate::catalog::routes(service, Arc::clone(&state)));
         }
         router
             .fallback(proxy)
@@ -278,13 +283,33 @@ pub fn checked_path(method: &Method, raw: &str) -> Option<String> {
     })
 }
 
+/// What the interface may change below `/control/v1/`.
+const WRITES: [&str; 3] = ["tasks", "concurrency-limit", "workflows"];
+
+/// What another program on the way to the server could read as another path:
+/// an escaped slash or percent sign, an empty segment, a path parameter.
+const OTHER_SPELLINGS: [&str; 4] = ["%2f", "%25", "//", ";"];
+
 /// Whether the interface may reach `path` on the server with `method`.
 pub fn is_proxied(method: &Method, path: &str) -> bool {
-    path.starts_with("/control/v1/")
-        || path.starts_with("/settings/")
-        || path == "/auth/v1/whoami"
-        || path == "/tasks"
-        || (method == Method::POST && path == "/auth/v1/claim")
+    if method == Method::GET || method == Method::HEAD {
+        return path.starts_with("/control/v1/")
+            || path.starts_with("/settings/")
+            || path == "/auth/v1/whoami"
+            || path == "/tasks";
+    }
+    let lower = path.to_ascii_lowercase();
+    if OTHER_SPELLINGS.iter().any(|text| lower.contains(text)) {
+        return false;
+    }
+    match path.strip_prefix("/control/v1/") {
+        Some(rest) => WRITES.contains(&rest.split('/').next().unwrap_or_default()),
+        None => {
+            path.starts_with("/settings/")
+                || path == "/tasks"
+                || (method == Method::POST && path == "/auth/v1/claim")
+        }
+    }
 }
 
 async fn proxy(State(gateway): State<Arc<Gateway>>, request: Request) -> Response {
@@ -432,6 +457,64 @@ mod tests {
             .as_deref(),
             Some("/control/v1/events/stream?cursor=a%3A1%2Cb%3A2")
         );
+    }
+
+    #[test]
+    fn the_servers_catalogue_cannot_be_changed_through_the_proxy_in_any_spelling() {
+        let writes = [
+            (Method::POST, "catalogue/versions"),
+            (Method::POST, "catalogue/restore"),
+            (Method::PUT, "task-image"),
+            (Method::PUT, "automation-image"),
+            (Method::POST, "repositories"),
+            (Method::DELETE, "repositories/app"),
+            (Method::POST, "catalog-sets/update"),
+            (Method::POST, "catalog-sets/check"),
+            (Method::POST, "catalog-sets/forget-host-key"),
+        ];
+        for (method, route) in writes {
+            let first = route.as_bytes()[0];
+            let (head, tail) = route.split_at(1);
+            for raw in [
+                format!("/control/v1/{route}"),
+                format!("/control/v1/{route}/"),
+                format!("/control/v1/{route}?x=1"),
+                format!("/control/v1//{route}"),
+                format!("//control/v1/{route}"),
+                format!("/control//v1/{route}"),
+                format!("/control/v1/./{route}"),
+                format!("/control/v1/%2e/{route}"),
+                format!("/control/v1/tasks/../{route}"),
+                format!("/control/v1/tasks/%2E%2e/{route}"),
+                format!("/control/v1/tasks/%252e%252e/{route}"),
+                format!("/control/v1/tasks/..%2f{route}"),
+                format!("/control/v1/tasks/..%252F{route}"),
+                format!("/control/v1/tasks/..;/{route}"),
+                format!("/control/v1/tasks/..\\{route}"),
+                format!("/settings/../control/v1/{route}"),
+                format!("/settings/..%2fcontrol/v1/{route}"),
+                format!("/control/v1/{}", route.replace('/', "%2F")),
+                format!("/control/v1/{}", route.to_uppercase()),
+                format!("/control/v1/%{first:02x}{tail}"),
+                format!("/control/v1/%25{first:02x}{tail}"),
+                format!("/%63ontrol/v1/{route}"),
+                format!("/CONTROL/V1/{route}"),
+                format!("/control/v1/{head};a=1{tail}"),
+            ] {
+                assert_eq!(checked_path(&method, &raw), None, "{method} {raw}");
+            }
+            let odd = Method::from_bytes(b"post").unwrap();
+            assert!(!is_proxied(&odd, &format!("/control/v1/{route}")));
+        }
+        // The page still reads all of it, and still changes tasks.
+        for (method, path) in [
+            (Method::GET, "/control/v1/catalogue"),
+            (Method::GET, "/control/v1/repositories/team%2Fapp/branches"),
+            (Method::POST, "/control/v1/tasks/task-1/commands"),
+            (Method::PUT, "/control/v1/concurrency-limit"),
+        ] {
+            assert_eq!(checked_path(&method, path).as_deref(), Some(path));
+        }
     }
 
     #[test]

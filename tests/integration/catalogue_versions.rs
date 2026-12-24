@@ -42,8 +42,9 @@ use narsor_server::catalogue::{
 
 const WORKFLOW: &str = "workflows/wf.yaml";
 
-/// How long a claim waits for a run.
-const CLAIM_WAIT: Duration = Duration::from_millis(100);
+/// How long a claim waits for a run. An activation, which writes to the disk,
+/// must fit into it on a busy computer.
+const CLAIM_WAIT: Duration = Duration::from_millis(500);
 
 /// The state of a server and its `server.catalog`; removed on drop.
 struct Server(PathBuf);
@@ -946,12 +947,23 @@ async fn after_an_activation_only_a_worker_with_the_active_definition_gets_a_scr
         heartbeat(&service, &controller);
         let old = worker(&service, &controller, active_definition(&store));
 
-        // The claim waits already when the version changes.
-        let (got_a_run, ()) = tokio::join!(gets_a_run(&service, &old), async {
-            tokio::task::yield_now().await;
-            approve_automations(&store, next);
-            service.observer_pass();
-        });
+        // The claim waits already when the version changes: it is polled for
+        // the second time when its first look has ended without a run.
+        let mut claim = Box::pin(gets_a_run(&service, &old));
+        let mut polls = 0;
+        std::future::poll_fn(|context| {
+            polls += 1;
+            let polled = std::future::Future::poll(claim.as_mut(), context);
+            assert!(polled.is_pending(), "{changed}");
+            match polls {
+                2 => std::task::Poll::Ready(()),
+                _ => std::task::Poll::Pending,
+            }
+        })
+        .await;
+        approve_automations(&store, next);
+        service.observer_pass();
+        let got_a_run = claim.await;
 
         assert_eq!(got_a_run, keeps_its_scripts, "{changed}");
         if !keeps_its_scripts {

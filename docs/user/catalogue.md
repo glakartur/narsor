@@ -301,6 +301,10 @@ your private network and this machine.
 | A transport (`ext::`, `<transport>::`) | `ext::sh -c …` | no |
 | A user, host or path that starts with `-` | `ssh://-oProxyCommand=…/x` | no |
 
+Do not write a password, a token or an `https://` user name into the address
+of a repository or a catalog set. An approval refuses it, because a version
+is stored in the instance. Use a [git secret](#git-secrets).
+
 git reads the text as written: the scheme is case-sensitive (`HTTPS://` is
 refused), and `https:host/x` is the short SSH form to the host `https`.
 
@@ -554,7 +558,8 @@ already uses a set workflow keeps the definition it sealed at creation.
 | --- | --- |
 | [`narsor-cli catalog status`](cli.md#catalog) | What of the sets waits for an approval, and the problems of the last check on your computer. |
 | [`narsor-cli catalog check`](cli.md#catalog) | Fetch the sets to your computer now, with your own git access. |
-| The **Catalog sets** page of the [browser interface](web.md#catalog-sets) | The same list, with **Update now** and **Check now**. |
+| The **Catalog sets** page of the [browser interface](web.md#catalog-sets) | The sets of the approved catalogue, each with its commit. |
+| The [**Catalogue** page](web.md#the-catalogue-page) of the browser interface | What waits for an approval, and **Check for new versions**. |
 
 ### Secrets and credentials
 
@@ -601,12 +606,11 @@ components:
 | The folder must have a `component.yaml`. Without it, the check and the build stop with an error that names the set. | The set says how the component is installed and which secrets it needs. |
 | A new secret, or a new variable or file for it, needs your consent. | A set may not ask for a value without your knowledge. |
 
-In the terminal, `narsor-cli catalog approve` shows the new secret and the
-changed scripts, and asks (see [Consent](cli.md#consent)).
-[*Catalogue*](tui.md#the-catalogue) in the TUI does the same. In the web, only **Check now** gives the consent; an automatic check only warns (see
-[Changes of catalog sets](task-image.md#changes-of-catalog-sets)).
+`narsor-cli catalog approve`, [*Catalogue*](tui.md#the-catalogue) in the TUI
+and the [Catalogue page](web.md#the-catalogue-page) show the new secret and
+the changed scripts, and ask (see [Consent](cli.md#consent)).
 
-`narsor-cli` and the TUI fetch the set to your computer themselves. The web reads
+All three fetch the set to your computer themselves. The old image check reads
 the component from `{catalog}/sets/team/components/glab/` of the catalogue on
 your computer (`server.catalog`). Only a local server writes copies of the
 sets there: on a computer without a local server that fetches the set, it

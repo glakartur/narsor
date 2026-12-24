@@ -9,8 +9,10 @@
 //! - `web.token` — `server`: `narsor-web` holds the server's token and gives
 //!   the browser a session token of its own; `passthrough`: the browser's
 //!   own token goes to the server unchanged;
-//! - `web.image_check` — whether `narsor-web` checks the task image for
-//!   updates (see [`crate::task_image`]); on unless set to `false`.
+//! - `web.image_check` — whether `narsor-web` looks for new versions of the
+//!   catalog sets and the runtime images in the background (see
+//!   [`crate::catalog`]); on unless set to `false`. Without effect in the
+//!   `passthrough` mode, where it never does.
 //!
 //! The rules refuse a start rather than run unsafely:
 //!
@@ -66,7 +68,8 @@ pub struct WebSettings {
     /// Whether the upstream is `client.server` because `web.upstream` is
     /// not set.
     pub upstream_from_client_server: bool,
-    /// Whether the task image check runs (`web.image_check`).
+    /// Whether the background check runs in the server mode
+    /// (`web.image_check`).
     pub image_check: bool,
 }
 

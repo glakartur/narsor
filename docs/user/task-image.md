@@ -102,7 +102,7 @@ that the base was not checked.
 | Client | When it checks |
 | --- | --- |
 | `narsor` (TUI) | At start, in the background: the catalog sets and both runtimes. |
-| `narsor-web` | At start and then periodically, in the background, each runtime, when `web.image_check` is `true` (see [The runtime images in the browser](web.md#the-runtime-images)). |
+| `narsor-web` | At start and then periodically, in the background, each runtime, when `web.image_check` is `true` (see [The Catalogue page](web.md#the-catalogue-page)). |
 | `narsor-cli catalog check` | When you run it: both runtimes. |
 
 An automatic check runs at most once per `client.image.check_interval`

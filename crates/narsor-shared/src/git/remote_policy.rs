@@ -280,9 +280,39 @@ pub fn repository_address(remote: &str) -> String {
     format!("{scheme}{}", &rest[host..])
 }
 
+/// Whether `remote` has a login that can be a secret: a password in any URL,
+/// or a user name in an `http(s)` one, where a token often stands. The user
+/// name of SSH is no secret.
+pub fn has_login(remote: &str) -> bool {
+    let Some((scheme, rest)) = remote.split_once("://") else {
+        return false;
+    };
+    let login = rest
+        .split(['/', '?', '#'])
+        .next()
+        .and_then(|authority| authority.rsplit_once('@'));
+    let is_http = ["http", "https"].contains(&scheme.to_ascii_lowercase().as_str());
+    login.is_some_and(|(user, _)| is_http || user.contains(':'))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_address_with_a_secret_in_it_is_found_and_an_ssh_user_is_none() {
+        for (remote, expected) in [
+            ("https://bot:s3cret@git.example/a.git", true),
+            ("https://glpat-0123456789@git.example/a.git", true),
+            ("ssh://git:s3cret@git.example/a.git", true),
+            ("ssh://git@git.example/a.git", false),
+            ("git@git.example:team/a.git", false),
+            ("https://git.example/a@b.git", false),
+            ("/srv/repos/a@b", false),
+        ] {
+            assert_eq!(has_login(remote), expected, "{remote}");
+        }
+    }
 
     #[test]
     fn a_repository_address_keeps_the_host_and_drops_only_the_credentials() {
