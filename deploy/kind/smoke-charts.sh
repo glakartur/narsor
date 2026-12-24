@@ -207,8 +207,9 @@ EOF
 }
 
 # 4b. The rendered chart gives the controller its environment settings: the
-# catalogue mount, task resources and the task Secret in backend.yaml, the
-# slot limit in the server configuration, and no catalogue backend key.
+# task resources and the task Secret in backend.yaml, the slot limit in the
+# server configuration, and no part of the chart holds a catalogue. Values
+# that the chart removed change nothing.
 check_rendered() {
     local rendered="$WORK/rendered-alice.yaml" expected
     local -a template=(helm template narsor-alice deploy/helm/narsor-instance
@@ -216,15 +217,16 @@ check_rendered() {
         --set user=alice --set oidc.issuer=http://127.0.0.1 --set oidc.audience=narsor-api
         --set 'server.trustedProxies={127.0.0.1/32}')
     "${template[@]}" >"$rendered"
-    "${template[@]}" --set server.catalogInit=null | cmp -s - "$rendered" \
-        || fail "the values of a release older than server.catalogInit render another chart"
-    for expected in 'max_concurrent_tasks: 2' 'catalog_dir: /etc/narsor/catalog' \
+    "${template[@]}" --set server.secretsInit=null \
+        --set server.catalogInit.resources.limits.cpu=1 --set 'catalog.files.x\.yaml=old' \
+        | cmp -s - "$rendered" || fail "the values of an older release render another chart"
+    for expected in 'max_concurrent_tasks: 2' \
         'task_secret: "narsor-task-secrets"' 'max_task_resources:' 'default_task_resources:' \
-        'mountPath: /etc/narsor/catalog' 'value: /etc/narsor/controller/backend.yaml'; do
+        'value: /etc/narsor/controller/backend.yaml'; do
         grep -qF -- "$expected" "$rendered" || fail "the rendered chart has no '$expected'"
     done
-    if grep -qE '^  backend-[^:]*\.yaml:' "$rendered"; then
-        fail "the rendered catalogue still has a backend key"
+    if grep -qE 'narsor-catalog|catalog_dir:|/etc/narsor/catalog|^ +catalog:' "$rendered"; then
+        fail "the rendered chart still holds or reads a catalogue"
     fi
     ok "the rendered chart carries the controller's environment settings"
 }
@@ -242,7 +244,8 @@ check_gateway_rendered() {
         --set login.clientSecret.name=gw-client --set login.clientSecret.key=secret)
     "${base[@]}" "${login[@]}" >"$rendered"
     for expected in '--login-url=https://auth.narsor.example' 'secretName: gw-client' \
-        'host: "auth.narsor.example"' 'hosts: ["auth.narsor.example"]'; do
+        'host: "auth.narsor.example"' 'hosts: ["auth.narsor.example"]' \
+        'nginx.ingress.kubernetes.io/proxy-body-size: 48m'; do
         grep -qF -- "$expected" "$rendered" || fail "the gateway chart has no '$expected'"
     done
     for expected in '' 'login=null'; do
@@ -336,8 +339,8 @@ check_public_port() {
     stop_forward
 }
 
-# 8. The bindings deny a foreign Pod of the controller in a labelled
-# namespace and leave other namespaces alone.
+# 8. The bindings deny a foreign Pod and a foreign ConfigMap of the
+# controller in a labelled namespace and leave other namespaces alone.
 check_admission() {
     local ns=narsor-u-bob output
     step "Admission in $ns"
@@ -354,6 +357,36 @@ check_admission() {
     output="$(probe 1)"
     [[ "$output" == *"narsor-task-pods"*"denied"* ]] || fail "busybox as the controller: $output"
     ok "$ns: a foreign Pod of the controller is denied by narsor-task-pods"
+    as_controller() {
+        kube -n "$ns" "$@" --dry-run=server --as="system:serviceaccount:$ns:narsor-controller" 2>&1 || true
+    }
+    output="$(as_controller create configmap probe-foreign)"
+    [[ "$output" == *"narsor-component-files"*"denied"* ]] || fail "a foreign ConfigMap as the controller: $output"
+    output="$(as_controller create -f - <<'EOF'
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: narsor-component-probe
+  labels: {app.kubernetes.io/managed-by: narsor, narsor.dev/component: component-files}
+immutable: true
+EOF
+)"
+    [[ "$output" == *"created"* ]] || fail "the ConfigMap of a component as the controller: $output"
+    output="$(as_controller delete configmap narsor-controller-config --wait=false)"
+    [[ "$output" == *"narsor-controller-delete-guard"*"denied"* ]] \
+        || fail "a delete of narsor-controller-config as the controller: $output"
+    ok "$ns: the controller creates and deletes only the ConfigMaps of component files"
+    output="$(as_controller create -f - <<'EOF'
+apiVersion: v1
+kind: Secret
+metadata:
+  name: probe-token
+  annotations: {kubernetes.io/service-account.name: default}
+type: kubernetes.io/service-account-token
+EOF
+)"
+    [[ "$output" == *"narsor-launch-secrets"*"denied"* ]] || fail "a token Secret as the controller: $output"
+    ok "$ns: the controller cannot make a service-account token"
     output="$(kube -n default run probe-default --image=busybox --restart=Never --dry-run=server 2>&1)" \
         || fail "a Pod outside the Narsor namespaces was refused: $output"
     ok "default: a Pod outside the Narsor namespaces is admitted"
@@ -363,16 +396,14 @@ check_admission() {
 check_seed_kept() {
     local ns=narsor-u-alice seed
     step "Seed kept in $ns"
-    kube -n "$ns" patch configmap narsor-catalog --type merge \
+    kube -n "$ns" patch configmap narsor-controller-config --type merge \
         -p '{"data": {"notes.txt": "edited by the user"}}' >/dev/null
     for seed in false true; do
         helm --kube-context "$CONTEXT" upgrade narsor-alice deploy/helm/narsor-instance \
             -n "$SYSTEM_NS" --reuse-values --set seed="$seed" >/dev/null
-        [[ "$(kube -n "$ns" get configmap narsor-catalog -o jsonpath='{.data.notes\.txt}')" \
-            == "edited by the user" ]] || fail "the catalogue edit is gone after the upgrade with seed=$seed"
-        kube -n "$ns" get configmap narsor-controller-config >/dev/null 2>&1 \
-            || fail "narsor-controller-config is gone after the upgrade with seed=$seed"
-        ok "$ns: the user's catalogue edit survives helm upgrade with seed=$seed"
+        [[ "$(kube -n "$ns" get configmap narsor-controller-config -o jsonpath='{.data.notes\.txt}')" \
+            == "edited by the user" ]] || fail "the user's edit is gone after the upgrade with seed=$seed"
+        ok "$ns: the user's edit survives helm upgrade with seed=$seed"
     done
 }
 

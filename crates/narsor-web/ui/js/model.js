@@ -91,6 +91,7 @@ export function stateIcon(task) {
     state === 'queued' &&
     (queueReason === 'controller_offline' ||
       queueReason === 'docker_not_answering' ||
+      queueReason === 'catalogue_missing' ||
       queueReason === 'task_image_missing' ||
       queueReason === 'backend_unknown');
   if (queueBlocked || ((state === 'running' || autoResume) && controllerOffline(task))) {
@@ -273,8 +274,10 @@ export function queueText(task) {
       return 'waits for Docker on the controller';
     case 'admitted':
       return 'accepted, waiting to start';
+    case 'catalogue_missing':
+      return 'waiting for an approved catalogue';
     case 'task_image_missing':
-      return 'waiting for a published task image';
+      return 'waiting for a catalogue with a task image';
     case 'backend_unknown':
       return 'backend unknown';
     default:

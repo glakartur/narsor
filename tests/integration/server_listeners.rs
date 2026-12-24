@@ -66,7 +66,6 @@ async fn network_server_with(
     fs::create_dir_all(&catalog).unwrap();
     fs::create_dir_all(&state).unwrap();
     let handle = serve(
-        catalog,
         ApiServices {
             control: Some(Arc::new(control_plane(&state))),
             local_controller_listener,
@@ -173,6 +172,51 @@ async fn each_listener_serves_only_its_own_routes() {
         (internal, "GET", "/runner/v1/poll", false, Served),
         (internal, "POST", "/observer/v1/worker/claim", false, Served),
         (internal, "GET", "/control/v1/tasks", false, Status(404)),
+        // The approval of the catalogue is the owner's, and only here.
+        (public, "GET", "/control/v1/catalogue", true, Status(401)),
+        (
+            public,
+            "GET",
+            "/control/v1/catalogue/versions/1",
+            true,
+            Status(401),
+        ),
+        (
+            public,
+            "POST",
+            "/control/v1/catalogue/versions",
+            true,
+            Status(401),
+        ),
+        (
+            public,
+            "POST",
+            "/control/v1/catalogue/restore",
+            true,
+            Status(401),
+        ),
+        (internal, "GET", "/control/v1/catalogue", false, Status(404)),
+        (
+            internal,
+            "GET",
+            "/control/v1/catalogue/versions/1",
+            false,
+            Status(404),
+        ),
+        (
+            internal,
+            "POST",
+            "/control/v1/catalogue/versions",
+            false,
+            Status(404),
+        ),
+        (
+            internal,
+            "POST",
+            "/control/v1/catalogue/restore",
+            false,
+            Status(404),
+        ),
         (internal, "GET", "/auth/v1/whoami", false, Status(404)),
     ])
     .await;
@@ -217,6 +261,14 @@ async fn the_local_controller_gets_a_loopback_listener_of_its_own_with_machine_r
         (own, "POST", "/observer/v1/worker/claim", false, Served),
         (own, "GET", "/internal/v1/ready", false, Status(404)),
         (own, "GET", "/control/v1/tasks", false, Status(404)),
+        (own, "GET", "/control/v1/catalogue", false, Status(404)),
+        (
+            own,
+            "POST",
+            "/control/v1/catalogue/versions",
+            false,
+            Status(404),
+        ),
         (own, "GET", "/auth/v1/whoami", false, Status(404)),
     ])
     .await;

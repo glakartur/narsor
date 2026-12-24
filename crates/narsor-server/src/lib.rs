@@ -4,7 +4,7 @@ pub mod api;
 pub mod auth_gate;
 pub mod bootstrap;
 pub mod capabilities;
-pub mod catalog_sets;
+pub mod catalogue;
 pub mod child_process;
 pub mod controller_protocol;
 pub mod gateway_secret;

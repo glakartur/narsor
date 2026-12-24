@@ -271,15 +271,7 @@ impl<T: ContractTarget> Harness<T> {
             axum::serve(listener, router).await.expect("serve");
         });
         if let Some(record) = target.task_image() {
-            service
-                .publish_task_image(
-                    narsor_protocol::controller::RuntimeKind::Runner,
-                    narsor_protocol::controller::PublishTaskImageRequest {
-                        expected_generation: None,
-                        record,
-                    },
-                )
-                .expect("publish the task image");
+            crate::environment_support::publish(&state, &record);
         }
         let policy = auto_resume.then(|| spawn_policy(Arc::clone(&service)));
         let probe = Probed::new(target.backend());
@@ -1820,6 +1812,11 @@ pub async fn a_reader_that_cannot_start_leaves_the_task_alone<T: ContractTarget>
 
     // Later attempts get through.
     h.running_reader("task-1").await;
+    // The reader is visible a moment before the probe counts it.
+    h.wait_counters("the reader's creation to be counted", |c| {
+        c.readers_created >= 1
+    })
+    .await;
     let counters = h.counters();
     assert!(counters.reader_start_calls >= 3, "{counters:?}");
     assert_eq!(counters.readers_created, 1, "{counters:?}");
@@ -1859,6 +1856,11 @@ pub async fn a_reader_that_dies_is_replaced_while_it_is_wanted<T: ContractTarget
             .any(|o| matches!(o, Observation::WorkloadLost { .. })),
         "the death of a reader is not reported"
     );
+    // The reader is visible a moment before the probe counts it.
+    h.wait_counters("the reader's creation to be counted", |c| {
+        c.readers_created >= 2
+    })
+    .await;
     let counters = h.counters();
     assert_eq!(counters.readers_created, 2, "{counters:?}");
     assert!(counters.never_two_runners_on_one_storage(), "{counters:?}");

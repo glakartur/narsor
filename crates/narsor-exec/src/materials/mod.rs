@@ -63,6 +63,8 @@ use crate::persistence::PersistenceError;
 
 pub use bundle::Bundle;
 pub use local::{write_files, WriteMode};
+pub(crate) use narsor_catalog::digest::hex;
+pub use narsor_catalog::digest::sha256_hex;
 pub use narsor_protocol::api::{
     MaterialAnnouncement, MaterialFile, MaterialListResponse, MaterialOrigin, MaterialSummary,
     MaterialUploadResponse, MaterialView, UploadManifest, BUNDLE_CONTENT_TYPE,
@@ -275,22 +277,6 @@ pub fn manifest_digest(files: &[MaterialFile]) -> String {
     sorted.sort_by(|a, b| a.path.cmp(&b.path));
     let value = serde_json::json!({ "files": sorted });
     crate::domain::canonical_sha256(&value)
-}
-
-/// Lowercase hex SHA-256 of `bytes`.
-pub fn sha256_hex(bytes: &[u8]) -> String {
-    use sha2::Digest as _;
-    hex(&sha2::Sha256::digest(bytes))
-}
-
-pub(crate) fn hex(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-    bytes
-        .iter()
-        .fold(String::with_capacity(64), |mut out, byte| {
-            let _ = write!(out, "{byte:02x}");
-            out
-        })
 }
 
 /// Whether `value` is a lowercase hex SHA-256.

@@ -1,6 +1,7 @@
 //! What a runner reads: its snapshot, its long-poll and the acknowledgements
 //! of what it delivered.
 
+use std::cell::OnceCell;
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Utc};
@@ -117,11 +118,13 @@ impl ProtocolService {
                 .pending_input
                 .as_ref()
                 .is_some_and(|pending| Some(pending.id.as_str()) != known_episode);
-        let catalog = begins_episode.then(|| self.automation_catalog());
-        let entry_scripts = |queue: &str| match &catalog {
-            Some(catalog) => gate_scripts(catalog, queue),
-            None => gate_scripts(&self.automation_catalog(), queue),
-        };
+        let catalogue = self.catalogue();
+        let read = OnceCell::new();
+        let catalog = || read.get_or_init(|| self.automation_catalog(&catalogue));
+        if begins_episode {
+            catalog();
+        }
+        let entry_scripts = |queue: &str| gate_scripts(catalog(), queue);
         let mut outcome = self.control.record_runner_snapshot_with(
             &known.task_id,
             incarnation,
@@ -130,7 +133,7 @@ impl ProtocolService {
             grace,
             Some(&entry_scripts),
         )?;
-        self.follow_gate_episode(&outcome.task, &outcome.gate_change, catalog.as_ref());
+        self.follow_gate_episode(&outcome.task, &outcome.gate_change, read.get());
         // Also after a snapshot that changed nothing: a heartbeat is not
         // written, so the wait it reports is planned here when the record
         // has none yet. That is a change of the record, and it is announced

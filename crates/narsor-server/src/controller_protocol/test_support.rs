@@ -1,74 +1,65 @@
 //! Test doubles shared by the HTTP tests of the protocol routes.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
-use narsor_engine::automations::{
-    AutomationCatalog, AutomationCatalogError, AutomationCatalogLoad, AutomationScript, HookPhase,
+use chrono::DateTime;
+use narsor_protocol::controller::{
+    CatalogueContent, CatalogueManifest, RuntimeKind, TaskImageRecord, CATALOGUE_MANIFEST_FORMAT,
 };
-use narsor_engine::domain::WorkflowDefinition;
+
+use narsor_engine::catalogue::CatalogueSnapshot;
+use narsor_engine::domain::TaskLaunchSpec;
 use narsor_engine::environment::{LaunchError, LaunchIntent, LaunchResolver};
-use serde_json::json;
 
-/// Launches nothing, and serves the automation catalogue under
-/// `catalog`: these routes are tested on their gates and refusals.
+/// Launches nothing, and serves the files under `catalog` as they are now, as
+/// the approved version with the image records of `images`.
+#[derive(Clone)]
 pub(crate) struct NoLaunches {
-    pub(crate) catalog: PathBuf,
+    catalog: PathBuf,
+    images: Arc<Mutex<BTreeMap<RuntimeKind, TaskImageRecord>>>,
 }
 
-/// The refusal of a resolver that launches nothing.
-fn no_launch() -> LaunchError {
-    LaunchError::UnsupportedWorkspace("this test launches no task".to_string())
-}
-
-impl LaunchResolver for NoLaunches {
-    fn resolve(
-        &self,
-        _intent: &LaunchIntent,
-    ) -> Result<narsor_engine::domain::TaskLaunchSpec, LaunchError> {
-        Err(no_launch())
-    }
-
-    fn has_repository(&self, _id: &str) -> Result<bool, LaunchError> {
-        Ok(false)
-    }
-
-    fn workflow_definition(&self, workflow_id: &str) -> Result<WorkflowDefinition, LaunchError> {
-        if workflow_id == "triage" {
-            Ok(triage())
-        } else {
-            Err(LaunchError::UnknownWorkflow {
-                workflow: workflow_id.to_string(),
-                message: "not in the catalogue".to_string(),
-            })
+impl NoLaunches {
+    pub(crate) fn over(catalog: PathBuf) -> Self {
+        Self {
+            catalog,
+            images: Arc::default(),
         }
     }
 
-    fn automation_catalog(&self) -> AutomationCatalogLoad {
-        AutomationCatalog::new(&self.catalog).load()
-    }
-
-    fn set_fetch_secrets(&self) -> Option<std::collections::BTreeSet<String>> {
-        AutomationCatalog::new(&self.catalog).fetch_secrets()
-    }
-
-    fn automation_script(
-        &self,
-        automation: &str,
-        phase: HookPhase,
-    ) -> Result<AutomationScript, AutomationCatalogError> {
-        AutomationCatalog::new(&self.catalog).script(automation, phase)
+    /// Makes `record` the image of `kind` in the active version.
+    pub(crate) fn set_image(&self, kind: RuntimeKind, record: TaskImageRecord) {
+        self.images.lock().unwrap().insert(kind, record);
     }
 }
 
-/// The `triage` workflow the `jira-intake` queue creates tasks of.
-pub(super) fn triage() -> WorkflowDefinition {
-    serde_json::from_value(json!({
-        "id": "triage",
-        "name": "triage",
-        "version": 1,
-        "inputs": [{"name": "ticket", "required": true}],
-        "states": {},
-        "initial_state": "start",
-    }))
-    .unwrap()
+impl LaunchResolver for NoLaunches {
+    fn catalogue(&self) -> Arc<CatalogueSnapshot> {
+        let manifest = CatalogueManifest {
+            format: CATALOGUE_MANIFEST_FORMAT,
+            number: 1,
+            base: None,
+            activated_at: DateTime::UNIX_EPOCH,
+            content: CatalogueContent {
+                images: self.images.lock().unwrap().clone(),
+                ..CatalogueContent::default()
+            },
+        };
+        Arc::new(CatalogueSnapshot::of_version(
+            self.catalog.clone(),
+            manifest,
+        ))
+    }
+
+    fn resolve(
+        &self,
+        _catalogue: &CatalogueSnapshot,
+        _intent: &LaunchIntent,
+    ) -> Result<TaskLaunchSpec, LaunchError> {
+        Err(LaunchError::UnsupportedWorkspace(
+            "this test launches no task".to_string(),
+        ))
+    }
 }

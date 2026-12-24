@@ -102,11 +102,12 @@ impl ProtocolService {
         }
     }
 
-    /// The scheduler's input: the task budget, the task image and the
+    /// The scheduler's input: the task budget, the catalogue, the task image and the
     /// controller's Docker as they are now.
     pub(crate) fn scheduling_policy(&self) -> SchedulingPolicy {
         SchedulingPolicy {
             max_concurrent_tasks: self.shared_limit(),
+            catalogue_missing: self.catalogue_missing(),
             task_image_missing: self.task_image_missing(),
             docker_down: self.controller_docker_down(),
         }

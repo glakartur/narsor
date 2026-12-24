@@ -12,9 +12,15 @@ use narsor_engine::controller_protocol::ProtocolService;
 use narsor_engine::orchestration::ControlPlane;
 use narsor_engine::persistence::ServerStatePaths;
 use narsor_server::api::{start_with_services, ApiHandle, ApiServices};
+use narsor_web::catalog::CatalogueService;
 use narsor_web::gateway::{Gateway, Upstream};
 use narsor_web::settings::TokenMode;
-use reqwest::{redirect, StatusCode};
+use reqwest::{redirect, Method, StatusCode};
+use serde_json::{json, Value};
+
+use crate::catalogue_approval::{
+    fill_with_set, workflow, Computer, Instance, SetRepository, TempDir,
+};
 
 const SESSION: &str = "session-token-of-the-test";
 
@@ -43,31 +49,41 @@ async fn server(root: &TempRoot) -> ApiHandle {
         ControlPlane::new(ServerStatePaths::new(&state)),
         crate::environment_support::seeded_resolver(&state),
     );
-    start_with_services(
-        catalog,
-        ApiServices {
-            control: Some(Arc::new(control)),
-            ..ApiServices::default()
-        },
-    )
+    start_with_services(ApiServices {
+        control: Some(Arc::new(control)),
+        ..ApiServices::default()
+    })
     .await
     .expect("start the server")
 }
 
 /// `narsor-web` on an ephemeral loopback port in front of `server`.
 async fn web(server: &ApiHandle, mode: TokenMode) -> SocketAddr {
+    let access = (
+        format!("http://{}", server.addr()),
+        server.token().to_string(),
+    );
+    web_with(access, mode, None).await
+}
+
+/// `narsor-web` in front of the server at `(url, token)`, with the approval
+/// of `catalogue`.
+async fn web_with(
+    (url, token): (String, String),
+    mode: TokenMode,
+    catalogue: Option<CatalogueService>,
+) -> SocketAddr {
     // The client holds the server's real token in both modes, so the test
     // of the passthrough mode proves this token is never lent to a browser.
-    let token = server.token().to_string();
-    let client = ApiClient::remote(
-        &format!("http://{}", server.addr()),
-        TokenSource::Static(token),
-    )
-    .expect("a loopback client");
+    let client = ApiClient::remote(&url, TokenSource::Static(token)).expect("a loopback client");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let session = (mode == TokenMode::Server).then(|| SESSION.to_string());
-    let app = Gateway::new(Upstream::fixed(client), mode, session, address.port()).router();
+    let mut gateway = Gateway::new(Upstream::fixed(client), mode, session, address.port());
+    if let Some(service) = catalogue {
+        gateway = gateway.with_catalogue(service);
+    }
+    let app = gateway.router();
     tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
@@ -315,7 +331,7 @@ async fn the_queue_reads_go_through_and_the_observer_management_routes_are_gone(
 }
 
 #[tokio::test]
-async fn the_catalog_sets_page_is_served_and_its_routes_go_through() {
+async fn the_catalog_sets_page_is_served_and_the_old_routes_are_unknown() {
     let root = TempRoot::new();
     let server = server(&root).await;
     let base = format!("http://{}", web(&server, TokenMode::Server).await);
@@ -327,25 +343,419 @@ async fn the_catalog_sets_page_is_served_and_its_routes_go_through() {
         store.contains("#/catalog-sets"),
         "store.js knows its address"
     );
+    // The page reads the approved sets, and nothing in it updates one.
     let sets = served(&base, "/ui/js/ui/sets.js").await;
-    assert!(sets.contains("Update now"), "sets.js offers the update");
+    assert!(sets.contains("approvedCatalogue") && !sets.contains("Update now"));
+
+    // The gateway passes the read to the server, which has no such route any
+    // more. It does not pass the update.
+    let read = http()
+        .get(format!("{base}/control/v1/catalog-sets"))
+        .bearer_auth(SESSION)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(read.status(), StatusCode::NOT_FOUND);
+    let update = http()
+        .post(format!("{base}/control/v1/catalog-sets/update"))
+        .json(&json!({ "prefix": "team" }))
+        .bearer_auth(SESSION)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(update.status(), StatusCode::NOT_FOUND);
+    server.shutdown().await;
+}
+
+// ---------------------------------------------------------------------
+// The approval of the catalogue
+// ---------------------------------------------------------------------
+
+/// A computer of the owner with its `narsor-web`, in front of a real server.
+struct Owner {
+    computer: Computer,
+    instance: Arc<Instance>,
+    repository: Arc<SetRepository>,
+    service: CatalogueService,
+    /// The routes of the approval.
+    base: String,
+    _root: TempDir,
+}
+
+/// What `narsor-web` answered: the status, and the JSON or `null`.
+type Answered = (StatusCode, Value);
+
+impl Owner {
+    async fn new(mode: TokenMode) -> Self {
+        let root = TempDir::new();
+        let instance = Instance::start(root.0.join("server")).await;
+        let repository = SetRepository::new(&root.0);
+        let computer = Computer::at(
+            &root.0,
+            "owner",
+            "https://narsor.example.com",
+            instance.clone(),
+            Some(repository.clone()),
+        );
+        let service = CatalogueService::new(computer.client.clone());
+        let web = web_with(instance.access(), mode, Some(service.clone())).await;
+        Self {
+            computer,
+            instance,
+            repository,
+            service,
+            base: format!("http://{web}/gateway/v1/catalog"),
+            _root: root,
+        }
+    }
+
+    async fn ask(&self, method: Method, route: &str, body: Option<Value>) -> Answered {
+        let mut request = http()
+            .request(method, format!("{}{route}", self.base))
+            .bearer_auth(SESSION);
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        let answer = request.send().await.unwrap();
+        let status = answer.status();
+        (status, answer.json().await.unwrap_or(Value::Null))
+    }
+
+    async fn get(&self, route: &str) -> Value {
+        let (status, body) = self.ask(Method::GET, route, None).await;
+        assert_eq!(status, StatusCode::OK, "{route}: {body}");
+        body
+    }
+
+    async fn post(&self, route: &str, body: Value) -> Answered {
+        self.ask(Method::POST, route, Some(body)).await
+    }
+
+    /// The id of the present proposal without the choices `without`.
+    async fn proposal(&self, without: &str) -> Value {
+        self.get(&format!("?without={without}")).await["proposal"]["id"].clone()
+    }
+
+    async fn approve_present(&self) {
+        let body = json!({ "proposal": self.proposal("").await, "without": [], "consents": [] });
+        assert_eq!(
+            self.post("/approve", body).await.0,
+            StatusCode::ACCEPTED,
+            "the approval starts"
+        );
+        self.computer.client.wait_job().await;
+    }
+}
+
+/// Every route of the approval, with a body that it would take.
+fn catalogue_routes() -> Vec<(Method, &'static str, Value)> {
+    let approval = json!({ "proposal": "x", "without": [], "consents": [] });
+    let unsent = json!({ "built_at": "2026-12-22T10:00:00Z" });
+    let version = json!({ "expected": { "number": 1, "manifest_digest": "sha256:x" } });
+    vec![
+        (Method::GET, "", Value::Null),
+        (Method::GET, "/status", Value::Null),
+        (Method::GET, "/job", Value::Null),
+        (Method::GET, "/note", Value::Null),
+        (Method::GET, "/branches?repository=team/app", Value::Null),
+        (Method::GET, "/restore", Value::Null),
+        (
+            Method::POST,
+            "/address",
+            json!({ "known": "a", "now": "b" }),
+        ),
+        (Method::POST, "/check", json!({})),
+        (
+            Method::POST,
+            "/consents",
+            json!({ "without": [], "consents": ["x"] }),
+        ),
+        (
+            Method::POST,
+            "/skip",
+            json!({ "proposal": "x", "without": [], "choice": "runtime-runner" }),
+        ),
+        (Method::POST, "/approve", approval),
+        (Method::POST, "/cancel", json!({})),
+        (Method::POST, "/unsent/send", unsent.clone()),
+        (Method::POST, "/unsent/discard", unsent),
+        (Method::POST, "/merge", json!({})),
+        (Method::POST, "/download", json!({})),
+        (Method::POST, "/example", json!({})),
+        (
+            Method::POST,
+            "/resolve",
+            json!({ "item": "workflow/build" }),
+        ),
+        (Method::POST, "/restore", version),
+        (
+            Method::POST,
+            "/repositories",
+            json!({ "id": "app", "remote": "https://git.example/app.git" }),
+        ),
+        (Method::DELETE, "/repositories/app", Value::Null),
+    ]
+}
+
+#[tokio::test]
+async fn no_catalogue_route_does_anything_for_a_stranger_or_another_site() {
+    let owner = Owner::new(TokenMode::Server).await;
+    let (_, servers_token) = owner.instance.access();
+    for (method, route, body) in catalogue_routes() {
+        let url = format!("{}{route}", owner.base);
+        let request = || http().request(method.clone(), &url).json(&body);
+        for (asked, expected) in [
+            (request(), StatusCode::UNAUTHORIZED),
+            (request().bearer_auth("wrong"), StatusCode::UNAUTHORIZED),
+            (
+                request().bearer_auth(&servers_token),
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                request()
+                    .bearer_auth(SESSION)
+                    .header("origin", "https://evil.example"),
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                request()
+                    .bearer_auth(SESSION)
+                    .header("host", "evil.example"),
+                StatusCode::FORBIDDEN,
+            ),
+        ] {
+            let status = asked.send().await.unwrap().status();
+            assert_eq!(status, expected, "{method} {route}");
+        }
+    }
+    assert_eq!(owner.get("/job").await, Value::Null);
+    assert_eq!(owner.repository.fetches(), 0);
     assert!(
-        !sets.contains("innerHTML"),
-        "sets.js shows the server's text as text"
+        !owner.computer.folder.exists(),
+        "no example, no download and no repository was written"
+    );
+}
+
+#[tokio::test]
+async fn the_passthrough_mode_has_no_catalogue_route_and_passes_no_write_on() {
+    let owner = Owner::new(TokenMode::Passthrough).await;
+    let (_, servers_token) = owner.instance.access();
+    let ask = |method: Method, url: String, body: Value| {
+        let request = http().request(method, url).json(&body);
+        request.bearer_auth(&servers_token).send()
+    };
+    for (method, route, body) in catalogue_routes() {
+        let url = format!("{}{route}", owner.base);
+        let answer = ask(method.clone(), url, body).await.unwrap();
+        assert_eq!(answer.status(), StatusCode::NOT_FOUND, "{method} {route}");
+    }
+    assert!(!owner.computer.folder.exists());
+
+    let control = owner
+        .base
+        .replace("/gateway/v1/catalog", "/control/v1/catalogue");
+    let read = ask(Method::GET, control.clone(), Value::Null)
+        .await
+        .unwrap();
+    assert_eq!(read.status(), StatusCode::OK, "the active version is shown");
+    for route in ["/versions", "/restore", "//versions", "/%76ersions"] {
+        let write = ask(Method::POST, format!("{control}{route}"), json!({}));
+        assert_eq!(
+            write.await.unwrap().status(),
+            StatusCode::NOT_FOUND,
+            "{route}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_approval_takes_only_what_the_page_showed() {
+    let owner = Owner::new(TokenMode::Server).await;
+    fill_with_set(&owner.computer);
+    // The set was never fetched, so it stays out.
+    owner.computer.write(
+        "runtime/runtime-runner.yaml",
+        "base: debian:trixie-slim\ncomponents: [tool]\n",
+    );
+    let shown = owner.get("?without=team").await;
+    let consents: Vec<&Value> = shown["proposal"]["waiting"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|waiting| waiting["blocks_approval"] == true)
+        .map(|waiting| &waiting["id"])
+        .collect();
+    assert_eq!(consents.len(), 1, "the scripts of one component");
+    let id = shown["proposal"]["id"].clone();
+    let with = |id: &Value, without: Value, consents: Value| json!({ "proposal": id, "without": without, "consents": consents });
+
+    let whole = with(&id, json!(["team"]), json!(consents));
+    let mut large = whole.clone();
+    large["consents"] = json!(["x".repeat(70_000)]);
+    let mut extra = whole.clone();
+    extra["agree_to_all"] = json!(true);
+    for (name, body, status, code) in [
+        (
+            "without its consent",
+            with(&id, json!(["team"]), json!([])),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            json!("catalog_refused"),
+        ),
+        (
+            "with another selection",
+            with(&id, json!([]), json!(consents)),
+            StatusCode::CONFLICT,
+            json!("catalog_changed"),
+        ),
+        (
+            "with a consent that was not shown",
+            with(&id, json!(["team"]), json!([consents[0], "sha256:other"])),
+            StatusCode::CONFLICT,
+            json!("catalog_changed"),
+        ),
+        (
+            "to everything",
+            with(&id, json!(["team"]), json!("all")),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Value::Null,
+        ),
+        (
+            "with an unknown field",
+            extra,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Value::Null,
+        ),
+        (
+            "that is too large",
+            large,
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Value::Null,
+        ),
+    ] {
+        let (answered, body) = owner.post("/approve", body).await;
+        assert_eq!((answered, &body["code"]), (status, &code), "{name}");
+    }
+
+    owner
+        .computer
+        .write("workflows/build.yaml", &workflow("build", 2));
+    let (status, body) = owner.post("/approve", whole).await;
+    assert_eq!(
+        (status, &body["code"]),
+        (StatusCode::CONFLICT, &json!("catalog_changed"))
+    );
+    assert_eq!(owner.get("/job").await, Value::Null, "nothing started");
+
+    let present = with(
+        &owner.proposal("team").await,
+        json!(["team"]),
+        json!(consents),
+    );
+    assert_eq!(
+        owner.post("/approve", present).await.0,
+        StatusCode::ACCEPTED
+    );
+    owner.computer.client.wait_job().await;
+    assert_eq!(owner.get("/job").await["result"]["result"], "approved");
+    assert_eq!(owner.instance.active().await.number, 1);
+}
+
+#[tokio::test]
+async fn a_new_page_shows_the_running_approval_and_the_end_of_narsor_web_stops_it() {
+    let owner = Owner::new(TokenMode::Server).await;
+    owner
+        .computer
+        .write("runtime/runtime-runner.yaml", "base: debian:trixie-slim\n");
+    owner.computer.hold_builds(true);
+    let body = json!({ "proposal": owner.proposal("").await, "without": [], "consents": [] });
+    let (status, _) = owner.post("/approve", body.clone()).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+
+    // The request of the first page is over; each request is a new page.
+    let mut view = owner.computer.client.follow_job().unwrap();
+    view.wait_for(|job| !job.output.is_empty()).await.unwrap();
+    let job = owner.get("").await["job"].clone();
+    assert_eq!(job["step"], "images");
+    assert_eq!(job["can_cancel"], true);
+    assert_eq!(owner.get("/job").await, job);
+    let (status, refused) = owner.post("/approve", body).await;
+    assert_eq!(
+        (status, &refused["code"]),
+        (StatusCode::CONFLICT, &json!("catalog_busy"))
     );
 
-    // The gateway passes both routes to the server, which here updates no
-    // sets and says so (not a 404 of the gateway).
-    for request in [
-        http().get(format!("{base}/control/v1/catalog-sets")),
-        http()
-            .post(format!("{base}/control/v1/catalog-sets/update"))
-            .json(&serde_json::json!({ "prefix": "team" })),
-    ] {
-        let answer = request.bearer_auth(SESSION).send().await.unwrap();
-        assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
-        let body: serde_json::Value = answer.json().await.unwrap();
-        assert_eq!(body["code"], "catalog_sets_unavailable");
+    owner.service.shutdown().await;
+    assert_eq!(owner.get("/job").await["result"]["result"], "cancelled");
+}
+
+#[tokio::test]
+async fn an_old_page_acts_on_nothing_that_it_did_not_show() {
+    let owner = Owner::new(TokenMode::Server).await;
+    owner
+        .computer
+        .write("workflows/wf.yaml", &workflow("wf", 1));
+    owner.approve_present().await;
+    owner
+        .computer
+        .write("workflows/wf.yaml", &workflow("wf", 2));
+    owner.approve_present().await;
+
+    let mut expected = owner.get("/restore").await["expected"].clone();
+    for (route, body) in catalogue_routes()
+        .into_iter()
+        .filter(|(method, _, _)| *method == Method::POST)
+        .filter(|(_, route, _)| {
+            [
+                "/address",
+                "/skip",
+                "/unsent/send",
+                "/unsent/discard",
+                "/restore",
+            ]
+            .contains(route)
+        })
+        .map(|(_, route, body)| (route, body))
+    {
+        let (status, body) = owner.post(route, body).await;
+        assert_eq!(
+            (status, &body["code"]),
+            (StatusCode::CONFLICT, &json!("catalog_changed")),
+            "{route}"
+        );
     }
-    server.shutdown().await;
+    assert_eq!(owner.instance.active().await.number, 2);
+
+    let (status, _) = owner
+        .post("/restore", json!({ "expected": expected.take() }))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(owner.instance.active().await.number, 3);
+}
+
+#[tokio::test]
+async fn a_repository_changes_only_the_folder_and_waits_for_an_approval() {
+    let owner = Owner::new(TokenMode::Server).await;
+    let repository = json!({ "id": "app", "remote": "https://git.example/app.git" });
+    let (status, _) = owner.post("/repositories", repository.clone()).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "no folder");
+
+    owner
+        .computer
+        .write("workflows/wf.yaml", &workflow("wf", 1));
+    owner.approve_present().await;
+    assert_eq!(owner.get("/note").await, Value::Null);
+    let (status, _) = owner.post("/repositories", repository).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(owner.get("/note").await["items"], json!(["repository/app"]));
+    assert_eq!(owner.instance.active().await.number, 1);
+
+    // Its branches are for the server to list: this route is only for sets.
+    let (status, _) = owner
+        .ask(Method::GET, "/branches?repository=app", None)
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let removed = owner.ask(Method::DELETE, "/repositories/app", None).await;
+    assert_eq!(removed.0, StatusCode::OK);
+    assert_eq!(owner.get("/note").await, Value::Null);
 }

@@ -12,8 +12,10 @@
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use clap::Parser as _;
+use narsor_catalog_client::ClientOptions;
 use narsor_controller::local::LocalArgs;
 use narsor_engine::config::cascade::ConfigCascade;
 use narsor_engine::config::local_controller;
@@ -160,6 +162,48 @@ fn server_directories_are_relative_to_the_root_unless_absolute() {
     }
 }
 
+#[test]
+fn the_catalogue_folder_of_the_clients_is_their_own_setting() {
+    let root = TempRoot::new();
+    for (file, expected, is_set) in [
+        ("", "/srv/narsor/catalog", false),
+        // The removed setting is named in a warning, and never read.
+        ("server:\n  catalog: old\n", "/srv/narsor/catalog", false),
+        (
+            "server:\n  catalog: old\nclient:\n  catalog: mine\n",
+            "/srv/narsor/mine",
+            true,
+        ),
+        (
+            "client:\n  catalog: /home/ann/catalogue\n",
+            "/home/ann/catalogue",
+            true,
+        ),
+    ] {
+        root.user_config(&format!("global:\n  root: /srv/narsor\n{file}"));
+        for scope in [Scope::WEB, Scope::TUI, Scope::CLI] {
+            let resolved = root.resolve(&Flags::default(), &[], scope);
+            assert!(resolved.is_ok(), "{scope:?}: {:?}", resolved.errors());
+            assert_eq!(
+                resolved.client_catalog(),
+                Path::new(expected),
+                "{scope:?} {file}"
+            );
+            let from_file = matches!(resolved.source(SettingKey::ClientCatalog), Source::File(_));
+            assert_eq!(from_file, is_set, "{scope:?} {file}");
+        }
+    }
+
+    root.user_config("server:\n  catalog: old\n");
+    let resolved = root.resolve(&Flags::default(), &[], Scope::SERVER);
+    let warning = narsor_engine::config::legacy::warning(&resolved, &Default::default())
+        .expect("a warning about the removed setting");
+    assert!(
+        warning.contains("server.catalog") && warning.contains("client.catalog"),
+        "{warning}"
+    );
+}
+
 /// `narsor-controller local` as the server starts it, for parsing the
 /// arguments the server hands it.
 #[derive(Debug, clap::Parser)]
@@ -246,7 +290,6 @@ fn the_root_flag_alone_moves_every_server_directory() {
         Scope::SERVER,
     );
 
-    assert_eq!(resolved.catalog_dir(), Path::new("/x"));
     assert_eq!(resolved.state_dir(), Path::new("/x/state"));
     assert_eq!(resolved.work_dir(), Path::new("/x/work"));
     assert_eq!(
@@ -266,9 +309,8 @@ fn with_nothing_anywhere_every_scoped_setting_is_built_in_and_nothing_fails() {
         assert_eq!(resolved.source(setting), &Source::BuiltIn, "{setting}");
     }
     assert_eq!(
-        resolved.catalog_dir().to_string_lossy(),
-        "./.narsor",
-        "the built-in catalogue is the root itself, not ./.narsor/."
+        resolved.client_catalog().to_string_lossy(),
+        "./.narsor/catalog"
     );
     assert_eq!(resolved.state_dir().to_string_lossy(), "./.narsor/state");
     assert_eq!(resolved.agent_harness(), "claude-code");
@@ -509,6 +551,24 @@ fn local_tasks_run_as_host_processes_unless_the_controller_section_says_docker()
     );
 }
 
+/// Like every removed key of the tree: an old file still loads, and the key
+/// is no setting any more. A key that never existed is refused.
+#[test]
+fn the_removed_repository_address_mode_is_ignored_and_no_setting_any_more() {
+    let root = TempRoot::new();
+    let key = "controller.local.remote_repositories";
+    assert_eq!(SettingKey::from_key(key), None);
+
+    root.user_config("controller:\n  local:\n    mode: docker\n    remote_repositories: trust\n");
+    let resolved = root.resolve(&Flags::default(), &[], Scope::CONTROLLER);
+    assert!(resolved.is_ok(), "{:?}", resolved.errors());
+
+    root.user_config("controller:\n  local:\n    remote_repository: trust\n");
+    let resolved = root.resolve(&Flags::default(), &[], Scope::CONTROLLER);
+    let keys: Vec<_> = resolved.errors().iter().filter_map(|e| e.key()).collect();
+    assert_eq!(keys, vec!["controller.local.remote_repository"]);
+}
+
 #[test]
 fn the_observer_worker_is_off_unless_the_observer_group_enables_it() {
     use narsor_engine::config::ObserverWorkerConfig;
@@ -640,6 +700,20 @@ fn the_tui_refresh_interval_defaults_to_ten_seconds_and_the_environment_beats_th
     );
     assert!(resolved.is_ok(), "{:?}", resolved.errors());
     assert_eq!(resolved.tui_refresh_interval(), None, "none turns it off");
+}
+
+/// A setting that is not in the scope of the program panics when it is read.
+#[test]
+fn the_settings_of_the_tui_are_enough_for_its_catalogue_client() {
+    let root = TempRoot::new();
+    let resolved = root.resolve(&Flags::default(), &[], Scope::TUI);
+    assert!(resolved.is_ok(), "{:?}", resolved.errors());
+    for server in [None, Some("https://narsor.example.com")] {
+        let api = narsor::api::ApiClient::new("127.0.0.1:9".parse().unwrap(), "token");
+        let options = ClientOptions::of(&resolved, server, Arc::new(api));
+        assert_eq!(options.local_secrets.is_some(), server.is_none());
+    }
+    assert_eq!(resolved.image_check_interval(), Some(24 * 3600));
 }
 
 #[test]

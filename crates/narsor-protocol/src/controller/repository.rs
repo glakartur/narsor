@@ -29,19 +29,3 @@ pub struct RepositoryListResponse {
 pub struct RepositoryBranchesResponse {
     pub branches: Vec<String>,
 }
-
-/// Request to register a repository.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct CreateRepositoryRequest {
-    pub id: String,
-    pub remote: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub provider: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default_branch: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-}

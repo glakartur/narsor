@@ -35,8 +35,8 @@
 //! Running the user's own `git` makes their existing authentication simply
 //! work, and lets every failure be reported in git's own words.
 
-use super::git_secret::{GitSecretError, PreparedSecret};
-use super::git_ssh::{apply_ssh, registered_host_key_problem, GitSsh, HostKeyProblem};
+use super::git_secret::PreparedSecret;
+use super::git_ssh::{registered_host_key_problem, GitSsh};
 use crate::domain::{RefOrigin, RepositoryInfo, Workspace};
 use crate::persistence::paths::WorkPaths;
 use narsor_shared::git::RemoteKind;
@@ -44,195 +44,11 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use thiserror::Error;
 
 pub use crate::persistence::paths::{CODE_DIR, TASKS_DIR};
-
-/// Result alias for every fallible workspace operation.
-pub type Result<T> = std::result::Result<T, WorkspaceError>;
-
-/// Errors produced while provisioning or cleaning up a workspace.
-///
-/// Every variant names the offending path or reference: like the persistence
-/// layer, a workspace failure is diagnosed by looking at something on disk.
-#[derive(Debug, Error)]
-pub enum WorkspaceError {
-    /// A filesystem operation failed.
-    #[error("I/O error on '{path}': {source}")]
-    Io {
-        /// The path the operation was performed on.
-        path: PathBuf,
-        /// The underlying OS error.
-        #[source]
-        source: io::Error,
-    },
-
-    /// A `local` source path does not exist.
-    ///
-    /// Raised by [`WorkspaceProvisioner::validate`], i.e. at execution-creation
-    /// time, never in the middle of an action.
-    #[error("source path '{path}' for repository '{repository}' does not exist")]
-    SourceNotFound {
-        /// The path that was configured.
-        path: PathBuf,
-        /// The repository the path belongs to.
-        repository: String,
-    },
-
-    /// A `local` source path exists but is not a directory.
-    #[error("source path '{path}' for repository '{repository}' is not a directory")]
-    SourceNotADirectory {
-        /// The offending path.
-        path: PathBuf,
-        /// The repository the path belongs to.
-        repository: String,
-    },
-
-    /// The requested git reference does not exist in the cloned repository.
-    #[error(
-        "git ref '{git_ref}'{origin} not found in repository '{repository}' ({detail})",
-        origin = origin_note(*.origin)
-    )]
-    RefNotFound {
-        /// The branch, tag or commit that was requested.
-        git_ref: String,
-        /// Where the name came from, when it is known.
-        origin: Option<RefOrigin>,
-        /// The repository the reference was looked up in.
-        repository: String,
-        /// What `git` said on stderr about the failed lookup.
-        detail: String,
-    },
-
-    /// A `git` invocation failed for a reason other than a missing reference.
-    ///
-    /// Carries the whole story of the failure: which command was run, how it
-    /// ended, and everything `git` printed on stderr. The stderr is the point
-    /// — an authentication or ref-lookup failure is diagnosed by reading what
-    /// git itself said about it.
-    #[error(
-        "git error on repository '{repository}': `git {}` failed with {}: {stderr}",
-        .args.join(" "),
-        .status.map(|code| format!("exit status {code}")).unwrap_or_else(|| "a signal".to_string())
-    )]
-    Git {
-        /// The repository being operated on.
-        repository: String,
-        /// The arguments `git` was invoked with, without the `git` itself.
-        args: Vec<String>,
-        /// The exit status, or `None` when git was killed by a signal or
-        /// could not be started at all.
-        status: Option<i32>,
-        /// Everything `git` wrote to stderr, trimmed.
-        stderr: String,
-    },
-
-    /// A git remote that `git` would not read as a plain URL.
-    #[error("repository '{repository}' has an unusable remote '{remote}': {reason}")]
-    UnsafeRemote {
-        /// The repository the remote belongs to.
-        repository: String,
-        /// The rejected remote.
-        remote: String,
-        /// Why it was rejected.
-        reason: String,
-    },
-
-    /// A remote the shared remote policy refuses: not an `https://` or SSH
-    /// remote. Refused before git runs.
-    #[error("repository '{repository}': {reason}")]
-    RefusedRemote {
-        /// The repository the remote belongs to.
-        repository: String,
-        /// Why, naming the remote without its credentials.
-        reason: String,
-    },
-
-    /// The git secret of a repository cannot be used (its format, its kind
-    /// for the remote, or its file). The problem never holds the value.
-    #[error("repository '{repository}': {source}")]
-    GitSecret {
-        /// The repository the secret belongs to.
-        repository: String,
-        /// Why the secret cannot be used.
-        #[source]
-        source: GitSecretError,
-    },
-
-    /// `ssh` refused the host key of the remote's host: it differs from the
-    /// recorded one, or none is recorded under strict checking. The caller
-    /// adds the command that forgets a recorded key.
-    #[error("repository '{repository}': {problem}")]
-    HostKey {
-        /// The repository being cloned.
-        repository: String,
-        /// The host and what is wrong with its key.
-        problem: HostKeyProblem,
-    },
-
-    /// A git reference that `git` would not read as a plain reference.
-    #[error("repository '{repository}' has an unusable ref '{git_ref}': {reason}")]
-    UnsafeRef {
-        /// The repository the reference belongs to.
-        repository: String,
-        /// The rejected reference.
-        git_ref: String,
-        /// Why it was rejected.
-        reason: String,
-    },
-
-    /// Two repositories in one request share a name, so they would collide.
-    #[error("repository name '{name}' is used more than once in the same workspace")]
-    DuplicateRepositoryName {
-        /// The colliding name.
-        name: String,
-    },
-
-    /// A repository name cannot be used as a directory name.
-    #[error("repository name '{name}' is not a usable directory name")]
-    InvalidRepositoryName {
-        /// The offending name.
-        name: String,
-    },
-
-    /// A workspace directory for this execution already exists.
-    ///
-    /// Never resolved by overwriting: the existing directory may hold an
-    /// agent's work.
-    #[error("workspace for execution '{execution_id}' already exists at '{path}'")]
-    WorkspaceExists {
-        /// The execution whose workspace collided.
-        execution_id: String,
-        /// The directory that already exists.
-        path: PathBuf,
-    },
-}
-
-impl WorkspaceError {
-    /// Wraps an [`io::Error`] together with the path it happened on.
-    fn io(path: impl Into<PathBuf>, source: io::Error) -> Self {
-        Self::Io {
-            path: path.into(),
-            source,
-        }
-    }
-
-    /// Wraps a failed `git` invocation together with the repository it
-    /// happened on, keeping git's own stderr verbatim.
-    fn git(
-        repository: impl Into<String>,
-        args: &[&str],
-        status: Option<i32>,
-        stderr: impl Into<String>,
-    ) -> Self {
-        Self::Git {
-            repository: repository.into(),
-            args: args.iter().map(|arg| redact_credentials(arg)).collect(),
-            status,
-            stderr: redact_credentials(stderr.into().trim()),
-        }
-    }
-}
+pub use narsor_catalog::git::command::{check_ref, git_command_with, GitAccess};
+pub(crate) use narsor_catalog::git::command::{check_remote, git_command, redact_credentials};
+pub use narsor_catalog::git::error::{Result, WorkspaceError};
 
 /// Where the content of one repository in a workspace comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -699,29 +515,6 @@ impl WorkspaceProvisioner {
     }
 }
 
-/// How much of the user's own git setup a clone may use.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub enum GitAccess {
-    /// All of it: `~/.gitconfig`, credential helpers, `url.*.insteadOf`
-    /// rewrites, SSH keys and agent — what makes the user's private
-    /// repositories simply clone.
-    #[default]
-    User,
-    /// None of it, for a clone a control plane beyond this machine asked
-    /// for (R17), or for the server's set fetch: HOME is `home`, git reads
-    /// no global or system configuration, has no SSH agent, SSH config or
-    /// askpass helper, speaks `https` and `ssh` only and follows no
-    /// redirect. The pinned credential is the only one it has.
-    PinnedOnly {
-        /// The HOME git runs with: one holding nothing of the user's.
-        home: PathBuf,
-    },
-}
-
-/// The variables through which git would reach the user's own credentials
-/// or configuration, none of which a [`GitAccess::PinnedOnly`] clone sees.
-pub use narsor_shared::git::USER_GIT_ACCESS_ENVS;
-
 /// Everything a clone may use: the git access, Narsor's SSH setup, and a
 /// private folder for the copy of an SSH key secret.
 ///
@@ -804,7 +597,7 @@ fn clone_without_checkout(
         ));
     }
 
-    let secret_error = |source| WorkspaceError::GitSecret {
+    let of_repository = |source| WorkspaceError::GitSecret {
         repository: repository.to_string(),
         source,
     };
@@ -831,7 +624,7 @@ fn clone_without_checkout(
         remote_kind.as_ref(),
         setup.key_dir.as_deref(),
     )
-    .map_err(secret_error)?;
+    .map_err(of_repository)?;
 
     let target_arg = target.to_string_lossy().into_owned();
     let mut clone: Vec<&str> = secret.config_args();
@@ -844,7 +637,7 @@ fn clone_without_checkout(
         &target_arg,
     ]);
     let command =
-        git_command_with(&clone, &setup.access, &setup.ssh, secret.key()).map_err(secret_error)?;
+        git_command_with(&clone, &setup.access, &setup.ssh, secret.key()).map_err(of_repository)?;
     let run = git_run_command(command).map_err(|error| {
         WorkspaceError::git(
             repository,
@@ -869,14 +662,6 @@ fn clone_without_checkout(
         ));
     }
     Ok(target_arg)
-}
-
-/// The git options that make `helper` (a `credential.helper=...` option of
-/// [`super::git_secret::credential_helper`])
-/// the only credential helper: the empty value first drops every helper the
-/// image configured, so the pinned credential is the only one git asks.
-pub(crate) fn pinned_credential_args(helper: &str) -> [&str; 4] {
-    ["-c", "credential.helper=", "-c", helper]
 }
 
 pub fn clone_pinned_commit(
@@ -1130,117 +915,10 @@ struct GitRun {
     stderr: String,
 }
 
-/// Replaces the password of any `scheme://user:password@host` URL with `***`.
-///
-/// `git` echoes the remote back in most of its error messages, so a remote
-/// carrying an embedded token would otherwise write that token into
-/// `state.json` and into the log the moment a clone fails. Redaction happens
-/// where the error is built, so no call site can forget it.
-pub(crate) fn redact_credentials(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-
-    while let Some(marker) = rest.find("://") {
-        let (before, after) = rest.split_at(marker + 3);
-        out.push_str(before);
-
-        // The authority ends at the first '/', or at whitespace when the URL
-        // carries no path at all.
-        let end = after
-            .find(|c: char| c == '/' || c.is_whitespace())
-            .unwrap_or(after.len());
-        let (authority, tail) = after.split_at(end);
-
-        match (authority.find('@'), authority.find(':')) {
-            (Some(at), Some(colon)) if colon < at => {
-                out.push_str(&authority[..=colon]);
-                out.push_str("***");
-                out.push_str(&authority[at..]);
-            }
-            _ => out.push_str(authority),
-        }
-        rest = tail;
-    }
-
-    out.push_str(rest);
-    out
-}
-
-/// `text` without the credentials of the remote `url` or of any other URL
-/// in it. Git repeats a remote as it was written, and that may hold a token
-/// in a form [`redact_credentials`] alone does not see.
-pub(crate) fn redact_remote(text: &str, url: &str) -> String {
-    redact_credentials(&text.replace(url, &narsor_shared::git::without_credentials(url)))
-}
-
 /// An absolute local path or a `file://` remote: what only the test seam
 /// [`GitSetup::local_remotes_for_tests`] accepts.
 fn is_local_remote(remote: &str) -> bool {
     remote.starts_with('/') || remote.starts_with("file://")
-}
-
-/// Rejects a remote `git` would not read as a plain URL.
-///
-/// Two cases matter. A value starting with `-` is read as an option, and the
-/// `ext::` transport makes `git` run an arbitrary command. Neither is reachable
-/// from a hand-written workflow by accident, but a remote can come from
-/// `{{ inputs.* }}`, which is supplied when the workflow is *run* rather than
-/// when it is authored — a lower trust level than the file itself.
-pub(crate) fn check_remote(repository: &str, remote: &str) -> Result<()> {
-    let reason = if remote.trim().is_empty() {
-        Some("it is empty")
-    } else if remote.starts_with('-') {
-        Some("a value starting with '-' is read by git as an option")
-    } else if remote.len() >= 5 && remote[..5].eq_ignore_ascii_case("ext::") {
-        Some("the ext:: transport makes git execute an arbitrary command")
-    } else {
-        None
-    };
-
-    match reason {
-        Some(reason) => Err(WorkspaceError::UnsafeRemote {
-            repository: repository.to_string(),
-            remote: redact_credentials(remote),
-            reason: reason.to_string(),
-        }),
-        None => Ok(()),
-    }
-}
-
-/// The words that say where a ref name came from; empty when that is unknown.
-fn origin_note(origin: Option<RefOrigin>) -> String {
-    origin
-        .map(|origin| format!(" ({})", origin.describe()))
-        .unwrap_or_default()
-}
-
-/// Longest reference accepted: the name limit of a file on common systems,
-/// since git keeps a branch as a file.
-const MAX_REF_LEN: usize = 255;
-
-/// Rejects a reference `git` would read as an option rather than a revision,
-/// one with control characters, and one too long to be a branch.
-pub fn check_ref(repository: &str, git_ref: &str) -> Result<()> {
-    let reason = if git_ref.trim().is_empty() {
-        Some("it is empty")
-    } else if git_ref.starts_with('-') {
-        Some("a value starting with '-' is read by git as an option")
-    } else if git_ref.chars().any(char::is_control) {
-        Some("it contains a control character")
-    } else if git_ref.len() > MAX_REF_LEN {
-        Some("it is too long")
-    } else {
-        None
-    };
-
-    match reason {
-        Some(reason) => Err(WorkspaceError::UnsafeRef {
-            repository: repository.to_string(),
-            git_ref: git_ref.to_string(),
-            reason: reason.to_string(),
-        }),
-        None => Ok(()),
-    }
 }
 
 /// Runs the `git` command-line tool and captures both of its streams.
@@ -1260,30 +938,6 @@ fn git_run(args: &[&str]) -> io::Result<GitRun> {
     git_run_with(args, &GitAccess::User)
 }
 
-/// A `git` command that never prompts and is restricted as `access` says.
-/// A pinned one gets Narsor's isolated SSH command, with no known hosts of
-/// its own (see [`git_command_with`]).
-pub(crate) fn git_command(args: &[&str], access: &GitAccess) -> Command {
-    git_command_with(args, access, &GitSsh::default(), None)
-        .expect("an SSH command without paths has nothing to refuse")
-}
-
-/// [`git_command`] with Narsor's SSH setup `ssh` and the private SSH key
-/// copy `key` (see [`super::git_ssh::ssh_command`]). Refused when a path of
-/// the SSH command holds a quote or a newline.
-pub fn git_command_with(
-    args: &[&str],
-    access: &GitAccess,
-    ssh: &GitSsh,
-    key: Option<&Path>,
-) -> std::result::Result<Command, GitSecretError> {
-    let mut command = Command::new("git");
-    command.args(args).env("GIT_TERMINAL_PROMPT", "0");
-    restrict_git_access(&mut command, access);
-    apply_ssh(&mut command, access, ssh, key)?;
-    Ok(command)
-}
-
 fn git_run_with(args: &[&str], access: &GitAccess) -> io::Result<GitRun> {
     git_run_command(git_command(args, access))
 }
@@ -1296,27 +950,6 @@ fn git_run_command(mut command: Command) -> io::Result<GitRun> {
         stdout: String::from_utf8_lossy(&output.stdout).trim().to_string(),
         stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
     })
-}
-
-/// Takes from `command` what `access` does not allow of the user's own git
-/// setup. A [`GitAccess::PinnedOnly`] git also follows no HTTP redirect and
-/// speaks only `https` and `ssh` (no `file`, `ext` or other transport, also
-/// not for a submodule). The user's own access keeps its transports, so its
-/// `insteadOf` rewrites keep working; the textual remote policy applies.
-pub(crate) fn restrict_git_access(command: &mut Command, access: &GitAccess) {
-    if let GitAccess::PinnedOnly { home } = access {
-        for name in USER_GIT_ACCESS_ENVS {
-            command.env_remove(name);
-        }
-        command
-            .env("HOME", home)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_COUNT", "1")
-            .env("GIT_CONFIG_KEY_0", "http.followRedirects")
-            .env("GIT_CONFIG_VALUE_0", "false")
-            .env("GIT_ALLOW_PROTOCOL", "https:ssh");
-    }
 }
 
 /// Runs `git` and returns its stdout, turning any failure into
@@ -1734,114 +1367,6 @@ pub use crate::domain::is_usable_directory_name;
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// `program` started from the user's shell, with their own git setup:
-    /// a `~/.gitconfig`, a global configuration, an SSH agent and an
-    /// askpass helper.
-    fn as_the_user(root: &Path, program: &str, args: &[&str]) -> Command {
-        let home = root.join("users-home");
-        fs::create_dir_all(&home).unwrap();
-        fs::write(
-            home.join(".gitconfig"),
-            "[credential]\n\thelper = users-home-helper\n",
-        )
-        .unwrap();
-        let global = root.join("users-global");
-        fs::write(&global, "[credential]\n\thelper = users-global-helper\n").unwrap();
-        let mut command = Command::new(program);
-        command
-            .args(args)
-            .env("HOME", &home)
-            .env("GIT_CONFIG_GLOBAL", &global)
-            .env("SSH_AUTH_SOCK", root.join("agent.sock"))
-            .env("GIT_ASKPASS", "users-askpass");
-        command
-    }
-
-    fn stdout(mut command: Command) -> String {
-        let output = command.output().expect("run the command");
-        String::from_utf8_lossy(&output.stdout).trim().to_string()
-    }
-
-    fn restricted(mut command: Command, access: &GitAccess) -> Command {
-        restrict_git_access(&mut command, access);
-        command
-    }
-
-    #[test]
-    fn a_pinned_only_git_uses_none_of_the_users_own_setup() {
-        let root = std::env::temp_dir().join(format!("narsor-git-access-{}", uuid::Uuid::new_v4()));
-        let private = root.join("private-home");
-        fs::create_dir_all(&private).unwrap();
-        let pinned = GitAccess::PinnedOnly {
-            home: private.clone(),
-        };
-        let helpers = ["config", "--get-all", "credential.helper"];
-
-        let user = as_the_user(&root, "git", &helpers);
-        assert_eq!(
-            stdout(restricted(user, &GitAccess::User)),
-            "users-global-helper"
-        );
-
-        let pinned_git = as_the_user(&root, "git", &helpers);
-        assert_eq!(stdout(restricted(pinned_git, &pinned)), "");
-
-        let redirects = as_the_user(&root, "git", &["config", "--get", "http.followRedirects"]);
-        assert_eq!(stdout(restricted(redirects, &pinned)), "false");
-
-        let env = stdout(restricted(as_the_user(&root, "env", &[]), &pinned));
-        let lines: Vec<&str> = env.lines().collect();
-        assert!(
-            lines.contains(&format!("HOME={}", private.display()).as_str()),
-            "{env}"
-        );
-        assert!(lines.contains(&"GIT_CONFIG_GLOBAL=/dev/null"), "{env}");
-        assert!(lines.contains(&"GIT_ALLOW_PROTOCOL=https:ssh"), "{env}");
-        assert!(!env.contains("SSH_AUTH_SOCK="), "{env}");
-        assert!(!env.contains("GIT_ASKPASS="), "{env}");
-
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn a_built_git_command_carries_secret_paths_and_never_secret_values() {
-        let root = std::env::temp_dir().join(format!("narsor-git-secret-{}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(&root).unwrap();
-        let secret = root.join("secret");
-        fs::write(&secret, "username=ann\npassword=s3cret\n").unwrap();
-        let prepared = PreparedSecret::prepare(
-            Some(&secret),
-            Some(&narsor_shared::git::RemoteKind::Https),
-            None,
-        )
-        .unwrap();
-        let mut args = prepared.config_args();
-        args.extend(["ls-remote", "--", "https://git.example.com/a.git"]);
-        let ssh = GitSsh {
-            known_hosts: Some(crate::workspace::KnownHostsMode::AcceptNew {
-                file: root.join("known_hosts"),
-            }),
-            isolate_user_ssh: false,
-        };
-        let pinned = GitAccess::PinnedOnly { home: root.clone() };
-        let command = git_command_with(&args, &pinned, &ssh, None).unwrap();
-
-        let built: Vec<String> = command
-            .get_args()
-            .chain(command.get_envs().filter_map(|(_, value)| value))
-            .map(|part| part.to_string_lossy().into_owned())
-            .collect();
-        assert!(
-            built.iter().any(|part| part.contains("secret'")),
-            "{built:?}"
-        );
-        assert!(
-            built.iter().all(|part| !part.contains("s3cret")),
-            "{built:?}"
-        );
-        let _ = fs::remove_dir_all(&root);
-    }
 
     #[test]
     fn a_local_remote_is_refused_before_git_runs_unless_a_test_allows_it() {

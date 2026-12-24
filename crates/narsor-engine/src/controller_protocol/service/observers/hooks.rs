@@ -75,6 +75,7 @@ use std::collections::{BTreeMap, HashSet};
 use chrono::{DateTime, Utc};
 
 use crate::automations::{Automation, AutomationCatalogLoad, HookPhase, Queue};
+use crate::catalogue::CatalogueSnapshot;
 use crate::controller_protocol::service::ProtocolService;
 use crate::domain::TaskId;
 use crate::observers::{
@@ -114,6 +115,7 @@ impl ProtocolService {
     /// hook runs in progress keep their task and their pair busy.
     pub(super) fn claim_hook_run(
         &self,
+        catalogue: &CatalogueSnapshot,
         catalog: &AutomationCatalogLoad,
         pairs: &BTreeMap<AutomationKey, &Queue>,
         records: &[AutomationRecord],
@@ -153,7 +155,7 @@ impl ProtocolService {
             else {
                 continue;
             };
-            match self.claim_hook_from(queue, automation, candidate, now) {
+            match self.claim_hook_from(catalogue, queue, automation, candidate, now) {
                 Ok(Some(claimed)) => return Ok(Some(claimed)),
                 Ok(None) => {}
                 Err(error) => {
@@ -255,6 +257,7 @@ impl ProtocolService {
     /// `exiting`.
     fn claim_hook_from(
         &self,
+        catalogue: &CatalogueSnapshot,
         queue: &Queue,
         automation: &Automation,
         candidate: HookCandidate,
@@ -278,7 +281,7 @@ impl ProtocolService {
             entry: Some(&entry),
             exit,
         };
-        match self.start_run(&mut record, queue, automation, plan, now) {
+        match self.start_run(catalogue, &mut record, queue, automation, plan, now) {
             Ok((mut active, claimed)) => {
                 active.exit_generation = exit_generation;
                 record.active_hook = Some(active);

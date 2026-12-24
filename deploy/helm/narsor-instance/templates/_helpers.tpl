@@ -76,19 +76,19 @@ seccompProfile:
   type: RuntimeDefault
 {{- end -}}
 
-{{/* The chart's default of server.catalogInit.resources, as in
+{{/* The chart's default of server.secretsInit.resources, as in
      values.yaml. */}}
-{{- define "narsor-instance.catalogInitDefaults" -}}
+{{- define "narsor-instance.secretsInitDefaults" -}}
 requests: {cpu: 50m, memory: 64Mi}
 limits: {cpu: 250m, memory: 128Mi}
 {{- end -}}
 
-{{/* The resources of the init container catalog. The values of a release
-     older than server.catalogInit do not have the key
+{{/* The resources of the init container observer-secrets. The values of a
+     release older than server.secretsInit do not have the key
      (`helm upgrade --reuse-values`), so the defaults fill what is absent. */}}
-{{- define "narsor-instance.catalogInitResources" -}}
-{{- $defaults := include "narsor-instance.catalogInitDefaults" . | fromYaml -}}
-{{- $set := (.Values.server.catalogInit | default dict).resources | default dict -}}
+{{- define "narsor-instance.secretsInitResources" -}}
+{{- $defaults := include "narsor-instance.secretsInitDefaults" . | fromYaml -}}
+{{- $set := (.Values.server.secretsInit | default dict).resources | default dict -}}
 {{- mergeOverwrite $defaults $set | toYaml -}}
 {{- end -}}
 
@@ -108,7 +108,6 @@ global:
   root: /var/lib/narsor
 server:
   # Relative to global.root.
-  catalog: catalog
   state: state
   work: work
   mode: network
@@ -153,8 +152,7 @@ server:
     trusted_proxies:
       {{- toYaml .Values.server.trustedProxies | nindent 6 }}
   # The controller runs the automations' scripts in a Pod of its own, from
-  # the published task image. The server reads the fetch secrets of catalog
-  # sets from the secrets directory.
+  # the approved image of the automations.
   observer:
     enabled: true
     placement: task_image

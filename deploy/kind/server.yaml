@@ -11,34 +11,15 @@
 # narsor-automation-worker; the server runs them itself, as its child
 # process, only until a controller reports that it can.
 #
-# Expects in the namespace: Secret narsor-dev-oidc (oidc-key.pem), ConfigMaps
-# narsor-server-proxy (Caddyfile) and narsor-catalog (catalogue files), the
-# Secret narsor-observer-secrets (one key per automation secret name; may be
-# empty), and the image narsor-server below (replace SERVER_IMAGE).
-#
-# Catalogue keys of narsor-catalog (a ConfigMap key cannot hold '/'):
-#   profile-<id>.yaml                -> profiles/<id>.yaml
-#   workflow-<name>.yaml             -> workflows/<name>.yaml
-#   automation-<name>--<file>        -> automations/<name>/<file>
-#                                       (automation.yaml, check.sh, in.sh, out.sh)
-#   queue-<name>.yaml                -> queues/<name>.yaml
-#   backend-*                        -> ignored (no catalogue backends)
-#   anything else                    -> <key>
-# The controller (deploy/kubernetes/controller.yaml) mounts the same
-# ConfigMap and reads profile-<id>.yaml from it.
-# For example, the example catalogue from a checkout of the repository (a
-# queue is used only with every automation it names):
-#   args=
-#   for f in examples/catalog/automations/*/*; do
-#     args="$args --from-file=automation-$(basename "$(dirname "$f")")--$(basename "$f")=$f"
-#   done
-#   for f in examples/catalog/queues/*; do
-#     args="$args --from-file=queue-$(basename "$f")=$f"
-#   done
-#   kubectl -n narsor-user create configmap narsor-catalog $args \
-#     --from-file=workflow-compound-engineering-change.yaml=workflows/compound-engineering-change.yaml
+# Expects in the namespace: Secret narsor-dev-oidc (oidc-key.pem), ConfigMap
+# narsor-server-proxy (Caddyfile), the Secret narsor-observer-secrets (one key
+# per automation secret name; may be absent), and the image narsor-server
+# below (replace SERVER_IMAGE). For example:
 #   kubectl -n narsor-user create secret generic narsor-observer-secrets \
 #     --from-file=gitlab-token=/dev/stdin <<<"$GITLAB_TOKEN"
+#
+# The server has no catalogue until the owner approves one from their
+# computer (narsor-cli catalog approve).
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -49,8 +30,7 @@ data:
     global:
       root: /var/lib/narsor
     server:
-      # Relative to global.root: /var/lib/narsor/catalog and so on.
-      catalog: catalog
+      # Relative to global.root: /var/lib/narsor/state and so on.
       state: state
       work: work
       mode: network
@@ -115,41 +95,17 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       initContainers:
-        # The catalogue comes from a ConfigMap whose keys cannot hold '/'
-        # (the key scheme is in the header of this file). Copied on every
-        # start, so the ConfigMap wins; the automations and queues are
-        # emptied first, so one removed from the ConfigMap is gone.
-        #
         # The observer secrets come from a Secret whose keys are the secret
         # names. The worker refuses a secrets directory that others can
         # open, and a Secret volume is open to all, so the files are copied
         # into a 0700 directory in memory (emptyDir, medium Memory). A
         # change of the Secret applies at the next start of the Pod.
-        - name: catalog
+        - name: observer-secrets
           image: SERVER_IMAGE
           command:
             - sh
             - -ec
             - |
-              root=/var/lib/narsor/catalog
-              rm -rf "$root/automations" "$root/queues"
-              mkdir -p "$root/profiles" "$root/workflows" \
-                "$root/automations" "$root/queues" \
-                /var/lib/narsor/state /var/lib/narsor/work
-              for file in /seed/*; do
-                name=$(basename "$file")
-                case "$name" in
-                  backend-*)  ;;
-                  profile-*)  cp "$file" "$root/profiles/${name#profile-}" ;;
-                  workflow-*) cp "$file" "$root/workflows/${name#workflow-}" ;;
-                  automation-*--*)
-                    rest=${name#automation-}
-                    mkdir -p "$root/automations/${rest%--*}"
-                    cp "$file" "$root/automations/${rest%--*}/${rest##*--}" ;;
-                  queue-*)    cp "$file" "$root/queues/${name#queue-}" ;;
-                  *)          cp "$file" "$root/$name" ;;
-                esac
-              done
               secrets=/run/narsor/observer-secrets
               mkdir -p -m 0700 "$secrets"
               chmod 0700 "$secrets"
@@ -162,8 +118,6 @@ spec:
             capabilities:
               drop: ["ALL"]
           volumeMounts:
-            - { name: data, mountPath: /var/lib/narsor }
-            - { name: catalog, mountPath: /seed, readOnly: true }
             - { name: observer-secrets, mountPath: /seed-secrets, readOnly: true }
             - { name: run, mountPath: /run/narsor }
       containers:
@@ -203,9 +157,6 @@ spec:
         - name: config
           configMap:
             name: narsor-server-config
-        - name: catalog
-          configMap:
-            name: narsor-catalog
         - name: proxy
           configMap:
             name: narsor-server-proxy

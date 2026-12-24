@@ -22,9 +22,9 @@ narsor-cli run template --input example_text="Hello, engine"
 ```
 
 The run pauses at `review`. Choose `finish` or `cancel`, optionally adding a
-comment. Definitions for actual projects belong in the user's workflow
-directory or the repository's own `workflows/` directory; they are not shipped
-as built-ins.
+comment. Definitions for actual projects belong in `workflows/` of your
+catalogue folder or in the repository's own `workflows/` directory; they are
+not shipped as built-ins.
 
 # Example: compound engineering
 

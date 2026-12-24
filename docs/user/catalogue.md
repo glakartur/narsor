@@ -1,48 +1,64 @@
 # The catalogue: profiles, task images and secrets
 
-The catalogue is the directory (`server.catalog`) where the owner of a
-control plane defines what tasks run with: profiles, the runtimes,
-repositories, workflows, automations and queues. On your own computer it is
-a directory; on a Kubernetes instance it is the ConfigMap `narsor-catalog`
-(see [below](#the-catalogue-in-a-configmap)).
+The catalogue defines what tasks run with: profiles, the runtimes,
+repositories, workflows, automations and queues. The owner of an instance
+edits it in a folder on their own computer (`client.catalog`, `{catalog}`
+below) and **approves** it. The approval activates one complete version on the
+server. The instance uses only the active version: it never reads your folder.
 
-Workflows are described in [Workflows](workflows.md), automations and
-queues in [Automations and queues](automations.md). The images of the tasks
-and of the automation scripts are defined on your own computer and published
-to the server: see
-[The runtime images: check, build and publish](task-image.md).
+```mermaid
+flowchart LR
+    folder["{catalog}<br/>on your computer"] --> approve["approval"]
+    sets["catalog sets<br/>(git)"] --> approve
+    approve --> store["versions on the server,<br/>one is active"]
+    store --> use["tasks, automations"]
+    class folder,sets ext
+    class approve,use narsor
+    class store focal
+    classDef narsor fill:#c7d2fe,stroke:#3730a3,color:#111827
+    classDef focal fill:#fde68a,stroke:#ea580c,color:#111827
+    classDef ext fill:#e5e7eb,stroke:#6b7280,color:#111827
+```
+
+| Topic | Page |
+| --- | --- |
+| Approve, compare, download and restore a catalogue | [`narsor-cli catalog`](cli.md#catalog), [*Catalogue*](tui.md#the-catalogue) in the TUI, [the Catalogue page](web.md#the-catalogue-page) of the browser interface |
+| Workflows | [Workflows](workflows.md) |
+| Automations and queues | [Automations and queues](automations.md) |
+| The images of tasks and automation scripts | [The runtime images](task-image.md) |
+
+An instance without an approved catalogue refuses a new task and names
+`narsor-cli catalog approve`. A task that exists already waits, and goes on
+after the approval.
 
 ## Who reads what
 
 A server has exactly one controller (`server.controller`, see
-[Configuration](configuration.md)). The catalogue has two readers:
+[Configuration](configuration.md)).
 
-* **The server** reads the workflows, the repositories, the automations and
-  the queues. When a task is **created**, it seals the task definition
+* **The server** reads the active version. When a task is **created**, it
+  seals the task definition
   (the workflow, the inputs, the repositories, the workspace, the title and
   the ticket, and the profile and harness the owner asks for, by name) with
-  a digest. It also fetches the registered
-  [catalog sets](#catalog-sets) into `{catalog}/sets/` and reads their items
-  as it reads the local ones.
-* **The controller** reads the profiles. At the first start of a task it
-  assembles the task's **environment** from them, from the task image that
-  the owner published (with its tools and secrets) and from its own runtime
+  a digest.
+* **The controller** reads no catalogue. At the first start of a task it asks
+  the server for the profile and the task image
+  (with its tools and secrets), both of the active version of the catalogue,
+  and assembles the task's **environment** from them and from its own runtime
   bundle. It seals the environment with its own digest and reports it to
   the server. The
   server stores this pinned environment and does not interpret it. Later
   starts use the same environment.
 
-The controller reads its own copy of the catalogue: the local controller
-that a server starts reads the server's catalogue directory (or
-`controller.local.catalog`); the Kubernetes controller reads the ConfigMap
-`narsor-catalog`, mounted read-only at `catalog_dir` of its `backend.yaml`
-(default `/etc/narsor/catalog`).
+The files and `start` scripts of the components are not part of the
+environment: every start of a task gets those of the active version (see
+[The start script and its files](local-docker.md#the-start-script-and-its-files)).
 
 Because the controller assembles the environment, a problem with it (an
 image without a digest, a missing secret, an unknown profile) does not
 refuse `task create`. The task stops at its first start and shows the
-problem, which names what is missing. Fix the catalogue or the secret, then
-start the task again.
+problem, which names what is missing. Correct and approve the catalogue, or
+store the secret, then start the task again.
 
 The environment of a task is assembled again only when the owner refreshes
 it (`narsor-cli task refresh-env <task>`): the controller assembles it at the
@@ -53,22 +69,21 @@ workflow, the inputs and the workspace do not change (see
 
 ```mermaid
 flowchart LR
-    subgraph cat["catalogue"]
+    subgraph cat["active version of the catalogue"]
         wf["workflows/, repositories/"]
-        pr["profiles/"]
+        pr["profiles/,<br/>the task image"]
     end
-    pub["published task image<br/>(on the server)"]
     create(["task create"]) --> def["task definition<br/>sealed by the server"]
     wf -- "read at creation" --> def
     def --> ctl["controller<br/>first start"]
-    pr & pub -- "read at the first start" --> ctl
+    pr -- "given by the server<br/>at the first start" --> ctl
     ctl --> env["environment<br/>sealed by the controller,<br/>pinned by the server"]
     refresh(["task refresh-env"]) -. "assemble again<br/>at the next start" .-> ctl
     def & env --> run["runner<br/>verifies both digests"]
     aut["automations/, queues/"] -- "read at every run,<br/>never sealed" --> obs["observer worker"]
     class def,env focal
     class ctl,run,obs narsor
-    class create,refresh,pub ext
+    class create,refresh ext
     classDef narsor fill:#c7d2fe,stroke:#3730a3,color:#111827
     classDef focal fill:#fde68a,stroke:#ea580c,color:#111827
     classDef ext fill:#e5e7eb,stroke:#6b7280,color:#111827
@@ -76,17 +91,16 @@ flowchart LR
 
 ## What is where
 
-| What | File | Read by |
+| What | File in your folder | Read from the active version by |
 | --- | --- | --- |
 | Workflows | `{catalog}/workflows/{name}.yaml` | the server, at creation |
 | Repositories | `{catalog}/repositories/{id}.yaml` | the server, at creation |
-| Profiles | `{catalog}/profiles/{id}.yaml` | the controller, at the first start |
-| The two runtimes (images of tasks and of automation scripts): the definitions | `{catalog}/runtime/runtime-runner.yaml`, `{catalog}/runtime/runtime-automation.yaml` and `{catalog}/runtime/components/{name}/` on your computer | the clients, when they check and build (see [The runtime images](task-image.md)); a local controller, only to confirm [host files](local-docker.md#host-files) |
-| The two runtimes: what runs | one published record for each on the server | the controller: `runtime-runner` at the first start of a task, `runtime-automation` for the automation worker |
+| Profiles | `{catalog}/profiles/{id}.yaml` | the server, which gives the profile to the controller at the first start |
+| The two runtimes (images of tasks and of automation scripts) | `{catalog}/runtime/runtime-runner.yaml`, `{catalog}/runtime/runtime-automation.yaml` and `{catalog}/runtime/components/{name}/` | the controller, which gets the images and the component files from the server (see [The runtime images](task-image.md)) |
 | Runtime bundle | not in the catalogue: `NARSOR_RUNTIME_BUNDLE` of the Kubernetes controller, set from the Narsor release; a local controller mounts the runner of its host | the controller, at the first start |
 | Default profile | setting `server.defaults.profile` (default `default`) | the server, at creation |
 | Automations and queues | `{catalog}/automations/{name}/` (`automation.yaml`, `check.sh`, optional `in.sh`, `out.sh`), `{catalog}/queues/{name}.yaml` | the server, at every run; not sealed into a task (see [Automations and queues](automations.md#2-the-catalogue-files)) |
-| Catalog sets | registration `{catalog}/catalog-sets.yaml`; copies in `{catalog}/sets/{prefix}/` | the server: a git fetch of each set once a day, a local check of the registration every 15 min; the copies as the local items (see [Catalog sets](#catalog-sets)) |
+| Catalog sets | registration `{catalog}/catalog-sets.yaml` | the server, which reads the approved copy of each set as the local items (see [Catalog sets](#catalog-sets)) |
 
 An old `{catalog}/backends/` directory is ignored.
 
@@ -119,19 +133,18 @@ component of `runtime-runner` (see
 ## Task image and digests
 
 Every task that runs in an image (Kubernetes, local Docker mode) runs in the
-**published task image** of the server. A workflow and a repository do not
+**task image** of the active version. A workflow and a repository do not
 choose an image, and a workflow state cannot set its own `image`. You
-define the image in `runtime/runtime-runner.yaml` on your computer, and a
-client builds and publishes it after you confirm (see
-[The runtime images: check, build and publish](task-image.md)). Automation
-scripts run in the published image of `runtime-automation`.
+define the image in `runtime/runtime-runner.yaml`, and an approval builds it
+(see [The runtime images](task-image.md)). Automation scripts run in the image
+of `runtime-automation`.
 
 ```mermaid
 flowchart TD
     q0{"Does the controller<br/>run images?"} -- "no (process mode)" --> p0["no task image"]
-    q0 -- yes --> q1{"Is a task image<br/>published?"}
+    q0 -- yes --> q1{"Has the active version<br/>a task image?"}
     q1 -- no --> w0["the task waits:<br/>task image missing"]
-    q1 -- yes --> i0["the published image,<br/>pinned at the first start"]
+    q1 -- yes --> i0["that image,<br/>pinned at the first start"]
     class i0 narsor
     class p0,w0 ext
     classDef narsor fill:#c7d2fe,stroke:#3730a3,color:#111827
@@ -152,7 +165,7 @@ git_credential: github-token     # optional: the secret for the clone and the ta
 A repository file refuses a key that it does not know, for example
 `base_image`.
 
-**Images by digest.** The published record names the task image by digest
+**Images by digest.** The version names the task image by digest
 (or, for the local Docker mode, by the local image id). On Kubernetes the runtime bundle must be pinned by digest too.
 
 Digests are recorded in the task's pinned environment
@@ -164,56 +177,6 @@ the task's fallback, not a pin: a running task follows the installation's
 default harness (see
 [The agent harness](tasks.md#the-agent-harness-and-the-conductor)).
 
-## The catalogue in a ConfigMap
-
-When the control plane runs in a Pod, the catalogue can come from one
-ConfigMap, `narsor-catalog`, copied into `server.catalog` by the instance
-chart's init container (`deploy/helm/narsor-instance/files/catalog-init.sh`)
-at every start of the Pod. The chart seeds the ConfigMap once; after that it
-belongs to the user, and no upgrade replaces it. Edit it with `kubectl`.
-
-The two readers see an edit at different times:
-
-* **The server** reads its copy, made at the start of its Pod. Apply an
-  edit of a workflow, an automation or a queue with
-  `kubectl rollout restart deploy/narsor-server`.
-* **The Kubernetes controller** mounts the ConfigMap read-only at
-  `catalog_dir` (default `/etc/narsor/catalog`) and reads the
-  `profile-{id}.yaml` keys directly, with no cache. The kubelet updates
-  the mounted files after a short delay, so an edit reaches the next
-  environment the controller assembles without a restart.
-
-A ConfigMap key cannot hold `/`, so the key names the target file:
-
-| ConfigMap key | Catalogue file |
-| --- | --- |
-| `profile-{id}.yaml` | `profiles/{id}.yaml` |
-| `workflow-{name}.yaml` | `workflows/{name}.yaml` |
-| `automation-{name}--{file}` | `automations/{name}/{file}`, where `{file}` is `automation.yaml`, `check.sh`, `in.sh` or `out.sh` |
-| `queue-{name}.yaml` | `queues/{name}.yaml` |
-| `catalog-sets.yaml` | `catalog-sets.yaml` (the [catalog sets](#catalog-sets)) |
-| any other key | the same name at the catalogue root |
-
-A key that starts with `backend-` is ignored. The init script splits an
-automation key at its last `--`: the file names have no `--`, so an automation name may have one. It empties
-`automations/` and `queues/` before the copy, so an automation or a queue
-removed from the ConfigMap is gone after the next start. It never touches
-`repositories/`: the repository registry that `narsor-cli repo add` writes
-stays on the server's volume. It never touches `sets/` either: the copies of
-the [catalog sets](#catalog-sets) stay on the server's volume and survive a
-restart. The ConfigMap has no runtime file and no component: the
-definitions stay on your computer, and the instance reads only the published
-records. A `runtime.yaml` key in an older ConfigMap is ignored. A queue is used
-only when every automation it names is complete; the problems are shown in
-the queue views (`narsor-cli queue list`). To add the example catalogue
-([`examples/catalog/`](../../examples/catalog/)), add one key per file
-with that scheme, for example
-`kubectl -n narsor-u-alice create configmap narsor-catalog --from-file=queue-<name>.yaml=<file> … --dry-run=client -o yaml | kubectl apply -f -`
-(keep the seeded keys).
-
-The values of the automations' secrets are not in the ConfigMap: see
-[Secrets of automations](#secrets-of-automations).
-
 ## Secrets
 
 A task secret is declared **by name** in the catalogue, with how the runner
@@ -221,7 +184,7 @@ receives it:
 
 * in a profile (`secrets` of `profiles/{id}.yaml`);
 * in a component of `runtime-runner` (`secrets` of its `component.yaml`),
-  which the published record carries; not used in the process mode;
+  which the active version carries; not used in the process mode;
 * as a repository's `git_credential` (delivered to git only: for the clone
   and every later git command of the task in that repository; see
   [Git access](#git-access)).
@@ -269,8 +232,7 @@ Rules:
   responsibility.
 * An external local controller of a network server (see
   [An external local controller](../operations/server.md#an-external-local-controller))
-  uses only the secrets in its own token store, and only the profiles in
-  its own catalogue.
+  uses only the secrets in its own token store.
 
 ### Secrets of automations
 
@@ -284,14 +246,15 @@ automation, or in a component of `runtime-automation`. Where the values are
 and which script gets them is in
 [Secrets of the observer worker](../operations/observer-worker.md#secrets).
 
-The fetch secret of a catalog set is a file of the same directory. The
-server reads it for the fetch (see
-[Secrets and credentials](#secrets-and-credentials)).
-
 ## Git access
 
-The server fetches [catalog sets](#catalog-sets) with git, and a task
-clones its repositories with git. Both follow the rules of this section.
+Your computer fetches [catalog sets](#catalog-sets) with git, and a task
+clones its repositories with git.
+
+| git runs for | With whose access |
+| --- | --- |
+| A fetch of a catalog set | Your own git setup: credential helpers, SSH keys, SSH agent and `~/.ssh/known_hosts` |
+| A repository of a task | The repository's `git_credential` ([Git secrets](#git-secrets)), else the git setup of the place where the task runs |
 
 ### Remotes
 
@@ -309,18 +272,17 @@ your private network and this machine.
 | A transport (`ext::`, `<transport>::`) | `ext::sh -c …` | no |
 | A user, host or path that starts with `-` | `ssh://-oProxyCommand=…/x` | no |
 
+Do not write a password, a token or an `https://` user name into the address
+of a repository or a catalog set. An approval refuses it, because a version
+is stored in the instance. Use a [git secret](#git-secrets).
+
 git reads the text as written: the scheme is case-sensitive (`HTTPS://` is
 refused), and `https:host/x` is the short SSH form to the host `https`.
 
-On a local controller that serves a server on another machine, a task
-clones a repository only after you approve its address, unless you trust
-that server (see
-[Repository addresses](../operations/server.md#repository-addresses)).
-
 ### Git secrets
 
-A set's fetch `secret` and a repository's `git_credential` name a secret
-for git. Its value says its kind:
+A repository's `git_credential` names a secret for git. Its value says its
+kind:
 
 | The value | Kind | Remote |
 | --- | --- | --- |
@@ -386,10 +348,11 @@ why it changed; the next connection then records the new key.
 
 | Git runs on | Recorded in | Forget a key |
 | --- | --- | --- |
-| The server, for a set fetch and for the branch list of a set repository | `{state}/narsor-server/catalog-sets/known_hosts`; on Kubernetes on the server volume | `narsor-cli catalog-set forget-host-key <host>` (owner) |
-| A task of a local controller in the Docker work mode, or of a local controller that serves a server on another machine | `{state_root}/narsor-controller-local/ssh/known_hosts` on the controller's computer | `narsor-cli ssh-host-key forget <host>` on that computer |
+| Your computer, for a set fetch | your own SSH setup: `~/.ssh/known_hosts` | your own `ssh-keygen -R <host>` |
+| Your computer, for the branch list of a set repository | `{state}/narsor-catalogue/<instance>/git/known_hosts` | `ssh-keygen -R <host> -f <the file>` |
+| A task of a local controller in the Docker work mode | `{state_root}/narsor-controller-local/ssh/known_hosts` on the controller's computer | `narsor-cli ssh-host-key forget <host>` on that computer |
 | A task of a Kubernetes controller | `/var/lib/narsor-controller/ssh/known_hosts` on the controller's state volume `narsor-controller-state` | `kubectl -n <namespace> exec deploy/narsor-controller -- narsor-controller kubernetes ssh-host-key forget <host>` |
-| A task of a local controller in the process work mode that serves the server of its own machine | your own SSH setup: `~/.ssh/known_hosts`, your SSH config and agent | your own `ssh-keygen -R <host>` |
+| A task of a local controller in the process work mode | your own SSH setup: `~/.ssh/known_hosts`, your SSH config and agent | your own `ssh-keygen -R <host>` |
 
 `<host>` is the host as the problem names it: `git.example.com`, or
 `'[git.example.com]:2222'` for a port other than 22.
@@ -407,29 +370,27 @@ the task starts (`ssh-keyscan`), and the task checks them strictly. So:
 * a `known_hosts` file that a secret delivers into the task's private HOME
   is not used for the clone. SSH keys and the SSH config in that HOME are.
 
-An SSH remote needs `ssh` in the image that runs git: the server and
-controller images have it, and a task image of your own needs OpenSSH (see
+An SSH remote needs `ssh` where git runs: a task image of your own needs
+OpenSSH (see
 [The task base image](../operations/container-images.md#the-task-base-image)).
 
 ## Catalog sets
 
 A **catalog set** is a group of catalogue items that a team keeps in a git
 repository. Many instances can use one set. A set can hold workflows,
-automations, queues, repositories and task-image components. The server
-fetches each registered set, keeps a copy and updates it every day. The
-items of a set have the names `<prefix>/<name>`, for example `team/review`.
+automations, queues, repositories and runtime components. The items of a set
+have the names `<prefix>/<name>`, for example `team/review`. A new state of a
+set reaches the instance only with an approval.
 
 ```mermaid
 flowchart LR
-    reg["{catalog}/catalog-sets.yaml<br/>prefix, url, ref, file"] -- "local check<br/>every 15 min<br/>or Check now" --> loop["server"]
-    repo["git repository<br/>set file + items"] -- "git fetch once a day<br/>(one commit, https or SSH;<br/>1 h after a failure,<br/>or Update now)" --> loop
-    loop -- "copy the listed items,<br/>swap the link" --> copy["{catalog}/sets/&lt;prefix&gt;"]
-    loop -- "problem:<br/>keep the previous copy" --> status["set status"]
-    copy --> use["team/review, team/api,<br/>team/ci-green, …"]
-    local["local items<br/>review, api, …"] --> use
-    class loop narsor
-    class copy,use focal
-    class repo,reg,local,status ext
+    reg["{catalog}/catalog-sets.yaml<br/>prefix, url, ref, file"] --> fetch["your computer:<br/>catalog check,<br/>approve --sets"]
+    repo["git repository<br/>set file + items"] -- "git fetch<br/>(one commit, https or SSH)" --> fetch
+    fetch -- "the listed items" --> ask["approval"]
+    ask --> use["active version:<br/>team/review, team/api,<br/>team/ci-green, …"]
+    class fetch,ask narsor
+    class use focal
+    class repo,reg ext
     classDef narsor fill:#c7d2fe,stroke:#3730a3,color:#111827
     classDef focal fill:#fde68a,stroke:#ea580c,color:#111827
     classDef ext fill:#e5e7eb,stroke:#6b7280,color:#111827
@@ -438,9 +399,7 @@ flowchart LR
 ### Register a set
 
 The owner registers the sets of an instance in `{catalog}/catalog-sets.yaml`.
-On Kubernetes this file is the ConfigMap key `catalog-sets.yaml` (see
-[The catalogue in a ConfigMap](#the-catalogue-in-a-configmap)). A change of
-the key applies at the next start of the server Pod.
+The registration is a part of the catalogue: it needs an approval too.
 
 ```yaml
 # {catalog}/catalog-sets.yaml
@@ -449,7 +408,6 @@ sets:
     url: https://git.example.com/team/narsor-catalog.git
     ref: v1.4.0                  # optional: the default branch when unset
     file: narsor-set.yaml
-    secret: team-catalog-token   # optional
     credentials: [gitlab-token]  # optional
 ```
 
@@ -459,13 +417,10 @@ sets:
 | `url` | Required. The repository: an `https://` or SSH remote to any host (see [Remotes](#remotes)). |
 | `ref` | A branch, a tag or a full commit id. Without it, the default branch. A commit id needs a git host that allows a fetch of a reachable commit (GitHub and GitLab do). |
 | `file` | Required. The path of the set file in the repository. |
-| `secret` | The name of a file in the server's secrets directory. Its content is the secret for the fetch: a token, a user name and password, or an SSH key (see [Git secrets](#git-secrets)). |
+| `secret` | Not used for the fetch, which uses your own git access. An automation or a component of a set that names this secret is refused. |
 | `credentials` | The task secrets that the set's repositories may name as `git_credential`. |
 
-The server fetches only the one commit of `ref`, with no limit on the
-size of the repository: a large repository uses space on the server's
-state volume. The catalogue root must be writable by the server: the
-copies are in `{catalog}/sets/`. An example with comments is
+A fetch gets only the one commit of `ref`. An example with comments is
 [`examples/catalog/catalog-sets.yaml.example`](../../examples/catalog/catalog-sets.yaml.example).
 
 ### The set file
@@ -485,20 +440,16 @@ repositories: [repositories/api.yaml]        # files
 components: [components/glab]                # folders
 ```
 
-The server copies only the listed items. A set with a problem is not
-copied. The previous copy stays in use, and the set status shows the
-problem. Only when you change the `url` of a prefix, the server removes the
-copy of the old repository before it fetches the new one: the
-registration, with its `credentials`, never applies to the items of
-another repository. Problems are:
+Only the listed items are copied. A set with a problem is not copied: the
+approved copy stays in use, and `catalog check` shows the problem. Problems are:
 
 | Problem | Example |
 | --- | --- |
 | The set file | An unknown key, no `name`, a `version` other than `1`, a name listed twice. |
 | A listed path | Missing, outside the repository, in `.git`, a file where a folder is expected (or the reverse), a symbolic link in a copied folder. |
 | A limit | More than 1000 files or 20 MiB copied, a fetch step over 10 min, another git command over 120 s. |
-| The fetch | The host refuses the URL or the secret, the ref does not exist, the secret file is missing, the secret does not fit the URL. |
-| The SSH host key | The host shows another key than the recorded one. The problem names the host and `narsor-cli catalog-set forget-host-key <host>` (see [SSH host keys](#ssh-host-keys)). |
+| The fetch | The host refuses the URL or your access, the ref does not exist. |
+| The SSH host key | The host shows another key than the recorded one (see [SSH host keys](#ssh-host-keys)). |
 
 ### Names
 
@@ -539,63 +490,45 @@ A task keeps the workflow and the repositories that the server found when
 it created the task.
 
 A set repository checks out in the folder of its workspace name, as every
-repository: `--repository code=team/api` is in `workspace/code/`. Set repositories are read-only. A write of a
-set repository (for example `narsor-cli repo add team/api` or
-`repo remove team/api`) is refused with HTTP 409 `repository_in_set`. Change
+repository: `--repository code=team/api` is in `workspace/code/`. Set repositories are read-only:
+`narsor-cli repo add team/api` and `repo remove team/api` are refused. Change
 the repository entry in the set repository.
 
 ### Updates and status
 
-The server gets a set from git **once a day**. Every 15 min it does only a
-local check: it reads `catalog-sets.yaml` and the status of each set. Git
-runs only for a set that is due. A set is due when:
+Narsor fetches a set only on your computer: when you run a check or
+`approve --sets`, and in the background checks of the TUI and of `narsor-web`
+(`client.image.check_interval`). Before the first fetch of a repository Narsor
+asks for your [consent](cli.md#consent). The approval shows what changed in each
+set. An approval without a new fetch keeps the approved copy.
 
-* the set has no copy;
-* its registration changed;
-* 24 h passed after the last success, or 1 h after the last failure;
-* the owner asked for an update.
-
-The local check also removes the copy of a set that is no longer
-registered. A change of `catalog-sets.yaml` applies at the next check, at
-most 15 min later. To apply it at once, the owner asks for a check
-(**Check now**). A check does not get the other sets from git.
-
-A sleeping instance updates its sets when it wakes. A running update keeps
-the instance awake. An update swaps the whole copy at once. A task that
-already uses a set workflow keeps the definition it sealed at creation.
+A task that already uses a set workflow keeps the definition it sealed at
+creation.
 
 | Where | What |
 | --- | --- |
-| [`narsor-cli catalog-set list`](cli.md#catalog-set) | Each set: commit, last and next attempt, problems. |
-| [`narsor-cli catalog-set update [<prefix>]`](cli.md#catalog-set) | Get one set or all sets from git now (owner). |
-| [`narsor-cli catalog-set check`](cli.md#catalog-set) | Do the local check of `catalog-sets.yaml` now (owner). |
-| The **Catalog sets** page of the [browser interface](web.md#catalog-sets) | The same list, with **Update now** and **Check now**. |
+| [`narsor-cli catalog status`](cli.md#catalog) | What of the sets waits for an approval, and the problems of the last check on your computer. |
+| [`narsor-cli catalog check`](cli.md#catalog) | Fetches the sets to your computer. |
+| The **Catalog sets** page of the [browser interface](web.md#catalog-sets) | The sets of the approved catalogue, each with its commit. |
+| The [**Catalogue** page](web.md#the-catalogue-page) of the browser interface | What waits for an approval, and **Check for new versions**. |
 
 ### Secrets and credentials
 
 | Secret | Where the value is | Who uses it |
 | --- | --- | --- |
-| The fetch secret (`secret`) | A file of the automations' secrets directory (`narsor-cli secret set <name> --runtime automation`, see [Tokens](local-docker.md#tokens)). On Kubernetes, a key of the Secret `narsor-observer-secrets`. | The server, for the fetch. |
-| The secrets of a set automation | The same directory, as for a local automation (see [Secrets of automations](#secrets-of-automations)). | The observer worker. |
+| The access to the set repository | Your own git setup | Your computer, for the fetch |
+| The secrets of a set automation | The secrets directory of the automations, as for a local automation (see [Secrets of automations](#secrets-of-automations)). | The observer worker. |
 | A set repository's `git_credential` | The task secrets (see [Secrets](#secrets)). | The task, for the clone and its own git (see [The task's own git](#the-tasks-own-git)). |
 
-* A set automation that declares the fetch secret of any registered set is
-  refused. A publication of `runtime-automation` in which a set component
-  names a fetch secret is refused too.
-* These refusals prevent a mistake, not an attack. In the Docker mode and on
-  Kubernetes the automation worker has a copy of the whole secrets directory,
-  and every automation script can read it (see
-  [Where the worker runs](../operations/observer-worker.md#where-the-worker-runs)).
-  Give a fetch secret read access to the set repository only.
-* A set repository can name only the credentials of its `credentials` list.
-  A repository that names another credential is not usable.
+A set repository can name only the credentials of the `credentials` list in the
+registration. A repository that names another credential is not usable.
 
 ### Trust
 
-Anyone who can push to the tracked ref changes, within a day, the workflows
-that drive your agents and the automation scripts that run with your
-automation secrets. Protect the ref in the set repository. To control when
-a change arrives, pin a tag or a commit in `ref`.
+Anyone who can push to the tracked ref can propose workflows that drive your
+agents and automation scripts that run with your automation secrets. Read the
+differences before you approve them. To control when a change arrives, pin a tag
+or a commit in `ref`.
 
 ### Components
 
@@ -614,16 +547,8 @@ components:
 | Rule | Why |
 | --- | --- |
 | The folder must have a `component.yaml`. Without it, the check and the build stop with an error that names the set. | The set says how the component is installed and which secrets it needs. |
-| `home` is refused. | A set may not copy files of your computer. |
 | A new secret, or a new variable or file for it, needs your consent. | A set may not ask for a value without your knowledge. |
 
-Only a manual check gives the consent, and accepts a changed `version` script:
-`narsor-cli image check --runtime <runtime> --force` or **Check now**. An
-automatic check only warns (see
-[Changes of catalog sets](task-image.md#changes-of-catalog-sets)).
-
-The component is read from `{catalog}/sets/team/components/glab/` of the
-catalogue on your computer (`controller.local.catalog`, else
-`server.catalog`), when a client checks or builds the image. Only a local
-server writes copies of the sets there: on a computer without a local
-server that fetches the set, the component is not found.
+`narsor-cli catalog approve`, [*Catalogue*](tui.md#the-catalogue) in the TUI
+and the [Catalogue page](web.md#the-catalogue-page) show the new secret and
+the changed scripts, and ask (see [Consent](cli.md#consent)).

@@ -17,11 +17,9 @@
 //! The domain types describing a workspace live in [`crate::domain::workspace`];
 //! this module only provisions them.
 
-pub(crate) mod bounded_run;
 pub mod checkpoint;
 pub mod conductor_repos;
-pub mod git_secret;
-pub mod git_ssh;
+pub use narsor_catalog::git::{git_secret, git_ssh};
 pub mod known_hosts;
 pub mod provisioner;
 pub mod state;

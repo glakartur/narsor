@@ -1,61 +1,70 @@
 //! A launch resolver for service tests that create no task through it.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
-use crate::automations::{
-    AutomationCatalog, AutomationCatalogError, AutomationCatalogLoad, AutomationScript, HookPhase,
+use chrono::DateTime;
+use narsor_protocol::controller::{
+    CatalogueContent, CatalogueManifest, RuntimeKind, TaskImageRecord, CATALOGUE_MANIFEST_FORMAT,
 };
-use crate::domain::{TaskLaunchSpec, WorkflowDefinition};
+
+use crate::catalogue::CatalogueSnapshot;
+use crate::domain::TaskLaunchSpec;
 use crate::environment::{LaunchError, LaunchIntent, LaunchResolver};
 
-/// Resolves no launch. Serves the automation catalogue under `catalog`, if
-/// any, and knows only `workflows`.
-#[derive(Default)]
+/// Launches nothing, and serves the files under `catalog` as they are now, as
+/// the approved version with the image records of `images`.
+#[derive(Clone)]
 pub(crate) struct NoLaunches {
-    pub(crate) catalog: Option<PathBuf>,
-    pub(crate) workflows: Vec<WorkflowDefinition>,
+    catalog: PathBuf,
+    images: Arc<Mutex<BTreeMap<RuntimeKind, TaskImageRecord>>>,
 }
 
-/// The refusal of a resolver that launches nothing.
-fn no_launch() -> LaunchError {
-    LaunchError::UnsupportedWorkspace("this test launches no task".to_string())
+impl NoLaunches {
+    pub(crate) fn over(catalog: PathBuf) -> Self {
+        Self {
+            catalog,
+            images: Arc::default(),
+        }
+    }
+
+    /// A version without files.
+    pub(crate) fn empty() -> Self {
+        Self::over(PathBuf::from("/nonexistent/narsor-test-catalogue"))
+    }
+
+    /// Makes `record` the image of `kind` in the active version.
+    pub(crate) fn set_image(&self, kind: RuntimeKind, record: TaskImageRecord) {
+        self.images.lock().unwrap().insert(kind, record);
+    }
 }
 
 impl LaunchResolver for NoLaunches {
-    fn resolve(&self, _intent: &LaunchIntent) -> Result<TaskLaunchSpec, LaunchError> {
-        Err(no_launch())
+    fn catalogue(&self) -> Arc<CatalogueSnapshot> {
+        let manifest = CatalogueManifest {
+            format: CATALOGUE_MANIFEST_FORMAT,
+            number: 1,
+            base: None,
+            activated_at: DateTime::UNIX_EPOCH,
+            content: CatalogueContent {
+                images: self.images.lock().unwrap().clone(),
+                ..CatalogueContent::default()
+            },
+        };
+        Arc::new(CatalogueSnapshot::of_version(
+            self.catalog.clone(),
+            manifest,
+        ))
     }
 
-    fn has_repository(&self, _id: &str) -> Result<bool, LaunchError> {
-        Ok(false)
-    }
-
-    fn workflow_definition(&self, workflow_id: &str) -> Result<WorkflowDefinition, LaunchError> {
-        self.workflows
-            .iter()
-            .find(|workflow| workflow.id == workflow_id)
-            .cloned()
-            .ok_or_else(|| LaunchError::UnknownWorkflow {
-                workflow: workflow_id.to_string(),
-                message: "not in the catalogue".to_string(),
-            })
-    }
-
-    fn automation_catalog(&self) -> AutomationCatalogLoad {
-        self.catalog
-            .as_ref()
-            .map(|catalog| AutomationCatalog::new(catalog).load())
-            .unwrap_or_default()
-    }
-
-    fn automation_script(
+    fn resolve(
         &self,
-        automation: &str,
-        phase: HookPhase,
-    ) -> Result<AutomationScript, AutomationCatalogError> {
-        match &self.catalog {
-            Some(catalog) => AutomationCatalog::new(catalog).script(automation, phase),
-            None => Err(AutomationCatalogError::NoCatalogue),
-        }
+        _catalogue: &CatalogueSnapshot,
+        _intent: &LaunchIntent,
+    ) -> Result<TaskLaunchSpec, LaunchError> {
+        Err(LaunchError::UnsupportedWorkspace(
+            "this test launches no task".to_string(),
+        ))
     }
 }

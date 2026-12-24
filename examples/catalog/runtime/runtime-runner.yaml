@@ -5,9 +5,8 @@
 # docker) and on Kubernetes, and get the secrets of its components. Automation
 # scripts have their own runtime: runtime-automation.yaml.
 #
-# `narsor-cli image check` compares this file with the image the owner
-# published; `narsor-cli image build` builds and publishes it. See
-# docs/user/local-docker.md.
+# `narsor-cli catalog approve` builds the image when this file or a component
+# changed, and makes it the one of new tasks. See docs/user/local-docker.md.
 
 # Pin a digest (debian:trixie-slim@sha256:…) for repeatable builds; a tag is
 # read again at every check.

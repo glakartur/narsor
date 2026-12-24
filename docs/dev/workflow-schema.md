@@ -132,7 +132,7 @@ An optional section defining default behavior for the whole workflow.
     reports what is missing when the workflow loads.
 
 A workflow does not choose the image of its tasks. Every task that runs in an image uses the
-task image that the owner published (see
+task image that the owner approved (see
 [Task image and digests](../user/catalogue.md#task-image-and-digests)). A step cannot set its own
 `image`: that is a validation error.
 

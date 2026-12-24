@@ -7,6 +7,10 @@
 {{- $host = printf "*.%s" .Values.routing.baseDomain }}
 {{- $path = "/" }}
 {{- end }}
+{{- /* The largest approval of a catalogue (MAX_CATALOGUE_COMMIT_BODY). Here and */}}
+{{- /* not in values.yaml, so that an upgrade with older values has it too. */}}
+{{- $bodyLimit := dict "nginx.ingress.kubernetes.io/proxy-body-size" "48m" }}
+{{- $annotations := merge (dict) (.Values.ingress.annotations | default dict) $bodyLimit }}
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -14,10 +18,8 @@ metadata:
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "narsor-gateway.labels" . | nindent 4 }}
-  {{- with .Values.ingress.annotations }}
   annotations:
-    {{- toYaml . | nindent 4 }}
-  {{- end }}
+    {{- toYaml $annotations | nindent 4 }}
 spec:
   {{- with .Values.ingress.className }}
   ingressClassName: {{ . }}

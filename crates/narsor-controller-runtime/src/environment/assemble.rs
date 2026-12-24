@@ -1,25 +1,25 @@
 //! Assembling the environment of a controller spec (Phase B, U7).
 //!
 //! The server seals the task definition; the controller that runs the task
-//! assembles the environment from its own configuration and the task image
-//! the owner published, at the first start and at a refresh, and reports
-//! it. It does not read `runtime-runner.yaml`: that is the definition a
-//! client checks, builds and publishes.
+//! assembles the environment from its own configuration and the profile and
+//! task image of the server's active catalogue ([`ActiveRuntime`]), at the
+//! first start and at a refresh, and reports it. It reads no catalogue
+//! itself. The component files and `start` scripts in the same answer are
+//! not part of the environment: every start gets the current ones.
 //!
 //! * **Base image** — on a controller that runs images, the published task
 //!   image (KTD4), pinned with its components; none in the local process
 //!   mode. What the controller can run is its [`ImageCapability`], the one it
 //!   reports with its heartbeat: Kubernetes runs only a registry image built
-//!   for its Pod user, without host files (`home`); the local Docker mode
-//!   runs a registry image or a local image of its own daemon, built for its
-//!   user.
+//!   for its Pod user; the local Docker mode runs a registry image or a
+//!   local image of its own daemon, built for its user.
 //! * **Runtime bundle** — required, by digest, on a controller that runs
 //!   tasks in images (Kubernetes), from its own configuration (KTD6); none
 //!   on a local one.
 //! * **Tools** — none. A tool is a component of `runtime-runner` or part of
 //!   its base image; a profile that still names `tools` is refused.
-//! * **Profile** — the spec's profile request; a missing file is the empty
-//!   profile only when the request is not required.
+//! * **Profile** — the spec's profile request; one that the catalogue does
+//!   not define is the empty profile only when the request is not required.
 //! * **Harness** — the owner's request, else the profile's, else the
 //!   server's default at creation.
 //! * **Secrets** — declared with their delivery by the profile and, for a
@@ -43,15 +43,14 @@ use std::path::{Path, PathBuf};
 
 use narsor_model::domain::task_image_record::record_problems;
 use narsor_model::domain::{
-    component_secret_tool, HomeSource, ImageSource, ImageSpec, PinnedImageComponent,
-    ProfileRequest, ResolvedEnvironment, ResolvedImage, ResourceProfile, SecretDelivery,
-    SecretReference, TaskLaunchSpec, TaskRepositorySource, IMAGE_SECRET_TOOL,
+    component_secret_tool, ImageSource, ImageSpec, PinnedImageComponent, ProfileRequest,
+    ResolvedEnvironment, ResolvedImage, ResourceProfile, SecretDelivery, SecretReference,
+    TaskLaunchSpec, TaskRepositorySource, IMAGE_SECRET_TOOL,
 };
 use narsor_protocol::controller::{
-    ImageCapability, ImageUser, TaskImageRecord, TaskImageReference, TaskImageSecret,
+    ActiveRuntime, ImageCapability, ImageUser, TaskImageRecord, TaskImageReference, TaskImageSecret,
 };
 
-use super::catalog::{CatalogLayout, CatalogReader};
 use super::images::{published_image, resolve_image};
 use super::profile::{ProfileRecord, DEFAULT_PROFILE};
 use super::secrets::SecretSet;
@@ -62,10 +61,6 @@ pub const RUNTIME_BUNDLE_ENV: &str = "NARSOR_RUNTIME_BUNDLE";
 /// What a controller assembles environments from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnvironmentConfig {
-    /// The catalogue root holding `profiles/`.
-    pub catalog_dir: PathBuf,
-    /// How the files under [`Self::catalog_dir`] are laid out.
-    pub catalog_layout: CatalogLayout,
     /// How the controller runs tasks.
     pub kind: ControllerKind,
     /// How a secret's name becomes its key.
@@ -162,28 +157,30 @@ impl fmt::Display for EnvironmentProblem {
 
 impl std::error::Error for EnvironmentProblem {}
 
-impl From<super::catalog::CatalogReadError> for EnvironmentProblem {
-    fn from(error: super::catalog::CatalogReadError) -> Self {
-        Self::new(error.to_string())
-    }
-}
-
 impl From<super::images::ImageProblem> for EnvironmentProblem {
     fn from(problem: super::images::ImageProblem) -> Self {
         Self::new(problem.to_string())
     }
 }
 
+/// The id of the profile that the environment of `spec` is assembled from:
+/// what the controller asks the server for.
+pub fn requested_profile(spec: &TaskLaunchSpec) -> &str {
+    spec.profile
+        .as_ref()
+        .map_or(DEFAULT_PROFILE, |request| request.id.as_str())
+}
+
 /// Assembles and seals the environment of the controller spec `spec` from
 /// `config`, `capability` (what task image the controller can run: the
-/// capability it reports with its heartbeat) and `task_image`, the record
-/// the owner published (`None` before the first publication); see the
-/// module documentation for the rules.
+/// capability it reports with its heartbeat) and `active`, the server's
+/// answer for [`requested_profile`]; see the module documentation for the
+/// rules.
 pub fn assemble(
     spec: &TaskLaunchSpec,
     config: &EnvironmentConfig,
     capability: &ImageCapability,
-    task_image: Option<&TaskImageRecord>,
+    active: &ActiveRuntime,
 ) -> Result<ResolvedEnvironment, EnvironmentProblem> {
     if !spec.is_controller_environment() {
         return Err(EnvironmentProblem::new(
@@ -194,7 +191,11 @@ pub fn assemble(
     check_local_paths(spec, &config.kind)?;
     task_resources(spec, config)?;
     // A controller that runs no image uses nothing of the record.
-    let task_image = task_image.filter(|_| capability.image_user().is_some());
+    let task_image = active
+        .image
+        .as_ref()
+        .map(|published| &published.record)
+        .filter(|_| capability.image_user().is_some());
     if let Some(record) = task_image {
         let problems = record_problems(record);
         if !problems.is_empty() {
@@ -231,8 +232,7 @@ pub fn assemble(
         ControllerKind::Local { .. } => None,
     };
 
-    let reader = CatalogReader::with_layout(&config.catalog_dir, config.catalog_layout);
-    let profile = profile(&reader, spec.profile.as_ref())?;
+    let profile = profile(requested_profile(spec), spec.profile.as_ref(), active)?;
     let mut secrets = SecretSet::default();
     for declared in task_image.into_iter().flat_map(record_secrets) {
         let reference =
@@ -292,8 +292,8 @@ fn base_image(
     };
     let Some(record) = record else {
         return Err(EnvironmentProblem::new(
-            "no task image is published, and this controller runs tasks in an image: build and \
-             publish one with `narsor-cli image build --runtime runner`",
+            "no task image is published, and this controller runs tasks in an image: approve \
+             a catalogue with a task image (`narsor-cli catalog approve`)",
         ));
     };
     if let TaskImageReference::Local { daemon_id, .. } = &record.image {
@@ -305,19 +305,9 @@ fn base_image(
             return Err(EnvironmentProblem::new(format!(
                 "the published task image is a local image of the Docker daemon {daemon_id}, \
                  which this controller cannot run: only a local controller of that daemon \
-                 can, and a Kubernetes controller cannot pull it. Push it to a registry with \
-                 `narsor-cli image build --runtime runner --push <registry-prefix>` (or, on a local Docker \
-                 controller, build it on its computer) and publish it"
-            )));
-        }
-    }
-    if matches!(capability, ImageCapability::Registry { .. }) {
-        if let Some(component) = record.components.iter().find(|c| !c.home.is_empty()) {
-            return Err(EnvironmentProblem::new(format!(
-                "task image component '{}' copies host files into HOME ('home'), which a task \
-                 that runs in Kubernetes cannot do: install the files in the image or deliver \
-                 them as a secret file",
-                component.name
+                 can, and a Kubernetes controller cannot pull it. Set \
+                 client.image.registry to a registry it can pull from (or, for a local Docker \
+                 controller, work on its computer), and run `narsor-cli catalog approve`"
             )));
         }
     }
@@ -331,14 +321,6 @@ fn base_image(
         .map(|component| PinnedImageComponent {
             name: component.name.clone(),
             version: component.version.clone(),
-            home: component
-                .home
-                .iter()
-                .map(|home| HomeSource {
-                    from: home.from.clone(),
-                    to: home.to.clone(),
-                })
-                .collect(),
         })
         .collect();
     Ok(Some((image, components)))
@@ -349,7 +331,7 @@ fn base_image(
 fn user_mismatch(built: ImageUser, expected: ImageUser) -> String {
     format!(
         "the published task image was built for the user {built}, but this controller runs \
-         tasks as {expected}: build and publish it again with `narsor-cli image build --runtime runner`, \
+         tasks as {expected}: run `narsor-cli catalog approve`, \
          which builds for the user this controller reports"
     )
 }
@@ -423,21 +405,20 @@ pub fn task_resources(
     Ok(Some(resources))
 }
 
-/// The profile `request` names, the implicit default when it names none.
+/// The profile `id`, which `request` names, as `active` has it.
 fn profile(
-    reader: &CatalogReader,
+    id: &str,
     request: Option<&ProfileRequest>,
+    active: &ActiveRuntime,
 ) -> Result<ProfileRecord, EnvironmentProblem> {
-    let (id, required) = match request {
-        Some(request) => (request.id.as_str(), request.required),
-        None => (DEFAULT_PROFILE, false),
-    };
-    let record = match reader.profile(id)? {
-        Some(record) => record,
-        None if !required => ProfileRecord::empty(id),
+    let record = match &active.profile {
+        Some(text) => ProfileRecord::parse(id, text).map_err(|error| {
+            EnvironmentProblem::new(format!("profile '{id}' cannot be read: {error}"))
+        })?,
+        None if !request.is_some_and(|request| request.required) => ProfileRecord::empty(id),
         None => {
             return Err(EnvironmentProblem::new(format!(
-                "profile '{id}' is not defined in this controller's catalogue"
+                "profile '{id}' is not defined in the active catalogue"
             )))
         }
     };

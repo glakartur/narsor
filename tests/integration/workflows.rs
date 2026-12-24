@@ -114,7 +114,7 @@ mod catalog_sets {
     }
 
     fn resolver(root: &Path) -> WorkflowResolver {
-        WorkflowResolver::with_user_dir(root, None)
+        WorkflowResolver::new(root)
     }
 
     /// The queue the `ask` gate of the loaded workflow `name` watches.

@@ -59,23 +59,21 @@ name from the server's catalogue, from any directory:
 narsor-cli run template --input example_text="Hello, engine"
 ```
 
-`run` takes the name of a workflow in the server's catalogue (`foo`,
+`run` takes the name of a workflow in the approved catalogue (`foo`,
 `foo.yaml` and `foo.yml` are one name). The server resolves a name in this
 order, first hit wins:
 
 | # | Where | Source shown as |
 |---|-------|-----------------|
-| 1 | `{catalog}/workflows/<name>.yaml` (then `.yml`); `server.catalog` defaults to the root | `root` |
-| 2 | `$XDG_CONFIG_HOME/narsor/workflows/<name>.yaml`, else `$HOME/.config/narsor/workflows/<name>.yaml` | `user` |
-| 3 | the workflow built into the binary | `built-in` |
+| 1 | `workflows/<name>.yaml` (then `.yml`) of the active version of the [catalogue](catalogue.md) | `catalogue` |
+| 2 | the workflow built into the binary | `built-in` |
 
-A copy in one of the directories **overrides** the built-in of the same
-name. When nothing matches, the error names the built-ins.
+A copy in the catalogue **overrides** the built-in of the same name. When
+nothing matches, the error names the built-ins.
 
 A qualified name `<prefix>/<name>`, for example `team/review`, is a workflow
 of a [catalog set](catalogue.md#catalog-sets). The server looks it up only
-in the copy of that set, `{catalog}/sets/team/workflows/review.yaml` (then
-`.yml`). Its source is shown as `set`, and `workflow list` shows the set
+in the approved copy of that set. Its source is shown as `set`, and `workflow list` shows the set
 workflows after the local ones. When you create a task with a plain
 workflow name that no local workflow has, the server uses the workflow of
 the one set that has it. A set workflow names its queues and repositories
@@ -83,8 +81,8 @@ by plain names; a local workflow names set items by their qualified names
 (see [Names](catalogue.md#names)).
 
 A task never runs a file from a path: the server does not open a path that
-a client sends. To run a definition you are writing, put it in one of the
-directories above and run it by its name. `validate` also takes a file:
+a client sends. To run a definition you are writing, put it in `workflows/` of
+your catalogue folder, [approve](cli.md#catalog) it and run it by its name. `validate` also takes a file:
 `narsor-cli` reads it and sends its text to the server, which checks it, so
 you can check a file before you put it in the catalogue.
 
@@ -100,27 +98,27 @@ same name twice:
 
 ```
 NAME                         SOURCE     DESCRIPTION
-template                     user       A safe, runnable tour of Narsor workflow features.
+template                     catalogue  A safe, runnable tour of Narsor workflow features.
                                         overrides: built-in
 ```
 
 ### Making a built-in your own
 
 ```bash
-narsor-cli workflow eject template    # → the user directory
+narsor-cli workflow eject template    # → workflows/ of your catalogue folder
 narsor-cli workflow eject template --to ./workflows
 ```
 
 `eject` writes the built-in out as a file, creating the directory if needed, and
-refuses to overwrite an existing one unless you pass `--force`. The copy takes
-precedence from that moment on — edit it and every later `run` of that name uses
-your version.
+refuses to overwrite an existing one unless you pass `--force`. Edit the copy.
+After an [approval](cli.md#catalog) every later `run` of that name uses your
+version.
 
 ### Starting one from the interface
 
 `narsor`, then `N` (`Shift+N`): the catalogue opens as a list, each row naming its
-source (`built-in`, `user`, `root`, and `overrides: …` where a copy shadows a
-built-in). `↓` / `↑` change the selection and the inputs of the highlighted
+source (`built-in`, `from the catalogue`, and `overrides: …` where a copy
+shadows a built-in). `↓` / `↑` change the selection and the inputs of the highlighted
 workflow are described beside it. `Enter` on a workflow goes into its inputs and
 the list folds to a strip with the workflow's name: the short inputs (`string`,
 `integer`, `boolean`, `repository`) make a bar, and each `text` input is a
@@ -156,6 +154,7 @@ narsor-cli show <execution-id>
 narsor-cli input <execution-id> --label finish --field comment="looks good"
 ```
 
-The run pauses at its human decision step. Choose `finish` or `cancel`; project-specific
-workflow definitions can live in the project's or user's workflow directory.
+The run pauses at its human decision step. Choose `finish` or `cancel`; your own workflow
+definitions go in `workflows/` of your catalogue folder. They run after you
+[approve](cli.md#catalog) the catalogue.
 [`workflows/README.md`](../../workflows/README.md) describes the example.

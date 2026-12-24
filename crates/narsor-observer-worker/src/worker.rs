@@ -46,10 +46,12 @@
 //! script starts.
 //!
 //! In a container of `runtime-automation` every script also gets what the
-//! components of the runtime deliver ([`WorkerOptions::component_secrets`],
-//! [`WorkerOptions::home_sources`]). That is made ready before each claim,
-//! and the claim says what is not: the run then waits instead of failing.
-//! For the same variable the automation's own secret wins.
+//! components of the runtime deliver ([`WorkerOptions::component_secrets`]).
+//! That is made ready before each claim, and the claim says what is not: the
+//! run then waits instead of failing. For the same variable the automation's
+//! own secret wins. The `start` scripts of the components
+//! ([`WorkerOptions::component_start`]) run once, before the worker's first
+//! run, and while one fails the runs wait too.
 //!
 //! With `--script-user` the script runs as that system user, which must
 //! not be able to read the worker's secrets directory or its environment
@@ -105,13 +107,13 @@ use narsor_protocol::controller::{
     ObserverRunResultResponse, ObserverSecretRef, ObserverWorkerRun,
 };
 use narsor_protocol::display::without_unsafe_chars_multiline;
-use narsor_shared::home_files::HomeSource;
+pub use narsor_shared::masking::{Masker, MASK, MIN_MASKED_LINE, MIN_MASKED_WORD};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _};
 
 use narsor_api_client::api::{ApiClient, ClientError};
 use narsor_model::domain::SecretGrant;
 
-use crate::deliveries::Deliveries;
+use crate::deliveries::{ComponentStart, Deliveries};
 
 /// The shortest time between the starts of two claims that found no run,
 /// and the pause after a failed claim. A claim the server held (its
@@ -130,16 +132,6 @@ pub const MAX_STDERR_BYTES: usize = 64 * 1024;
 
 /// Largest secret file the worker reads.
 pub const MAX_SECRET_BYTES: u64 = 64 * 1024;
-
-/// Shortest line of a secret file that is masked on its own; a shorter one
-/// (`{`, `host:`) is no secret and would mask ordinary text.
-pub const MIN_MASKED_LINE: usize = 8;
-
-/// Shortest word of a secret file that is masked on its own.
-pub const MIN_MASKED_WORD: usize = 12;
-
-/// What replaces a secret value or the run's token in the script's output.
-pub const MASK: &str = "[masked]";
 
 /// What ends stderr that was cut at [`MAX_STDERR_BYTES`].
 pub const STDERR_TRUNCATED: &str = "\n[stderr truncated]";
@@ -344,8 +336,11 @@ pub struct WorkerOptions {
     /// The secrets every script gets, declared by the components of the
     /// runtime. File secrets need a `HOME` in [`Self::inherited_env`].
     pub component_secrets: Vec<SecretGrant>,
-    /// The host files every script finds in that `HOME`.
-    pub home_sources: Vec<HomeSource>,
+    /// The mounted directory of each component with files or a `start`
+    /// script, in the order the scripts run. They need that `HOME` too.
+    pub component_start: Vec<PathBuf>,
+    /// The worker's own secrets, which no problem of a `start` script shows.
+    pub known_secrets: Masker,
     /// The user scripts run as; `None` for the worker's own.
     pub script_user: Option<ScriptUser>,
     /// The worker's variables the script gets too (see
@@ -370,7 +365,8 @@ impl WorkerOptions {
             secrets_dir: None,
             secrets_source: None,
             component_secrets: Vec::new(),
-            home_sources: Vec::new(),
+            component_start: Vec::new(),
+            known_secrets: Masker::default(),
             script_user: None,
             inherited_env: Vec::new(),
             work_dir: std::env::temp_dir(),
@@ -385,6 +381,14 @@ impl WorkerOptions {
             .iter()
             .find(|(inherited, _)| inherited == name)
             .map(|(_, value)| value.as_str())
+    }
+
+    /// The `PATH` of every script: [`Self::path`], then the inherited one.
+    pub(crate) fn path_of_scripts(&self) -> String {
+        match self.inherited("PATH") {
+            Some(user_path) if !user_path.is_empty() => format!("{}:{user_path}", self.path),
+            _ => self.path.clone(),
+        }
     }
 
     /// The HOME all scripts share; `None` when each has its run directory.
@@ -470,6 +474,7 @@ pub struct Worker<A, R> {
     api: A,
     runner: R,
     options: WorkerOptions,
+    component_start: ComponentStart,
 }
 
 impl<A: WorkerApi, R: ScriptRunner> Worker<A, R> {
@@ -479,6 +484,7 @@ impl<A: WorkerApi, R: ScriptRunner> Worker<A, R> {
             api,
             runner,
             options,
+            component_start: ComponentStart::default(),
         }
     }
 
@@ -494,7 +500,11 @@ impl<A: WorkerApi, R: ScriptRunner> Worker<A, R> {
                 return Ok(None);
             }
         }
-        let deliveries = Deliveries::prepare(&self.options);
+        let mut deliveries = Deliveries::prepare(&self.options);
+        let start = self.component_start.problem(&self.options, &deliveries);
+        if let Some(problem) = start.await {
+            deliveries.add_problem(problem);
+        }
         let Some(run) = self.api.claim(&deliveries.claim).await? else {
             return Ok(None);
         };
@@ -649,18 +659,12 @@ impl<A: WorkerApi, R: ScriptRunner> Worker<A, R> {
         masker: &Masker,
     ) -> ScriptSpec {
         let inherited = |name: &str| self.options.inherited(name);
-        let path = match inherited("PATH") {
-            Some(user_path) if !user_path.is_empty() => {
-                format!("{}:{user_path}", self.options.path)
-            }
-            _ => self.options.path.clone(),
-        };
         let home = inherited("HOME").map_or_else(
             || run_dir.path().to_string_lossy().into_owned(),
             str::to_string,
         );
         let mut env = vec![
-            ("PATH".to_string(), path),
+            ("PATH".to_string(), self.options.path_of_scripts()),
             ("HOME".to_string(), home),
             ("NARSOR_SERVER".to_string(), self.options.server.clone()),
             ("NARSOR_TOKEN".to_string(), run.token.clone()),
@@ -790,112 +794,6 @@ fn cut(text: &str, max: usize) -> &str {
         end -= 1;
     }
     &text[..end]
-}
-
-// ---------------------------------------------------------------------------
-// Masking
-// ---------------------------------------------------------------------------
-
-/// Replaces secret values in text bound for the control plane.
-#[derive(Debug, Clone, Default)]
-pub struct Masker {
-    /// Longest first, so a secret that contains another is masked whole.
-    needles: Vec<String>,
-}
-
-impl Masker {
-    /// A masker of `values` (empty ones are ignored).
-    pub fn new<'a>(values: impl IntoIterator<Item = &'a str>) -> Self {
-        let mut masker = Self::default();
-        for value in values {
-            masker.add(value);
-        }
-        masker
-    }
-
-    /// Masks `value` too, as given and as it reads once its control
-    /// characters are gone (text is cleaned before it is masked).
-    pub fn add(&mut self, value: &str) {
-        self.add_all([value]);
-    }
-
-    /// Masks the value of a variable too: one of several lines (a key, a
-    /// JSON document) as [`Self::add_lines`] does, as a script can print one
-    /// line of it.
-    pub fn add_value(&mut self, value: &str) {
-        if value.contains('\n') {
-            self.add_lines(value);
-        } else {
-            self.add(value);
-        }
-    }
-
-    /// Masks the file `content` too, each of its lines long enough to be a
-    /// secret of its own ([`MIN_MASKED_LINE`]), and the words in them that
-    /// look like a token ([`looks_like_token`]): a tool prints the line with
-    /// the token or only the token, not the file. A line that is only a key
-    /// ([`is_bare_key`]) holds no secret.
-    pub fn add_lines(&mut self, content: &str) {
-        let lines = content
-            .lines()
-            .flat_map(|line| [line, line.trim()])
-            .filter(|line| line.trim().len() >= MIN_MASKED_LINE && !is_bare_key(line.trim()));
-        let words = words_of(content).filter(|word| looks_like_token(word));
-        self.add_all(
-            [content, content.trim_end()]
-                .into_iter()
-                .chain(lines)
-                .chain(words),
-        );
-    }
-
-    fn add_all<'a>(&mut self, values: impl IntoIterator<Item = &'a str>) {
-        for value in values {
-            self.needles.push(value.to_string());
-            self.needles.push(without_unsafe_chars_multiline(value));
-        }
-        self.needles.retain(|needle| !needle.is_empty());
-        self.needles
-            .sort_by(|left, right| right.len().cmp(&left.len()).then(left.cmp(right)));
-        self.needles.dedup();
-    }
-
-    /// The length of the longest value, in bytes.
-    pub fn longest(&self) -> usize {
-        self.needles.first().map_or(0, String::len)
-    }
-
-    /// `text` without control characters (line feeds stay, tabs become
-    /// spaces) and with every occurrence of a value replaced by [`MASK`].
-    pub fn mask(&self, text: &str) -> String {
-        let mut text = without_unsafe_chars_multiline(text);
-        for needle in &self.needles {
-            if text.contains(needle.as_str()) {
-                text = text.replace(needle.as_str(), MASK);
-            }
-        }
-        text
-    }
-}
-
-fn words_of(text: &str) -> impl Iterator<Item = &str> {
-    text.split(|ch: char| ch.is_whitespace() || "\"'`,;:=@{}[]()<>".contains(ch))
-}
-
-/// Whether `line` of a secret file is only a YAML key, such as the host
-/// `github.com:` of a login file: masking it would damage an address like
-/// `git@github.com:team/app.git` in a script's output.
-fn is_bare_key(line: &str) -> bool {
-    line.ends_with(':')
-        && !line.contains(char::is_whitespace)
-        && !words_of(line).any(looks_like_token)
-}
-
-/// Whether a word of a secret file is taken for a credential: long enough
-/// ([`MIN_MASKED_WORD`]) and with a digit. Host names, user names and keys
-/// mostly have none, and masking them would damage a script's output.
-fn looks_like_token(word: &str) -> bool {
-    word.len() >= MIN_MASKED_WORD && word.bytes().any(|byte| byte.is_ascii_digit())
 }
 
 // ---------------------------------------------------------------------------

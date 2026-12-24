@@ -84,13 +84,13 @@ the admission policies). Adding a user needs no cluster administrator.
 | The user, with the built-in `admin` role bound in their namespace | The Narsor administrator (protects the cluster and shared cost) |
 | --- | --- |
 | Secrets: the task Secret `narsor-task-secrets` (Git tokens, any secret their images or profiles need), harness profile | the instance namespace and its labels and annotations (or the platform, in the `existing` namespace mode) |
-| the catalogue: profiles, workflows, automations, queues, repositories; the images of the tasks and of the automation scripts, which they build and publish from their own computer | `ResourceQuota` and `LimitRange`, the cost ceiling (or the platform's quotas) |
+| the catalogue: profiles, workflows, automations, queues, repositories; the images of the tasks and of the automation scripts, which they approve from their own computer | `ResourceQuota` and `LimitRange`, the cost ceiling (or the platform's quotas) |
 | task resources (`backend.yaml` of the controller), within the quota | the site profile: its admission rules, its task egress NetworkPolicy, its quota objects |
 | images, `imagePullSecret`s, restarts, logs | the gateway, the Ingress, the Narsor version (with it the runtime bundle of the task Pods) and fleet updates |
 
 Which images and which Secrets a task may use is not a Narsor setting: the
 launch spec comes only from the owner's catalogue and the image that
-the owner published. An organisation rule
+the owner approved. An organisation rule
 such as "only images from registry X" belongs to the cluster's admission
 policy. Do not make users members of a shared Rancher project: bind each
 user only in their own namespace.
@@ -313,7 +313,11 @@ If the system namespace has a quota on `limits.cpu` and no LimitRange, add
 [The gateway in a namespace with a quota](../operations/gateway.md#the-gateway-in-a-namespace-with-a-quota).
 
 `nginx` is the ingress class of RKE2 and of most Rancher clusters;
-`kubectl get ingressclass` shows yours. Run exactly one gateway replica.
+`kubectl get ingressclass` shows yours. The chart permits request bodies of
+48 MiB on ingress-nginx, which an approval of a catalogue needs. On another
+controller, or with a proxy before it, set this limit yourself (see
+[Ingress examples](../operations/gateway.md#ingress-examples)). Run exactly one
+gateway replica.
 All values, the routing modes and Ingress examples are in
 [The gateway and sleeping instances](../operations/gateway.md).
 
@@ -525,12 +529,12 @@ The user configures the instance as
 [Your instance on Kubernetes](../user/kubernetes.md) describes (including
 `kubectl` access to their namespace). The chart does not create the task
 Secret `narsor-task-secrets`: the user creates it with the secrets their
-tasks need (see [Secrets](../user/catalogue.md#secrets)). The instance has
-no task image: tasks wait until the user publishes one with
-`narsor-cli image build --runtime runner --push <registry-prefix>` (see
-[The runtime images](../user/task-image.md)). Automations need
-`--runtime automation` too. The user needs a registry that
-the cluster can pull from.
+tasks need (see [Secrets](../user/catalogue.md#secrets)).
+
+The instance has no catalogue and refuses a new task. The user ends the
+installation with [the first approval](README.md#the-first-approval) on their
+own computer. Tell them a registry that the cluster can pull from, and that
+your admission rules permit.
 
 The platform is installed. Day-to-day work (more users, `doctor`,
 upgrades, removal) is in the [`narsor-admin` reference](../operations/narsor-admin.md).

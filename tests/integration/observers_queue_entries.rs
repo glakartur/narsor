@@ -113,6 +113,7 @@ impl Fixture {
                 automations.join(", ")
             ),
         );
+        crate::environment_support::approve(&self.root);
         AutomationKey::new(queue, name).unwrap()
     }
 
@@ -738,10 +739,11 @@ fn a_queue_not_in_the_catalogue_warns_once_per_episode_not_per_snapshot() {
 
 #[test]
 fn a_queue_whose_file_cannot_be_used_warns_and_the_gate_waits() {
-    // AE8: a queue naming a missing automation is not active.
+    // AE8: a queue naming a missing automation is not active. An approval
+    // refuses such a file, so it is damaged in the version.
     let fx = Fixture::new();
     crate::automation_support::on_episodes_queue(
-        &fx.root,
+        &crate::environment_support::active_files(&fx.root),
         QUEUE,
         &["missing-automation"],
         "{interval_secs: 300}",

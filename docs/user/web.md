@@ -2,8 +2,8 @@
 
 The browser interface does what the [TUI](tui.md) does, in a web browser:
 the task queue, the details of a task, answers to what waits for you, the
-actions of a task, new tasks, history, repositories, the default harness,
-the task limit and the task image.
+actions of a task, new tasks, history, repositories, the approval of the
+catalogue, the default harness and the task limit.
 
 It is served by **`narsor-web`**, a separate program. `narsor-web` serves
 the files of the interface and passes the owner API (`/control/v1`) on to a
@@ -79,7 +79,13 @@ of the browser's own token.
 - Only the routes the interface uses go through (`/control/v1/…`,
   `/settings/…`, `/auth/v1/whoami`, `POST /auth/v1/claim`, `/tasks`);
   anything else is a
-  `404`, so `narsor-web` is no open relay.
+  `404`, so `narsor-web` is no open relay. A request that changes something
+  below `/control/v1/` passes only for `tasks`, `concurrency-limit` and
+  `workflows`. The routes that change the catalogue on the server are a `404`
+  in both modes: use the [Catalogue page](#the-catalogue-page).
+- The routes of the approval (`/gateway/v1/catalog…`) run git and scripts on
+  the computer of `narsor-web`. They need the session token, also to read, and
+  they do not exist in the `passthrough` mode.
 - `--open` never puts the session token in a process argument: the browser
   opener gets a page in its own state directory
   (`{state}/narsor-web/web-open.html`, mode `0600`)
@@ -93,9 +99,7 @@ of the browser's own token.
 
 ## The screen
 
-The interface has five views: *Tasks*, *History*, *Automations* and
-*Repositories*, as the TUI has, and *Catalog sets*. Each view is a page with
-its own address:
+The interface has six views. Each view is a page with its own address:
 
 | View | Address |
 |---|---|
@@ -103,6 +107,7 @@ its own address:
 | *History* | `#/history`, or `#/history/<id>` with an archived task selected |
 | *Automations* | `#/automations`, or `#/automations/<queue>` with a queue open |
 | *Repositories* | `#/repositories` |
+| *Catalogue* | `#/catalogue` |
 | *Catalog sets* | `#/catalog-sets` |
 
 A new view is a new entry in the browser history, so the browser's back and
@@ -114,11 +119,11 @@ interface does not know opens *Tasks*.
 - **Header:** connection state (`live`, `retrying (Ns)`, `no connection`,
   with the age of the data when not live), the name of the view shown, the
   default harness, the slots, the counters `?` (tasks that ask) and `!`
-  (tasks with a problem) and the usage limits of the harnesses. The view name
-  (`Tasks ▾`) is a button: it drops down a menu with the five views, a
-  separator, then *Harness*, *Limit*, *Runtime images* (only when the image
-  check runs and a runtime is defined, see
-  [The runtime images](#the-runtime-images)) and *Help*. There is no *Quit*: close
+  (tasks with a problem) and the usage limits of the harnesses. When the
+  catalogue waits for you, a label says why and opens the
+  [Catalogue page](#the-catalogue-page). The view name
+  (`Tasks ▾`) is a button: it drops down a menu with the six views, a
+  separator, then *Harness*, *Limit* and *Help*. There is no *Quit*: close
   the browser tab. In the menu `↓` / `↑` / `Home` / `End` move, `Enter`
   chooses, and `Esc` or a click outside closes it.
 - **Task list:** the queue in server order, with the same state icons as the
@@ -202,8 +207,14 @@ interface does not know opens *Tasks*.
   automation, change its file in the catalogue. A task with a queue entry
   has one mark on its row. See
   [Automations and queues](automations.md#9-queue-views).
-- **Repositories** (a page): the registered repositories; add one or remove
-  the selected one.
+- **New task:** a note says when your catalogue folder has changes without an
+  approval: the task uses the approved catalogue. In the `passthrough` mode
+  there is no note, and the branch of a repository of a catalog set has no
+  list: type it.
+- **Repositories** (a page): the repositories of the approved catalogue.
+  *Add* and *Remove* change only your catalogue folder. The instance uses the
+  change after an approval on the *Catalogue* page. Without a folder on the
+  computer of `narsor-web` they are not offered.
 - **A gate that watches a queue:** while a `human` gate waits, *Actions*
   offers *Start again*, which closes the wait and asks again in a new
   episode (the queue's `out` scripts run first, then its `in` scripts; an
@@ -220,49 +231,66 @@ shown one at a time; the `←` button in the details goes back to the list
 
 Changes are blocked while the connection is not live, as in the TUI.
 
+### The Catalogue page
+
+The page does what [`narsor-cli catalog`](cli.md#catalog) does: it compares
+your catalogue folder with the approved catalogue of the instance, and
+approves changes. It shows the first of these situations that applies:
+
+| Situation | What the page offers |
+| --- | --- |
+| The instance has another address than before | Both addresses, and **Accept the new address**. Until then no check runs and nothing else is read. |
+| An approved version was built and not sent | **Send** (exactly the approved version), **Discard** or **Later**. When another version is active by now, only a discard is possible, and the page says why. |
+| No catalogue in the folder | **Create an example**, or **Download the approved catalogue** |
+| This folder and another computer changed the same item | The three texts of each file. Edit your file, then **Use my version**. |
+| Another computer approved a newer version | **Merge** (see [Two computers](cli.md#two-computers)) |
+| Changes | The differences and **Approve…** |
+
+```mermaid
+flowchart LR
+    page["differences,<br/>complete scripts"] --> ask["one question"]
+    ask -- "Approve" --> job["narsor-web builds<br/>and sends"]
+    job --> active["the new version<br/>is active"]
+    class page ext
+    class ask,job narsor
+    class active focal
+    classDef narsor fill:#c7d2fe,stroke:#3730a3,color:#111827
+    classDef focal fill:#fde68a,stroke:#ea580c,color:#111827
+    classDef ext fill:#e5e7eb,stroke:#6b7280,color:#111827
+```
+
+| Control | What it does |
+| --- | --- |
+| The box at your folder, at a set or at new versions | Leaves that part out. The page compares again before you can approve. |
+| **Approve…**, then **Approve** | Approves exactly what the page shows, and gives the [consents](cli.md#consent) that the approval needs. When the content changes in between, the question closes and nothing starts. |
+| **Agree** | Gives one consent that only a check needs. |
+| **Skip these versions** | Hides these new versions of tools and base images until others come. |
+| **Check for new versions** | Fetches the [catalog sets](catalogue.md#catalog-sets) with your own git access and looks for new versions of tools and base images. |
+| **Restore the previous version…** | Shows what changes, then activates the previous version again. Offered only when there is one. |
+| **Cancel** | Stops a running approval, until the version is being sent. |
+
+The approval runs in `narsor-web`, not in the page. It goes on when you
+reload or close the tab, and a new page shows it with the end of its output.
+When `narsor-web` ends, it stops the approval and its build first.
+
+`narsor-web` also checks in the background, at most once per
+`client.image.check_interval`. That check never asks and runs nothing without
+your consent. No check of `narsor-web` can ask for a password, a passphrase
+or a new host key: when git needs one, run `narsor-cli catalog check` in a
+terminal.
+
+| `web.token` | `web.image_check` | The page | Check in the background |
+| --- | --- | --- | --- |
+| `server` | `true` (default) | complete | yes |
+| `server` | `false` | complete | no |
+| `passthrough` | any | only the active version, without a button | no |
+
 ### Catalog sets
 
 The **Catalog sets** page (`#/catalog-sets`) lists the
-[catalog sets](catalogue.md#catalog-sets) of the instance, as
-`narsor-cli catalog-set list` does: each set with its commit, its last update
-and its problems, then the problems of `catalog-sets.yaml`. **Update now** at
-the top asks the server to update all sets; the button on a set updates only
-that set. The server does not wait for the fetch: the page shows the set as
-*update requested*, then *updating*, and reads the list again every 2 seconds
-until the update ends. **Check now** asks the server to read
-`catalog-sets.yaml` at once instead of at its next check (every 15 minutes).
-The server then gets only a new or changed set from git. Only the
-installation's owner can use the page.
-
-### The runtime images
-
-A local `narsor-web` checks the image of each
-[runtime](task-image.md) for updates: at its start and then periodically, at
-most once per `client.image.check_interval`. Each runtime has its own banner
-and its own section:
-
-| Where | What it shows |
-| --- | --- |
-| Banner *Runner image: a new version is available* (or *Automation image: …*) | The changes, with **Build** (or **Publish new version**), **Skip these versions** and **Later**. |
-| Banner during a build | *Building the image…*, then the result. After a publication of the runner image also the stopped tasks that use the older runtime, each with **Refresh environment**. |
-| Dialog *Runtime images* (the menu) | For each runtime the published image, the last check and **Check now**. |
-
-**Check now** also accepts what catalog sets changed (see
-[Changes of catalog sets](task-image.md#changes-of-catalog-sets)).
-
-| `web.image_check` | `web.token` | Banners and *Runtime images* | Periodic check |
-| --- | --- | --- | --- |
-| `false` | any | no | no |
-| `true` (default) | `server` | yes | yes |
-| `true` | `passthrough`, with a token of `narsor-web`'s own (`--token-file`, `--token-command`, `NARSOR_TOKEN`) | no | yes |
-| `true` | `passthrough`, without such a token | no | no |
-
-An operator who runs `narsor-web` next to a server sets
-`web.image_check: false`. The routes of the check (`/gateway/v1/task-image` and
-`/gateway/v1/automation-image`) need the session token and take no value from the browser: the registry
-prefix, the task user and the definition come from the settings, the state
-file and the controller. See
-[The runtime images: check, build and publish](task-image.md).
+[catalog sets](catalogue.md#catalog-sets) of the approved catalogue: each
+with its repository, its ref and the commit that the instance uses. New
+versions come with an approval on the [Catalogue page](#the-catalogue-page).
 
 ## Keyboard
 

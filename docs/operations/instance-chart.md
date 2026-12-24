@@ -78,7 +78,7 @@ refuses a release in the instance namespace.
 | `server.ownerSubject` | `""` | `server.owner_subject` when set; the chart refuses it together with `owner.value` |
 | `server.publicPort`, `server.internalPort` | `8080`, `8081` | binds, container ports, Service |
 | `server.resources`, `controller.resources` | requests `50m/128Mi`, limit `1Gi`; requests `50m/64Mi`, limit `256Mi` | containers |
-| `server.catalogInit.resources` | requests `50m/64Mi`, limits `250m/128Mi` | the init container `catalog` of the server; an absent value gets its default. Keep the values at or below those of the server, so that they add nothing to the quota use |
+| `server.secretsInit.resources` | requests `50m/64Mi`, limits `250m/128Mi` | the init container `observer-secrets` of the server; an absent value gets its default. Keep the values at or below those of the server, so that they add nothing to the quota use |
 | `server.extraContainers`, `server.extraVolumes` | `[]` | appended to the server Pod |
 | `persistence.storageClassName` | `""` (cluster default) | server and controller state PVCs |
 | `persistence.serverSize`, `persistence.controllerSize` | `1Gi`, `16Mi` | PVCs |
@@ -88,7 +88,6 @@ refuses a release in the instance namespace.
 | `backend.storageMib`, `backend.startTimeoutSecs` | `10240`, `900` | `storage_mib`, `start_timeout_secs` of the seeded `backend.yaml` |
 | `backend.profileSecret` | `""` | `claude_profile_secret` of the seeded `backend.yaml` |
 | `backend.taskSecret` | `narsor-task-secrets` | `task_secret` of the seeded `backend.yaml`; the chart does not create the Secret (see [The task Secret](#the-task-secret)) |
-| `catalog.files` | `{}` | extra keys of the seeded catalogue (key scheme in [The catalogue in a ConfigMap](../user/catalogue.md#the-catalogue-in-a-configmap)) |
 | `seed` | `true` | render the user-owned objects that do not exist yet (below) |
 | `owner.kubeSubjects` | `[]` | RoleBinding `narsor-owner` to the ClusterRole `admin`; none when empty |
 | `owner.value` | `""` (no owner rule: the server makes a claim code) | `server.owner_value`; `narsor-admin instance add --owner` sets it (see [The owner](server.md#the-owner)) |
@@ -159,7 +158,7 @@ flowchart LR
 
 | Port | Serves | Checks |
 | --- | --- | --- |
-| `public` (8080) | owner routes, `/auth/v1`, and `/controller/v1`, `/runner/v1` for a controller outside the cluster ([an external local controller](server.md#an-external-local-controller)) | the trusted-proxy check (`X-Forwarded-Proto: https` from `server.tls.trusted_proxies`), then each route's own credential |
+| `public` (8080) | owner routes, `/auth/v1`, and `/controller/v1`, `/runner/v1` for a controller outside the cluster | the trusted-proxy check (`X-Forwarded-Proto: https` from `server.tls.trusted_proxies`), then each route's own credential |
 | `internal` (8081) | `/controller/v1`, `/runner/v1`, `/observer/v1`, `GET /internal/v1/ready` | no proxy check; each route checks its own credential (signed controller requests, per-task runner credentials, the observer worker's credential and run tokens) |
 
 The Service `narsor-server` has both ports. The controller, the task Pods and
@@ -172,40 +171,26 @@ reaches the server only through the gateway
 ([The gateway and sleeping instances](gateway.md)), by default at
 `https://<user>.<base-domain>` — one browser origin per user; the
 `/u/<user>` path mode shares one origin between users and suits only a
-single user or users who trust each other. The Ingress needs no
-settings for event streams beyond its own read timeouts and buffering. An owner route on the internal port, and
+single user or users who trust each other. An Ingress of your own needs the
+settings of [the proxy rules](server.md#network-mode): the limit of the request
+body, the read timeout and the buffering. An owner route on the internal port, and
 an observer or `/internal/v1` route on the public port, answer `404`.
 
 ## User-owned objects
 
-The ConfigMaps `narsor-catalog` ([The catalogue in a ConfigMap](../user/catalogue.md#the-catalogue-in-a-configmap)) and `narsor-controller-config`
-(`backend.yaml`) are **seeded once and then owned by the user** (the
-gateway's `narsor-gateway-state` is seeded and kept the same way): the
-chart renders each only when `seed` is true and no object of that name
-exists yet, and always with `helm.sh/resource-policy: keep`. An upgrade
-never replaces or deletes them. The seeded catalogue has
-`profile-default.yaml` (and the keys of `catalog.files`); the server
-reads its copy of the whole catalogue, the controller reads the profiles
-from its mount. The catalogue has no runtime definition: the images of the
-tasks and of the automation scripts come from the records that the owner
-publishes (see [The runtime images](../user/task-image.md)), and the runtime bundle from the
-controller Deployment. The user edits them with `kubectl`,
-together with their Secrets (the task Secret, the Claude profile, observer
-secrets in [`narsor-observer-secrets`](observer-worker.md#secrets-on-kubernetes)), and restarts the Deployment that
-reads them (`kubectl rollout restart deploy/narsor-server` for the
-catalogue's workflows, automations and queues, `deploy/narsor-controller`
-for `backend.yaml`). An edit of a profile, and a changed automation secret,
-reach the controller and the scripts without a restart.
+The ConfigMap `narsor-controller-config` (`backend.yaml`) is **seeded once and
+then owned by the user** (the gateway's `narsor-gateway-state` is seeded and
+kept the same way): the chart renders it only when `seed` is true and no object
+of that name exists yet, and always with `helm.sh/resource-policy: keep`. An
+upgrade never replaces or deletes it. The user edits it with `kubectl`, together
+with their Secrets (the task Secret, the Claude profile, observer secrets in
+[`narsor-observer-secrets`](observer-worker.md#secrets-on-kubernetes)), and
+restarts `deploy/narsor-controller` for a change of `backend.yaml`. A changed
+automation secret reaches the scripts without a restart.
 
-**Catalog sets.** The registration of the
-[catalog sets](../user/catalogue.md#catalog-sets) is the key
-`catalog-sets.yaml` of `narsor-catalog`. A change applies at the next start
-of the server Pod. The fetch secret of a set is a key of
-`narsor-observer-secrets`: the server reads it from its secrets directory.
-The copies of the sets are in `catalog/sets/` on the server's volume. They
-survive a restart: the init container never empties `sets/`. The SSH host
-keys that the server records for set fetches are on the same volume (see
-[SSH host keys](../user/catalogue.md#ssh-host-keys)).
+The chart has no [catalogue](../user/catalogue.md). The user approves it from
+their own computer, and the server keeps the versions on its volume. The runtime
+bundle comes from the controller Deployment.
 
 **The task StorageClass.** `storage_class` in `backend.yaml` names the
 class of every task PVC. It must have `reclaimPolicy: Delete`, because
@@ -225,7 +210,6 @@ trusted at runtime: the controller does not read StorageClasses.
 | `run_as_user`, `run_as_group`, `fs_group` | `1000` | the non-root runner's user and groups |
 | `claude_profile_secret` | none | the dedicated Claude Code profile Secret (see [The Claude Code profile](../user/kubernetes.md#the-claude-code-profile)) |
 | `start_timeout_secs` | `900` | how long a Pod may take to report ready before it counts as lost |
-| `catalog_dir` | `/etc/narsor/catalog` | where the ConfigMap `narsor-catalog` is mounted read-only; the controller reads `profile-<id>.yaml` there to assemble a task's environment. Must be an absolute path |
 | `runtime_bundle` | none | the runtime bundle of the task Pods, by digest, for an install without Helm. `NARSOR_RUNTIME_BUNDLE` of the controller (or `--runtime-bundle`) wins over it |
 | `task_secret` | `narsor-task-secrets` | the Secret of the task namespace that task credentials come from: each key is a secret name (see [The task Secret](#the-task-secret)) |
 | `default_task_resources` | `{cpu_millicores: 1000, memory_mib: 2048}` | what a task gets when its owner asks for no resources |
@@ -233,8 +217,8 @@ trusted at runtime: the controller does not read StorageClasses.
 
 The controller refuses to start when `backend.yaml` has any other key and
 names that key. The settings `allowed_registries`, `allowed_secrets`,
-`harness_home` and `claude_profile_files` no longer exist: delete them
-(see [Updates](updates.md#update-to-the-kubernetes-cluster-contract)). The controller only parses the file; the
+`harness_home`, `claude_profile_files` and `catalog_dir` no longer exist:
+delete them (see [Updates](updates.md)). The controller only parses the file; the
 configuration rules (valid names, non-root ids) run in `narsor-admin
 doctor`. A bad value that bypasses `doctor` fails at the Kubernetes API or
 the kubelet.
@@ -243,17 +227,28 @@ The Claude Code profile Secret (`claude_profile_secret`) and how the user
 edits it are described in
 [Your instance on Kubernetes](../user/kubernetes.md#the-claude-code-profile).
 
-**The controller's mounts.** The controller Deployment mounts two
-ConfigMaps read-only, side by side: its own `narsor-controller-config` at
-`/etc/narsor/controller` (`NARSOR_KUBERNETES_CONFIG=/etc/narsor/controller/backend.yaml`)
-and the catalogue `narsor-catalog` at `/etc/narsor/catalog` (the default
-`catalog_dir`). Neither mount uses `subPath`, so the kubelet brings an edit
-of the catalogue to the controller without a restart.
+**The controller's mounts.** The controller Deployment mounts its settings,
+the ConfigMap `narsor-controller-config`, read-only at
+`/etc/narsor/controller`
+(`NARSOR_KUBERNETES_CONFIG=/etc/narsor/controller/backend.yaml`). It mounts no
+catalogue: the server gives it the profile, the image and the component
+files of the active version.
+
+**The ConfigMaps of the components.** The controller stores the files and
+`start` scripts of each component in one immutable ConfigMap
+`narsor-component-<hash>`, which the task Pods and the automation worker
+mount. It removes one when the active version of the catalogue does not have
+it and no Pod uses it. Do not edit or delete these ConfigMaps. The Role of the
+controller can list, create and delete ConfigMaps. Kubernetes cannot limit
+these rights to a name prefix, so they hold for all ConfigMaps of the
+namespace; the controller itself deletes only those with this prefix and its
+labels. An admission rule can enforce it: see
+[The controller makes only its own ConfigMaps](cluster-contract.md#the-controller-makes-only-its-own-configmaps).
 
 ### The task Secret
 
 The chart does not create the task Secret. The owner creates it in the
-instance namespace, with one key for each secret name that the published
+instance namespace, with one key for each secret name that the approved
 `runtime-runner` or a profile declares:
 
 ```bash

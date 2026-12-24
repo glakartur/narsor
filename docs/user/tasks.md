@@ -47,8 +47,8 @@ state, and it wins over every other transition.
 
 * **First start: the environment.** At the first start of a task the
   controller assembles its environment (image, runtime bundle, profile,
-  secret names) from its own configuration and the published task
-  image, and pins it (see
+  secret names) from the active version of the catalogue and its own
+  settings, and pins it (see
   [The catalogue](catalogue.md#who-reads-what)). When something is missing
   (an image without a digest, a secret, a profile), no workload is created:
   the task stops at start with the reason `environment problem: …`, which
@@ -174,9 +174,8 @@ prints it (see [Task commands](cli.md#task-commands)).
 
 * A queued task shows why it waits: `waiting for capacity` (position,
   slots in use / limit), `controller offline` (no controller holds the lease),
-  `waiting for a task image to be published` (the controller runs tasks in
-  an image and none of `runtime-runner` is published; see
-  [A new instance](task-image.md#a-new-instance)), `waiting for Docker on
+  `waiting for an approved catalogue` or `waiting for a catalogue with a task
+  image` (see [A new instance](task-image.md#a-new-instance)), `waiting for Docker on
   the controller` (the Docker daemon of a local Docker-mode controller does
   not answer; see
   [When Docker does not answer](local-docker.md#when-docker-does-not-answer)),

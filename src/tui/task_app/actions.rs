@@ -54,7 +54,6 @@ use crate::controller_protocol::{
     SubmitOperatorCommandRequest, TaskSummary,
 };
 use crate::domain::display::safe_link_url;
-use narsor_api_client::task_image::text::title as image_title;
 use narsor_protocol::controller::{
     OperatorCommand, OperatorCommandStatus, ResolvedActionSend, RunnerState, TaskActionFieldKind,
     TaskActionId, TaskActionKind, TaskActionOffer, TaskActionSend, TaskActionSurface, TaskState,
@@ -67,13 +66,13 @@ use super::super::keymap::{self, Action, Context};
 use super::super::scroll::{one_line, wrapped_rows};
 use super::super::stepped::{self, Stage, StepEntry, SteppedForm, SteppedOutcome};
 use super::super::style::{Role, Styles};
+use super::catalogue::{self, CatalogueDialog};
 use super::harness::HarnessList;
 use super::limit::LimitList;
 use super::list::{title_of, CommandResolved};
 use super::new_task::CloneSource;
 use super::notify::Severity;
 use super::panel::AnswerRequest;
-use super::task_image::{LineKind, TaskImageDialog};
 use super::{failure_reason, idempotency_key, is_transport, Request, TaskApp};
 
 // ---------------------------------------------------------------------
@@ -269,8 +268,10 @@ pub enum Confirmed {
     Act(Box<ActionRequest>),
     /// A chosen action of the answer panel.
     Answer(Box<AnswerRequest>),
-    /// Removing the repository with this id (the repositories, U13).
+    /// Removing the repository with this id from the owner's folder.
     RemoveRepository(String),
+    /// Leaving the interface while an approval runs.
+    Quit,
 }
 
 // ---------------------------------------------------------------------
@@ -595,8 +596,8 @@ pub enum Overlay {
     Harness(HarnessList),
     /// The limit of tasks processed at once (Limit in the view menu); about no task.
     Limit(LimitList),
-    /// The task image of this computer (Task image in the view menu); about no task.
-    TaskImage(TaskImageDialog),
+    /// The owner's catalogue (Catalogue in the view menu); about no task.
+    Catalogue(Box<CatalogueDialog>),
     /// The text of a comment (`c`).
     Comment(CommentForm),
     /// The `y` / `n` window.
@@ -610,18 +611,20 @@ impl Overlay {
             Self::Comment(form) => Some(&mut form.chooser),
             Self::Harness(list) => Some(list.chooser_mut()),
             Self::Limit(list) => Some(list.chooser_mut()),
-            Self::TaskImage(dialog) => Some(dialog.chooser_mut()),
-            Self::Actions(_) | Self::Confirm(_) => None,
+            Self::Actions(_) | Self::Confirm(_) | Self::Catalogue(_) => None,
         }
     }
 
     /// Whether it is about a task of the list: one that left the list takes it
-    /// away. The window that removes a repository is about none.
+    /// away. The windows that remove a repository and that quit are about none.
     pub fn is_task_bound(&self) -> bool {
         match self {
-            Self::Harness(_) | Self::Limit(_) | Self::TaskImage(_) => false,
+            Self::Harness(_) | Self::Limit(_) | Self::Catalogue(_) => false,
             Self::Confirm(confirmation) => {
-                !matches!(confirmation.confirmed, Confirmed::RemoveRepository(_))
+                matches!(
+                    confirmation.confirmed,
+                    Confirmed::Act(_) | Confirmed::Answer(_)
+                )
             }
             _ => true,
         }
@@ -632,7 +635,7 @@ impl Overlay {
         match self {
             Self::Actions(panel) => Some(&panel.task_id),
             Self::Comment(form) => Some(&form.task_id),
-            Self::Harness(_) | Self::Limit(_) | Self::TaskImage(_) => None,
+            Self::Harness(_) | Self::Limit(_) | Self::Catalogue(_) => None,
             Self::Confirm(confirmation) => Some(&confirmation.task_id),
         }
     }
@@ -644,7 +647,7 @@ impl Overlay {
             Self::Comment(form) => Some(&form.chooser),
             Self::Harness(list) => Some(list.chooser()),
             Self::Limit(list) => Some(list.chooser()),
-            Self::TaskImage(dialog) => Some(dialog.chooser()),
+            Self::Catalogue(dialog) => Some(dialog.chooser()),
             Self::Confirm(_) => None,
         }
     }
@@ -673,7 +676,7 @@ impl Overlay {
             Self::Comment(form) => chooser_context(&form.chooser),
             Self::Harness(list) => chooser_context(list.chooser()),
             Self::Limit(list) => chooser_context(list.chooser()),
-            Self::TaskImage(dialog) => chooser_context(dialog.chooser()),
+            Self::Catalogue(dialog) => dialog.context(),
         }
     }
 }
@@ -908,7 +911,7 @@ impl TaskApp {
             Overlay::Comment(_) => self.on_list_key(key),
             Overlay::Harness(_) => self.on_harness_key(key),
             Overlay::Limit(_) => self.on_limit_key(key),
-            Overlay::TaskImage(_) => self.on_task_image_key(key),
+            Overlay::Catalogue(_) => self.on_catalogue_key(key),
         }
     }
 
@@ -1100,13 +1103,18 @@ impl TaskApp {
                 let Some(Overlay::Confirm(confirmation)) = self.overlay.take() else {
                     return Request::None;
                 };
-                if !self.mutation_allowed() {
-                    return Request::None;
-                }
                 match confirmation.confirmed {
+                    // The folder is on this computer.
+                    Confirmed::RemoveRepository(id) => Request::RemoveRepository(id),
+                    Confirmed::Quit => {
+                        self.quit = true;
+                        Request::None
+                    }
+                    Confirmed::Act(_) | Confirmed::Answer(_) if !self.mutation_allowed() => {
+                        Request::None
+                    }
                     Confirmed::Act(request) => Request::Act(request),
                     Confirmed::Answer(request) => Request::Answer(request),
-                    Confirmed::RemoveRepository(id) => Request::RemoveRepository(id),
                 }
             }
             Some(Action::Cancel) => {
@@ -1137,6 +1145,8 @@ impl TaskApp {
         if let Some(Overlay::Actions(panel)) = &mut self.overlay {
             panel.sync_generation();
             panel.form.on_choice_mouse(mouse, column, row);
+        } else if let Some(Overlay::Catalogue(dialog)) = &mut self.overlay {
+            dialog.on_mouse(mouse, column, row);
         } else if let Some(chooser) = self.overlay.as_mut().and_then(Overlay::chooser_mut) {
             chooser.on_mouse(mouse, column, row);
         }
@@ -1651,11 +1661,7 @@ fn launch_browser(url: &str) -> std::io::Result<()> {
 /// it drew a window that takes clicks: not the action panel drawn in the
 /// details.
 pub fn render(frame: &mut Frame, area: Rect, app: &mut TaskApp, styles: &Styles) -> Option<Rect> {
-    // The dialog's lines are read before the overlay is borrowed to draw.
-    let image_lines = app
-        .task_image_dialog()
-        .map(|dialog| app.task_image_lines(dialog.runtime()))
-        .unwrap_or_default();
+    let loading = app.is_loading().then(|| app.loading_glyph());
     let title = app
         .overlay
         .as_ref()
@@ -1688,17 +1694,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &mut TaskApp, styles: &Styles)
             render_list(frame, area, "Default harness", list.chooser_mut(), styles)
         }
         Overlay::Limit(list) => render_list(frame, area, "Task limit", list.chooser_mut(), styles),
-        Overlay::TaskImage(dialog) => {
-            let title = image_title(dialog.runtime());
-            render_task_image(
-                frame,
-                area,
-                title,
-                &image_lines,
-                dialog.chooser_mut(),
-                styles,
-            )
-        }
+        Overlay::Catalogue(dialog) => catalogue::render(frame, area, dialog, loading, styles),
     };
     Some(place)
 }
@@ -1824,56 +1820,6 @@ fn render_list(
     let inner = framed(frame, place, Role::Focus, title, styles);
     // An overlay has the keys for as long as it is open.
     chooser::render(frame, inner, chooser, styles, true);
-    place
-}
-
-/// The dialog of an image: what is known, then the entries.
-fn render_task_image(
-    frame: &mut Frame,
-    area: Rect,
-    title: &str,
-    lines: &[(LineKind, String)],
-    chooser: &mut Chooser,
-    styles: &Styles,
-) -> Rect {
-    let width = area.width.saturating_sub(4).min(100);
-    let text_width = usize::from(width.saturating_sub(4)).max(1);
-    let text_rows = u16::try_from(wrapped_rows(
-        lines.iter().map(|(_, line)| one_line(line)),
-        text_width,
-    ))
-    .unwrap_or(u16::MAX);
-    let list_rows = chooser.preferred_height(width.saturating_sub(4));
-    let height = text_rows
-        .saturating_add(1)
-        .saturating_add(list_rows)
-        .saturating_add(2);
-    let place = popup(area, width, height.min(area.height.saturating_sub(2)));
-    let inner = framed(frame, place, Role::Focus, title, styles);
-    // The list keeps at least a few rows on a low screen; the text gives way.
-    let list_height = list_rows.min(inner.height).max(inner.height.min(4));
-    let text_height = inner.height.saturating_sub(list_height).saturating_sub(1);
-    let text_area = Rect::new(inner.x, inner.y, inner.width, text_height);
-    let list_area = Rect::new(
-        inner.x,
-        inner.y + inner.height - list_height,
-        inner.width,
-        list_height,
-    );
-    let text: Vec<Line> = lines
-        .iter()
-        .map(|(kind, line)| {
-            let style = match kind {
-                LineKind::Fact => styles.of(Role::Calm),
-                LineKind::Heading => styles.strong(Role::Calm),
-                LineKind::Warning => styles.of(Role::Attention),
-                LineKind::Error => styles.of(Role::Problem),
-            };
-            Line::styled(one_line(line), style)
-        })
-        .collect();
-    frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: false }), text_area);
-    chooser::render(frame, list_area, chooser, styles, true);
     place
 }
 

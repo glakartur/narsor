@@ -97,13 +97,10 @@ impl Fixture {
                 ..ProtocolConfig::default()
             },
         ));
-        let server = start_with_services(
-            root.join("catalog"),
-            ApiServices {
-                control: Some(Arc::clone(&service)),
-                ..ApiServices::default()
-            },
-        )
+        let server = start_with_services(ApiServices {
+            control: Some(Arc::clone(&service)),
+            ..ApiServices::default()
+        })
         .await
         .expect("start the server");
         let client = ApiClient::remote(

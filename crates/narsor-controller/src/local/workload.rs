@@ -50,11 +50,11 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use super::container::StartRecord;
 use super::paths::{ControllerStatePaths, ControllerWorkPaths};
 use narsor_controller_runtime::backend::{
     BackendError, BackendResult, RunnerCredential, TaskResources, WorkloadLaunch, WorkloadPhase,
 };
-use narsor_model::domain::TaskId;
 
 /// The environment variable every runner gets, set to its workload's uid:
 /// what proves a process group still ours after the runner is gone.
@@ -131,6 +131,13 @@ pub(super) struct ContainerRecord {
     pub(super) started_at_ms: Option<u64>,
     /// The control plane the runner reaches.
     pub(super) control_plane: String,
+    /// The components it gets at its start: the container can start long
+    /// after the launch, also from a restarted controller.
+    #[serde(default)]
+    pub(super) start: StartRecord,
+    /// Whether its image is not the one of the active catalogue version.
+    #[serde(default)]
+    pub(super) image_outdated: bool,
     /// Why the workload ended without its runner, when it did.
     #[serde(default)]
     pub(super) problem: Option<String>,
@@ -269,49 +276,6 @@ impl WorkloadStore {
     /// already.
     pub(super) fn remove_task_record(&self, task: &TaskResources) -> io::Result<()> {
         match fs::remove_file(self.task_record_path(task)) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            result => result,
-        }
-    }
-
-    fn environments_path(&self, task_id: &TaskId) -> PathBuf {
-        self.state
-            .environments_dir()
-            .join(format!("{task_id}.json"))
-    }
-
-    /// The identity of the environment this controller last pinned for
-    /// `task_id`; `None` when nothing was recorded.
-    pub(super) fn pinned_environment(&self, task_id: &TaskId) -> io::Result<Option<String>> {
-        match fs::read(self.environments_path(task_id)) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error),
-        }
-    }
-
-    /// Records `identity` as the one environment this controller pins for
-    /// `task_id`, in place of any earlier one: a superseded environment is
-    /// never accepted again.
-    pub(super) fn record_pinned_environment(
-        &self,
-        task_id: &TaskId,
-        identity: &str,
-    ) -> io::Result<()> {
-        let path = self.environments_path(task_id);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        write_atomically(
-            &path,
-            &serde_json::to_vec_pretty(&Some(identity)).map_err(io::Error::other)?,
-        )
-    }
-
-    /// Deletes what [`Self::record_pinned_environment`] recorded for
-    /// `task_id`; nothing recorded is gone already.
-    pub(super) fn remove_pinned_environment(&self, task_id: &TaskId) -> io::Result<()> {
-        match fs::remove_file(self.environments_path(task_id)) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
             result => result,
         }
@@ -462,6 +426,8 @@ mod tests {
                     image: None,
                     started_at_ms: None,
                     control_plane: "http://127.0.0.1:9".into(),
+                    start: StartRecord::default(),
+                    image_outdated: false,
                     problem: None,
                 },
             },

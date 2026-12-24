@@ -852,3 +852,13 @@ pub fn usage_limit(harness: &str, resumes_at: DateTime<Utc>) -> serde_json::Valu
         "resumes_at": resumes_at,
     })
 }
+
+/// `app` on a computer that has the owner's folder. No instance answers.
+pub fn with_owner_folder(app: narsor::tui::task_app::TaskApp) -> narsor::tui::task_app::TaskApp {
+    let root = crate::catalogue_approval::TempDir::new();
+    let offline = narsor::api::ApiClient::new("127.0.0.1:9".parse().unwrap(), "token");
+    let computer =
+        crate::catalogue_approval::Computer::new(&root.0, "a", std::sync::Arc::new(offline));
+    std::fs::create_dir_all(&computer.folder).unwrap();
+    app.with_catalogue(computer.client, None)
+}

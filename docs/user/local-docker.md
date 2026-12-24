@@ -6,7 +6,7 @@ as a process on your host: it runs as your user, sees your whole file system and
 work mode** runs the working runner of each local task in a container on the
 local container engine instead: rootful Docker or Podman. The container has only the task's storage and a
 few read-only files mounted, a private HOME, and the tools of the task image
-that you build from your definition and publish.
+that an approval of your catalogue builds.
 
 The Docker work mode is a setting of the local controller. Nothing changes
 for workflows, the TUI, the CLI or the web interface. The local controller
@@ -25,8 +25,8 @@ that a network server starts uses the Docker work mode by default (see
 - A trusted local daemon only. Do not point `DOCKER_HOST` at a remote or
   shared daemon: Narsor mounts host paths into the container by their host
   paths.
-- The local Narsor daemon as the control plane (trusted mode). A controller
-  that serves a control plane beyond this machine refuses the Docker mode.
+- A server on the same computer as the control plane. A local controller
+  refuses any other server.
 - An image base with **glibc 2.39 or newer** on the host's architecture
   (Debian 13 "trixie", Ubuntu 24.04 or newer). The runner binary of the host
   is mounted into the container and runs there.
@@ -62,7 +62,7 @@ The container gets the same options as on Docker (see
   runs by default. Without it SELinux on RHEL and Fedora denies the task
   storage mounts.
 
-The controller and `narsor-cli image build` must run as the same user:
+The controller and `narsor-cli` must run as the same user:
 rootless Podman keeps one image store per user. A `docker` command that is
 Podman's `podman-docker` shim is refused with `controller.local.engine:
 docker`; set `podman` instead.
@@ -74,8 +74,8 @@ If you chose the `docker` work mode when you installed Narsor (see
 or `narsor-cli init --role local --local-mode docker`), steps 1 and 3 are
 done: the configuration has `controller.local.mode: docker` and the
 catalogue has example [runtime definitions](#the-runtime-definitions). Store the Claude Code token (step 2)
-and go on with step 4. Until you publish an image, a new task waits in the
-queue.
+and go on with step 4. Until you approve the catalogue, the server refuses a
+new task.
 
 The steps:
 
@@ -100,15 +100,12 @@ The steps:
        mode: docker
    ```
 
-4. Build and publish the task image (see
-   [The runtime images: check, build and publish](task-image.md)):
+4. Approve the catalogue. This builds the images of the runtimes, also the one
+   of the [automations](automations.md) (see [`catalog`](cli.md#catalog)):
 
    ```console
-   $ narsor-cli image build --runtime runner
+   $ narsor-cli catalog approve
    ```
-
-   If you use [automations](automations.md), build and publish
-   `--runtime automation` too.
 
 5. Create a task as usual. Check the settings with
    `narsor-cli config show`.
@@ -128,12 +125,10 @@ An instance has two runtimes, each with its own file on your computer:
 | `runtime-automation.yaml` | the scripts of the [automations](automations.md); not necessary without automations |
 | `components/<name>/component.yaml` | nothing by itself: a component that one or both files name |
 
-`{catalog}` is `controller.local.catalog`, else `server.catalog`. The
-clients check and build the images from these files and publish the result
-(see [The runtime images: check, build and publish](task-image.md)). The
+`{catalog}` is your catalogue folder, `client.catalog`. An approval builds the
+images from these files (see [The runtime images](task-image.md)). The
 same definitions serve the local Docker mode and Kubernetes. A controller
-runs only what is published. A local controller reads the files for one
-purpose: to confirm the `home` entries.
+runs only what is approved and never reads these files.
 
 Both runtime files have the same two keys:
 
@@ -164,18 +159,17 @@ install: install.sh
 version: version.sh
 secrets:
   - { name: gitlab-token, env: GITLAB_TOKEN }
-home:
-  - { from: ~/.config/glab-cli, to: .config/glab-cli }
+start: start.sh
 ```
 
-A component must have `install` or at least one secret.
+A component must have `install`, a secret, `start` or a folder `files`.
 
 | Key | What it is |
 | --- | --- |
 | `install` | A shell script. It runs with `sh` as root during the build, one image layer for each component. |
 | `version` | A script that prints the version to install. It needs `install`. It runs **on the host**, not in the image, with only `PATH`, `HOME` and `LANG`, for at most 60 s. Its output (up to 1 KiB) is `NARSOR_COMPONENT_VERSION` in the `install` script. A new version is a change that the check reports. |
 | `secrets` | The secrets that the component needs. `name` is the stored entry. Each has exactly one delivery: `env: NAME` (an environment variable) or `file: relative/path` (a file under the private HOME). |
-| `home` | Host files or directories (`from`: absolute or starting with `~`) that are copied into the private HOME (`to`: relative). See [Host files](#host-files). |
+| `start` | A shell script that runs in the container before its work. See [The start script and its files](#the-start-script-and-its-files). |
 
 The rules:
 
@@ -192,7 +186,7 @@ The rules:
 - A component without a `version` script is rebuilt only when its script,
   the base or an earlier layer changes.
 - A component of a [catalog set](catalogue.md#components) has the name
-  `<prefix>/<name>` and may not have `home`.
+  `<prefix>/<name>`.
 
 ### A component with only a secret
 
@@ -205,12 +199,12 @@ secrets:
   - { name: db-password, env: DATABASE_PASSWORD }
 ```
 
-Add `test-database` to `runtime-runner.yaml`, store the value and publish.
+Add `test-database` to `runtime-runner.yaml`, store the value and approve.
 Such a change needs [no image build](task-image.md#changes-without-an-image-build):
 
 ```console
 $ narsor-cli secret set db-password --runtime runner     # paste it, then Ctrl-D
-$ narsor-cli image build --runtime runner
+$ narsor-cli catalog approve
 ```
 
 Every task that runs in an image then has the variable, in all workflows
@@ -218,22 +212,36 @@ and all steps. Process-mode tasks do not get it. Secrets for selected
 workflows or steps only are a follow-up
 (`docs/follow-ups/2026-11-21-per-workflow-secrets.md`).
 
-### Host files
+### The start script and its files
 
-`home` works only in the local Docker mode, with a controller on your own
-computer. A build for a registry target, Kubernetes and a control plane
-beyond this machine refuse it.
+A component can bring files, for example an `AGENTS.md` or skills, in its
+folder `files/`, and a `start` script that puts them in their place:
 
-- The files are copied at every start of a task's runner, and before every
-  automation script. A target is replaced as a whole each time.
-- The controller accepts an entry only when the same runtime file on its own
-  computer names it for the same component.
-- A source that does not exist stops the task, or holds the automation
-  scripts. `/`, the Docker socket and Narsor's own directories are refused.
+```sh
+# {catalog}/runtime/components/team-rules/start.sh
+cp -r "$NARSOR_COMPONENT_FILES/." "$HOME/"
+```
 
-> **Warning:** do not deliver a credential through `home`. Narsor does not
-> mask the content of host files in the output of automation scripts.
-> Deliver it as a secret with `file` instead.
+They are not in the image, so a change of them builds no image.
+
+| Question | Answer |
+| --- | --- |
+| Which version? | Always the approved, active version of the catalogue, also for a task that exists already. A catalogue without an approved version gives no `start` scripts and no files. |
+| When does it run? | For a task: at every start, before the clone and any other work. For automations: once, before the first script of a new worker. In the order of `components`. |
+| Where? | Only in a container or a Pod. The process mode and a read-only view of a task run no `start` script. |
+| What does it get? | The private HOME (also the working directory), the `PATH` of the image and `NARSOR_COMPONENT_FILES`: a private copy of `files/` with its folders and executable files. Without files that directory does not exist. No secret is in a variable. |
+| Limits | 60 s for each script; 512 KiB for the script and the files of one component. Every process that the script started is stopped when it ends. |
+
+When a script fails or takes too long, the task stops before any work, or the
+automations wait. The problem names the component, shows the end of the
+output (known secrets are masked) and says what to do:
+
+- **The script is newer than the image of the task:** refresh the
+  environment of the task, so that it gets the current image.
+- **Otherwise:** restore the previous version of the catalogue.
+
+> **Warning:** do not put a credential in `files/`. Every task that uses the
+> component can read it, and Narsor does not mask it. Use `secrets`.
 
 ### The image contract
 
@@ -263,22 +271,21 @@ distribution:
 
 ### Updates
 
-The controller builds no image. A new task runs the task image that the
-owner published last. A task keeps the image its environment pins until
+The controller builds no image. A new task runs the task image of the
+active version of the catalogue. A task keeps the image its environment pins until
 `narsor-cli task refresh-env`. A task that pins the sealed definition of an
-older Narsor version, and no published image, keeps the image the
+older Narsor version, and no task image, keeps the image the
 controller built for it then. When that image is gone, the task stops with a
-problem that says to publish an image and refresh the task's environment.
+problem that says to approve a catalogue with an image and refresh the task's environment.
 
 A **resumed** task runs on the image it last ran on, so a resume never
-changes the tools under a running piece of work. A new task gets the
-published image. Only a refresh of the task's environment gives an
+changes the tools under a running piece of work. Only a refresh of the task's environment gives an
 existing task the new image (see "Refresh the environment of a task").
 
-The clients check the definition for updates and propose a build: see
-[The runtime images: check, build and publish](task-image.md).
+How you look for new versions and approve them is in
+[The runtime images](task-image.md).
 
-When the published image is a registry image that is not in the local
+When the image is a registry image that is not in the local
 Docker daemon, the controller pulls it in the background, and the task
 waits in `Starting`. When the pull fails, the controller tries again:
 
@@ -306,13 +313,13 @@ image (for example, one created in the process mode) is refused by the
 Docker mode:
 
 ```text
-the docker work mode needs a task image, and this task has none: publish a
-task image (`narsor-cli image build --runtime runner`), then run
+the docker work mode needs a task image, and this task has none: approve a
+catalogue with a task image (`narsor-cli catalog approve`), then run
 `narsor-cli task refresh-env <task>`, or set controller.local.mode to 'process'
 ```
 
-To fix it, publish a task image, stop the task if it runs, and refresh its
-environment:
+To fix it, approve a catalogue with a task image, stop the task if it runs, and
+refresh its environment:
 
 ```console
 $ narsor-cli task pause <task>          # only when the task runs
@@ -320,21 +327,20 @@ $ narsor-cli task refresh-env <task>
 $ narsor-cli task resume <task>
 ```
 
-The TUI and the web offer the same action as *Refresh environment*. After a
-publication they list the stopped tasks with an older image, other component
-secrets or other host files, and offer it for them. Use it also when you publish a new component or secret and want an
+The TUI and the web offer the same action as *Refresh environment*. After an
+approval, refresh the tasks that need the new image. Use it also when you approve a new component or secret and want an
 existing task to get it.
 
 **What a refresh changes.** The control plane marks the task's pinned
 environment for re-assembly and answers that the refresh is requested. At
 the next start the controller assembles the environment again from its
-current configuration, with the rules of a first start: the published task
+current configuration, with the rules of a first start: the approved task
 image (with its components and secrets), the runtime bundle, the
 profile (by the id the task has) and the secret names. The task's
 events then record "environment refreshed", with the old and new
 environment identity and the difference, or "environment unchanged" when
 the configuration gives the same environment. A refreshed task runs the
-image that is published at that time, not the image it ran on before.
+image that is approved at that time, not the image it ran on before.
 
 **What a refresh keeps.** The workflow and its version, the inputs, the
 workspace (repositories, branch, commit, git credentials), the resources,
@@ -348,7 +354,7 @@ task storage from where it stopped.
   until it stops.
 - The task is finished or archived.
 
-A problem of the environment (for example, no published image, or a profile
+A problem of the environment (for example, no task image, or a profile
 that no longer exists), or a secret that is not in the token store, does not
 refuse the refresh: the next start of the task stops with
 the problem, which names it. For a missing secret the message gives the
@@ -363,7 +369,7 @@ computer of the local controller. Each runtime has **its own values**:
 | `--runtime` | Who gets the values | Directory |
 | --- | --- | --- |
 | `runner` | the tasks: components of `runtime-runner`, profiles, `git_credential` | the **token store**, `<server.state>/narsor-controller-local/secrets/` |
-| `automation` | the automation scripts: components of `runtime-automation`, `automation.yaml`; also the fetch secrets of catalog sets | `server.observer.secrets_dir`, else `<server.state>/narsor-automation-secrets/` |
+| `automation` | the automation scripts: components of `runtime-automation`, `automation.yaml` | `server.observer.secrets_dir`, else `<server.state>/narsor-automation-secrets/` |
 
 ```console
 $ narsor-cli secret set gitlab-token --runtime runner < token.txt
@@ -484,7 +490,7 @@ no task fails:
 | A task that was admitted or is starting | Waits in `Starting`. |
 
 When Docker answers again, the next heartbeat reports it and every waiting
-task starts without an action. An image build is refused while
+task starts without an action. An approval that builds an image is refused while
 the controller reports that Docker does not answer (see
 [Where a build goes](task-image.md#where-a-build-goes)).
 
@@ -520,15 +526,17 @@ the controller reports that Docker does not answer (see
 
 ## Cleaning up
 
-The controller removes old task images by itself: at its start and after a
-new image is first used, it removes the images that it or
-`narsor-controller local image build` built (label `io.narsor.controller`, whose value is the controller id
-in `<server.state>/narsor-controller-local/controller-id`; an updated
-installation keeps the id of its old directory, so the images it built
-before stay its own) that nothing keeps. It keeps, for both runtimes, the published image and a
-build that waits for publication on this computer. It also keeps every image a task runs on or last ran on, the images of a definition an
-older task asked for within one week, and every image built within one week.
-Images of another controller on the same Docker daemon are never removed.
+The controller removes old images by itself: at its start, when another version
+of the catalogue becomes active, and then once an hour. It looks only at images that an approval built for this instance
+(label `io.narsor.instance`). It keeps, for both runtimes, the image of the
+active version, the images of a version that you approved on this computer and
+that was not sent yet, every image a task runs on or last ran on, the images of a
+definition an older task asked for within one week, and every image built within
+one week. Images of another instance are never removed.
+
+It never removes an image of an older Narsor version, which has only the label
+`io.narsor.controller`. Remove those yourself (see
+[Updates](../operations/updates.md#update-to-the-approved-catalogue-only)).
 
 To remove everything Narsor left (stop the daemon first, or running tasks
 lose their containers):

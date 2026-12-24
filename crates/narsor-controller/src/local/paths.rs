@@ -8,17 +8,16 @@
 //!     secrets/                        the token store (Docker mode)
 //!     images/                         task image cache entries (Docker mode)
 //!     tasks/{storage}.json            per-task records (KTD14)
-//!     environments/{task}.json        identities assembled per task (remote)
-//!     repository-addresses.json       approved and pending repository
-//!                                     addresses (remote, `approve` mode)
 //!     automation-worker/              the credential and the secrets copy of
 //!                                     the automation worker (Docker mode)
 //!     ssh/known_hosts                 the SSH host keys of the tasks'
-//!                                     repository hosts (Docker mode, remote)
+//!                                     repository hosts (Docker mode)
 //! {work}/narsor-controller-local/     ControllerWorkPaths
 //!     storage/{storage}/              task storage
 //!     workloads/{workload}/           one live workload per task
 //!     readers/{reader}/               the task's read-only runner (D63)
+//!     components/{digest}/            the files and the `start` script of a
+//!                                     component (Docker mode)
 //! ```
 //!
 //! Each type is built from a *root* and appends only this controller's
@@ -29,7 +28,8 @@ use std::path::{Path, PathBuf};
 
 /// The controller's own directory below the state root and below the work
 /// root.
-pub const CONTROLLER_DIR: &str = "narsor-controller-local";
+pub use narsor_shared::task_secrets::LOCAL_CONTROLLER_DIR as CONTROLLER_DIR;
+use narsor_shared::task_secrets::TOKEN_STORE_DIR;
 
 /// `root` made absolute against the current directory, once: container
 /// mounts and workdirs need absolute host paths. An absolute root, or one
@@ -70,17 +70,15 @@ impl ControllerStatePaths {
         self.dir.join("credential.lock")
     }
 
-    /// `controller-id`: the [`CONTROLLER_LABEL`] value of the images this
-    /// controller builds (KTD8).
-    ///
-    /// [`CONTROLLER_LABEL`]: super::container::image::CONTROLLER_LABEL
+    /// `controller-id`: what tells the automation worker of this controller
+    /// from that of another one on the same daemon.
     pub fn controller_id_file(&self) -> PathBuf {
         self.dir.join("controller-id")
     }
 
     /// `secrets/`: the token store (KTD10).
     pub fn secrets_dir(&self) -> PathBuf {
-        self.dir.join("secrets")
+        self.dir.join(TOKEN_STORE_DIR)
     }
 
     /// `images/`: per sealed image definition hash, the cache entry an older
@@ -95,22 +93,10 @@ impl ControllerStatePaths {
         self.dir.join("tasks")
     }
 
-    /// `environments/`: per task, the identities of the environments this
-    /// controller assembled, kept for a control plane beyond this machine.
-    pub fn environments_dir(&self) -> PathBuf {
-        self.dir.join("environments")
-    }
-
     /// `automation-worker/`: what the automation worker's container mounts,
     /// and no task's does.
     pub fn automation_worker_dir(&self) -> PathBuf {
         self.dir.join("automation-worker")
-    }
-
-    /// `repository-addresses.json`: the repository addresses approved on
-    /// this computer and those waiting for an approval (R15).
-    pub fn repository_addresses_file(&self) -> PathBuf {
-        self.dir.join("repository-addresses.json")
     }
 }
 
@@ -154,5 +140,10 @@ impl ControllerWorkPaths {
     /// `readers/`: one directory per live read-only runner.
     pub fn readers_dir(&self) -> PathBuf {
         self.dir.join("readers")
+    }
+
+    /// `components/`: the copies of components that containers mount.
+    pub fn components_dir(&self) -> PathBuf {
+        self.dir.join("components")
     }
 }

@@ -25,7 +25,6 @@
 
 pub mod cascade;
 pub mod check;
-pub mod client_paths;
 pub mod duration;
 pub mod file;
 pub mod harness_home;

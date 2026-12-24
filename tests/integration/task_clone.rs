@@ -19,6 +19,9 @@ use narsor_protocol::controller::{
 };
 use narsor_server::api::{start_with_services, ApiHandle, ApiServices};
 
+use crate::automation_support::write;
+use crate::environment_support::approve;
+
 const SOURCE: &str = "task-clone-source";
 
 /// `clonable` at `version`: the inputs `inputs`, a workspace `code` the
@@ -61,7 +64,6 @@ impl Fixture {
         let catalog = root.join("catalog");
         fs::create_dir_all(&state).unwrap();
         fs::create_dir_all(&catalog).unwrap();
-        let resolver = crate::environment_support::seeded_resolver(&state);
         let registry = RepositoryRegistry::new(&state);
         for id in ["app", "handbook"] {
             registry
@@ -71,22 +73,19 @@ impl Fixture {
                 ))
                 .unwrap();
         }
-        fs::write(
-            state.join("workflows/clonable.yaml"),
-            workflow(3, &["goal", "old"]),
-        )
-        .unwrap();
+        write(
+            &state,
+            "workflows/clonable.yaml",
+            &workflow(3, &["goal", "old"]),
+        );
         let service = Arc::new(ProtocolService::new(
             ControlPlane::new(ServerStatePaths::new(&state)),
-            resolver,
+            crate::environment_support::seeded_resolver(&state),
         ));
-        let server = start_with_services(
-            catalog,
-            ApiServices {
-                control: Some(Arc::clone(&service)),
-                ..ApiServices::default()
-            },
-        )
+        let server = start_with_services(ApiServices {
+            control: Some(Arc::clone(&service)),
+            ..ApiServices::default()
+        })
         .await
         .expect("start the server");
         let client = ApiClient::remote(
@@ -104,7 +103,8 @@ impl Fixture {
     }
 
     fn write_workflow(&self, yaml: String) {
-        fs::write(self.state.join("workflows/clonable.yaml"), yaml).unwrap();
+        write(&self.state, "workflows/clonable.yaml", &yaml);
+        approve(&self.state);
     }
 
     /// Creates `task_id` with `launch` over HTTP.
@@ -250,6 +250,7 @@ async fn a_workflow_gone_from_the_catalogue_refuses_the_draft_naming_the_workflo
     let fx = Fixture::new().await;
     fx.archived_source().await;
     fs::remove_file(fx.state.join("workflows/clonable.yaml")).unwrap();
+    approve(&fx.state);
 
     let response = reqwest::Client::new()
         .get(format!(

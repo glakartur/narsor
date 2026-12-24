@@ -1,5 +1,7 @@
 //! `tui`: the full-screen interface.
 
+use narsor_catalog_client::{CatalogueClient, ClientOptions};
+
 use crate::config::{Flags, Resolved};
 
 use super::{CliError, Result};
@@ -22,10 +24,9 @@ pub fn tui(config: &Resolved, flags: &Flags, target: &crate::api::ServerTarget) 
         .tui_refresh_interval()
         .map(std::time::Duration::from_secs);
     let connection_name = target.server.clone().unwrap_or_else(|| "local".to_string());
-    let task_image = Some((
-        state.to_path_buf(),
-        narsor_api_client::task_image::TaskImageSettings::from_config(config),
-    ));
+    let check_interval = config
+        .image_check_interval()
+        .map(std::time::Duration::from_secs);
     tokio::task::block_in_place(move || {
         handle.block_on(async {
             let client = crate::api::connect(target, state, flags)
@@ -36,13 +37,30 @@ pub fn tui(config: &Resolved, flags: &Flags, target: &crate::api::ServerTarget) 
             if crate::api::resolve_server(target).is_some() {
                 crate::cli::remote::claim_before_tui(&client).await?;
             }
-            crate::tui::run(client, connection_name, refresh_interval, task_image)
-                .await
-                .map_err(|error| {
-                    CliError::failure(format!(
-                        "The terminal interface stopped with an error: {error}"
-                    ))
-                })
+            let catalogue = |api: &crate::api::ApiClient| {
+                let server = std::sync::Arc::new(api.clone());
+                CatalogueClient::new(ClientOptions::of(config, target.server.as_deref(), server))
+            };
+            let stopped = crate::tui::run(
+                client,
+                connection_name,
+                refresh_interval,
+                catalogue,
+                check_interval,
+            )
+            .await
+            .map_err(|error| {
+                CliError::failure(format!(
+                    "The terminal interface stopped with an error: {error}"
+                ))
+            })?;
+            match stopped {
+                None => Ok(()),
+                Some(signal) => Err(CliError {
+                    message: String::new(),
+                    exit_code: signal.exit_code(),
+                }),
+            }
         })
     })
 }

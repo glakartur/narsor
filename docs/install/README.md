@@ -11,7 +11,7 @@ connect to it; how to use it is in the [user guides](../README.md#use-narsor-doc
 | --- | --- | --- | --- |
 | **Local** | as processes of your user on your computer | one person who trusts the workflows they run | [Install on Linux](linux.md), role `local` |
 | **Local with Docker** | in a hardened container per task, on your computer | one person who wants each task isolated from the host | [Install on Linux](linux.md), role `local` with `--local-mode docker` |
-| **Network server on a VM** | in a Docker container per task on a dedicated VM (or on another computer of the owner) | one owner who wants Narsor on a dedicated machine behind a corporate proxy, reachable from their computers | [Install a network server](server.md) |
+| **Network server on a VM** | in a Docker container per task on a dedicated VM | one owner who wants Narsor on a dedicated machine behind a corporate proxy, reachable from their computers | [Install a network server](server.md) |
 | **Kubernetes, one instance per user** | as Pods in each user's namespace | an organisation: an administrator gives each user an instance with one command; idle instances sleep | [Install on Kubernetes](kubernetes.md) |
 
 ```mermaid
@@ -44,10 +44,10 @@ A server has exactly one controller, which runs all its tasks
 * `local`: the server starts its own local controller on its host. This is
   the setup of a local installation and of a network server on a VM.
 * `external`: one controller enrolls from outside. This is the Kubernetes
-  controller of an instance, or a local controller on another computer of
-  the owner (see
-  [An external local controller](../operations/server.md#an-external-local-controller)),
-  which reaches the server through its HTTPS proxy. Only a network server
+  controller of an instance, or a local controller that you start by hand on
+  the server's computer (see
+  [An external local controller](../operations/server.md#an-external-local-controller)).
+  Only a network server
   can have an external controller: a trusted (local) server listens on
   loopback only and refuses `external`.
 
@@ -107,8 +107,8 @@ never both.
 
 | Part | Holds | Never holds |
 | --- | --- | --- |
-| **Control plane** (`narsor-server`) | The authoritative orchestration state: task assignment, desired lifecycle and generation, owner commands, the scheduler's queue, controller leases, the *last observed* runner and workload summaries, the pinned environment of each task, a durable per-task event log | Workspace files, raw conversation transcripts, secret values |
-| **Controller** (`narsor-controller`) | Its own identity (`nsk.` credential), its platform's native credentials, and the configuration it assembles task environments from (profiles, where the task secrets are; on Kubernetes the runtime bundle), together with the task image record that the owner published | Any user token; any task state of its own |
+| **Control plane** (`narsor-server`) | The authoritative orchestration state: task assignment, desired lifecycle and generation, owner commands, the scheduler's queue, controller leases, the *last observed* runner and workload summaries, the pinned environment of each task, the approved versions of the catalogue, a durable per-task event log | Workspace files, raw conversation transcripts, secret values |
+| **Controller** (`narsor-controller`) | Its own identity (`nsk.` credential), its platform's native credentials, and its own settings (where the task secrets are; on Kubernetes the runtime bundle), and a copy of the component files of the catalogue. It gets the profile and the images from the control plane | Any user token; any task state of its own |
 | **Runner** (`narsor-runner`) | The task's real work state on **task storage**: engine files, workspace, private `$HOME`, conversation records | Anything central — it reports cursors and summaries only |
 | **Task storage** | The authoritative work state of one task, surviving pause and resume | It is not a backup; archive deletes it |
 
@@ -129,6 +129,57 @@ Rules that follow from this split:
 
 The processes and their channels are listed in
 [Components](../dev/components.md#runtime-processes).
+
+## The first approval
+
+A new server has no [catalogue](../user/catalogue.md) and refuses a new task.
+In every setup the same step ends the installation, and the owner does it on
+their own computer. Nobody copies a catalogue file to a server or a cluster.
+
+```mermaid
+flowchart LR
+    inst["install the server<br/>(or get an instance)"] --> login["own it:<br/>narsor-cli auth login"]
+    login --> reg["set client.image.registry"]
+    reg --> approve["narsor-cli<br/>catalog approve"]
+    inst -- "local setup" --> approve
+    approve --> run(["tasks run"])
+    class inst,login,reg ext
+    class approve narsor
+    class run focal
+    classDef narsor fill:#c7d2fe,stroke:#3730a3,color:#111827
+    classDef focal fill:#fde68a,stroke:#ea580c,color:#111827
+    classDef ext fill:#e5e7eb,stroke:#6b7280,color:#111827
+```
+
+| Setup | The owner's computer needs | `client.image.registry` |
+| --- | --- | --- |
+| Local, process mode | nothing more | not used: no image is built |
+| Local with Docker | the Docker or Podman of the tasks | not necessary |
+| Network server, Kubernetes | role `frontend`, a sign-in, and Docker or Podman with a login to the registry | a registry that the server's Docker or the cluster can pull from |
+
+1. For a server on another computer, sign in and save its address as
+   [Connect to a server](../user/connecting.md) describes.
+2. When the table asks for a registry, set it in the configuration file of the
+   owner's computer:
+
+   ```yaml
+   client:
+     image:
+       registry: registry.example.com/team
+   ```
+
+3. Approve. Without a catalogue on this computer, the command offers an
+   example. Change it, then run the command again:
+
+   ```bash
+   narsor-cli catalog approve
+   ```
+
+4. Store the secrets that the approval names, as it says.
+
+The TUI and the browser interface approve too: see
+[the commands, the TUI and the page](../user/catalogue.md). Which images an
+approval builds is in [The runtime images](../user/task-image.md#where-a-build-goes).
 
 ## Known limitations
 

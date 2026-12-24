@@ -46,7 +46,7 @@ impl ProtocolService {
                 since: entry.created_at,
             });
         if let Some(gate) = &mut summary.gate_automation {
-            gate.problem = self.automation_worker_problem();
+            gate.problem = self.automation_worker_problem(&self.catalogue());
         }
         // Last: the offer reads the rest of the summary.
         let mut actions = super::actions::offer(&summary);

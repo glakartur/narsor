@@ -13,6 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 narsor-api-client = { path = "../narsor-api-client" }
+narsor-catalog-client = { path = "../narsor-catalog-client" }
 narsor-protocol = { path = "../narsor-protocol" }
 narsor-shared = { path = "../narsor-shared" }
 axum = { version = "0.8" }
@@ -24,11 +25,11 @@ include_dir = "0.7"
 reqwest = { version = "0.13", default-features = false, features = ["stream", "rustls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
-narsor-api-client = { path = "../narsor-api-client", features = ["test-support"] }
 tower = { version = "0.5", features = ["util"] }

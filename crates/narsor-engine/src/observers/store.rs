@@ -44,10 +44,10 @@
 //! record and nothing else.
 
 use super::model::{
-    sha256_hex, AutomationKey, AutomationRecord, QueueEntry, RunFailure, AUTOMATION_RECORD_VERSION,
-    QUEUE_ENTRY_VERSION, RUN_FAILURE_VERSION,
+    AutomationRecord, QueueEntry, RunFailure, AUTOMATION_RECORD_VERSION, QUEUE_ENTRY_VERSION,
+    RUN_FAILURE_VERSION,
 };
-use super::{ObserverError, Result};
+use super::{AutomationKey, ObserverError, Result};
 use crate::persistence::atomic::{
     cleanup_orphaned_temp_files, read_json, remove_file_if_exists, subdirectories,
     write_json_atomic, write_json_atomic_exclusive,
@@ -486,11 +486,6 @@ fn sub_dirs(dir: &Path) -> Result<Vec<String>> {
         .iter()
         .filter_map(|path| path.file_name()?.to_str().map(str::to_string))
         .collect())
-}
-
-/// `sha256:` digest of a script's bytes, as a run records it.
-pub(crate) fn script_digest(bytes: &[u8]) -> String {
-    format!("sha256:{}", sha256_hex(bytes))
 }
 
 /// Refuses a record whose schema version is newer than this build's.

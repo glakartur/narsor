@@ -31,11 +31,18 @@ const CONSTRUCTORS: &[(&str, &[&str])] = &[
     ("ControllerStatePaths", &["narsor-controller"]),
     ("ControllerWorkPaths", &["narsor-controller"]),
     // The server hands the directory to its worker and controller; the
-    // controller's `local secret set` writes there for `narsor-cli`.
+    // controller's `local secret set` writes there for `narsor-cli`. The
+    // catalogue client only looks which names have a file.
     (
         "AutomationSecretsDir",
-        &["narsor-server", "narsor-controller"],
+        &[
+            "narsor-server",
+            "narsor-controller",
+            "narsor-catalog-client",
+        ],
     ),
+    // One flow for the CLI, the TUI and the web UI, which hand it the root.
+    ("CatalogueStatePaths", &["narsor-catalog-client"]),
     ("WebStatePaths", &["narsor-web"]),
     ("TuiStatePaths", &["narsor"]),
 ];
@@ -67,6 +74,12 @@ const RAW_ROOT_USES: &[RawRootUse] = &[
         file: "crates/narsor-web/src/main.rs",
         call: "resolved.state_dir()",
         reason: "builds WebStatePaths and hands the root to the client library's discovery",
+    },
+    RawRootUse {
+        file: "crates/narsor-catalog-client/src/client.rs",
+        call: "config.state_dir()",
+        reason: "one option of the client: the root of its CatalogueStatePaths, and the address \
+                 of the local daemon",
     },
     RawRootUse {
         file: "src/cli/mod.rs",

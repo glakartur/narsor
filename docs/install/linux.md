@@ -44,7 +44,7 @@ names the installed version.
 | Role | Installed programs | Use |
 | --- | --- | --- |
 | `local` | `narsor`, `narsor-cli`, `narsor-web`, `narsor-server`, `narsor-controller`, `narsor-runner`, `narsor-observer-worker` | Run the TUI, CLI and browser interface with the local server and controller. |
-| `frontend` | `narsor`, `narsor-cli`, `narsor-web`, `narsor-controller` | Connect the TUI, CLI or browser interface to a separately operated server. `narsor-controller` checks and builds the runtime images that the frontends publish. |
+| `frontend` | `narsor`, `narsor-cli`, `narsor-web` | Connect the TUI, CLI or browser interface to a separately operated server, and approve its catalogue. |
 | `server` | `narsor-server`, `narsor-controller`, `narsor-runner`, `narsor-observer-worker`, `narsor-cli` | Run a network control plane. Automation scripts need `narsor-cli`. Add `--with-frontend` to install the TUI and `narsor-web` too. See [Install a network server](server.md). |
 | `admin` | `narsor-admin` | Administer a multi-user Kubernetes platform. Writes no configuration; see [Install on Kubernetes](kubernetes.md). |
 
@@ -75,10 +75,10 @@ the question asks whether to write the docker mode anyway (default: no, use
 `process`); an explicit `--local-mode docker` is written with a warning.
 The `server` role refuses `--local-mode docker`.
 
-After the installation, store the Claude Code token, then build and
-publish the task image as [Local tasks in Docker](../user/local-docker.md#setup)
-describes. Until you publish it, a new task waits in the queue. Automation
-scripts wait in the same way for their own image.
+After the installation, store the Claude Code token, then approve
+the catalogue as [Local tasks in Docker](../user/local-docker.md#setup)
+describes. The approval builds the task image. Until then the server refuses a
+new task.
 
 ## 3. What the installer writes
 
@@ -88,8 +88,8 @@ binaries and, only after your consent, adds the binary directory to
 `narsor-cli init`, which creates or updates only the configuration.
 
 The data directory is the root: the configuration gets `global.root: ROOT`
-and the `server` section with the relative directories `catalog`, `state`
-and `work` (they resolve to `ROOT/catalog`, `ROOT/state`, `ROOT/work`),
+and the relative directories `client.catalog`, `server.state` and
+`server.work` (`catalog`, `state` and `work`; they resolve to `ROOT/catalog`, `ROOT/state`, `ROOT/work`),
 followed by the other settings as commented-out defaults inside their
 sections. Remove the `#` to change one; each comment describes the setting
 and names its environment variable, for example
@@ -139,6 +139,7 @@ narsor-cli config show        # the settings in force and where each comes from
 With the `local` role, go on with the
 [quick start in the README](../../README.md#quick-start). With the
 `frontend` role, go on with [Connect to a server](../user/connecting.md).
+Both end with the [first approval](README.md#the-first-approval) of a catalogue.
 
 ## Unattended installation
 

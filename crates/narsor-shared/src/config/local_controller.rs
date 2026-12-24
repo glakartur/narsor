@@ -236,57 +236,17 @@ pub fn podman_daemon_id(machine_id: &str, identity_output: &str) -> Option<Strin
     Some(format!("{PODMAN_DAEMON_ID_PREFIX}{hex}"))
 }
 
-/// What a local controller serving a control plane beyond this machine
-/// does with a repository address that server sends
-/// (`controller.local.remote_repositories`). Only this computer sets it: no
-/// server, API or wire path can change it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
-pub enum RemoteRepositories {
-    /// A new address waits until it is approved on this computer.
-    #[default]
-    Approve,
-    /// Every address the server sends is cloned.
-    Trust,
-}
-
-impl RemoteRepositories {
-    /// The word in configuration.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            RemoteRepositories::Approve => "approve",
-            RemoteRepositories::Trust => "trust",
-        }
-    }
-}
-
-/// The repository address mode: `flag` when given, else
-/// `controller.local.remote_repositories` (its variable, else the file),
-/// else `approve`.
-pub fn remote_repositories(
-    config: &Resolved,
-    flag: Option<RemoteRepositories>,
-) -> RemoteRepositories {
-    flag.unwrap_or_else(|| match config.text(SettingKey::LocalRemoteRepositories) {
-        Some("trust") => RemoteRepositories::Trust,
-        _ => RemoteRepositories::Approve,
-    })
-}
-
 /// The `narsor-controller local` defaults the server passes: `--network-server`,
-/// one `--default-workspace-root` per root, `--default-catalog` and
-/// `--automation-secrets-dir`.
+/// one `--default-workspace-root` per root and `--automation-secrets-dir`.
 pub fn default_args(
     network_server: bool,
     workspace_roots: &[String],
-    catalog: &std::path::Path,
     automation_secrets: &std::path::Path,
 ) -> Vec<OsString> {
     let mut args = Vec::new();
     if network_server {
         args.push("--network-server".into());
     }
-    args.push("--default-catalog".into());
-    args.push(catalog.as_os_str().into());
     for root in workspace_roots {
         args.push("--default-workspace-root".into());
         args.push(root.into());
@@ -294,15 +254,6 @@ pub fn default_args(
     args.push("--automation-secrets-dir".into());
     args.push(automation_secrets.as_os_str().into());
     args
-}
-
-/// `controller.local.catalog` when it names a directory, else `default`.
-pub fn catalog(config: &Resolved, default: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
-    config
-        .text(SettingKey::LocalControllerCatalog)
-        .filter(|dir| !dir.is_empty())
-        .map(std::path::PathBuf::from)
-        .or_else(|| default.map(std::path::Path::to_path_buf))
 }
 
 /// `controller.local.mode` when something set it, else `default`.

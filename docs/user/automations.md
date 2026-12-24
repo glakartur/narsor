@@ -15,7 +15,8 @@ A **queue** names the automations that serve it, when they run and what
 they get. Automations and queues are files in the catalogue, as workflow
 definitions are. The catalogue is the only place of their configuration:
 there is no command that creates, approves, pauses or deletes them. A queue
-in the catalogue is active; a change of a file applies to the next run.
+in the approved [catalogue](catalogue.md) is active; an approved change of a
+file applies to the next run.
 
 Narsor has no built-in client for Jira, GitHub or GitLab. Shell scripts
 that the catalogue author writes talk to the source. Narsor keeps the
@@ -575,11 +576,11 @@ scripts are not part of the schedule.
   worker, for example when it uses all the memory. The task's history shows
   each loss.
 - **Runtime not ready.** On Kubernetes and in the local Docker mode, no script
-  runs before you publish [`runtime-automation`](task-image.md), or while a
+  runs before you approve [`runtime-automation`](task-image.md), or while a
   secret of its components has no value. The queue views and the details of a
   task at a watched gate show the reason. Nothing counts as a failure.
-- **A publication of `runtime-automation`** replaces the worker, also when
-  only secrets changed. The run in progress is lost with it (see above).
+- **An approval that changes `runtime-automation`** replaces the worker, also
+  when only secrets changed. The run in progress is lost with it (see above).
 - **No worker.** When a due run waits for a worker for longer than one tick
   of the schedule, the queue views show `no worker`.
 - **A queue removed from the catalogue** stops running. Its gates wait for
@@ -624,7 +625,7 @@ missing value and the precedence are in
 [Secrets of the observer worker](../operations/observer-worker.md#secrets).
 
 - **All scripts share one runtime.** In a container or a Pod, each script,
-  those of catalog sets included, can read all secrets and host files of
+  those of catalog sets included, can read all secrets of
   `runtime-automation` and the secrets of the other automations. Use only
   automations that you trust with all of them.
 - What else is in the environment of a script, and whether it can use a login
@@ -634,8 +635,7 @@ missing value and the precedence are in
   users than its owner (`chmod 700`).
 - The worker replaces each secret value and the run token in stdout and
   stderr with `[masked]` before it reports them. This is a second line of
-  defence: a script must not print a secret. The content of host files
-  (`home`) is not masked (see
+  defence: a script must not print a secret (see
   [What a script gets](../operations/observer-worker.md#what-a-script-gets)).
 - Do not put a secret on a command line, because other users can read it.
   The examples give the token to `curl` on stdin (`--config -`).
@@ -693,7 +693,7 @@ The header of each review script tells which files of the fake source it
 reads. Its input needs an `entry` (section 5), and an `out` input an
 `exit`.
 
-Narsor has no dry run: the first run after a file goes into the catalogue
+Narsor has no dry run: the first run after an approval
 uses the real source and has real effects. Test against the real source by
 hand first, with a token that can only read where you can, and let the
 script create few tasks in its first runs (for example a low

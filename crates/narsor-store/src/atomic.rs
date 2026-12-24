@@ -372,8 +372,28 @@ pub fn write_and_sync_with_mode(path: &Path, bytes: &[u8], _mode: u32) -> Result
 /// `pub` for the same reason as [`write_and_sync`].
 pub fn sync_parent_dir(path: &Path) {
     if let Some(parent) = path.parent() {
-        if let Ok(dir) = File::open(parent) {
-            let _ = dir.sync_all();
+        let _ = sync_path(parent);
+    }
+}
+
+/// Fsyncs the existing file or directory `path`.
+pub fn sync_path(path: &Path) -> Result<()> {
+    File::open(path)
+        .and_then(|file| file.sync_all())
+        .map_err(|source| PersistenceError::io(path, source))
+}
+
+/// Fsyncs every file and directory below `dir`, and `dir` itself last: what
+/// later points at the tree can count on all of it after a crash.
+pub fn sync_tree(dir: &Path) -> Result<()> {
+    let at = |source| PersistenceError::io(dir, source);
+    for entry in fs::read_dir(dir).map_err(at)? {
+        let entry = entry.map_err(at)?;
+        if entry.file_type().map_err(at)?.is_dir() {
+            sync_tree(&entry.path())?;
+        } else {
+            sync_path(&entry.path())?;
         }
     }
+    sync_path(dir)
 }

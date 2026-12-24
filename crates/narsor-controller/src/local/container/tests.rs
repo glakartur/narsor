@@ -130,23 +130,22 @@ mod containers {
     use narsor_controller_runtime::backend::{
         RunnerCredential, WorkerLaunch, WorkerPhase, WorkerSpec,
     };
-    use narsor_controller_runtime::environment::{
-        CatalogLayout, ControllerKind, EnvironmentConfig, SecretLocator,
-    };
+    use narsor_controller_runtime::component_start::{ComponentCopy, LaunchStart};
+    use std::collections::HashMap;
     use std::sync::mpsc;
 
     use super::*;
     use crate::local::container::docker_fake::{DockerCall, FakeDocker};
     use crate::local::container::image::{
-        controller_id, definition_hash, PullSchedule, TaskImages, BUILT_AT_LABEL, CONTROLLER_LABEL,
-        DEFINITION_LABEL,
+        definition_hash, PullSchedule, TaskImages, BUILT_AT_LABEL, DEFINITION_LABEL,
     };
+    use narsor_docker::task_image::INSTANCE_LABEL;
     use narsor_model::domain::{
-        ComponentSecret, HomeSource, ImageDigest, ImageSource, ImageSpec, PinnedImageComponent,
+        ComponentSecret, ImageDigest, ImageSource, ImageSpec, PinnedImageComponent,
         ResolvedEnvironment, ResolvedImage, ResourceProfile, SecretDelivery, SecretReference,
         TaskImageComponent, TaskRepository, TaskWorkspace,
     };
-    use narsor_protocol::controller::RuntimeKind;
+    use narsor_protocol::controller::{InstanceId, KeptImages};
 
     const USER: UserIds = UserIds {
         uid: 1000,
@@ -154,8 +153,8 @@ mod containers {
     };
 
     /// A scratch backend in the Docker mode over a fake Docker, with a
-    /// published task image in the daemon (as the one-shot build left it),
-    /// a home source, a local workspace, a configuration file and a token
+    /// approved task image in the daemon (as the build of an approval left it),
+    /// a local workspace, a configuration file and a token
     /// store.
     struct Fixture {
         scratch: Scratch,
@@ -178,19 +177,13 @@ mod containers {
     impl Fixture {
         fn new() -> Self {
             let scratch = Scratch::new();
-            for dir in ["home/.claude/skills", "project"] {
-                fs::create_dir_all(scratch.root.join(dir)).unwrap();
-            }
+            fs::create_dir_all(scratch.root.join("project")).unwrap();
             fs::write(scratch.root.join("config.yaml"), "{}\n").unwrap();
             let docker = Arc::new(FakeDocker::new());
             let published = docker.add_image(
                 "narsor-task-image:published",
                 BTreeMap::from([
                     (MANAGED_LABEL.to_string(), "true".to_string()),
-                    (
-                        CONTROLLER_LABEL.to_string(),
-                        controller_id(&scratch.backend.config.state),
-                    ),
                     (
                         BUILT_AT_LABEL.to_string(),
                         "2020-01-01T00:00:00Z".to_string(),
@@ -229,13 +222,11 @@ mod containers {
                 images: TaskImages::with_schedule(
                     self.docker.clone(),
                     &self.state(),
-                    Some(&self.root().join("state")),
                     self.schedule,
                 ),
                 secrets: self.store(),
                 state_root: self.root().join("state"),
                 user: USER,
-                host_home: Some(self.root().join("home")),
                 config_file: Some(self.root().join("config.yaml")),
                 runner_args: Vec::new(),
                 automation_secrets: Some(self.root().join("automation-secrets")),
@@ -276,14 +267,13 @@ mod containers {
                         name: "claude-token".into(),
                         delivery: SecretDelivery::Env("CLAUDE_CODE_OAUTH_TOKEN".into()),
                     }],
-                    home: Vec::new(),
                 }],
                 secrets: Vec::new(),
             }
         }
 
         /// An environment that pins the published image `pinned` with the
-        /// component `claude-code`, its home source and its secret.
+        /// component `claude-code` and its secret.
         fn pinning(&self, pinned: &str, digest: &str) -> ResolvedEnvironment {
             let mut environment = ResolvedEnvironment::harness_only("claude-code");
             environment.base_image = Some(ResolvedImage {
@@ -301,10 +291,6 @@ mod containers {
             environment.with_image_components(vec![PinnedImageComponent {
                 name: "claude-code".into(),
                 version: Some("2.0.1".into()),
-                home: vec![HomeSource {
-                    from: "~/.claude/skills".into(),
-                    to: ".claude/skills".into(),
-                }],
             }])
         }
 
@@ -345,6 +331,7 @@ mod containers {
                 launch_spec: serde_json::to_value(spec).unwrap(),
                 control_plane_url: "http://127.0.0.1:9".into(),
                 credential: narsor_controller_runtime::backend::RunnerCredential::new("nsr.test"),
+                start: LaunchStart::default(),
             }
         }
 
@@ -430,21 +417,7 @@ mod containers {
         assert!(mounted(Path::new(&run.program)), "the runner binary");
         assert!(mounted(run.workdir.as_deref().unwrap()), "the workdir");
         for arg in run.args.iter().filter(|arg| arg.starts_with('/')) {
-            // A home source names its mount before the last '='.
-            let path = arg.rsplit_once('=').map_or(arg.as_str(), |(path, _)| path);
-            assert!(mounted(Path::new(path)), "{arg} is not mounted");
-        }
-    }
-
-    /// What a controller assembles environments from, with `catalog_dir`.
-    fn catalog_at(catalog_dir: &Path) -> EnvironmentConfig {
-        EnvironmentConfig {
-            catalog_dir: catalog_dir.to_path_buf(),
-            catalog_layout: CatalogLayout::Tree,
-            kind: ControllerKind::Local {
-                workspace_roots: Vec::new(),
-            },
-            secret_locator: SecretLocator::ByName,
+            assert!(mounted(Path::new(arg)), "{arg} is not mounted");
         }
     }
 
@@ -457,19 +430,22 @@ mod containers {
             .rfind(|run| run.program.ends_with("narsor-observer-worker"))
     }
 
-    /// The published image of the automations with `components`.
-    fn worker_spec(fixture: &Fixture, components: serde_json::Value) -> WorkerSpec {
+    /// The published image of the automations.
+    fn worker_spec(fixture: &Fixture) -> WorkerSpec {
         WorkerSpec {
             image: fixture.published.clone(),
             secrets: vec!["gitlab-token=env:GITLAB_TOKEN".parse().unwrap()],
-            home: serde_json::from_value(components).unwrap(),
+            start: Vec::new(),
+            version: None,
+            identity: "sha256:definition".into(),
         }
     }
 
     fn worker_launch(fixture: &Fixture, incarnation: &str) -> WorkerLaunch {
         WorkerLaunch {
             incarnation: incarnation.into(),
-            worker: worker_spec(fixture, serde_json::json!([])),
+            worker: worker_spec(fixture),
+            components: Vec::new(),
             control_plane_url: "http://127.0.0.1:4100".into(),
             credential: RunnerCredential::new("nsw.worker-secret"),
         }
@@ -602,82 +578,155 @@ mod containers {
         assert!(!given.exists());
     }
 
-    /// Covers AE2: the scripts follow the owner's file, also when a tool
-    /// replaces it, and lose it once the owner or the definition drops it.
-    #[tokio::test]
-    async fn host_files_of_the_automations_follow_the_owners_and_this_computers_definition() {
-        let mut fixture = Fixture::new();
-        automation_secrets(&fixture, &[]);
-        let host = fixture.root().join("home/.config/glab-cli");
-        fs::create_dir_all(&host).unwrap();
-        fs::write(host.join("config.yml"), "token: one").unwrap();
-        let runtime = fixture.root().join("catalog/runtime");
-        fs::create_dir_all(runtime.join("components/glab")).unwrap();
-        fs::write(
-            runtime.join("runtime-automation.yaml"),
-            "base: debian:trixie-slim\ncomponents: [glab]\n",
-        )
+    /// A component with a `start` script, `AGENTS.md` with the text `agents`
+    /// and an executable file in a folder.
+    fn component(name: &str, agents: &str) -> ComponentCopy {
+        use sha2::{Digest as _, Sha256};
+        let digest = |bytes: &[u8]| -> String {
+            Sha256::digest(bytes)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect()
+        };
+        let script = "cp -r \"$NARSOR_COMPONENT_FILES/.\" \"$HOME/\"";
+        let tool = "#!/bin/sh\necho tool";
+        let content: HashMap<String, Arc<[u8]>> = [agents, tool, script]
+            .map(|text| (digest(text.as_bytes()), text.as_bytes().into()))
+            .into();
+        let manifest = serde_json::from_value(serde_json::json!({
+            "component": name,
+            "script": digest(script.as_bytes()),
+            "files": {
+                "AGENTS.md": { "sha256": digest(agents.as_bytes()), "executable": false },
+                "bin/tool": { "sha256": digest(tool.as_bytes()), "executable": true },
+            },
+        }))
         .unwrap();
-        let define = |home: &str| {
-            let text = format!("install: {{ inline: \"true\" }}\n{home}");
-            fs::write(runtime.join("components/glab/component.yaml"), text).unwrap();
-        };
-        define("home: [{ from: ~/.config/glab-cli, to: .config/glab-cli }]\n");
-        fixture.scratch.backend = fixture.backend_with(|config| {
-            config.environment = Some(catalog_at(&fixture.root().join("catalog")));
-        });
-        let glab = |from: &str| {
-            serde_json::json!([{
-                "name": "glab", "home": [{ "from": from, "to": ".config/glab-cli" }],
-            }])
-        };
-        let backend = fixture.backend_ref();
-        let mut launch = worker_launch(&fixture, "worker-1");
-        launch.worker = worker_spec(&fixture, glab("~/.config/glab-cli"));
+        ComponentCopy::new(manifest, &content).unwrap()
+    }
 
-        backend
-            .prepare_automation_worker(&launch.worker)
+    /// The host directories of the components that `run` mounts, in the order
+    /// of its `--component-start` arguments.
+    fn component_mounts(run: &RunRequest) -> Vec<PathBuf> {
+        arg_after(run, "--component-start")
+            .into_iter()
+            .map(|target| {
+                let mount = run
+                    .mounts
+                    .iter()
+                    .find(|mount| mount.target == Path::new(target))
+                    .expect("a mount of its own");
+                assert!(mount.read_only, "{mount:?}");
+                mount.source.clone()
+            })
+            .collect()
+    }
+
+    /// The components of a start wait with the container for its image, also
+    /// over a restart of the controller, and their copies stay after the task
+    /// that used them.
+    #[tokio::test]
+    async fn a_task_gets_the_components_of_its_start_and_their_copies_outlive_it() {
+        let mut fixture = Fixture::new();
+        fixture.store().set("claude-token", "t").unwrap();
+        let (first, second) = (component("zeta", "one"), component("alpha", "one"));
+        let active = [first.clone(), second.clone()];
+        let mut launch = fixture.default_launch("task-1");
+        launch.start = LaunchStart {
+            version: None,
+            components: active.to_vec(),
+            image_outdated: true,
+        };
+        let task = fixture.task("task-1");
+        fixture
+            .backend_ref()
+            .provision(&task, &launch)
             .await
             .unwrap();
-        backend.create_automation_worker(&launch).await.unwrap();
+        // A new controller process: the active version has other components
+        // meanwhile, and it fetched the launch spec again.
+        fixture.use_backend(true);
+        let backend = fixture.backend_ref();
+        backend
+            .launch_specs()
+            .unwrap()
+            .insert(&task.task_id, 1, launch.launch_spec.clone());
+        backend.keep_component_copies(&[]).await.unwrap();
 
-        let worker = worker_run(&fixture).unwrap();
-        let given = arg_after(&worker, "--home-source")[0];
-        let (inside, target) = given.split_once('=').unwrap();
-        assert_eq!(target, ".config/glab-cli");
-        let mount = worker
-            .mounts
+        fixture.settled(&task).await.unwrap();
+
+        let run = fixture.docker.runs().pop().expect("a container ran");
+        assert_paths_mounted(&run);
+        assert!(run.args.contains(&"--image-outdated".to_string()));
+        let copies = component_mounts(&run);
+        let names: Vec<String> = copies
             .iter()
-            .find(|mount| inside.starts_with(mount.target.to_str().unwrap()))
-            .expect("a mount");
-        assert!(mount.read_only);
-        let copy = mount
-            .source
-            .join(Path::new(inside).strip_prefix(&mount.target).unwrap());
-        let seen = || fs::read_to_string(copy.join("config.yml")).unwrap();
-        assert_eq!(seen(), "token: one");
+            .map(|copy| {
+                let text = fs::read(copy.join("component.json")).unwrap();
+                serde_json::from_slice::<serde_json::Value>(&text).unwrap()["component"]
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            })
+            .collect();
+        assert_eq!(names, ["zeta", "alpha"], "in the order of the runtime");
+        // What the runner does with the mounts before the work.
+        let (home, work_dir) = (fixture.root().join("home"), fixture.root().join("scripts"));
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&work_dir).unwrap();
+        narsor_shared::component_start::StartScripts {
+            mounts: copies.clone(),
+            home: home.clone(),
+            work_dir,
+            path: std::env::var("PATH").unwrap(),
+            masker: Default::default(),
+            remedy: String::new(),
+            time_limit: Duration::from_secs(20),
+        }
+        .run()
+        .unwrap();
+        assert_eq!(fs::read_to_string(home.join("AGENTS.md")).unwrap(), "one");
+        let ran = std::process::Command::new(home.join("bin/tool")).output();
+        assert_eq!(ran.unwrap().stdout, b"tool\n");
 
-        fs::write(host.join("new"), "token: two").unwrap();
-        fs::rename(host.join("new"), host.join("config.yml")).unwrap();
-        let worker = backend.observe_automation_worker().await.unwrap().unwrap();
-        assert_eq!(seen(), "token: two");
-        assert_eq!(worker.identity, launch.worker.identity());
+        backend.archive(&task).await.unwrap();
+        backend.keep_component_copies(&active).await.unwrap();
+        assert!(copies.iter().all(|copy| copy.is_dir()), "still active");
+        backend.keep_component_copies(&[second]).await.unwrap();
+        assert!(!copies[0].exists() && copies[1].is_dir());
+    }
 
-        define("");
-        backend.observe_automation_worker().await.unwrap();
-        assert!(!copy.exists(), "the definition no longer asks for it");
-        define("home: [{ from: ~/.config/glab-cli, to: .config/glab-cli }]\n");
-        backend.observe_automation_worker().await.unwrap();
-        assert_eq!(seen(), "token: two");
-        fs::remove_dir_all(&host).unwrap();
-        backend.observe_automation_worker().await.unwrap();
-        assert!(!copy.exists(), "the owner removed it");
+    /// After an activation without the files, the copy goes away with the last
+    /// container that uses it.
+    #[tokio::test]
+    async fn an_inactive_copy_stays_while_the_automation_worker_or_a_task_uses_it() {
+        let fixture = Fixture::new();
+        fixture.store().set("claude-token", "t").unwrap();
+        automation_secrets(&fixture, &[]);
+        let backend = fixture.backend_ref();
+        let (of_task, of_worker) = (component("lint", "task"), component("glab", "worker"));
+        let task = fixture.task("task-1");
+        let mut launch = fixture.default_launch("task-1");
+        launch.start.components = vec![of_task];
+        backend.provision(&task, &launch).await.unwrap();
+        fixture.settled(&task).await.unwrap();
+        let task_copy = component_mounts(&fixture.docker.runs()[0])[0].clone();
+        let mut worker = worker_launch(&fixture, "worker-1");
+        worker.components = vec![of_worker];
+        backend.create_automation_worker(&worker).await.unwrap();
+        let run = worker_run(&fixture).unwrap();
+        let worker_copy = component_mounts(&run)[0].clone();
 
-        // A path the server made up starts no worker.
-        let foreign = worker_spec(&fixture, glab("~/.ssh"));
-        let refused = backend.prepare_automation_worker(&foreign).await;
-        let refused = refused.unwrap_err().to_string();
-        assert!(refused.contains("~/.ssh"), "{refused}");
+        backend.keep_component_copies(&[]).await.unwrap();
+        assert!(task_copy.is_dir() && worker_copy.is_dir(), "both in use");
+
+        backend.release_compute(&task).await.unwrap();
+        backend.keep_component_copies(&[]).await.unwrap();
+        assert!(!task_copy.exists() && worker_copy.is_dir());
+
+        backend.remove_automation_worker().await.unwrap();
+        backend.keep_component_copies(&[]).await.unwrap();
+        assert!(!worker_copy.exists());
     }
 
     #[tokio::test]
@@ -705,12 +754,12 @@ mod containers {
         let fixture = Fixture::new();
         let gone = WorkerSpec {
             image: format!("sha256:{}", "0".repeat(64)),
-            ..worker_spec(&fixture, serde_json::json!([]))
+            ..worker_spec(&fixture)
         };
         let without_directory = fixture.backend_with(|config| {
             config.container_mode.as_mut().unwrap().automation_secrets = None;
         });
-        let present = worker_spec(&fixture, serde_json::json!([]));
+        let present = worker_spec(&fixture);
         let without_secrets = WorkerSpec {
             secrets: Vec::new(),
             ..present.clone()
@@ -720,7 +769,7 @@ mod containers {
         let no_directory = without_directory.prepare_automation_worker(&present).await;
 
         for (refused, step) in [
-            (missing_image, "narsor-cli image build --runtime automation"),
+            (missing_image, "narsor-cli catalog approve"),
             (no_directory, "--automation-secrets-dir <directory>"),
         ] {
             let refused = refused.unwrap_err().to_string();
@@ -871,11 +920,6 @@ mod containers {
                 same(fixture.root().join("config.yaml"), true),
                 same(secrets.clone(), true),
                 same(fixture.root().join("project"), true),
-                (
-                    fixture.root().join("home/.claude/skills"),
-                    "/run/narsor/home/claude-code-0".into(),
-                    true
-                ),
             ]
         );
         assert_eq!(run.workdir.as_deref(), Some(storage.as_path()));
@@ -884,10 +928,6 @@ mod containers {
         assert!(
             arg_after(run, "--deliver-secret").is_empty(),
             "the runner delivers the environment's secrets itself"
-        );
-        assert_eq!(
-            arg_after(run, "--home-source"),
-            ["/run/narsor/home/claude-code-0=.claude/skills"]
         );
         assert_eq!(
             fs::read_to_string(secrets.join("claude-token")).unwrap(),
@@ -951,22 +991,97 @@ mod containers {
     /// AE2 and the refusals of KTD8 and KTD10: each a
     /// readable problem, with nothing created and no host runner. A
     /// daemon that does not answer is the one transient refusal.
+    /// A scanner that gives every host one key.
+    #[derive(Debug)]
+    struct OneKeyScanner;
+
+    impl crate::ssh_host_keys::HostKeyScanner for OneKeyScanner {
+        fn scan(
+            &self,
+            host: &str,
+            _port: u16,
+        ) -> Result<Vec<String>, crate::ssh_host_keys::ScanError> {
+            Ok(vec![format!("{host} ssh-ed25519 AAAAkey")])
+        }
+    }
+
+    /// A Docker task waits until the key of its SSH host is recorded, and its
+    /// container gets exactly the recorded lines. The forget command alone
+    /// makes the runner check strictly, so a host without a recorded key is
+    /// refused there and never trusted at the first connection.
+    #[tokio::test]
+    async fn a_docker_task_accepts_only_the_recorded_ssh_host_keys() {
+        use narsor_controller_runtime::backend::PreLaunch;
+        use narsor_model::domain::GitIdentity;
+
+        let mut fixture = Fixture::new();
+        fixture.store().set("claude-token", "t").unwrap();
+        fixture.scratch.backend = fixture.backend_with(|config| {
+            config.ssh_host_keys = Some(crate::ssh_host_keys::SshHostKeys::with_scanner(
+                config.state.ssh_known_hosts_file(),
+                "narsor-cli ssh-host-key forget",
+                Arc::new(OneKeyScanner),
+            ));
+        });
+        let launch = |key: &str| {
+            let mut launch = fixture.default_launch(key);
+            let mut spec: TaskLaunchSpec = serde_json::from_value(launch.launch_spec).unwrap();
+            spec.workspace = TaskWorkspace::single(TaskRepository::new(
+                "project",
+                TaskRepositorySource::Git(Box::new(GitIdentity {
+                    repository: None,
+                    remote_url: "git@git.example.com:team/a.git".into(),
+                    commit: String::new(),
+                    git_ref: None,
+                    ref_origin: None,
+                    credential: None,
+                })),
+            ));
+            launch.launch_spec = serde_json::to_value(&spec).unwrap();
+            (launch, spec)
+        };
+        let started = |key: &'static str| {
+            let (fixture, launch) = (&fixture, launch(key).0);
+            async move {
+                let task = fixture.task(key);
+                fixture
+                    .backend_ref()
+                    .provision(&task, &launch)
+                    .await
+                    .unwrap();
+                fixture.settled(&task).await;
+                fixture.docker.runs().pop().expect("a container ran")
+            }
+        };
+
+        let unknown = started("task-1").await;
+        assert_eq!(
+            arg_after(&unknown, "--ssh-forget-command"),
+            ["narsor-cli ssh-host-key forget"]
+        );
+        assert!(arg_after(&unknown, "--ssh-known-host").is_empty());
+
+        let (task, spec) = (fixture.task("task-2"), launch("task-2").1);
+        let first = fixture.backend_ref().pre_launch(&task.task_id, &spec).await;
+        assert!(matches!(first, PreLaunch::Wait { .. }), "{first:?}");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while fixture.backend_ref().pre_launch(&task.task_id, &spec).await != PreLaunch::Proceed {
+            assert!(Instant::now() < deadline, "the key was never recorded");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let recorded = started("task-2").await;
+        assert_eq!(
+            arg_after(&recorded, "--ssh-known-host"),
+            ["git.example.com ssh-ed25519 AAAAkey"]
+        );
+    }
+
     #[tokio::test]
     async fn the_docker_mode_refuses_what_it_cannot_run_without_a_host_fallback() {
         use narsor_controller_runtime::backend::BackendErrorKind::{Rejected, Transient};
         type Setup = fn(&Fixture);
         let healthy: Setup = |fixture| fixture.store().set("claude-token", "t").unwrap();
         type Launch = Box<dyn Fn(&Fixture) -> WorkloadLaunch>;
-        let home_source = |from: fn(&Fixture) -> PathBuf| -> Launch {
-            Box::new(move |fixture| {
-                let mut environment = fixture.environment();
-                environment.image_components[0].home.push(HomeSource {
-                    from: from(fixture).display().to_string(),
-                    to: ".narsor".into(),
-                });
-                fixture.launch("task-1", environment)
-            })
-        };
         let default: fn() -> Launch = || Box::new(|fixture| fixture.default_launch("task-1"));
         let cases: Vec<(&str, Setup, Launch, &str, _)> = vec![
             (
@@ -1015,7 +1130,7 @@ mod containers {
                     let gone = format!("sha256:{}", "9".repeat(64));
                     fixture.launch("task-1", fixture.pinning(&gone, &gone))
                 }),
-                "build and publish the task image again",
+                "approve the catalogue again, which builds it",
                 Rejected,
             ),
             (
@@ -1037,40 +1152,27 @@ mod containers {
                 Rejected,
             ),
             (
-                "a home source over the controller's token store",
-                healthy,
-                home_source(|fixture| fixture.store().dir().to_path_buf()),
-                "overlaps Narsor's protected directory",
-                Rejected,
-            ),
-            (
-                "a home source inside the state root, beside the controller's directory",
-                |fixture| {
-                    fixture.store().set("claude-token", "t").unwrap();
-                    fs::create_dir_all(fixture.root().join("state/run")).unwrap();
-                },
-                home_source(|fixture| fixture.root().join("state/run")),
-                "overlaps Narsor's protected directory",
-                Rejected,
-            ),
-            (
-                "a home source that holds the automations' secrets",
-                |fixture| {
-                    fixture.store().set("claude-token", "t").unwrap();
-                    fs::create_dir_all(fixture.root().join("automation-secrets/more")).unwrap();
-                },
-                home_source(|fixture| fixture.root().join("automation-secrets/more")),
-                "overlaps Narsor's protected directory",
-                Rejected,
-            ),
-            (
                 "a local workspace source over the controller's directory",
                 healthy,
                 Box::new(|fixture| {
                     let environment = fixture.environment();
                     fixture.launch_from("task-1", environment, &fixture.root().join("state"))
                 }),
-                "the local workspace source",
+                "overlaps Narsor's protected directory",
+                Rejected,
+            ),
+            (
+                "a local workspace source that holds the automations' secrets",
+                |fixture| {
+                    fixture.store().set("claude-token", "t").unwrap();
+                    fs::create_dir_all(fixture.root().join("automation-secrets")).unwrap();
+                },
+                Box::new(|fixture| {
+                    let environment = fixture.environment();
+                    let secrets = fixture.root().join("automation-secrets");
+                    fixture.launch_from("task-1", environment, &secrets)
+                }),
+                "overlaps Narsor's protected directory",
                 Rejected,
             ),
         ];
@@ -1289,20 +1391,19 @@ mod containers {
     }
 
     /// KTD12: garbage collection keeps every root (the images the records
-    /// name, the published image of each runtime on this computer, the
-    /// image of a definition a task asked for, a recent build) and removes
-    /// only an old image of this controller that none of them names.
+    /// name, the images of the catalogue, the image of a definition a task
+    /// asked for, a recent build) and removes only an old image of the
+    /// instance that none of them names. An image that an older version built
+    /// names a controller and no instance: it stays.
     #[tokio::test]
-    async fn garbage_collection_never_removes_a_published_image_or_a_pinned_tasks_image() {
+    async fn garbage_collection_removes_only_an_old_image_of_the_instance_that_nothing_names() {
         let fixture = Fixture::new();
         fixture.store().set("claude-token", "t").unwrap();
+        let instance = InstanceId::generate();
         let ours = |built_at: &str, definition: Option<&str>| {
             let mut labels = BTreeMap::from([
                 (MANAGED_LABEL.to_string(), "true".to_string()),
-                (
-                    CONTROLLER_LABEL.to_string(),
-                    controller_id(&fixture.state()),
-                ),
+                (INSTANCE_LABEL.to_string(), instance.to_string()),
                 (BUILT_AT_LABEL.to_string(), built_at.to_string()),
             ]);
             if let Some(hash) = definition {
@@ -1325,33 +1426,20 @@ mod containers {
             "stranger:1",
             BTreeMap::from([(MANAGED_LABEL.to_string(), "true".to_string())]),
         );
-        let automation = fixture
-            .docker
-            .add_image("automation:1", ours("2020-01-01T00:00:00Z", None));
-        for (kind, image) in [
-            (RuntimeKind::Runner, &fixture.published),
-            (RuntimeKind::Automation, &automation),
-        ] {
-            let published: narsor_protocol::controller::PublishedTaskImage =
-                serde_json::from_value(serde_json::json!({
-                    "generation": 1,
-                    "published_at": "2020-01-02T00:00:00Z",
-                    "record": {
-                        "version": 1,
-                        "image": {"kind": "local", "id": image, "daemon_id": "d"},
-                        "user": "1000:100",
-                        "base": {"reference": "debian:trixie-slim"},
-                        "definition_hash": "e".repeat(64),
-                    },
-                }))
-                .unwrap();
-            narsor_shared::task_image_state::TaskImageStateStore::new(
-                fixture.root().join("state"),
-                kind,
-            )
-            .write_baseline(Some(&published))
-            .unwrap();
-        }
+        let of_an_older_version = fixture.docker.add_image(
+            "older:1",
+            BTreeMap::from([
+                (MANAGED_LABEL.to_string(), "true".to_string()),
+                (
+                    "io.narsor.controller".to_string(),
+                    image::controller_id(&fixture.state()),
+                ),
+                (
+                    BUILT_AT_LABEL.to_string(),
+                    "2020-01-01T00:00:00Z".to_string(),
+                ),
+            ]),
+        );
         // A task pinned to the sealed definition asked for its image.
         let mut environment = ResolvedEnvironment::harness_only("claude-code");
         environment.task_image = Some(sealed);
@@ -1362,13 +1450,41 @@ mod containers {
             .await
             .unwrap();
 
-        fixture.backend_ref().collect_image_garbage();
+        // What clients built for approvals, all longer ago than the keep time.
+        let approved = |name: &str, instance: &InstanceId| {
+            let labels = [
+                (MANAGED_LABEL, "true"),
+                (INSTANCE_LABEL, instance.as_str()),
+                (BUILT_AT_LABEL, "2020-01-01T00:00:00Z"),
+            ];
+            let labels = labels.map(|(label, value)| (label.to_string(), value.to_string()));
+            fixture.docker.add_image(name, labels.into())
+        };
+        let previous = approved("previous:1", &instance);
+        let unnamed = approved("unnamed:1", &instance);
+        let other_instance = approved("other:1", &InstanceId::generate());
+
+        let kept = KeptImages {
+            instance,
+            images: [previous.clone()].into(),
+        };
+        fixture.backend_ref().collect_images(kept).await;
 
         let left = fixture.docker.image_ids();
-        for kept in [&fixture.published, &automation, &pinned, &recent, &stranger] {
+        for kept in [
+            &fixture.published,
+            &of_an_older_version,
+            &pinned,
+            &recent,
+            &stranger,
+            &previous,
+            &other_instance,
+        ] {
             assert!(left.contains(kept), "{kept} stays: {left:?}");
         }
-        assert!(!left.contains(&old), "only the old unnamed image goes");
+        for gone in [&old, &unnamed] {
+            assert!(!left.contains(gone), "only the old unnamed images go");
+        }
     }
 
     /// D58: an unreachable daemon is "cannot tell", never a loss; a    /// D58: an unreachable daemon is "cannot tell", never a loss; a

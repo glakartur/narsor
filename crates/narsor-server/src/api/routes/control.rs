@@ -1,11 +1,12 @@
 //! The owner routes of `/control/v1` that read the daemon's own disk (U6):
 //! the workflow catalogue, workflow validation, the repository registry,
-//! the shared catalog sets, the published task image, and the capabilities
-//! a client checks before it offers any of it.
+//! the approved catalogue versions, the task images, and the capabilities a
+//! client checks before it offers any of it.
 //!
 //! They sit beside [`crate::controller_protocol::http::owner_routes`], behind
-//! the same owner gate, and exist only where the control plane does. What
-//! reads files of the server (a workflow *path*, a local repository) is
+//! the same owner gate, and exist only where the control plane does. Only
+//! the routes of the approval ([`catalogue`]) change the catalogue, always as
+//! a whole version. What reads files of the server (a workflow *path*, a local repository) is
 //! served to the trusted local daemon alone: a network-mode server answers
 //! that it does not, and says so in its capabilities, so a client never
 //! has to find out by failing.
@@ -16,33 +17,27 @@
 
 use std::sync::Arc;
 
-use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
-use axum::routing::{delete, get, post};
+use axum::routing::{get, post};
 use axum::{Json, Router};
 
 use super::{ApiError, AppState};
-use crate::catalog_sets::{CatalogSets, ForgetHostKeyError, UpdateRefusal};
+use narsor_engine::catalogue::CatalogueSnapshot;
 use narsor_engine::controller_protocol::{
-    CapabilitiesView, CreateRepositoryRequest, ProtocolError, RepositoryBranchesResponse,
-    RepositoryListResponse, RepositoryView, ValidateWorkflowRequest, ValidateWorkflowResponse,
-    WorkflowInputType, WorkflowInputView, WorkflowListResponse, WorkflowSource,
-    WorkflowSourceRequest, WorkflowSourceResponse, WorkflowView, WorkflowWorkspaceView,
+    CapabilitiesView, ProtocolError, RepositoryBranchesResponse, RepositoryListResponse,
+    RepositoryView, ValidateWorkflowRequest, ValidateWorkflowResponse, WorkflowInputType,
+    WorkflowInputView, WorkflowListResponse, WorkflowSource, WorkflowSourceRequest,
+    WorkflowSourceResponse, WorkflowView, WorkflowWorkspaceView,
 };
 use narsor_engine::domain::display::{
     without_unsafe_chars, without_unsafe_chars_json, without_unsafe_chars_multiline,
 };
 use narsor_engine::domain::{ParamType, WorkflowDefinition};
-use narsor_engine::registry::{
-    BranchListError, ListingAccess, RegistryError, RepositoryEntry, RepositoryRegistry,
-};
+use narsor_engine::registry::{BranchListError, ListingAccess, RegistryError, RepositoryEntry};
 use narsor_engine::tasks::{self, TaskError};
 use narsor_engine::workflows::{WorkflowEntry, WorkflowOrigin, WorkflowResolver};
-use narsor_protocol::controller::{
-    CatalogSetForgetHostKeyRequest, CatalogSetForgetHostKeyResponse, CatalogSetListResponse,
-    CatalogSetUpdateRequest, RuntimeKind,
-};
+use narsor_protocol::controller::RuntimeKind;
+use narsor_shared::git::{check_git_remote, RemoteWording};
 
 /// The largest workflow source validation parses. A definition is a few
 /// kilobytes; anything near this is not one.
@@ -61,27 +56,10 @@ pub(super) fn routes() -> Router<AppState> {
             "/control/v1/workflows/validate",
             post(post_validate_workflow),
         )
-        .route(
-            "/control/v1/repositories",
-            get(get_repositories).post(post_repository),
-        )
-        .route("/control/v1/repositories/{id}", delete(delete_repository))
+        .route("/control/v1/repositories", get(get_repositories))
         .route(
             "/control/v1/repositories/{id}/branches",
             get(get_repository_branches),
-        )
-        .route("/control/v1/catalog-sets", get(get_catalog_sets))
-        .route(
-            "/control/v1/catalog-sets/update",
-            post(post_catalog_sets_update),
-        )
-        .route(
-            "/control/v1/catalog-sets/check",
-            post(post_catalog_sets_check),
-        )
-        .route(
-            "/control/v1/catalog-sets/forget-host-key",
-            post(post_catalog_sets_forget_host_key),
         )
         .route(
             RuntimeKind::Runner.control_route(),
@@ -91,6 +69,15 @@ pub(super) fn routes() -> Router<AppState> {
             RuntimeKind::Automation.control_route(),
             task_image::routes(RuntimeKind::Automation),
         )
+        .merge(catalogue::routes())
+}
+
+/// The active catalogue, for one request.
+fn catalogue(state: &AppState) -> Result<Arc<CatalogueSnapshot>, ApiError> {
+    let control = state.control.as_ref().ok_or_else(|| {
+        ApiError::Internal("a catalogue route is served without a control plane".to_string())
+    })?;
+    Ok(control.catalogue())
 }
 
 /// Runs blocking file work off the async threads.
@@ -126,12 +113,13 @@ async fn get_capabilities(
 async fn get_workflows(
     State(state): State<AppState>,
 ) -> Result<Json<WorkflowListResponse>, ApiError> {
-    let resolver = state.workflows.clone();
+    let catalogue = catalogue(&state)?;
     let workflows = blocking(move || {
+        let resolver = catalogue.workflows();
         resolver
             .list()
             .into_iter()
-            .map(|entry| workflow_view(&resolver, entry))
+            .map(|entry| workflow_view(resolver, entry))
             .collect()
     })
     .await?;
@@ -144,7 +132,7 @@ async fn post_workflow_source(
     State(state): State<AppState>,
     Json(request): Json<WorkflowSourceRequest>,
 ) -> Result<Json<WorkflowSourceResponse>, ApiError> {
-    let resolver = state.workflows.clone();
+    let catalogue = catalogue(&state)?;
     let local = state.local;
     Ok(blocking(move || {
         if request.builtin {
@@ -162,7 +150,8 @@ async fn post_workflow_source(
                 WORKFLOW_SOURCE_REASON,
             ));
         }
-        let resolved = resolver
+        let resolved = catalogue
+            .workflows()
             .resolve_name(&request.name)
             .map_err(|_| ProtocolError::NotFound)?;
         Ok(Json(WorkflowSourceResponse {
@@ -206,7 +195,6 @@ fn workflow_view(resolver: &WorkflowResolver, entry: WorkflowEntry) -> WorkflowV
         name: without_unsafe_chars(&entry.name),
         source: match entry.origin {
             WorkflowOrigin::BuiltIn => WorkflowSource::BuiltIn,
-            WorkflowOrigin::User(_) => WorkflowSource::User,
             WorkflowOrigin::Root(_) | WorkflowOrigin::File(_) | WorkflowOrigin::Set { .. } => {
                 WorkflowSource::Catalog
             }
@@ -344,10 +332,10 @@ fn verdict_on(source: &str) -> ValidateWorkflowResponse {
 async fn get_repositories(
     State(state): State<AppState>,
 ) -> Result<Json<RepositoryListResponse>, ApiError> {
-    let registry = RepositoryRegistry::new(&state.catalog_dir);
-    let listing = blocking(move || registry.list())
+    let catalogue = catalogue(&state)?;
+    let listing = blocking(move || catalogue.repositories().list())
         .await?
-        .map_err(registry_refusal)?;
+        .map_err(unreadable_registry)?;
     Ok(Json(RepositoryListResponse {
         repositories: listing.entries.iter().map(repository_view).collect(),
         unreadable: listing
@@ -365,88 +353,33 @@ async fn get_repositories(
     }))
 }
 
-/// `POST /control/v1/repositories` — registers one, validated exactly as
-/// `narsor repo add` does it.
-async fn post_repository(
-    State(state): State<AppState>,
-    Json(request): Json<CreateRepositoryRequest>,
-) -> Result<(StatusCode, Json<RepositoryView>), ApiError> {
-    for (field, text) in [("id", Some(&request.id)), ("remote", Some(&request.remote))] {
-        if text.is_some_and(|text| *text != without_unsafe_chars(text)) {
-            return Err(ProtocolError::bad_request(
-                "invalid_repository",
-                format!("the {field} contains control characters"),
-            )
-            .into());
-        }
-    }
-    if !state.local && !is_remote_git_url(&request.remote) {
-        return Err(ProtocolError::bad_request(
-            "invalid_repository",
-            "this server is not a trusted local daemon: a repository must be a remote git URL \
-             (https, ssh or user@host:path), not a path on the server's disk",
-        )
-        .into());
-    }
-    let clean = |text: Option<String>| text.map(|text| without_unsafe_chars(&text));
-    let entry = RepositoryEntry::described(
-        &request.id,
-        &request.remote,
-        clean(request.name),
-        clean(request.provider),
-        clean(request.default_branch),
-        clean(request.description),
-    );
-    let registry = RepositoryRegistry::new(&state.catalog_dir);
-    let view = repository_view(&entry);
-    blocking(move || registry.add(entry))
-        .await?
-        .map_err(registry_refusal)?;
-    Ok((StatusCode::CREATED, Json(view)))
-}
-
-/// `DELETE /control/v1/repositories/:id` — answers the entry it removed;
-/// an id nobody registered is `404`.
-async fn delete_repository(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-) -> Result<Json<RepositoryView>, ApiError> {
-    let registry = RepositoryRegistry::new(&state.catalog_dir);
-    let removed = blocking(move || registry.remove(&id))
-        .await?
-        .map_err(|error| match error {
-            // An id that cannot name an entry names none.
-            RegistryError::InvalidId { .. } => ProtocolError::NotFound,
-            other => registry_refusal(other),
-        })?;
-    Ok(Json(repository_view(&removed)))
-}
-
 /// `GET /control/v1/repositories/:id/branches` — the branches the
-/// repository's remote has. An id nobody registered is `404`; a remote that
-/// cannot be listed is an error with its reason, never an empty list.
+/// repository's remote has. An id nobody registered is `404`; a repository of
+/// a catalog set is `409`, because a client lists its branches
+/// (`narsor_catalog_client`); a remote that cannot be listed is an error with
+/// its reason, never an empty list.
 async fn get_repository_branches(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<RepositoryBranchesResponse>, ApiError> {
-    let registry = RepositoryRegistry::new(&state.catalog_dir);
-    let entry = blocking(move || registry.get(&id))
+    let catalogue = catalogue(&state)?;
+    let entry = blocking(move || catalogue.repositories().get(&id))
         .await?
-        .map_err(|error| match error {
-            // An id that cannot name an entry names none.
-            RegistryError::InvalidId { .. } => ProtocolError::NotFound,
-            other => registry_refusal(other),
-        })?
+        .map_err(unreadable_registry)?
         .ok_or(ProtocolError::NotFound)?;
     // A remote a set's author wrote never reaches the server user's own
     // git setup.
-    let access = if entry.is_from_set() {
-        catalog_sets(&state)?.listing_access()
-    } else {
-        ListingAccess::User
-    };
+    if entry.is_from_set() {
+        return Err(ProtocolError::conflict(
+            "repository_in_set",
+            "the repository comes from a catalog set: only the client of the owner lists its \
+             branches",
+        )
+        .into());
+    }
+    listable(state.local, &entry.remote)?;
     let lister = Arc::clone(&state.branch_lister);
-    let branches = blocking(move || lister.list_branches(&entry.remote, &access))
+    let branches = blocking(move || lister.list_branches(&entry.remote, &ListingAccess::User))
         .await?
         .map_err(branch_listing_refusal)?;
     Ok(Json(RepositoryBranchesResponse {
@@ -455,6 +388,20 @@ async fn get_repository_branches(
             .map(|name| without_unsafe_chars(name))
             .collect(),
     }))
+}
+
+/// Refuses a remote that git must not read for this server. Only the trusted
+/// local daemon (`is_local`) reads repositories on its own disk. An approved
+/// catalogue can name one, so the rule is applied where the remote is used.
+fn listable(is_local: bool, remote: &str) -> Result<(), ProtocolError> {
+    if is_local {
+        return Ok(());
+    }
+    check_git_remote(remote, &RemoteWording::TASK_REPOSITORY)
+        .map(|_| ())
+        .map_err(|reason| {
+            ProtocolError::bad_request("branches_refused", without_unsafe_chars(&reason))
+        })
 }
 
 /// What a listing that gave no branches is to the caller.
@@ -482,45 +429,6 @@ fn repository_view(entry: &RepositoryEntry) -> RepositoryView {
     }
 }
 
-/// Whether `remote` names a git server rather than the server's own disk:
-/// an `https`/`ssh`/`git` URL or an scp-like `[user@]host:path`.
-fn is_remote_git_url(remote: &str) -> bool {
-    // Checked as given, not trimmed: what is validated is what gets stored.
-    // Whitespace, control characters and backslashes are where parsers
-    // disagree about where a URL ends.
-    if remote.is_empty()
-        || remote.chars().any(|ch| ch.is_whitespace() || ch == '\\')
-        || without_unsafe_chars(remote) != remote
-    {
-        return false;
-    }
-    // `ext::cmd` and `fd::n` are git transports that run commands, and
-    // `file:` is the server's own disk; none is a git server.
-    if remote.contains("::") {
-        return false;
-    }
-    if let Some((scheme, rest)) = remote.split_once("://") {
-        let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-        let host = authority.rsplit('@').next().unwrap_or_default();
-        return matches!(
-            scheme.to_ascii_lowercase().as_str(),
-            "https" | "ssh" | "git"
-        ) && !host.is_empty()
-            && !host.starts_with(['-', ':']);
-    }
-    if remote.starts_with(['/', '.', '~', '-']) {
-        return false;
-    }
-    // scp-like: a host, then a colon before any slash.
-    remote.split_once(':').is_some_and(|(host, path)| {
-        !host.is_empty()
-            && !host.contains('/')
-            && !path.is_empty()
-            && !host.eq_ignore_ascii_case("file")
-            && !host.rsplit('@').next().unwrap_or_default().starts_with('-')
-    })
-}
-
 /// A remote URL without the credentials it may embed
 /// (`https://user:token@host/…`): a client shows it, it never needs them.
 fn without_userinfo(remote: &str) -> String {
@@ -536,141 +444,22 @@ fn without_userinfo(remote: &str) -> String {
     }
 }
 
-/// What a refused registry operation is to the caller.
-fn registry_refusal(error: RegistryError) -> ProtocolError {
-    match error {
-        RegistryError::DuplicateId { id, .. } => ProtocolError::conflict(
-            "repository_exists",
-            format!("repository '{id}' is already registered"),
-        ),
-        RegistryError::NotFound { .. } => ProtocolError::NotFound,
-        RegistryError::SetEntry { .. } => ProtocolError::conflict(
-            "repository_in_set",
-            without_unsafe_chars(&error.to_string()),
-        ),
-        RegistryError::InvalidId { .. }
-        | RegistryError::InvalidRemote { .. }
-        | RegistryError::InvalidGitCredential { .. } => ProtocolError::bad_request(
-            "invalid_repository",
-            without_unsafe_chars_multiline(&error.to_string()),
-        ),
-        other => ProtocolError::Internal(other.to_string()),
-    }
+/// A registry whose files cannot be read. A read has no other failure: an id
+/// that cannot name an entry names none.
+fn unreadable_registry(error: RegistryError) -> ProtocolError {
+    ProtocolError::Internal(error.to_string())
 }
 
-// ---------------------------------------------------------------------------
-// Catalog sets
-// ---------------------------------------------------------------------------
-
-/// The sets handle, or `503` on a server that updates no sets.
-fn catalog_sets(state: &AppState) -> Result<Arc<CatalogSets>, ApiError> {
-    state
-        .catalog_sets
-        .clone()
-        .ok_or_else(|| ApiError::Unavailable {
-            code: "catalog_sets_unavailable",
-            message: "this server does not update catalog sets".to_string(),
-        })
-}
-
-/// `GET /control/v1/catalog-sets` — the registered sets with their copy,
-/// their updates and their problems.
-async fn get_catalog_sets(
-    State(state): State<AppState>,
-) -> Result<Json<CatalogSetListResponse>, ApiError> {
-    let sets = catalog_sets(&state)?;
-    Ok(Json(blocking(move || sets.list()).await?))
-}
-
-/// `POST /control/v1/catalog-sets/update` — records the owner's request,
-/// wakes the server loop and answers `202` with the list at once: the
-/// update itself can take minutes (KTD10). The body is a JSON object (`{}`
-/// for every set); a body that is not one, or that has an unknown field, is
-/// a `400` with its reason.
-async fn post_catalog_sets_update(
-    State(state): State<AppState>,
-    payload: Result<Json<CatalogSetUpdateRequest>, JsonRejection>,
-) -> Result<(StatusCode, Json<CatalogSetListResponse>), ApiError> {
-    let sets = catalog_sets(&state)?;
-    let Json(request) = payload.map_err(|rejection| ApiError::Request {
-        code: "invalid_request",
-        message: without_unsafe_chars(&rejection.body_text()),
-    })?;
-    let list = blocking(move || {
-        sets.request(request.prefix.as_deref())?;
-        Ok::<_, UpdateRefusal>(sets.list())
-    })
-    .await?
-    .map_err(|refusal| {
-        let message = without_unsafe_chars_multiline(&refusal.to_string());
-        match refusal {
-            UpdateRefusal::Unknown(_) => ApiError::Missing {
-                code: "catalog_set_not_found",
-                message,
-            },
-            UpdateRefusal::NotUsable { .. } => ApiError::Refused {
-                code: "catalog_set_not_usable",
-                message,
-            },
-        }
-    })?;
-    Ok((StatusCode::ACCEPTED, Json(list)))
-}
-
-/// `POST /control/v1/catalog-sets/check` — wakes the server loop for a
-/// local check of `catalog-sets.yaml` now and answers `202` with the list
-/// at once. It asks for no git update: the pass updates only a due set, for
-/// example one whose registration changed. The body is ignored.
-async fn post_catalog_sets_check(
-    State(state): State<AppState>,
-) -> Result<(StatusCode, Json<CatalogSetListResponse>), ApiError> {
-    let sets = catalog_sets(&state)?;
-    let list = blocking(move || {
-        sets.check();
-        sets.list()
-    })
-    .await?;
-    Ok((StatusCode::ACCEPTED, Json(list)))
-}
-
-/// `POST /control/v1/catalog-sets/forget-host-key` — forgets the SSH host
-/// key the server recorded for a host of a set fetch, so the next fetch
-/// records the key the host has now. `200` also when no key was recorded
-/// (`forgotten: false`); a text that names no host is a `400`.
-async fn post_catalog_sets_forget_host_key(
-    State(state): State<AppState>,
-    payload: Result<Json<CatalogSetForgetHostKeyRequest>, JsonRejection>,
-) -> Result<Json<CatalogSetForgetHostKeyResponse>, ApiError> {
-    let sets = catalog_sets(&state)?;
-    let Json(request) = payload.map_err(|rejection| ApiError::Request {
-        code: "invalid_request",
-        message: without_unsafe_chars(&rejection.body_text()),
-    })?;
-    let (host, forgotten) = blocking(move || sets.forget_host_key(&request.host))
-        .await?
-        .map_err(|error| match error {
-            ForgetHostKeyError::InvalidHost(message) => ApiError::Request {
-                code: "invalid_host",
-                message,
-            },
-            ForgetHostKeyError::Store(_) => ApiError::Internal(error.to_string()),
-        })?;
-    Ok(Json(CatalogSetForgetHostKeyResponse {
-        host: without_unsafe_chars(&host),
-        forgotten,
-    }))
-}
-
+mod catalogue;
 mod task_image;
 
 #[cfg(test)]
-mod catalog_set_tests;
-
-#[cfg(test)]
-mod task_image_tests;
+mod read_tests;
 
 #[cfg(test)]
 mod tests {
+    use axum::http::StatusCode;
+
     use super::*;
     use axum::response::IntoResponse;
 

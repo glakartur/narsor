@@ -111,11 +111,18 @@ pub enum Context {
     /// The `?` help window: its keys scroll it, any other key closes it, so
     /// it inherits no global key.
     Help,
+    /// A layer over [`Context::Repositories`]: the edits of the owner's
+    /// folder. In force only while this computer has the folder.
+    RepositoryEdits,
+    /// The catalogue window: its state and what can be done.
+    Catalogue,
+    /// A question of the catalogue window over the text it is about.
+    CatalogueConfirm,
 }
 
 impl Context {
     /// Every context, in the order help and tests walk them.
-    pub const ALL: [Context; 21] = [
+    pub const ALL: [Context; 24] = [
         Context::Global,
         Context::List,
         Context::Details,
@@ -137,6 +144,9 @@ impl Context {
         Context::QueueDetail,
         Context::ViewMenu,
         Context::Help,
+        Context::RepositoryEdits,
+        Context::Catalogue,
+        Context::CatalogueConfirm,
     ];
 
     /// The name help uses.
@@ -162,6 +172,9 @@ impl Context {
             Self::QueueDetail => "queue",
             Self::ViewMenu => "view menu",
             Self::Help => "help",
+            Self::RepositoryEdits => "repositories: edits",
+            Self::Catalogue => "catalogue",
+            Self::CatalogueConfirm => "catalogue: question",
         }
     }
 
@@ -176,6 +189,7 @@ impl Context {
                 | Self::Reading
                 | Self::AgentConversation
                 | Self::Conductor
+                | Self::RepositoryEdits
         )
     }
 
@@ -202,7 +216,7 @@ pub struct Stack {
 
 impl Stack {
     /// The stacks with a layer, each layer over the bases it goes with.
-    pub const LAYERED: [Stack; 7] = [
+    pub const LAYERED: [Stack; 8] = [
         Stack::layered(Context::Axis, Context::Details),
         Stack::layered(Context::StepConversation, Context::Details),
         Stack::layered(Context::Reading, Context::Details),
@@ -210,6 +224,7 @@ impl Stack {
         Stack::layered(Context::Reading, Context::HistoryDetails),
         Stack::layered(Context::AgentConversation, Context::Details),
         Stack::layered(Context::Conductor, Context::Details),
+        Stack::layered(Context::RepositoryEdits, Context::Repositories),
     ];
 
     /// `layer` over `base`.
@@ -367,9 +382,9 @@ pub enum Action {
     RereadState,
     /// Send a task again that did not get through (the new-task form).
     RetrySend,
-    /// Add a repository.
+    /// Add a repository to the owner's folder.
     AddRepository,
-    /// Remove the selected repository.
+    /// Remove the selected repository from the owner's folder.
     RemoveRepository,
     /// Write the problem log of the last half hour to a temporary file.
     DumpProblems,
@@ -599,7 +614,7 @@ pub const fn bind(
 
 /// What `Esc` does on the root list of a view (KTD5).
 const VIEW_MENU_FROM_LIST: &str =
-    "view menu: views, Harness, Limit, Help, Quit (from anywhere also Alt+0)";
+    "view menu: views, Harness, Limit, Catalogue, Help, Quit (from anywhere also Alt+0)";
 
 const GO_TO_TASKS: &str = "show Tasks";
 const GO_TO_HISTORY: &str = "show History";
@@ -631,7 +646,7 @@ pub static BINDINGS: &[Binding] = &[
         Key::alt(KeyCode::Char('0')),
         Action::ViewMenu,
         "",
-        "view menu: views, Harness, Limit, Help, Quit (on a view's list also Esc)",
+        "view menu: views, Harness, Limit, Catalogue, Help, Quit (on a view's list also Esc)",
     ),
     bind(
         Context::Global,
@@ -1494,8 +1509,9 @@ pub static BINDINGS: &[Binding] = &[
         "",
         "chat to the right in the chat list",
     ),
-    // The repositories: a list and a description, `a` adds, `d` removes. The
-    // list itself is the chooser, which reads the panel's keys for moving.
+    // The repositories: a list and a description. `a` and `d` change the
+    // owner's folder, so they are a layer that is there only with the folder.
+    // The list itself is the chooser, which reads the panel's keys for moving.
     bind(
         Context::Repositories,
         Key::code(KeyCode::Esc),
@@ -1504,18 +1520,18 @@ pub static BINDINGS: &[Binding] = &[
         VIEW_MENU_FROM_LIST,
     ),
     bind(
-        Context::Repositories,
+        Context::RepositoryEdits,
         Key::char('a'),
         Action::AddRepository,
         "add",
-        "add a repository",
+        "add a repository to your catalogue folder",
     ),
     bind(
-        Context::Repositories,
+        Context::RepositoryEdits,
         Key::char('d'),
         Action::RemoveRepository,
         "delete",
-        "delete the selected repository (needs confirmation)",
+        "delete the selected repository from your catalogue folder (needs confirmation)",
     ),
     bind(
         Context::Repositories,
@@ -1553,6 +1569,134 @@ pub static BINDINGS: &[Binding] = &[
         "scroll the description up",
     ),
 
+    // The catalogue window: a text that can be long, and the entries under it.
+    bind(
+        Context::Catalogue,
+        Key::code(KeyCode::Enter),
+        Action::Confirm,
+        "choose",
+        "do what the selected entry says; what changes something asks first",
+    ),
+    bind(
+        Context::Catalogue,
+        Key::code(KeyCode::Esc),
+        Action::Cancel,
+        "close",
+        "close the window; a running approval goes on",
+    ),
+    bind(
+        Context::Catalogue,
+        Key::code(KeyCode::Down),
+        Action::Down,
+        "",
+        "next entry",
+    ),
+    bind(
+        Context::Catalogue,
+        Key::code(KeyCode::Up),
+        Action::Up,
+        "",
+        "previous entry",
+    ),
+    bind(
+        Context::Catalogue,
+        Key::Digit,
+        Action::Pick,
+        "",
+        "pick an entry by its number",
+    ),
+    bind(
+        Context::Catalogue,
+        Key::code(KeyCode::PageDown),
+        Action::PageDown,
+        "scroll",
+        "scroll the text a page down",
+    ),
+    bind(
+        Context::Catalogue,
+        Key::code(KeyCode::PageUp),
+        Action::PageUp,
+        "",
+        "scroll the text a page up",
+    ),
+    bind(
+        Context::Catalogue,
+        Key::code(KeyCode::Home),
+        Action::Top,
+        "",
+        "to the start of the text",
+    ),
+    bind(
+        Context::Catalogue,
+        Key::code(KeyCode::End),
+        Action::Bottom,
+        "",
+        "to the end of the text",
+    ),
+    // A question of that window: the text above it is what the answer is about.
+    bind(
+        Context::CatalogueConfirm,
+        Key::char('y'),
+        Action::Accept,
+        "yes",
+        "answer yes to the question",
+    ),
+    bind(
+        Context::CatalogueConfirm,
+        Key::char('n'),
+        Action::Cancel,
+        "no",
+        "do nothing and go back",
+    ),
+    bind(
+        Context::CatalogueConfirm,
+        Key::code(KeyCode::Esc),
+        Action::Cancel,
+        "",
+        "do nothing and go back",
+    ),
+    bind(
+        Context::CatalogueConfirm,
+        Key::code(KeyCode::Down),
+        Action::Down,
+        "",
+        "scroll the text a line down",
+    ),
+    bind(
+        Context::CatalogueConfirm,
+        Key::code(KeyCode::Up),
+        Action::Up,
+        "",
+        "scroll the text a line up",
+    ),
+    bind(
+        Context::CatalogueConfirm,
+        Key::code(KeyCode::PageDown),
+        Action::PageDown,
+        "scroll",
+        "scroll the text a page down",
+    ),
+    bind(
+        Context::CatalogueConfirm,
+        Key::code(KeyCode::PageUp),
+        Action::PageUp,
+        "",
+        "scroll the text a page up",
+    ),
+    bind(
+        Context::CatalogueConfirm,
+        Key::code(KeyCode::Home),
+        Action::Top,
+        "",
+        "to the start of the text",
+    ),
+    bind(
+        Context::CatalogueConfirm,
+        Key::code(KeyCode::End),
+        Action::Bottom,
+        "",
+        "to the end of the text",
+    ),
     // The queues (read only): the list, then one queue with its automations.
     bind(
         Context::Queues,

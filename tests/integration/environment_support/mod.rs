@@ -3,28 +3,45 @@
 //!
 //! Since U6 every create request is resolved against configuration before
 //! anything is stored, so a test that only cares about orchestration still
-//! needs a workflow. This module writes exactly that under a catalogue root
-//! and builds the resolver the control plane uses. The task image a
-//! controller runs comes from the record the owner published: here a file
-//! beside the catalogue ([`publish`]), which [`pinned`] hands to the
-//! controller's assembly as the controller would fetch it.
+//! needs a workflow. This module writes exactly that under a catalogue root,
+//! approves it as an owner does, and builds the resolver the control plane
+//! uses. A later change of a file counts only after the next [`approve`]. The
+//! image records of an approval are files beside the catalogue ([`publish`]).
+//! [`active`] is what the server answers a controller from both.
 
 #![allow(dead_code)]
 
+use std::collections::BTreeMap;
+use std::fs;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, Weak};
 
+use narsor_catalog::digest::sha256_hex;
+use narsor_catalog::profiles::CatalogReader;
+use narsor_catalog::sets::store::SET_META_FILE;
+use narsor_catalog::sets::SetMeta;
 use narsor_controller_runtime::environment::{
-    assemble, CatalogLayout, ControllerKind, EnvironmentConfig, EnvironmentProblem, ResourceLimits,
-    SecretLocator,
+    assemble, requested_profile, ControllerKind, EnvironmentConfig, EnvironmentProblem,
+    ResourceLimits, SecretLocator,
 };
+use narsor_engine::catalogue::CatalogueHandle as _;
 use narsor_engine::domain::{ResourceProfile, TaskLaunchSpec};
 use narsor_engine::environment::{LaunchResolver, ProfileRecord};
 use narsor_engine::launch::{
     CatalogLaunchResolver, HarnessDefaults, OwnerDefaults, StaticHarnessDefaults,
 };
-use narsor_engine::workflows::WorkflowResolver;
-use narsor_protocol::controller::{ImageCapability, ImageUser, TaskImageRecord};
+use narsor_engine::persistence::ServerStatePaths;
+use narsor_protocol::controller::{
+    ActiveRuntime, CatalogueCommitResponse, CatalogueContent, CatalogueFile, CatalogueFileBytes,
+    CatalogueSetOrigin, ImageCapability, ImageUser, PublishedTaskImage, RuntimeKind,
+    TaskImageRecord,
+};
+use narsor_server::catalogue::CatalogueStore;
+use narsor_shared::catalog_paths::{
+    AUTOMATIONS_DIR, CATALOG_SETS_FILE, PROFILES_DIR, QUEUES_DIR, REPOSITORIES_DIR, RUNTIME_DIR,
+    SETS_DIR, WORKFLOWS_DIR,
+};
 
 /// Workflows seeded by [`seed_catalog`], all at version 1.
 pub const WORKFLOWS: [&str; 2] = ["implement-feature", "wf"];
@@ -66,28 +83,191 @@ pub fn published_record() -> TaskImageRecord {
     .expect("a record")
 }
 
-/// The file the record published for the catalogue at `root` is kept in.
-fn published_file(root: &Path) -> PathBuf {
-    root.join("published-task-image.json")
+/// The file with the image record of `kind` that an approval of the
+/// catalogue at `root` takes.
+fn record_file(root: &Path, kind: RuntimeKind) -> PathBuf {
+    root.join(format!("record-of-{}.json", kind.definition_name()))
 }
 
-/// Publishes `record` for the catalogue at `root`.
+/// Gives the catalogue at `root` the task image `record`.
 pub fn publish(root: &Path, record: &TaskImageRecord) {
-    std::fs::write(
-        published_file(root),
-        serde_json::to_vec(record).expect("a record serializes"),
-    )
-    .expect("write the published record");
+    publish_for(root, RuntimeKind::Runner, record);
 }
 
-/// The record published for the catalogue at `root`, `None` before
-/// [`publish`].
+/// Gives the catalogue at `root` the image `record` of `kind`, with a
+/// definition of that runtime when it has none, and approves both when a
+/// server is over the catalogue ([`resolver`]).
+pub fn publish_for(root: &Path, kind: RuntimeKind, record: &TaskImageRecord) {
+    let record = serde_json::to_vec(record).expect("a record serializes");
+    fs::write(record_file(root, kind), record).expect("write the record");
+    let definition = root
+        .join(RUNTIME_DIR)
+        .join(format!("{}.yaml", kind.definition_name()));
+    if !definition.exists() {
+        fs::create_dir_all(root.join(RUNTIME_DIR)).expect("runtime dir");
+        fs::write(definition, "base: debian:trixie-slim\n").expect("write the definition");
+    }
+    approve_served(root);
+}
+
+/// The task image of the catalogue at `root`, `None` before [`publish`].
 pub fn published(root: &Path) -> Option<TaskImageRecord> {
-    let bytes = std::fs::read(published_file(root)).ok()?;
-    Some(serde_json::from_slice(&bytes).expect("a published record"))
+    record_of(root, RuntimeKind::Runner)
 }
 
-/// Publishes [`published_record`] for the catalogue at `root`: a
+fn record_of(root: &Path, kind: RuntimeKind) -> Option<TaskImageRecord> {
+    let bytes = fs::read(record_file(root, kind)).ok()?;
+    Some(serde_json::from_slice(&bytes).expect("an image record"))
+}
+
+/// The version stores that servers of this process use, by the root of the
+/// catalogue. A second store over the same state would not see what the
+/// first one activates.
+static STORES: Mutex<BTreeMap<PathBuf, Weak<CatalogueStore>>> = Mutex::new(BTreeMap::new());
+
+fn live_store(root: &Path) -> Option<Arc<CatalogueStore>> {
+    STORES.lock().unwrap().get(root)?.upgrade()
+}
+
+/// The version store in the server state at `root`: the one in use, else as
+/// a start of the server opens it.
+pub fn store(root: &Path) -> Arc<CatalogueStore> {
+    let mut stores = STORES.lock().unwrap();
+    if let Some(store) = stores.get(root).and_then(Weak::upgrade) {
+        return store;
+    }
+    let opened = CatalogueStore::open(ServerStatePaths::new(root)).expect("the version store");
+    let opened = Arc::new(opened);
+    stores.insert(root.to_path_buf(), Arc::downgrade(&opened));
+    opened
+}
+
+/// Approves the catalogue at `root`, as it is now, on top of the active
+/// version.
+pub fn approve(root: &Path) -> CatalogueCommitResponse {
+    let store = store(root);
+    let (content, files) = catalogue_of(root);
+    let staged = store.stage().expect("a place for the files");
+    for (path, bytes) in &files {
+        staged
+            .add_file(path, &bytes.0, content.files[path].executable)
+            .expect("a file of a catalogue");
+    }
+    let verified = staged.verify(content).expect("a valid catalogue");
+    let active = store.status().active_id().cloned();
+    store
+        .commit(active.as_ref(), verified)
+        .expect("the approval")
+}
+
+/// [`approve`], when a server is over the catalogue ([`resolver`]). Before
+/// that, the start of the server approves everything at once.
+pub fn approve_served(root: &Path) {
+    if live_store(root).is_some() {
+        approve(root);
+    }
+}
+
+/// The files of the active version. A test damages one here, because an
+/// approval refuses a file that cannot be used.
+pub fn active_files(root: &Path) -> PathBuf {
+    store(root).snapshot().directory().to_path_buf()
+}
+
+/// Makes `sets/<prefix>/` at `root` the copy of a registered catalog set.
+pub fn register_set(root: &Path, prefix: &str) {
+    let url = format!("https://git.example.com/{prefix}/catalog.git");
+    let meta = SetMeta {
+        name: prefix.to_string(),
+        description: None,
+        url: url.clone(),
+        git_ref: None,
+        commit: "0123456789ab".to_string(),
+        fetched_at: chrono::Utc::now(),
+    };
+    let copy = root.join(SETS_DIR).join(prefix);
+    fs::create_dir_all(&copy).expect("the copy of the set");
+    fs::write(
+        copy.join(SET_META_FILE),
+        serde_json::to_vec(&meta).expect("the origin serializes"),
+    )
+    .expect("write set.json");
+    let file = root.join(CATALOG_SETS_FILE);
+    let mut registrations = fs::read_to_string(&file).unwrap_or_else(|_| "sets:\n".to_string());
+    registrations.push_str(&format!(
+        "  - {{prefix: {prefix}, url: '{url}', file: narsor-set.yaml}}\n"
+    ));
+    fs::write(file, registrations).expect("register the set");
+}
+
+/// What a client sends to approve the catalogue at `root`. Other entries
+/// below `root`, such as the state of a server, are no part of it.
+pub fn catalogue_of(root: &Path) -> (CatalogueContent, BTreeMap<String, CatalogueFileBytes>) {
+    let mut content = CatalogueContent::default();
+    let mut files = BTreeMap::new();
+    let mut pending: Vec<String> = [
+        AUTOMATIONS_DIR,
+        CATALOG_SETS_FILE,
+        PROFILES_DIR,
+        QUEUES_DIR,
+        REPOSITORIES_DIR,
+        RUNTIME_DIR,
+        WORKFLOWS_DIR,
+    ]
+    .map(String::from)
+    .into();
+    // Without the generations of the set store; the link of a set is read as
+    // its folder.
+    for name in names_in(&root.join(SETS_DIR)) {
+        if name.starts_with('.') {
+            continue;
+        }
+        let set = format!("{SETS_DIR}/{name}");
+        let meta = fs::read(root.join(&set).join(SET_META_FILE)).expect("set.json");
+        let meta: SetMeta = serde_json::from_slice(&meta).expect("the origin of a set");
+        let origin = CatalogueSetOrigin {
+            repository: meta.url,
+            git_ref: meta.git_ref,
+            commit: meta.commit,
+        };
+        content.sets.insert(name, origin);
+        pending.push(set);
+    }
+    while let Some(path) = pending.pop() {
+        let at = root.join(&path);
+        let Ok(metadata) = fs::metadata(&at) else {
+            continue;
+        };
+        if metadata.is_dir() {
+            pending.extend(names_in(&at).iter().map(|name| format!("{path}/{name}")));
+            continue;
+        }
+        let bytes = fs::read(&at).expect("a file of the catalogue");
+        let file = CatalogueFile {
+            sha256: sha256_hex(&bytes),
+            executable: metadata.permissions().mode() & 0o100 != 0,
+        };
+        content.files.insert(path.clone(), file);
+        files.insert(path, CatalogueFileBytes(bytes));
+    }
+    for kind in [RuntimeKind::Runner, RuntimeKind::Automation] {
+        if let Some(record) = record_of(root, kind) {
+            content.images.insert(kind, record);
+        }
+    }
+    (content, files)
+}
+
+fn names_in(dir: &Path) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect()
+}
+
+/// Gives the catalogue at `root` the image [`published_record`]: a
 /// controller that runs images then runs every task in
 /// [`task_image_base`].
 pub fn seed_task_image(root: &Path) {
@@ -125,7 +305,8 @@ pub fn seed_catalog(root: &Path) {
     }
 }
 
-/// The catalogue resolver over `root`.
+/// The resolver of a server whose owner approved the catalogue at `root`, as
+/// it is now.
 pub fn resolver(root: &Path) -> CatalogLaunchResolver {
     resolver_with(
         root,
@@ -136,9 +317,11 @@ pub fn resolver(root: &Path) -> CatalogLaunchResolver {
 /// Like [`resolver`], with the harness defaults of `harness` — a live
 /// selector makes the control plane hand running tasks its default (U7).
 pub fn resolver_with(root: &Path, harness: Arc<dyn HarnessDefaults>) -> CatalogLaunchResolver {
+    // Held until the resolver holds it, so that both use the same one.
+    let store = store(root);
+    approve(root);
     CatalogLaunchResolver::new(
-        root,
-        WorkflowResolver::with_user_dir(root, None),
+        store,
         OwnerDefaults {
             default_profile: "default".to_string(),
         },
@@ -169,13 +352,10 @@ pub fn seeded_resolver(root: &Path) -> Arc<dyn LaunchResolver> {
 /// The task Secret of [`kubernetes_environment`].
 pub const TASK_SECRET: &str = "narsor-task-secrets";
 
-/// What a Kubernetes controller assembles environments from, over the
-/// catalogue directory at `root`: default task resources of 1 CPU and
+/// What a Kubernetes controller assembles environments with: default task resources of 1 CPU and
 /// 2 GiB, at most 4 CPUs and 8 GiB, secrets in [`TASK_SECRET`].
-pub fn kubernetes_environment(root: &Path) -> EnvironmentConfig {
+pub fn kubernetes_environment() -> EnvironmentConfig {
     EnvironmentConfig {
-        catalog_dir: root.to_path_buf(),
-        catalog_layout: CatalogLayout::Tree,
         kind: ControllerKind::Images {
             resources: ResourceLimits {
                 default: ResourceProfile::new(1000, 2048),
@@ -187,30 +367,41 @@ pub fn kubernetes_environment(root: &Path) -> EnvironmentConfig {
     }
 }
 
-/// What a local controller assembles environments from, over the catalogue
-/// directory at `root`, allowing workspaces below `workspace_roots`.
-pub fn local_environment(root: &Path, workspace_roots: Vec<PathBuf>) -> EnvironmentConfig {
+/// What a local controller assembles environments with, allowing workspaces
+/// below `workspace_roots`.
+pub fn local_environment(workspace_roots: Vec<PathBuf>) -> EnvironmentConfig {
     EnvironmentConfig {
-        catalog_dir: root.to_path_buf(),
-        catalog_layout: CatalogLayout::Tree,
         kind: ControllerKind::Local { workspace_roots },
         secret_locator: SecretLocator::ByName,
     }
 }
 
+/// What the server answers the controller that assembles the environment of
+/// `spec` from the catalogue at `root`: the text of its profile and the
+/// record published for the catalogue.
+pub fn active(root: &Path, spec: &TaskLaunchSpec) -> ActiveRuntime {
+    ActiveRuntime {
+        profile: CatalogReader::new(root)
+            .profile_text(requested_profile(spec))
+            .expect("the profile file is readable"),
+        image: published(root).map(|record| PublishedTaskImage {
+            generation: 1,
+            published_at: chrono::Utc::now(),
+            record,
+        }),
+        ..ActiveRuntime::default()
+    }
+}
+
 /// `spec` with the environment the controller of `config` and `capability`
-/// assembles for it from the record published for its catalogue, as the
-/// control plane pins it.
+/// assembles for it from the catalogue at `root`, as the control plane pins
+/// it.
 pub fn pinned(
+    root: &Path,
     spec: &TaskLaunchSpec,
     config: &EnvironmentConfig,
     capability: &ImageCapability,
 ) -> Result<TaskLaunchSpec, EnvironmentProblem> {
-    assemble(
-        spec,
-        config,
-        capability,
-        published(&config.catalog_dir).as_ref(),
-    )
-    .map(|environment| spec.clone().with_environment(environment))
+    assemble(spec, config, capability, &active(root, spec))
+        .map(|environment| spec.clone().with_environment(environment))
 }

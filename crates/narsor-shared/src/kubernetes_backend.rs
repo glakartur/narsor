@@ -53,11 +53,6 @@ pub struct KubernetesBackendConfig {
     /// launch Secret that never arrived) before it counts as dead.
     #[serde(default = "default_start_timeout")]
     pub start_timeout_secs: u64,
-    /// Where the `narsor-catalog` ConfigMap is mounted read-only: its flat
-    /// keys `profile-<id>.yaml` are the profiles the controller assembles a
-    /// task's environment from.
-    #[serde(default = "default_catalog_dir")]
-    pub catalog_dir: String,
     /// The Narsor runtime bundle every task Pod materializes, by digest
     /// (`repository[:tag]@sha256:…`), for an install without Helm. The
     /// controller's `NARSOR_RUNTIME_BUNDLE` (which Helm renders from
@@ -86,10 +81,6 @@ pub struct TaskResourceSettings {
     pub cpu_millicores: u32,
     /// Memory in MiB.
     pub memory_mib: u64,
-}
-
-fn default_catalog_dir() -> String {
-    "/etc/narsor/catalog".to_string()
 }
 
 fn default_task_secret() -> String {
@@ -132,7 +123,6 @@ impl KubernetesBackendConfig {
             fs_group: default_id(),
             claude_profile_secret: None,
             start_timeout_secs: default_start_timeout(),
-            catalog_dir: default_catalog_dir(),
             runtime_bundle: None,
             task_secret: default_task_secret(),
             default_task_resources: default_task_resources(),
@@ -184,12 +174,6 @@ impl KubernetesBackendConfig {
         if self.start_timeout_secs == 0 {
             problems.push("start_timeout_secs must be at least 1".to_string());
         }
-        if !self.catalog_dir.starts_with('/') {
-            problems.push(format!(
-                "catalog_dir '{}' is not an absolute path",
-                self.catalog_dir
-            ));
-        }
         if !is_dns_subdomain(&self.task_secret) {
             problems.push(format!(
                 "task_secret '{}' is not a valid Secret name",
@@ -217,11 +201,12 @@ pub fn split_secret_key(mapping: &str) -> Option<(&str, &str)> {
 
 /// Settings the configuration no longer has. A file that still names one
 /// fails to parse; the check says which setting to delete.
-pub const REMOVED_SETTINGS: [&str; 4] = [
+pub const REMOVED_SETTINGS: [&str; 5] = [
     "allowed_registries",
     "allowed_secrets",
     "harness_home",
     "claude_profile_files",
+    "catalog_dir",
 ];
 
 /// Every problem with the configuration text `yaml`, empty when it parses
@@ -287,6 +272,7 @@ mod tests {
                 "claude_profile_files:\n  - settings=settings.json\n",
                 "claude_profile_files",
             ),
+            ("catalog_dir: /etc/narsor/catalog\n", "catalog_dir"),
         ];
         for (extra, key) in cases {
             assert_eq!(

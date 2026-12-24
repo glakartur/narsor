@@ -14,9 +14,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use environment_support::{
-    digest, kubernetes_environment, local_environment, pinned as pinned_spec, publish, published,
-    published_record, resolver, seed_catalog, seed_task_image, task_image_base, workflow_yaml,
-    KUBERNETES_CAPABILITY, TASK_SECRET,
+    active, active_files, digest, kubernetes_environment, local_environment, pinned as pinned_spec,
+    publish, published_record, register_set, resolver, seed_catalog, seed_task_image,
+    task_image_base, workflow_yaml, KUBERNETES_CAPABILITY, TASK_SECRET,
 };
 use narsor_controller_runtime::environment::{
     assemble, task_resources, ControllerKind, EnvironmentProblem,
@@ -68,10 +68,12 @@ impl TempRoot {
     /// Resolves `intent` and pins the environment a Kubernetes controller
     /// assembles for it from this catalogue.
     fn resolve(&self, intent: &LaunchIntent) -> Result<TaskLaunchSpec, Refusal> {
-        let spec = resolver(&self.path).resolve(intent)?;
+        let resolver = resolver(&self.path);
+        let spec = resolver.resolve(&resolver.catalogue(), intent)?;
         Ok(pinned_spec(
+            &self.path,
             &spec,
-            &kubernetes_environment(&self.path),
+            &kubernetes_environment(),
             &KUBERNETES_CAPABILITY,
         )?)
     }
@@ -89,10 +91,12 @@ impl TempRoot {
         intent: &LaunchIntent,
         roots: Vec<PathBuf>,
     ) -> Result<TaskLaunchSpec, Refusal> {
-        let spec = resolver(&self.path).resolve(intent)?;
+        let resolver = resolver(&self.path);
+        let spec = resolver.resolve(&resolver.catalogue(), intent)?;
         Ok(pinned_spec(
+            &self.path,
             &spec,
-            &local_environment(&self.path, roots),
+            &local_environment(roots),
             &ImageCapability::None,
         )?)
     }
@@ -256,9 +260,9 @@ fn a_stored_spec_with_a_repository_image_assembles_with_the_published_task_image
 
     let environment = assemble(
         &spec,
-        &kubernetes_environment(root.path()),
+        &kubernetes_environment(),
         &KUBERNETES_CAPABILITY,
-        published(root.path()).as_ref(),
+        &active(root.path(), &spec),
     )
     .expect("assembles");
 
@@ -474,7 +478,7 @@ fn an_old_backend_file_is_ignored_and_its_harness_list_refuses_nothing() {
 fn resources_default_to_the_controller_and_never_exceed_its_maximum() {
     let root = TempRoot::new();
     seed_task_image(root.path());
-    let config = kubernetes_environment(root.path());
+    let config = kubernetes_environment();
     let launch = root.resolve(&intent("wf")).unwrap();
     assert_eq!(launch.resources, None, "the owner asked for nothing");
     assert_eq!(
@@ -848,17 +852,21 @@ fn a_chosen_commit_must_be_a_full_commit_id() {
         "the clone credential is delivered for git only"
     );
 
-    root.write_workflow(
-        "on-nowhere",
-        &repository_workflow("")
+    // An approval refuses such a workflow, so it is damaged in the version.
+    let resolver = resolver(root.path());
+    fs::write(
+        active_files(root.path()).join("workflows/on-app.yaml"),
+        repository_workflow("")
             .replace("    app:\n", "    nowhere:\n")
             .replace("repository: app", "repository: nowhere"),
-    );
-    let unknown = root
-        .resolve(&LaunchIntent {
-            workspaces: commit_for("nowhere", COMMIT),
-            ..intent("on-nowhere")
-        })
+    )
+    .unwrap();
+    let nowhere = LaunchIntent {
+        workspaces: commit_for("nowhere", COMMIT),
+        ..intent("on-app")
+    };
+    let unknown = resolver
+        .resolve(&resolver.catalogue(), &nowhere)
         .unwrap_err();
     assert_eq!(unknown.code(), "unknown_repository");
 }
@@ -1473,9 +1481,9 @@ fn refresh(
 ) -> Result<ResolvedEnvironment, EnvironmentProblem> {
     assemble(
         launch,
-        &kubernetes_environment(root.path()),
+        &kubernetes_environment(),
         &KUBERNETES_CAPABILITY,
-        published(root.path()).as_ref(),
+        &active(root.path(), launch),
     )
 }
 
@@ -1486,9 +1494,9 @@ fn refresh_on_local(
 ) -> Result<ResolvedEnvironment, EnvironmentProblem> {
     assemble(
         launch,
-        &local_environment(root.path(), vec![root.path().to_path_buf()]),
+        &local_environment(vec![root.path().to_path_buf()]),
         &ImageCapability::None,
-        published(root.path()).as_ref(),
+        &active(root.path(), launch),
     )
 }
 
@@ -1574,7 +1582,7 @@ fn a_refresh_takes_the_newly_published_image_and_the_configured_bundle() {
     }))
     .unwrap();
     publish(root.path(), &record);
-    let mut config = kubernetes_environment(root.path());
+    let mut config = kubernetes_environment();
     let bundle = format!("ghcr.io/narsor/runtime:1.6.0@{}", digest('6'));
     if let ControllerKind::Images { runtime_bundle, .. } = &mut config.kind {
         *runtime_bundle = Some(bundle.clone());
@@ -1583,7 +1591,7 @@ fn a_refresh_takes_the_newly_published_image_and_the_configured_bundle() {
         &launch,
         &config,
         &KUBERNETES_CAPABILITY,
-        published(root.path()).as_ref(),
+        &active(root.path(), &launch),
     )
     .expect("refresh");
 
@@ -1673,6 +1681,9 @@ fn a_set_repository_checks_out_under_its_workspace_name_and_keeps_its_qualified_
         "sets:\n  - prefix: team\n    url: https://example.com/team/catalog.git\n    \
          file: narsor-set.yaml\n    credentials: [missing-token]\n",
     );
+    let meta = "{\"name\": \"Team\", \"url\": \"https://example.com/team/catalog.git\", \
+                \"commit\": \"0123456789ab\", \"fetched_at\": \"2026-12-24T00:00:00Z\"}";
+    write_catalog_file(&root, "sets/team/set.json", meta);
     root.write_workflow(
         "on-api",
         &repository_workflow("").replace("repository: app", "repository: team/api"),
@@ -1702,7 +1713,18 @@ fn a_set_repository_checks_out_under_its_workspace_name_and_keeps_its_qualified_
 #[test]
 fn a_set_workflow_is_sealed_with_the_set_queue_its_gate_watches() {
     let root = TempRoot::new();
-    write_catalog_file(&root, "sets/team/queues/review.yaml", "automations: []\n");
+    write_catalog_file(
+        &root,
+        "sets/team/automations/ci-green/automation.yaml",
+        "description: CI is green\n",
+    );
+    write_catalog_file(&root, "sets/team/automations/ci-green/check.sh", "exit 0\n");
+    write_catalog_file(
+        &root,
+        "sets/team/queues/review.yaml",
+        "automations: [ci-green]\nmode: on_episodes\nschedule: {interval_secs: 600}\n",
+    );
+    register_set(root.path(), "team");
     write_catalog_file(
         &root,
         "sets/team/workflows/review.yaml",

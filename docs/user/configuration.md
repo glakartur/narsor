@@ -52,7 +52,7 @@ section belongs to one program:
 | Section | Read by |
 |---|---|
 | `global` | every program |
-| `server` | `narsor-server` (the daemon); `server.state` also by `narsor-cli`, `narsor` and `narsor-web`; `server.catalog` (`image build`) and `server.observer.secrets_dir` (`secret set`) also by `narsor-cli` |
+| `server` | `narsor-server` (the daemon); `server.state` and `server.observer.secrets_dir` also by `narsor-cli`, `narsor` and `narsor-web` |
 | `controller` | `narsor-controller local` |
 | `runner` | `narsor-runner` |
 | `tui` | `narsor` and `narsor-cli` (which hosts the `tui` command) |
@@ -62,9 +62,10 @@ section belongs to one program:
 
 **Section ownership.** A program reads `global` and its own sections, and
 nothing else, with named exceptions: the clients (`narsor-cli`, `narsor`,
-`narsor-web`) read the `client` section and `server.state` (to find the local daemon in `state/run/`), `narsor-cli`
-reads `server.catalog` (for `image build`) and `server.observer.secrets_dir`
-(for `secret set --runtime automation`), and `narsor-cli` reads the whole `tui` section. A program checks only what it reads, so an
+`narsor-web`) read the `client` section, `server.state` (to find the local
+daemon in `state/run/`) and `server.observer.secrets_dir` (an approval looks for missing secrets, and
+`secret set --runtime automation` writes them), and `narsor-cli` reads the
+whole `tui` section. A program checks only what it reads, so an
 error in the `web` section does not stop the server or a runner, and an error
 in `global` stops every program. Each setting has exactly one place in the
 tree: there is no inheritance between sections. A group of settings that
@@ -115,8 +116,6 @@ controller:
     mode: process              # process (built-in: on the host) or docker (in a container; needs the local daemon, HOME is private); a network server's own controller: docker
     insecure_process_mode: false   # true lets a network server's own controller run tasks in the process mode
     workspace_roots: []        # not set: server.local_workspace_roots; a list set here counts, even an empty one
-    catalog: ""                # where profiles/ and the runtime definitions runtime/ are; empty: server.catalog
-    remote_repositories: approve   # with a server on another machine: approve (each repository address on this computer) or trust
 runner:
   agent_args:                  # by harness (claude, codex, opencode, copilot); only the running harness's list is added to its command
     claude:                    # one list item is one argument, spaces included; win over Narsor's own values of the same flag
@@ -132,10 +131,11 @@ web:
   bind: 127.0.0.1:8484         # loopback only
   upstream: local              # `local` (the local daemon) or the server's URL
   token: server                # `server` (its own token) or `passthrough` (the browser's)
-  image_check: true            # narsor-web checks the runtime images for updates; false next to a server
+  image_check: true            # narsor-web looks for new versions of sets and images in the background
 client:
+  catalog: catalog             # your catalogue folder on this computer
   image:
-    check_interval: 24h        # how often the clients check each runtime image at most; `off`: only a manual check
+    check_interval: 24h        # how often narsor and narsor-web look for new versions at most; `off`: only a manual check
     registry: ""               # the registry prefix the runtime images are pushed to, for example registry.example/team
 ```
 
@@ -160,7 +160,6 @@ its new one; the program still starts on the values it found.
 |---|---|---|
 | `global.root` | `NARSOR_GLOBAL__ROOT` (flag `--root`) | `./.narsor` |
 | `global.log_level` | `NARSOR_GLOBAL__LOG_LEVEL` | `off` |
-| `server.catalog` | `NARSOR_SERVER__CATALOG` | `.` (the root) |
 | `server.state` | `NARSOR_SERVER__STATE` | `state` (below the root) |
 | `server.work` | `NARSOR_SERVER__WORK` | `work` (below the root) |
 | `server.agent_harness` | `NARSOR_SERVER__AGENT_HARNESS` | `claude-code` |
@@ -195,7 +194,7 @@ its new one; the program still starts on the values it found.
 | `server.observer.enabled` | `NARSOR_SERVER__OBSERVER__ENABLED` (`false` or `true`) | `false` |
 | `server.observer.placement` | `NARSOR_SERVER__OBSERVER__PLACEMENT` (`server` or `task_image`) | empty: the controller runs the worker if it can, else the server (see [Where the worker runs](../operations/observer-worker.md#where-the-worker-runs)) |
 | `server.observer.server_url` | `NARSOR_SERVER__OBSERVER__SERVER_URL` | empty (the server's own address) |
-| `server.observer.secrets_dir` | `NARSOR_SERVER__OBSERVER__SECRETS_DIR` | empty: `narsor-automation-secrets/` in `server.state`. The values of the automations' secrets and the fetch secrets of catalog sets; `narsor-cli secret set <name> --runtime automation` writes there. |
+| `server.observer.secrets_dir` | `NARSOR_SERVER__OBSERVER__SECRETS_DIR` | empty: `narsor-automation-secrets/` in `server.state`. The values of the automations' secrets; `narsor-cli secret set <name> --runtime automation` writes there. |
 | `server.observer.script_user` | `NARSOR_SERVER__OBSERVER__SCRIPT_USER` | empty |
 | `server.observer.insecure_same_user` | `NARSOR_SERVER__OBSERVER__INSECURE_SAME_USER` (`false` or `true`) | `false` |
 | `controller.local.home` | `NARSOR_CONTROLLER__LOCAL__HOME` | `host` |
@@ -206,8 +205,6 @@ its new one; the program still starts on the values it found.
 | `controller.local.engine` | `NARSOR_CONTROLLER__LOCAL__ENGINE` (`docker` or `podman`) | `docker`: the container engine of the Docker work mode; see [Podman](local-docker.md#podman) |
 | `controller.local.insecure_process_mode` | `NARSOR_CONTROLLER__LOCAL__INSECURE_PROCESS_MODE` (`false` or `true`) | `false`. `true` lets the local controller of a network server run tasks in the `process` work mode: a task then runs as the server's account and can read the server's state, other tasks and the automation secrets. Without it such a server refuses to start. |
 | `controller.local.workspace_roots` | `NARSOR_CONTROLLER__LOCAL__WORKSPACE_ROOTS` | empty: a controller the server starts uses `server.local_workspace_roots`. The host directories a task of this controller may use as its workspace. |
-| `controller.local.catalog` | `NARSOR_CONTROLLER__LOCAL__CATALOG` | empty: a controller the server starts uses `server.catalog`. The catalogue directory the controller reads `profiles/` from when it assembles a task's environment, and `runtime/runtime-runner.yaml` or `runtime/runtime-automation.yaml` from when it checks a `home` source of a published image. `narsor-controller local image check` and `build` read the runtime definitions there too, else in `server.catalog`. A controller started by hand has no other source: without this setting it cannot assemble an environment, and each task stops at start with a problem that names the setting. |
-| `controller.local.remote_repositories` | `NARSOR_CONTROLLER__LOCAL__REMOTE_REPOSITORIES` (`approve` or `trust`; flag `--remote-repositories`) | `approve`. Used only by a controller that serves a server on another machine: `approve` makes a task wait until each repository address it clones is approved on this computer, `trust` clones every address that server sends. See [Repository addresses](../operations/server.md#repository-addresses). |
 | `runner.agent_args` | `NARSOR_RUNNER__AGENT_ARGS` (a mapping as YAML text; see below) | empty |
 | `runner.conductor.model` | `NARSOR_RUNNER__CONDUCTOR__MODEL` | empty |
 | `runner.conductor.effort` | `NARSOR_RUNNER__CONDUCTOR__EFFORT` | empty |
@@ -215,10 +212,12 @@ its new one; the program still starts on the values it found.
 | `web.bind` | `NARSOR_WEB__BIND` | `127.0.0.1:8484` |
 | `web.upstream` | `NARSOR_WEB__UPSTREAM` | `local`; when not set, `client.server` when that is set. |
 | `web.token` | `NARSOR_WEB__TOKEN` | `server` |
-| `web.image_check` | `NARSOR_WEB__IMAGE_CHECK` (`false` or `true`) | `true`: `narsor-web` checks the image of each runtime for updates on its own and offers the build. |
+| `web.image_check` | `NARSOR_WEB__IMAGE_CHECK` (`false` or `true`) | `true`: `narsor-web` looks for new versions of the catalog sets and the runtime images in the background. Without effect with `web.token: passthrough` (see [The Catalogue page](web.md#the-catalogue-page)). |
 | `client.server` | `NARSOR_CLIENT__SERVER` | empty (the local daemon). The server `narsor` and `narsor-cli` use when there is no `--server` or `NARSOR_SERVER`, and `narsor-web` when `web.upstream` is not set. `https://` (plain `http://` only for a loopback host). `narsor-cli auth login --server` saves it; see [Save the server](connecting.md#save-the-server). |
-| `client.image.check_interval` | `NARSOR_CLIENT__IMAGE__CHECK_INTERVAL` | `24h`. How often `narsor`, `narsor-cli` and `narsor-web` check each runtime image for updates at most; `off` turns the automatic check off. |
-| `client.image.registry` | `NARSOR_CLIENT__IMAGE__REGISTRY` | empty. The registry prefix (for example `registry.example/team`) the runtime images are pushed to when the instance needs a registry image. No credentials: the push uses your own `docker login`. |
+| `client.catalog` | `NARSOR_CLIENT__CATALOG` | `catalog` (below the root). Your catalogue folder on this computer, relative to `global.root` or absolute. `narsor`, `narsor-cli` and `narsor-web` compare it with the approved catalogue of the instance. One folder belongs to one instance. |
+| `client.image.check_interval` | `NARSOR_CLIENT__IMAGE__CHECK_INTERVAL` | `24h`. How often `narsor` and `narsor-web` look for new versions of the catalog sets, tools and base images at most; `off` turns the automatic check off. `narsor-cli` looks only with `catalog check`. |
+| `client.image.registry` | `NARSOR_CLIENT__IMAGE__REGISTRY` | empty. The registry prefix (for example `registry.example/team`) the runtime images are pushed to when the instance needs a registry image. No credentials: the push uses your own `docker login` or `podman login`. An approval of the catalogue without this setting uses the prefix of the last push to the same instance. |
+| `client.image.engine` | `NARSOR_CLIENT__IMAGE__ENGINE` (`docker` or `podman`) | empty: the engine that is ready on this computer, Docker first. The container engine that builds the images for a registry when you approve a catalogue. When the controller of the instance uses an engine of this computer, that engine builds and the setting has no effect. |
 
 **Environment variables.** The name of a setting's variable is `NARSOR_`
 plus the segments of its path in capitals, joined by `__` (two
@@ -277,13 +276,11 @@ The controller reads it when it starts. In Docker mode the HOME of the tools
 is always the private HOME on task storage: when `controller.local.home` is
 not set, Docker mode uses `private`; an explicitly set
 `controller.local.home: host` (or `--home host`) with `mode: docker` stops
-the controller and the server. Docker mode needs the local daemon as the
-control plane: a controller started by hand for a control plane beyond this
-machine refuses to start in Docker mode.
-The controller builds no image itself: it runs the images the
-owner published (see [The runtime images](task-image.md);
-`client.image.check_interval` sets how often a client checks it for
-updates). `controller.local.docker.update_interval` is not read; a
+the controller and the server. In both modes the
+controller refuses a control plane that is not on the same computer.
+The controller builds no image itself: it runs the images of the approved
+catalogue (see [The runtime images](task-image.md);
+`client.image.check_interval` sets how often a client looks for new versions). `controller.local.docker.update_interval` is not read; a
 configuration that still sets it gets a warning at start that names
 `client.image.check_interval`. See [Local tasks in Docker](local-docker.md)
 for the definitions of the runtimes, the token store and the limits of
@@ -326,7 +323,8 @@ the environment, or from a mounted `.env`.
 ### Directories relative to the root
 
 `global.root` (`--root`, built-in `./.narsor`) is the base directory of the
-installation. The three directories of the server are resolved against it:
+installation. `server.state`, `server.work` and `client.catalog` are resolved
+against it:
 
 | `server.state` | Result with `global.root: /srv/narsor` |
 |---|---|
@@ -334,10 +332,10 @@ installation. The three directories of the server are resolved against it:
 | `.` | `/srv/narsor` |
 | `/var/lib/narsor-state` | `/var/lib/narsor-state` |
 
-The same rule applies to `server.catalog` and `server.work`. A relative value
+A relative value
 is joined to the root, an absolute value is used as is. `--root` sets
-`global.root` only, so `--root /x` with nothing else puts the catalogue at
-`/x`, the state root at `/x/state` and the work root at `/x/work`. The clients resolve `server.state` the same
+`global.root` only, so `--root /x` with nothing else puts the catalogue folder at
+`/x/catalog`, the state root at `/x/state` and the work root at `/x/work`. The clients resolve `server.state` the same
 way to find the local daemon. `config show` shows the joined path; its
 source is the source of the directory's own key.
 
@@ -347,6 +345,10 @@ source is the source of the directory's own key.
 removed: a server has exactly one controller, and `server.controller` says
 which one runs its tasks. A file or a variable that still sets one is not
 an error: the server ignores the value silently.
+
+`server.catalog` is removed: the server reads only the approved catalogue. A
+configuration that still sets it gets a warning at start that names
+`client.catalog`.
 
 ### Old and new names
 
@@ -359,7 +361,7 @@ for the upgrade steps.
 |---|---|---|
 | `global.root` | (new; `--root`) | all |
 | `global.log_level` | `log_level` | all (used by `narsor-cli`, `narsor`, `narsor-server`) |
-| `server.catalog` | `catalog_dir` | server; cli |
+| `client.catalog` | `catalog_dir` | cli, tui, web |
 | `server.state` | `state_dir` | server; cli, tui, web |
 | `server.work` | `work_dir` | server |
 | `server.agent_harness` | `agent_harness` | server |
@@ -430,7 +432,6 @@ SETTING                       VALUE                    SOURCE    READ BY
 global.root                   /srv/narsor              file      narsor-cli, narsor-server, narsor-web, narsor, narsor-runner, narsor-controller
 global.log_level              info                     file      narsor-cli, narsor-server, narsor-web, narsor, narsor-runner, narsor-controller
 [server]
-server.catalog                /srv/narsor              built-in  narsor-cli, narsor-server
 server.state                  /srv/narsor/state        file      narsor-cli, narsor-server, narsor-web, narsor
 …
 server.mode                   network                  file      narsor-server
@@ -513,13 +514,14 @@ their variables on purpose, and raised the JSON to `version: 2`; see
 
 `server.state` and `server.work` are **roots**, not directories of one
 program. Each program appends only its own name to them and keeps its files
-there: `state/<program>/` and `work/<program>/`. The catalogue
-(`server.catalog`, the root by default) holds the workflow definitions, the
-repository registry and the other catalogue files. With the built-in values
+there: `state/<program>/` and `work/<program>/`. Your
+[catalogue folder](catalogue.md) (`client.catalog`) is on the computer of the
+clients. With the built-in values
 (`global.root`, `--root`, `./.narsor` by default):
 
 ```text
-{root}/                              # the catalogue (server.catalog)
+{root}/
+├── catalog/                         # your catalogue folder (client.catalog)
 ├── state/                           # the state root (server.state)
 │   ├── run/                         # 0700: the meeting place of the server and its clients
 │   │   ├── daemon.json              # discovery: address, token, pid (0600)
@@ -530,21 +532,18 @@ repository registry and the other catalogue files. With the built-in values
 │   │   ├── orchestration/           # task records and events, leases, controllers, enrollments
 │   │   ├── materials/               # task materials
 │   │   ├── observer-queues/         # queue entries, automation state
+│   │   ├── catalogue/               # approved catalogue versions, the instance id
 │   │   ├── agent-harness.json       # the default harness selection
-│   │   ├── task-image.json          # the published record of runtime-runner
-│   │   ├── automation-image.json    # the published record of runtime-automation
 │   │   └── daemon.instance.lock     # held by the running server
 │   ├── narsor-controller-local/     # the local controller (narsor-controller local)
 │   │   ├── credential(.lock)        # its identity, written at enrollment
-│   │   ├── controller-id            # label of the Docker images it builds
+│   │   ├── controller-id            # its id on the Docker daemon
 │   │   ├── secrets/                 # token store of the tasks (`secret set --runtime runner`), 0700
-│   │   ├── ssh/known_hosts          # SSH host keys of task clones (Docker mode, or a server on another machine)
-│   │   ├── repository-addresses.json  # approved and waiting repository addresses (a server on another machine), 0600
+│   │   ├── ssh/known_hosts          # SSH host keys of task clones (Docker mode)
 │   │   ├── images/                  # task image cache entries of tasks from older versions
 │   │   └── tasks/{task_id}.json     # last runner kind and image of a task
 │   ├── narsor-automation-secrets/   # secrets of the automations (`secret set --runtime automation`), 0700; server.observer.secrets_dir names another place
-│   ├── narsor-image/                # the check of runtime-runner, shared by the clients (see task-image.md)
-│   │   └── automation/              # the check of runtime-automation
+│   ├── narsor-catalogue/{instance}/ # the approval of the catalogue on this computer, per instance, 0700
 │   ├── narsor-web/                  # web-session, web-open.html (0600)
 │   └── narsor/                      # the TUI: narsor.log, only with RUST_LOG set
 └── work/                            # the work root (server.work)
@@ -583,8 +582,7 @@ other program finds its own directory:
 
 - `narsor-server` starts the local controller with `--state-root` and
   `--work-root`;
-- `narsor-cli secret set`, `narsor-cli image check` and `image build`, the
-  TUI and `narsor-web` run `narsor-controller` with `--state-root`;
+- `narsor-cli secret set` runs `narsor-controller` with `--state-root`;
 - `narsor-server` gives its local controller the automations' secrets
   directory with `--automation-secrets-dir`;
 - the controller gives each runner the paths of one task only (workload

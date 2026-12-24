@@ -81,6 +81,7 @@ use crate::controller_protocol::{
 use narsor_protocol::controller::WorkflowInputType;
 use narsor_protocol::display::GENERATED_TITLE_MAX_CHARS;
 use narsor_protocol::panel::value_as_text;
+use narsor_shared::qualified_name::split_qualified;
 
 use super::super::chooser::{
     self, Chooser, ChooserAction, ChooserField, ChooserItem, FieldKind, ListMouse,
@@ -159,6 +160,9 @@ pub struct NewTaskForm {
     /// What the form says above its fields: the version note and the notices
     /// of a clone draft it was opened from.
     notes: Vec<String>,
+    /// Whether the owner's folder has changes that this task does not use
+    /// (R23).
+    folder_note: Option<String>,
 }
 
 /// The task *Clone* was chosen on: its id, and what its row shows for the
@@ -190,6 +194,7 @@ impl NewTaskForm {
             branch_lists: BTreeMap::new(),
             branch_reads: BTreeSet::new(),
             notes: Vec::new(),
+            folder_note: None,
         };
         let first = form.first_available();
         form.chooser = Chooser::new(form.items())
@@ -248,6 +253,15 @@ impl NewTaskForm {
     /// What the form says above its fields.
     pub fn notes(&self) -> &[String] {
         &self.notes
+    }
+
+    /// What the form says about the owner's folder.
+    pub fn folder_note(&self) -> Option<&str> {
+        self.folder_note.as_deref()
+    }
+
+    pub(super) fn set_folder_note(&mut self, note: Option<String>) {
+        self.folder_note = note;
     }
 
     /// The same form over a newer catalogue: what was typed stays where the
@@ -460,7 +474,6 @@ fn workflow_item(workflow: &WorkflowView, repositories: &[RepositoryView]) -> Ch
     let source = match workflow.source {
         WorkflowSource::BuiltIn => "built-in",
         WorkflowSource::Catalog => "from the catalogue",
-        WorkflowSource::User => "user",
     };
     let mut lines = Vec::new();
     if let Some(description) = workflow
@@ -639,8 +652,21 @@ impl TaskApp {
 
     pub(super) fn start_branch_reads(&mut self, repositories: &[String]) {
         for repository in repositories {
-            let source = Arc::clone(&self.branch_source);
             let id = repository.clone();
+            // The remote of a set was written by its author, and this
+            // computer lists it itself; the server lists the owner's own.
+            if let (Some(client), Some(_)) = (self.catalogue_client(), split_qualified(&id)) {
+                self.background
+                    .start(JobKey::Branches(repository.clone()), async move {
+                        let read = match client.branches(&id).await {
+                            Ok(branches) => Ok(branches.iter().map(ToString::to_string).collect()),
+                            Err(error) => Err(one_line(&error.to_string())),
+                        };
+                        Outcome::new(move |app: &mut TaskApp| app.take_branches(&id, read))
+                    });
+                continue;
+            }
+            let source = Arc::clone(&self.branch_source);
             self.background
                 .start(JobKey::Branches(repository.clone()), async move {
                     let read = source.read_branches(&id).await;
@@ -655,13 +681,12 @@ impl TaskApp {
         if let Err(error @ ClientError::Unavailable(_)) = &read {
             self.note_transport(error);
         }
-        let (list, failure) = match read {
-            Ok(branches) => (Ok(branches), None),
-            Err(error) => {
-                let reason = failure_reason(&error);
-                (Err(reason.clone()), Some(reason))
-            }
-        };
+        self.take_branches(repository, read.map_err(|error| failure_reason(&error)));
+    }
+
+    /// Takes a list of branches in, or says why there is none.
+    fn take_branches(&mut self, repository: &str, list: Result<Vec<String>, String>) {
+        let failure = list.as_ref().err().cloned();
         let form = match &mut self.view {
             View::NewTask(form) => Some(&mut **form),
             _ => self.new_task_memory.as_mut(),
@@ -806,7 +831,10 @@ impl TaskApp {
         }
     }
 
-    pub(super) fn show_new_task(&mut self, form: NewTaskForm) {
+    pub(super) fn show_new_task(&mut self, mut form: NewTaskForm) {
+        // The last answer at once, and a new look at the folder.
+        form.set_folder_note(self.folder_note());
+        self.start_folder_note(false);
         self.enter_view(View::NewTask(Box::new(form)), Focus::Details);
     }
 
@@ -1235,7 +1263,8 @@ pub fn render(
 ) {
     let inner = styles.render_panel(frame, area, " New task ", focused);
     let width = usize::from(inner.width).max(1);
-    let note_rows = wrapped_rows(&form.notes, width);
+    let shown = || form.folder_note.iter().chain(&form.notes);
+    let note_rows = wrapped_rows(shown(), width);
     let note_rows = u16::try_from(note_rows).unwrap_or(u16::MAX);
     let [header, notes, body] = Layout::vertical([
         Constraint::Length(1),
@@ -1245,9 +1274,7 @@ pub fn render(
     .areas(inner);
     let line = Line::styled("→ goes to the end of the queue", styles.of(Role::Done));
     frame.render_widget(Paragraph::new(line), header);
-    let lines: Vec<Line> = form
-        .notes
-        .iter()
+    let lines: Vec<Line> = shown()
         .map(|note| Line::styled(note.clone(), styles.of(Role::Attention)))
         .collect();
     frame.render_widget(

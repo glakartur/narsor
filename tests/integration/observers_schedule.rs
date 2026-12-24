@@ -95,6 +95,7 @@ impl Fixture {
             &format!("queues/{name}.yaml"),
             &format!("automations: [{name}]\nmode: {mode}\nschedule: {schedule}\n"),
         );
+        crate::environment_support::approve(&self.root);
         AutomationKey::new(name, name).unwrap()
     }
 

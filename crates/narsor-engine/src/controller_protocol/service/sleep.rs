@@ -15,6 +15,7 @@ use chrono::{DateTime, Utc};
 
 use super::observers::catalog_pairs;
 use super::ProtocolService;
+use crate::catalogue::CatalogueSnapshot;
 use crate::domain::TaskId;
 use crate::observers::{AutomationKey, AutomationRecord, AutomationState, ObserverMode};
 use crate::orchestration::{GateHookStatus, RunnerState, TaskRecord};
@@ -166,13 +167,14 @@ impl ProtocolService {
         };
         // While scripts may not run, no timer of theirs is worth staying
         // awake for.
-        let held = observers_enabled && self.automation_hold().is_some();
+        let catalogue = self.catalogue();
+        let held = observers_enabled && self.automation_hold(&catalogue).is_some();
         let mut activities: Vec<Activity> = tasks
             .iter()
             .map(|task| task_activity(task, now, observers_enabled && !held))
             .collect();
         if observers_enabled {
-            match self.automation_activities(now) {
+            match self.automation_activities(&catalogue, now) {
                 Ok(automations) => activities.extend(
                     automations
                         .into_iter()
@@ -186,8 +188,12 @@ impl ProtocolService {
 
     /// What every automation pair contributes: those of the catalogue and
     /// the records of pairs that left it.
-    fn automation_activities(&self, now: DateTime<Utc>) -> Result<Vec<Activity>, String> {
-        let catalog = self.automation_catalog();
+    fn automation_activities(
+        &self,
+        catalogue: &CatalogueSnapshot,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<Activity>, String> {
+        let catalog = self.automation_catalog(catalogue);
         let pairs = catalog_pairs(&catalog);
         let mut records: BTreeMap<AutomationKey, AutomationRecord> = self
             .observers

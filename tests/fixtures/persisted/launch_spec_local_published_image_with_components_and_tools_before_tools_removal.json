@@ -70,16 +70,10 @@
     "image_components": [
       {
         "name": "glab",
-        "version": "1.52.0",
-        "home": [
-          {
-            "from": "~/.config/glab-cli",
-            "to": ".config/glab-cli"
-          }
-        ]
+        "version": "1.52.0"
       }
     ],
-    "identity": "sha256:39eda17c88921bcea044ffb228d876efd806967fa5a6f3b67cb9f51058739e60"
+    "identity": "sha256:035d3fdaafd470f9e578d6e2af172032f98489f63825e887c233db567142fb22"
   },
   "definition": null,
   "environment_source": "controller",

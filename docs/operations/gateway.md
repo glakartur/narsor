@@ -135,7 +135,7 @@ each new release's image (see
 | `instance.publicPort`, `instance.internalPort` | `8080`, `8081` | the ports of each instance's Service |
 | `resources` | requests 50m / 64Mi, limit 256Mi | the gateway container |
 | `service.port` | `80` | the gateway Service |
-| `ingress.enabled`, `.className`, `.host`, `.path`, `.tls.secretName`, `.annotations` | off, empty, empty, `/u/`, empty, `{}` | the optional shared Ingress; in host mode its rule is `*.<baseDomain>`, path `/` (`host` and `path` are for path mode) |
+| `ingress.enabled`, `.className`, `.host`, `.path`, `.tls.secretName`, `.annotations` | off, empty, empty, `/u/`, empty, `{}` | the optional shared Ingress; in host mode its rule is `*.<baseDomain>`, path `/` (`host` and `path` are for path mode). The chart adds the annotation `nginx.ingress.kubernetes.io/proxy-body-size: 48m` when `.annotations` does not set it |
 | `podLabels` | `{}` | extra labels of the gateway Pod |
 
 ### The gateway in a namespace with a quota
@@ -286,8 +286,11 @@ its token and revocation endpoints.
 
 ## Ingress examples
 
+Whatever routes to the gateway must let through a request body of 48 MiB (see
+[the proxy rules](server.md#network-mode)). The gateway has no limit of its own.
+
 **ingress-nginx** — the chart's Ingress with event streams left unbuffered
-and long reads allowed:
+and long reads allowed. The chart sets the body limit:
 
 ```yaml
 ingress:
@@ -300,7 +303,8 @@ ingress:
     cert-manager.io/cluster-issuer: letsencrypt
 ```
 
-**Traefik** — no buffering by default; only the class:
+**Traefik** — no buffering by default; only the class. A `buffering`
+middleware of your own needs `maxRequestBodyBytes` of at least 50331648:
 
 ```yaml
 ingress:
@@ -330,6 +334,9 @@ then answers `503 instance_unavailable`; scale it up by hand with
   (the task, the run). An open browser tab or TUI also keeps it awake.
 - **Requests answer `403` with no body.** The peer is not in
   `trustedProxies`, or the request did not arrive over HTTPS at every hop.
+- **An approval fails with `a proxy before the server refuses a request of
+  this size`.** Raise the body limit of the Ingress or of a proxy before it to
+  48 MiB.
 - **`503 instance_unavailable`.** A scale call failed; see
   `kubectl -n narsor-system logs deploy/narsor-gateway`. The gateway retries
   on the next request.

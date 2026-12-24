@@ -577,9 +577,9 @@ pub fn split_list(text: &str) -> Vec<String> {
 pub fn value_from_text(setting: SettingKey, text: &str) -> Result<SettingValue, String> {
     match setting {
         SettingKey::GlobalRoot
-        | SettingKey::CatalogDir
         | SettingKey::StateDir
-        | SettingKey::WorkDir => {
+        | SettingKey::WorkDir
+        | SettingKey::ClientCatalog => {
             if text.trim().is_empty() {
                 return Err("a directory path was expected, but the value is empty".to_string());
             }
@@ -880,11 +880,11 @@ pub fn value_from_text(setting: SettingKey, text: &str) -> Result<SettingValue, 
 
         SettingKey::LocalEngine => one_of(text, "container engine", &settings::LOCAL_ENGINES),
 
-        SettingKey::LocalRemoteRepositories => one_of(
-            text,
-            "remote repository mode",
-            &settings::REMOTE_REPOSITORY_MODES,
-        ),
+        // Empty text is "not set": the engine that is ready.
+        SettingKey::ClientImageEngine if text.trim().is_empty() => {
+            Ok(SettingValue::Text(String::new()))
+        }
+        SettingKey::ClientImageEngine => one_of(text, "container engine", &settings::LOCAL_ENGINES),
 
         SettingKey::ObserverEnabled
         | SettingKey::ObserverInsecureSameUser
@@ -956,18 +956,6 @@ pub fn value_from_text(setting: SettingKey, text: &str) -> Result<SettingValue, 
                 ));
             }
             Ok(SettingValue::Text(file))
-        }
-
-        SettingKey::LocalControllerCatalog => {
-            let written = text.trim();
-            let dir = expand_home(written)?;
-            if !dir.is_empty() && !std::path::Path::new(&dir).is_absolute() {
-                return Err(format!(
-                    "'{written}' is not an absolute path; name the catalogue directory \
-                     absolutely, or leave it empty for the server's"
-                ));
-            }
-            Ok(SettingValue::Text(dir))
         }
 
         SettingKey::LocalCodexHome
@@ -1099,9 +1087,9 @@ mod tests {
     use super::*;
 
     const PATH_SETTINGS: [SettingKey; 3] = [
-        SettingKey::CatalogDir,
         SettingKey::StateDir,
         SettingKey::WorkDir,
+        SettingKey::ClientCatalog,
     ];
 
     fn home() -> Option<&'static std::ffi::OsStr> {

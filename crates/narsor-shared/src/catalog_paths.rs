@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 
 use narsor_protocol::controller::RuntimeKind;
 
+use crate::qualified_name::split_qualified;
+
 /// Directory holding workflow definitions, under the catalogue root.
 pub const WORKFLOWS_DIR: &str = "workflows";
 
@@ -109,6 +111,19 @@ impl CatalogPaths {
     /// `{root}/runtime/components`
     pub fn runtime_components_dir(&self) -> PathBuf {
         self.runtime_dir().join(COMPONENTS_DIR)
+    }
+
+    /// The folder of the component `name`: `{root}/runtime/components/<name>`,
+    /// or `{root}/sets/<prefix>/components/<name>` for one of a catalog set.
+    pub fn component_dir(&self, name: &str) -> PathBuf {
+        match split_qualified(name) {
+            Some((prefix, plain)) => self
+                .sets_dir()
+                .join(prefix)
+                .join(COMPONENTS_DIR)
+                .join(plain),
+            None => self.runtime_components_dir().join(name),
+        }
     }
 
     /// `{root}/sets`: the local copies of the shared catalog sets.

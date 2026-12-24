@@ -14,7 +14,8 @@ use clap::Parser;
 use narsor::api::{ServerTarget, TokenSource};
 use narsor::cli::remote::{task, TaskCommand};
 use narsor::cli::{Cli, Command};
-use narsor::config::Flags;
+use narsor::config::resolve::resolve_with;
+use narsor::config::{ConfigCascade, Environment, Flags, Scope};
 use narsor_protocol::controller::{
     ChatThreadView, ConductorReadQuery, ConductorReadResponse, ConductorView,
     ExecutionEventsSource, OperatorCommand, OperatorCommandStatus, OperatorCommandView,
@@ -115,10 +116,17 @@ async fn run(address: SocketAddr, arguments: &[&str]) -> Result<(), String> {
         token: Some(TokenSource::Static("token".to_string())),
         ..ServerTarget::default()
     };
+    let config = resolve_with(
+        &Flags::default(),
+        &Environment::new(),
+        &ConfigCascade::with_dirs(None, None, None),
+        Scope::ALL,
+    );
     task(
         command,
         &target,
         None,
+        &config,
         Path::new("/nonexistent"),
         &Flags::default(),
     )

@@ -9,8 +9,7 @@
 //! together with its start time tells whether it still runs.
 //!
 //! A runner inherits the controller's environment less the controller's
-//! own `NARSOR_*` settings (R12) and, for a control plane that is not
-//! trusted, less the user's credential variables (R17).
+//! own `NARSOR_*` settings (R12).
 //!
 //! # Killing a group whose runner already died
 //!
@@ -61,8 +60,7 @@ use narsor_controller_runtime::backend::{
     BackendError, BackendResult, TaskResources, WakeSignal, WorkloadLaunch, WorkloadPhase,
     WorkloadState,
 };
-use narsor_shared::config::{CLAUDE_CONFIG_DIR_ENV, CODEX_HOME_ENV, ENV_PREFIX};
-use narsor_shared::git::USER_GIT_ACCESS_ENVS;
+use narsor_shared::config::ENV_PREFIX;
 
 use super::backend::LocalBackendConfig;
 use super::container::secrets::{SecretError, SecretStore};
@@ -283,7 +281,7 @@ impl ProcessRunners {
 
     /// Starts the task's runner of `role` as a process in its own group,
     /// in a new workload directory. A working runner gets the secrets of
-    /// `work`, its launch spec, and the SSH host keys of its repositories.
+    /// `work`, its launch spec.
     pub(super) fn spawn(
         &self,
         task: &TaskResources,
@@ -318,11 +316,8 @@ impl ProcessRunners {
         // least of all — reaches the runner or the tools it starts (R12);
         // what the adapter sets itself is set below. `spawn` isolates it:
         // the controller's environment stays as it is.
-        // Nor, for a server that is not trusted, the user's own logins: a
-        // harness directory or a Git credential inherited from the shell.
-        let withhold = self.config.withhold_user_credentials;
         for (name, _) in std::env::vars_os() {
-            if is_controller_setting(&name) || (withhold && is_user_credential(&name)) {
+            if is_controller_setting(&name) {
                 command.env_remove(name);
             }
         }
@@ -370,8 +365,8 @@ impl ProcessRunners {
 
     /// The arguments only a working runner gets: `--secrets-dir` with a
     /// copy of the task's secrets from the token store in the workload
-    /// directory `dir` (it goes with the workload), and where Narsor owns
-    /// them, the SSH host keys of the task's repositories.
+    /// directory `dir` (it goes with the workload). The user's own SSH setup
+    /// checks the host keys of its clones.
     fn work_args(&self, spec: &TaskLaunchSpec, dir: &Path) -> BackendResult<Vec<OsString>> {
         let mut args = Vec::new();
         let names = work_secret_names(spec);
@@ -384,12 +379,6 @@ impl ProcessRunners {
                     refused => BackendError::rejected(refused.to_string()),
                 })?;
             args.extend(["--secrets-dir".into(), secrets_dir.into()]);
-        }
-        if let Some(keys) = &self.config.ssh_host_keys {
-            let ssh = keys
-                .runner_args(spec)
-                .map_err(|error| io_error("read the recorded SSH host keys", error))?;
-            args.extend(ssh.into_iter().map(OsString::from));
         }
         Ok(args)
     }
@@ -490,39 +479,6 @@ fn newly_ended(children: &Mutex<HashMap<String, Child>>, announced: &mut HashSet
 fn is_controller_setting(name: &OsStr) -> bool {
     name.as_encoded_bytes().starts_with(ENV_PREFIX.as_bytes())
         && name != OsStr::new(narsor_shared::config::AGENT_ARGS_ENV)
-}
-
-/// Variables through which a runner or a harness would reach the user's
-/// own logins, beyond those git reads ([`USER_GIT_ACCESS_ENVS`]).
-const USER_CREDENTIAL_ENVS: [&str; 13] = [
-    CODEX_HOME_ENV,
-    CLAUDE_CONFIG_DIR_ENV,
-    "CLAUDE_CODE_OAUTH_TOKEN",
-    "ANTHROPIC_AUTH_TOKEN",
-    "GH_TOKEN",
-    "GITHUB_TOKEN",
-    "GH_ENTERPRISE_TOKEN",
-    "GITHUB_ENTERPRISE_TOKEN",
-    "GH_CONFIG_DIR",
-    "GITLAB_TOKEN",
-    "GL_TOKEN",
-    "GLAB_TOKEN",
-    "GLAB_CONFIG_DIR",
-];
-
-/// The prefix of git's configuration variables (`GIT_CONFIG_GLOBAL`,
-/// `GIT_CONFIG_KEY_<n>`, ...), any of which can hand git a credential.
-const GIT_CONFIG_ENV_PREFIX: &str = "GIT_CONFIG";
-
-/// Whether `name` is one of the user's credential variables, which a runner
-/// serving a server that is not trusted never inherits.
-fn is_user_credential(name: &OsStr) -> bool {
-    let name = name.as_encoded_bytes();
-    name.starts_with(GIT_CONFIG_ENV_PREFIX.as_bytes())
-        || USER_GIT_ACCESS_ENVS
-            .iter()
-            .chain(&USER_CREDENTIAL_ENVS)
-            .any(|known| name == known.as_bytes())
 }
 
 /// Kills what is left of the process group `pgid` when it is the
@@ -735,33 +691,6 @@ mod tests {
         ));
         for name in ["PATH", "HOME", "RUST_LOG", "narsor_lower", "XNARSOR_"] {
             assert!(!is_controller_setting(name.as_ref()), "{name}");
-        }
-    }
-
-    #[test]
-    fn the_users_logins_are_credential_variables() {
-        for name in [
-            "CODEX_HOME",
-            "CLAUDE_CONFIG_DIR",
-            "CLAUDE_CODE_OAUTH_TOKEN",
-            "ANTHROPIC_AUTH_TOKEN",
-            "GH_TOKEN",
-            "GITHUB_TOKEN",
-            "GH_CONFIG_DIR",
-            "GITLAB_TOKEN",
-            "GL_TOKEN",
-            "GLAB_TOKEN",
-            "GLAB_CONFIG_DIR",
-            "SSH_AUTH_SOCK",
-            "GIT_ASKPASS",
-            "GIT_CONFIG_GLOBAL",
-            "GIT_CONFIG_KEY_0",
-            "XDG_CONFIG_HOME",
-        ] {
-            assert!(is_user_credential(name.as_ref()), "{name}");
-        }
-        for name in ["PATH", "HOME", "GIT_TERMINAL_PROMPT", "codex_home"] {
-            assert!(!is_user_credential(name.as_ref()), "{name}");
         }
     }
 

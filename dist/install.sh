@@ -14,7 +14,7 @@
 # pobierania archiwum.
 # `narsor-cli init` writes the configuration: it asks for the data root
 # directory (~/.narsor by default), writes it as global.root and writes
-# server.catalog, server.state and server.work relative to it. It does not touch an
+# server.state, server.work and client.catalog relative to it. It does not touch an
 # existing configuration: it writes config.yaml.new next to it.
 # server.state and server.work are roots: every program keeps its own directory
 # below them (state/run/, state/narsor-server/, state/narsor-controller-local/,
@@ -150,9 +150,7 @@ ask_path() {
 binaries_for_role() {
     case "$role" in
         local) printf '%s\n' "${instance_binaries[@]}" ;;
-        # narsor-controller checks and builds the task image the frontends
-        # publish (`narsor-controller local image check|build`).
-        frontend) printf '%s\n' narsor narsor-cli narsor-web narsor-controller ;;
+        frontend) printf '%s\n' narsor narsor-cli narsor-web ;;
         server)
             if ((with_frontend)); then
                 printf '%s\n' "${instance_binaries[@]}"

@@ -46,7 +46,7 @@
 //! run this server many times over without any port coordination. If the
 //! bind itself fails (no loopback interface, exhausted file descriptors, ...)
 //! the plan is explicit: the caller must not start silently degraded.
-//! [`start`] returns an error the caller is expected to treat as fatal.
+//! [`serve`] returns an error the caller is expected to treat as fatal.
 //!
 //! # Trusted and network mode (U7)
 //!
@@ -69,16 +69,14 @@ pub use narsor_protocol::api::*;
 
 use crate::auth_gate as gate;
 use crate::auth_gate::{NetworkAuth, OwnerAuth};
-use crate::catalog_sets::CatalogSets;
+use crate::catalogue::CatalogueStore;
 use narsor_engine::auth::{CorsPolicy, ProxyPolicy};
 use narsor_engine::controller_protocol::ProtocolService;
 use narsor_engine::launch::CatalogLaunchResolver;
 use narsor_engine::persistence::DefaultHarnessSelector;
 use narsor_engine::registry::BranchLister;
-use narsor_engine::workflows::WorkflowResolver;
 use std::fmt;
 use std::net::SocketAddr;
-use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::net::TcpListener;
 use tokio::sync::watch;
@@ -208,44 +206,6 @@ impl ApiHandle {
     }
 }
 
-/// Starts the local API server on a random loopback port.
-///
-/// `catalog_dir` is the daemon's own catalogue: `POST /tasks` resolves a
-/// workflow reference in it.
-///
-/// The returned [`ApiHandle`] carries the bound address and the token every
-/// request must present as `Authorization: Bearer <token>`.
-pub async fn start(catalog_dir: PathBuf) -> Result<ApiHandle, ApiStartError> {
-    start_with_harness_selector(catalog_dir, None).await
-}
-
-/// Starts the API server with the daemon's shared default-harness selector.
-///
-/// The compatibility [`start`] entry point remains useful to older embedded
-/// API tests that do not compose an agent selector. Daemons must call this
-/// function so the settings resource and executor observe the same `Arc`.
-pub async fn start_with_harness_selector(
-    catalog_dir: PathBuf,
-    harness_selector: Option<Arc<DefaultHarnessSelector>>,
-) -> Result<ApiHandle, ApiStartError> {
-    start_with_services(
-        catalog_dir,
-        ApiServices {
-            harness_selector,
-            control: None,
-            local_launch: None,
-            catalog_sets: None,
-            workflows: None,
-            connection_name: None,
-            branch_lister: None,
-            internal_routes: None,
-            oidc_client: None,
-            local_controller_listener: false,
-        },
-    )
-    .await
-}
-
 /// What the daemon shares with its API server.
 #[derive(Clone, Default)]
 pub struct ApiServices {
@@ -257,14 +217,10 @@ pub struct ApiServices {
     /// Resolver shared with the local create facade. It accepts daemon-local
     /// workflow references before sealing them into a control-plane task.
     pub local_launch: Option<Arc<CatalogLaunchResolver>>,
-    /// The shared catalog sets the owner lists and asks to update; the
-    /// routes answer `503` without them. A test names its own, with a fake
-    /// fetcher.
-    pub catalog_sets: Option<Arc<CatalogSets>>,
-    /// The workflows the owner API lists (U6). Defaults to the resolver of
-    /// the catalogue directory and the server user's own directory; a test
-    /// names its own so it never reads the developer's `~/.config`.
-    pub workflows: Option<WorkflowResolver>,
+    /// The approved catalogue versions, which the approval routes change: the
+    /// store of the launch resolver of [`Self::control`]. Without it the
+    /// approval routes answer `503`.
+    pub catalogue: Option<Arc<CatalogueStore>>,
     /// What a client shows as the name of this connection (U6); `local` for
     /// a trusted daemon and `remote` for a network-mode server by default.
     pub connection_name: Option<String>,
@@ -289,8 +245,7 @@ impl fmt::Debug for ApiServices {
             .field("harness_selector", &self.harness_selector)
             .field("control", &self.control.is_some())
             .field("local_launch", &self.local_launch.is_some())
-            .field("catalog_sets", &self.catalog_sets.is_some())
-            .field("workflows", &self.workflows)
+            .field("catalogue", &self.catalogue.is_some())
             .field("connection_name", &self.connection_name)
             .field("branch_lister", &self.branch_lister.is_some())
             .field("internal_routes", &self.internal_routes.is_some())
@@ -302,11 +257,11 @@ impl fmt::Debug for ApiServices {
 
 /// Starts the API server with everything the daemon shares with it, in
 /// trusted mode on a random loopback port.
-pub async fn start_with_services(
-    catalog_dir: PathBuf,
-    services: ApiServices,
-) -> Result<ApiHandle, ApiStartError> {
-    serve(catalog_dir, services, ServerSecurity::trusted_loopback()).await
+///
+/// The returned [`ApiHandle`] carries the bound address and the token every
+/// request must present as `Authorization: Bearer <token>`.
+pub async fn start_with_services(services: ApiServices) -> Result<ApiHandle, ApiStartError> {
+    serve(services, ServerSecurity::trusted_loopback()).await
 }
 
 /// How the server is exposed and who may call it.
@@ -348,7 +303,6 @@ impl ServerSecurity {
 
 /// Starts the API server in the given security mode.
 pub async fn serve(
-    catalog_dir: PathBuf,
     services: ApiServices,
     security: ServerSecurity,
 ) -> Result<ApiHandle, ApiStartError> {
@@ -411,9 +365,9 @@ pub async fn serve(
     let control = services.control.clone();
     let internal_routes = services.internal_routes.clone();
     let mut app = if internal.is_some() {
-        routes::public_router(auth, catalog_dir, services)
+        routes::public_router(auth, services)
     } else {
-        routes::router(auth, catalog_dir, services)
+        routes::router(auth, services)
     };
     if let Some(cors) = gate::cors_layer(&cors) {
         app = app.layer(cors);

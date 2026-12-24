@@ -553,16 +553,11 @@ impl ContractTarget for LocalTarget {
 
     fn setup(scratch: &Path) -> Option<Self> {
         let program = stub_runner::install(&scratch.join("bin"));
-        let mut config = LocalBackendConfig::with_program(
+        let config = LocalBackendConfig::with_program(
             ControllerStatePaths::new(scratch.join("state")),
             ControllerWorkPaths::new(scratch.join("work")),
             program,
         );
-        // An empty catalogue: the default profile, the default harness.
-        config.environment = Some(crate::environment_support::local_environment(
-            &scratch.join("catalog"),
-            Vec::new(),
-        ));
         Some(Self { config })
     }
 
@@ -671,72 +666,6 @@ async fn a_task_the_server_assembled_runs_with_its_stored_environment() {
     );
 }
 
-/// The local adapter as it serves a control plane beyond this machine: it
-/// uses only environments it assembled itself.
-struct UntrustedLocalTarget(LocalTarget);
-
-impl ContractTarget for UntrustedLocalTarget {
-    type Backend = LocalBackend;
-
-    fn setup(scratch: &Path) -> Option<Self> {
-        let mut target = LocalTarget::setup(scratch)?;
-        target.config.own_environments_only = true;
-        Some(Self(target))
-    }
-
-    fn backend(&self) -> LocalBackend {
-        self.0.backend()
-    }
-
-    fn launch_spec(&self) -> TaskLaunchSpec {
-        self.0.launch_spec()
-    }
-
-    fn kill_workload(&self, backend: &LocalBackend, task: &TaskResources) {
-        self.0.kill_workload(backend, task)
-    }
-
-    fn cleanup(&self, backend: &LocalBackend) {
-        self.0.cleanup(backend)
-    }
-}
-
-/// R17: a control plane beyond this machine cannot hand the controller an
-/// environment of its own: a controller spec served with one already in it
-/// starts nothing, and the task stops with a problem that tells the owner
-/// how to get one the controller assembles.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_environment_the_untrusted_server_filled_in_starts_nothing() {
-    use backend_contract_support::Harness;
-    use narsor_engine::orchestration::Observation;
-
-    let Some(mut h) = Harness::<UntrustedLocalTarget>::new().await else {
-        return;
-    };
-    h.start_controller();
-    h.create_with(
-        "task-1",
-        contract_launch_spec().with_environment(ResolvedEnvironment::harness_only("claude-code")),
-    );
-    h.wait_for("the refused environment reported", |h| {
-        h.reported("task-1")
-            .contains(&Observation::WorkloadLost { state_known: true })
-    })
-    .await;
-
-    assert_eq!(h.counters().workloads_created, 0, "nothing provisioned");
-    let detail = h
-        .record("task-1")
-        .observed
-        .and_then(|observed| observed.summary.detail)
-        .unwrap_or_default();
-    assert!(
-        detail.contains("not the one this controller last assembled")
-            && detail.contains("task refresh-env task-1"),
-        "{detail}"
-    );
-}
-
 /// D58 with containers: a container removed from outside (`docker rm -f`)
 /// is observed as absent, and the automatic resume starts a new container
 /// on the image the task last ran on, without a second build.
@@ -837,6 +766,7 @@ async fn removing_a_dead_runners_workload_kills_what_it_left_running() {
         .unwrap(),
         control_plane_url: "http://127.0.0.1:9".into(),
         credential: RunnerCredential::new("nsr.test"),
+        start: Default::default(),
     };
     backend.provision(&task, &launch).await.expect("provision");
     let leader = backend.runner_pid(&task).expect("a running runner");

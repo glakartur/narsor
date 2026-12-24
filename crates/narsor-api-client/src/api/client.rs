@@ -55,6 +55,7 @@ use futures::future::FutureExt as _;
 use futures::stream::{self, Stream, StreamExt as _};
 pub use narsor_shared::api_error::ClientError;
 use narsor_shared::api_error::{handle_json_response, service_unavailable};
+use narsor_shared::component_start::has_digest;
 use narsor_shared::qualified_name::{set_prefix_problem, MAX_SET_PREFIX_LEN};
 use reqwest::StatusCode;
 use serde::de::DeserializeOwned;
@@ -81,19 +82,20 @@ use super::dto::{
 use crate::controller_protocol::ConductorReadResponse;
 use narsor_protocol::controller::{
     CapabilitiesView, ConcurrencyLimitView, ConductorReadQuery, ControllerListResponse,
-    ControllerView, ConversationPageQuery, CreateEnrollmentRequest, CreateRepositoryRequest,
-    CreateTaskRequest, EnrollmentResponse, ExecutionDetailsResponse, ExecutionEventsQuery,
-    ExecutionEventsResponse, ExecutionStateResponse, HarnessUsageResponse, ObserverClaimRequest,
-    ObserverClaimResponse, ObserverDecideRequest, ObserverEffectResponse, ObserverRunReport,
-    ObserverRunResultResponse, ObserverWorkerRun, OwnerCommandRequest, RepositoryBranchesResponse,
-    RepositoryListResponse, RepositoryView, SetConcurrencyLimitRequest, SubmitInputRequest,
-    SubmitOperatorCommandRequest, ValidateWorkflowRequest, ValidateWorkflowResponse,
-    WorkflowListResponse, WorkflowSourceRequest, WorkflowSourceResponse,
+    ControllerView, ConversationPageQuery, CreateEnrollmentRequest, CreateTaskRequest,
+    EnrollmentResponse, ExecutionDetailsResponse, ExecutionEventsQuery, ExecutionEventsResponse,
+    ExecutionStateResponse, HarnessUsageResponse, ObserverClaimRequest, ObserverClaimResponse,
+    ObserverDecideRequest, ObserverEffectResponse, ObserverRunReport, ObserverRunResultResponse,
+    ObserverWorkerRun, OwnerCommandRequest, RepositoryBranchesResponse, RepositoryListResponse,
+    SetConcurrencyLimitRequest, SubmitInputRequest, SubmitOperatorCommandRequest,
+    ValidateWorkflowRequest, ValidateWorkflowResponse, WorkflowListResponse, WorkflowSourceRequest,
+    WorkflowSourceResponse,
 };
 use narsor_protocol::controller::{
-    CatalogSetForgetHostKeyRequest, CatalogSetForgetHostKeyResponse, CatalogSetListResponse,
-    CatalogSetUpdateRequest, ObserverQueueListResponse, ObserverQueueView, PublishTaskImageRequest,
-    PublishedTaskImage, RuntimeKind, TaskImageStatus,
+    CatalogueCommitRequest, CatalogueCommitResponse, CatalogueRefusal, CatalogueRestoreRequest,
+    CatalogueStatusResponse, CatalogueVersionId, CatalogueVersionResponse,
+    ObserverQueueListResponse, ObserverQueueView, RuntimeKind, TaskImageStatus,
+    MAX_CATALOGUE_COMMIT_BODY,
 };
 
 use super::token::{TokenCell, TokenSource};
@@ -134,6 +136,11 @@ const OBSERVER_CLAIM_TIMEOUT: Duration = Duration::from_secs(40);
 /// How long one material upload or blob download may take: tens of
 /// megabytes over a real network, far beyond a control request's bound.
 const MATERIAL_TRANSFER_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// How long sending or reading a complete catalogue may take: up to
+/// [`MAX_CATALOGUE_COMMIT_BODY`] over a real network, and the server's checks
+/// and disk writes.
+const CATALOGUE_TRANSFER_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// First delay before [`ApiClient::follow_control_events`] reconnects after
 /// a failure; doubled per consecutive failure up to
@@ -191,6 +198,34 @@ pub fn error_kind(error: &ClientError) -> &'static str {
         ClientError::Degraded { .. } => "degraded",
         ClientError::Request { .. } => "request",
         ClientError::Server(_) => "server",
+    }
+}
+
+/// Why an approval of the catalogue or a return to the previous version did
+/// not succeed.
+#[derive(Debug)]
+pub enum CatalogueWriteError {
+    /// The server refused it and changed nothing.
+    Refused(CatalogueRefusal),
+    /// No usable answer came. After [`ClientError::Unavailable`] the version
+    /// can be active all the same: send the same request again.
+    Client(ClientError),
+}
+
+impl std::fmt::Display for CatalogueWriteError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Refused(refusal) => refusal.fmt(f),
+            Self::Client(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for CatalogueWriteError {}
+
+impl From<ClientError> for CatalogueWriteError {
+    fn from(error: ClientError) -> Self {
+        Self::Client(error)
     }
 }
 
@@ -671,22 +706,6 @@ impl ApiClient {
         .await
     }
 
-    /// Registers a repository.
-    pub async fn control_add_repository(
-        &self,
-        request: &CreateRepositoryRequest,
-    ) -> Result<RepositoryView, ClientError> {
-        let url = format!("{}/control/v1/repositories", self.base_url);
-        self.post_json(&url, request).await
-    }
-
-    /// Removes a repository; [`ClientError::NotFound`] for an unknown id.
-    pub async fn control_remove_repository(&self, id: &str) -> Result<RepositoryView, ClientError> {
-        let id = path_segment("repository", id)?;
-        let url = format!("{}/control/v1/repositories/{id}", self.base_url);
-        self.delete_json(&url).await
-    }
-
     /// One remote task's normalized summary.
     pub async fn control_task(&self, task_id: &str) -> Result<TaskSummary, ClientError> {
         let url = format!("{}/control/v1/tasks/{task_id}", self.base_url);
@@ -1009,7 +1028,7 @@ impl ApiClient {
                         ));
                     }
                     let bytes = response.bytes().await.map_err(Failed::transport)?;
-                    if bytes.len() as u64 != size || material_sha256_hex(&bytes) != sha256 {
+                    if bytes.len() as u64 != size || !has_digest(&bytes, &sha256) {
                         return Err(Failed::from(ClientError::Server(format!(
                             "blob {sha256} of material '{material_id}' does not match its manifest"
                         ))));
@@ -1091,76 +1110,105 @@ impl ApiClient {
     }
 
     // -----------------------------------------------------------------
-    // Shared catalog sets
+    // The approved catalogue
     // -----------------------------------------------------------------
 
-    /// The shared catalog sets with their copy, updates and problems —
-    /// `GET /control/v1/catalog-sets`.
-    pub async fn catalog_sets(&self) -> Result<CatalogSetListResponse, ClientError> {
-        let url = format!("{}/control/v1/catalog-sets", self.base_url);
+    /// Which catalogue version is active, which ones were, and what images
+    /// the controller can run — `GET /control/v1/catalogue`.
+    pub async fn catalogue_status(&self) -> Result<CatalogueStatusResponse, ClientError> {
+        let url = format!("{}/control/v1/catalogue", self.base_url);
         self.get_json(&url).await
     }
 
-    /// Asks the server to update one set (`prefix`) or every registered set
-    /// — `POST /control/v1/catalog-sets/update`. The answer does not wait
-    /// for the update: it is the list, with `requested` and `updating`.
-    pub async fn update_catalog_sets(
+    /// The active or the previous version `number` with all its files —
+    /// `GET /control/v1/catalogue/versions/{number}`;
+    /// [`ClientError::NotFound`] for any other. The files are checked to be
+    /// exactly those of the manifest. Their paths are the server's: check
+    /// them before anything is written.
+    pub async fn catalogue_version(
         &self,
-        prefix: Option<&str>,
-    ) -> Result<CatalogSetListResponse, ClientError> {
-        let url = format!("{}/control/v1/catalog-sets/update", self.base_url);
-        let request = CatalogSetUpdateRequest {
-            prefix: prefix.map(str::to_string),
-        };
-        self.post_json(&url, &request).await
+        number: u64,
+    ) -> Result<CatalogueVersionResponse, ClientError> {
+        let url = format!("{}/control/v1/catalogue/versions/{number}", self.base_url);
+        let version: CatalogueVersionResponse = self
+            .call_json("GET", &url, |http, token| {
+                http.get(&url)
+                    .bearer_auth(token)
+                    .timeout(CATALOGUE_TRANSFER_TIMEOUT)
+            })
+            .await?;
+        let listed = &version.manifest.content.files;
+        let is_complete = version.files.len() == listed.len()
+            && version.files.iter().all(|(path, bytes)| {
+                listed
+                    .get(path)
+                    .is_some_and(|file| has_digest(&bytes.0, &file.sha256))
+            });
+        if version.id.number != number || !is_complete {
+            return Err(ClientError::Server(format!(
+                "the files of catalogue version {number} do not match its manifest"
+            )));
+        }
+        Ok(version)
     }
 
-    /// Asks the server for a local check of `catalog-sets.yaml` now —
-    /// `POST /control/v1/catalog-sets/check`. It asks for no git update; the
-    /// answer is the list at once.
-    pub async fn check_catalog_sets(&self) -> Result<CatalogSetListResponse, ClientError> {
-        let url = format!("{}/control/v1/catalog-sets/check", self.base_url);
-        self.post_empty(&url).await
+    /// Makes a complete catalogue the active version — `POST
+    /// /control/v1/catalogue/versions`. The same request may be sent again: it
+    /// gives the same version. [`CatalogueCommitResponse::is_active`] says
+    /// whether that version is still the active one.
+    pub async fn commit_catalogue(
+        &self,
+        request: &CatalogueCommitRequest,
+    ) -> Result<CatalogueCommitResponse, CatalogueWriteError> {
+        self.write_catalogue("versions", request).await
     }
 
-    /// Asks the server to forget the SSH host key it recorded for `host`
-    /// (`host` or `[host]:port`) — `POST
-    /// /control/v1/catalog-sets/forget-host-key`.
-    pub async fn forget_catalog_set_host_key(
+    /// Activates the version before `expected`, the active one, again as a new
+    /// version — `POST /control/v1/catalogue/restore`. Safe to repeat.
+    pub async fn restore_catalogue(
         &self,
-        host: &str,
-    ) -> Result<CatalogSetForgetHostKeyResponse, ClientError> {
-        let url = format!("{}/control/v1/catalog-sets/forget-host-key", self.base_url);
-        let request = CatalogSetForgetHostKeyRequest {
-            host: host.to_string(),
+        expected: &CatalogueVersionId,
+    ) -> Result<CatalogueCommitResponse, CatalogueWriteError> {
+        let request = CatalogueRestoreRequest {
+            expected: expected.clone(),
         };
-        self.post_json(&url, &request).await
+        self.write_catalogue("restore", &request).await
+    }
+
+    async fn write_catalogue(
+        &self,
+        route: &str,
+        request: &impl Serialize,
+    ) -> Result<CatalogueCommitResponse, CatalogueWriteError> {
+        let body = serde_json::to_vec(request)
+            .map(Bytes::from)
+            .map_err(|error| ClientError::Server(error.to_string()))?;
+        if body.len() > MAX_CATALOGUE_COMMIT_BODY {
+            return Err(CatalogueWriteError::Refused(CatalogueRefusal::too_large()));
+        }
+        let url = format!("{}/control/v1/catalogue/{route}", self.base_url);
+        let send = |http: &reqwest::Client, token: &str| {
+            http.post(&url)
+                .bearer_auth(token)
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .body(body.clone())
+                .timeout(CATALOGUE_TRANSFER_TIMEOUT)
+        };
+        self.call("POST", &url, send, catalogue_answer)
+            .await?
+            .map_err(CatalogueWriteError::Refused)
     }
 
     // -----------------------------------------------------------------
-    // The published task image
+    // The task image
     // -----------------------------------------------------------------
 
-    /// The published task image record (none before the first
-    /// publication) and the capability of the instance's controller, which
+    /// The task image record of the active catalogue (none before the first
+    /// approval) and the capability of the instance's controller, which
     /// says where a new build must go — `GET` of [`RuntimeKind::control_route`].
     pub async fn task_image(&self, kind: RuntimeKind) -> Result<TaskImageStatus, ClientError> {
         let url = format!("{}{}", self.base_url, kind.control_route());
         self.get_json(&url).await
-    }
-
-    /// Publishes a record of the runtime `kind` — `PUT` of
-    /// [`RuntimeKind::control_route`]. The server refuses a record whose `expected_generation` is not the
-    /// stored one with the code `task_image_generation_conflict`, and an
-    /// invalid record with `task_image_invalid`. The answer is the stored
-    /// record with its new generation.
-    pub async fn publish_task_image(
-        &self,
-        kind: RuntimeKind,
-        request: &PublishTaskImageRequest,
-    ) -> Result<PublishedTaskImage, ClientError> {
-        let url = format!("{}{}", self.base_url, kind.control_route());
-        self.put_json(&url, request).await
     }
 
     // -----------------------------------------------------------------
@@ -1404,12 +1452,23 @@ impl ApiClient {
         url: &str,
         build: impl Fn(&reqwest::Client, &str) -> reqwest::RequestBuilder,
     ) -> Result<T, ClientError> {
+        self.call(method, url, build, handle_json_response).await
+    }
+
+    /// [`Self::call_json`] with an answer that `read` decodes.
+    async fn call<T, F: Future<Output = Result<T, ClientError>>>(
+        &self,
+        method: &str,
+        url: &str,
+        build: impl Fn(&reqwest::Client, &str) -> reqwest::RequestBuilder,
+        read: impl Fn(reqwest::Response) -> F,
+    ) -> Result<T, ClientError> {
         let started = Instant::now();
         loop {
             let result = self
                 .observed(method, url, async {
                     let response = self.send(&self.http, &build).await?;
-                    Ok(handle_json_response(response).await?)
+                    Ok(read(response).await?)
                 })
                 .await;
             let (Err(error), Some(retry)) = (&result, &self.wake_retry) else {
@@ -1470,6 +1529,29 @@ impl ApiClient {
             http.delete(url).bearer_auth(token)
         })
         .await
+    }
+}
+
+/// The answer of a write of the catalogue: a refusal is an answer too, not a
+/// failure of the call.
+async fn catalogue_answer(
+    response: reqwest::Response,
+) -> Result<Result<CatalogueCommitResponse, CatalogueRefusal>, ClientError> {
+    let status = response.status();
+    if !matches!(
+        status,
+        StatusCode::BAD_REQUEST | StatusCode::CONFLICT | StatusCode::PAYLOAD_TOO_LARGE
+    ) {
+        return handle_json_response(response).await.map(Ok);
+    }
+    match response.json::<CatalogueRefusal>().await {
+        Ok(refusal) => Ok(Err(refusal)),
+        // Not the server's answer: its own always says why.
+        Err(_) if status == StatusCode::PAYLOAD_TOO_LARGE => Err(ClientError::Server(format!(
+            "a proxy before the server refuses a request of this size; it must let through {} MiB",
+            MAX_CATALOGUE_COMMIT_BODY / (1024 * 1024)
+        ))),
+        Err(_) => Err(ClientError::Server(format!("unexpected status {status}"))),
     }
 }
 
@@ -1784,19 +1866,6 @@ fn material_blob_order(files: &[MaterialFile]) -> Vec<(String, u64)> {
         .collect()
 }
 
-/// Lowercase hexadecimal SHA-256 used to verify downloaded material blobs.
-fn material_sha256_hex(bytes: &[u8]) -> String {
-    use sha2::Digest as _;
-    use std::fmt::Write as _;
-
-    sha2::Sha256::digest(bytes)
-        .iter()
-        .fold(String::with_capacity(64), |mut out, byte| {
-            let _ = write!(out, "{byte:02x}");
-            out
-        })
-}
-
 /// One read of the usage limits, ready to be awaited anywhere.
 pub type UsageRead = std::pin::Pin<
     Box<dyn std::future::Future<Output = Result<HarnessUsageResponse, ClientError>> + Send>,
@@ -1843,7 +1912,7 @@ impl BranchSource for ApiClient {
 
 #[cfg(test)]
 mod material_transfer_tests {
-    use super::{material_blob_order, material_sha256_hex};
+    use super::material_blob_order;
     use narsor_protocol::api::MaterialFile;
 
     #[test]
@@ -1869,14 +1938,6 @@ mod material_transfer_tests {
         assert_eq!(
             material_blob_order(&files),
             vec![("first".into(), 2), ("second".into(), 3)]
-        );
-    }
-
-    #[test]
-    fn downloaded_blob_digest_uses_lowercase_sha256() {
-        assert_eq!(
-            material_sha256_hex(b"abc"),
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
     }
 }

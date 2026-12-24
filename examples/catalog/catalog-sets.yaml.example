@@ -1,39 +1,30 @@
-# Example registration of catalog sets. The server does not read this file.
-# To use it, copy it to {catalog}/catalog-sets.yaml and change the values.
-# On Kubernetes, put it in the ConfigMap narsor-catalog as the key
-# catalog-sets.yaml; it applies at the next start of the server Pod.
+# Example registration of catalog sets. Narsor does not read this file.
+# To use it, copy it to catalog-sets.yaml of your catalogue folder
+# (client.catalog) and change the values.
 #
-# The server fetches each set from git, keeps a copy in {catalog}/sets/<prefix>
-# and updates it every 24 h (1 h after a failure). The items of a set have
-# the names <prefix>/<name>, for example team/review.
+# Your computer fetches each set with your own git access when you run
+# `narsor-cli catalog check` or `narsor-cli catalog approve --sets`. The
+# instance gets the registration and the items only with an approval. The items
+# have the names <prefix>/<name>, for example team/review.
 # See docs/user/catalogue.md#catalog-sets.
 #
-# Trust: anyone who can push to the tracked ref changes, within a day, the
-# workflows that drive your agents and the automation scripts that run with
-# your automation secrets. Protect the ref, or pin a tag or a commit.
+# Trust: anyone who can push to the tracked ref can propose workflows that drive
+# your agents and automation scripts that run with your automation secrets. Read
+# the differences before you approve them, or pin a tag or a commit.
 sets:
   - prefix: team                 # 1-32 characters of [a-z0-9-]; unique
     url: https://git.example.com/team/narsor-catalog.git   # https:// or SSH, any host
     ref: v1.4.0                  # optional: a branch, a tag or a full commit id;
                                  # the default branch when unset
     file: narsor-set.yaml        # the set file, a path in the repository
-    # A secret of the automations: store it with
-    # `narsor-cli secret set team-catalog-token --runtime automation` (on
-    # Kubernetes as a key of the Secret narsor-observer-secrets). Its content
-    # is the secret for the fetch: a token (one line), a user name and
-    # password (the two lines username=... and password=...) for https://,
-    # or an SSH private key without a passphrase for SSH. Leave it out for a
-    # public repository. See docs/user/catalogue.md#git-secrets.
-    secret: team-catalog-token
     # The task secrets that the set's repositories may name as
     # git_credential. A set repository that names another one is not usable.
     credentials: [gitlab-token]
 
-  # The same over SSH: the server records the host key at the first fetch.
+  # The same over SSH, with your own keys and known hosts.
   # - prefix: ops
   #   url: git@git.internal.example:ops/narsor-catalog.git
   #   file: narsor-set.yaml
-  #   secret: ops-catalog-deploy-key
 
 # The set file, in the set repository (narsor-set.yaml above). Paths are
 # relative to the repository root. The item name is the file stem of a file,

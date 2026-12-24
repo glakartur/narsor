@@ -47,7 +47,7 @@ impl ProtocolService {
     ///
     /// `bearer` is the worker's credential, checked again at every look: one
     /// that ended while the claim waited gets no run. `body` is what the
-    /// worker says of its secrets and host files, `None` from an older one;
+    /// worker says of its secrets and `start` scripts, `None` from an older one;
     /// while it lacks something the claim waits its time and gets nothing,
     /// and the next claim says anew.
     ///

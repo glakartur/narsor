@@ -133,30 +133,28 @@ mint_token() {
     python3 "$KIND_DIR/dev-oidc.py" mint "$OIDC_DIR" --out "$TOKEN_FILE"
 }
 
+# A first catalogue for the owner's computer. An existing one stays: the owner
+# edits it.
 write_catalog() {
-    local dir="$STATE_DIR/catalog"
-    rm -rf -- "$dir"
-    mkdir -p -- "$dir"
-
-    cat >"$dir/profile-default.yaml" <<EOF
-version: 1
-harness: claude-code
-settings: {}
-skills: []
-secrets: []
-EOF
+    CATALOG_DIR="$STATE_DIR/catalog"
+    # An older version of this script kept ConfigMap keys, which are files
+    # without folders, in this place. They are moved aside, never deleted.
+    if [[ -d "$CATALOG_DIR" ]]; then
+        [[ -n "$(find "$CATALOG_DIR" -mindepth 1 -maxdepth 1 -type d -print -quit)" ]] && return
+        mv -- "$CATALOG_DIR" "$CATALOG_DIR.old-$(date +%s)"
+    fi
+    mkdir -p -- "$CATALOG_DIR/workflows" "$CATALOG_DIR/runtime"
     local workflow
     for workflow in "$REPO_ROOT"/workflows/*.yaml; do
         [[ "$(basename "$workflow")" == template.yaml ]] && continue
-        cp "$workflow" "$dir/workflow-$(basename "$workflow")"
+        cp "$workflow" "$CATALOG_DIR/workflows/"
     done
-    CATALOG_DIR="$dir"
+    printf 'base: %s\n' "$BASE_IMAGE" >"$CATALOG_DIR/runtime/runtime-runner.yaml"
 }
 
 deploy_server() {
     step "Deploying narsor-server"
     ensure_oidc_key
-    write_catalog
 
     kube create secret generic narsor-dev-oidc \
         --from-file=oidc-key.pem="$OIDC_DIR/oidc-key.pem" \
@@ -164,14 +162,10 @@ deploy_server() {
     kube create configmap narsor-server-proxy \
         --from-file=Caddyfile="$KIND_DIR/Caddyfile" \
         --dry-run=client -o yaml | kube apply -f -
-    kube create configmap narsor-catalog \
-        --from-file="$CATALOG_DIR" \
-        --dry-run=client -o yaml | kube apply -f -
-
     sed -e "s|SERVER_IMAGE|$SERVER_IMAGE|g" -e "s/narsor-user/$NAMESPACE/g" \
         "$KIND_DIR/server.yaml" | kube apply -f -
-    # The image reference changes with every build; a restart also re-reads
-    # the catalogue ConfigMap when the image stayed the same.
+    # A restart also re-reads the ConfigMaps and the Secret when the image
+    # stayed the same.
     kube rollout restart deployment/narsor-server >/dev/null
     kube rollout status deployment/narsor-server --timeout=180s
 }
@@ -214,7 +208,7 @@ deploy_controller() {
        \"value\": [\"/opt/narsor/bin/narsor-controller\", \"kubernetes\"]}
     ]" >/dev/null
     # The runtime bundle comes from the controller's environment; the task
-    # image from the record the owner publishes (no runtime file in the cluster).
+    # image from the catalogue that the owner approves.
     kube set env deployment/narsor-controller NARSOR_CONTROL_PLANE="$CONTROL_PLANE" \
         NARSOR_RUNTIME_BUNDLE="$RUNTIME_IMAGE" >/dev/null
     kube rollout status deployment/narsor-controller --timeout=180s
@@ -250,6 +244,7 @@ up() {
     deploy_server
     mint_token
     deploy_controller
+    write_catalog
 
     cat <<EOF
 
@@ -261,16 +256,19 @@ Narsor $RELEASE_VERSION runs in kind (context $CONTEXT, namespace $NAMESPACE).
   $BIN_DIR/narsor-cli controller list
 
 The token is valid for 12 h; deploy/kind/server.sh token makes a new one.
-Tasks wait until the owner publishes a task image: narsor-cli image build --runtime runner
---push $REGISTRY/narsor, with a runtime-runner.yaml whose base is,
-for example, $BASE_IMAGE.
+The server refuses new tasks until the owner approves a catalogue. A first one
+is in $CATALOG_DIR; edit it, then:
+
+  export NARSOR_CLIENT__CATALOG=$CATALOG_DIR
+  export NARSOR_CLIENT__IMAGE__REGISTRY=$REGISTRY/narsor
+  $BIN_DIR/narsor-cli catalog approve
 EOF
 }
 
 down() {
     kube delete deployment narsor-server --ignore-not-found
     kube delete service narsor-server --ignore-not-found
-    kube delete configmap narsor-server-config narsor-server-proxy narsor-catalog --ignore-not-found
+    kube delete configmap narsor-server-config narsor-server-proxy --ignore-not-found
     kube delete secret narsor-dev-oidc --ignore-not-found
     kube scale deployment narsor-controller --replicas=0 2>/dev/null || true
 }

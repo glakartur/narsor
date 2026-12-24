@@ -24,6 +24,7 @@ use narsor_protocol::controller::{
 use serde_json::{json, Value};
 
 use crate::automation_support::{always_queue, automation, write, CHECK_SCRIPT};
+use crate::environment_support::{approve, register_set};
 
 const QUEUE: &str = "jira-intake";
 const AUTOMATION: &str = "jira-new";
@@ -107,6 +108,7 @@ impl Fixture {
                 "sets/team/queues/intake.yaml",
                 "automations: [ci-green]\nmode: always\nschedule: {interval_secs: 300}\n",
             );
+            register_set(root, "team");
         })
     }
 
@@ -114,9 +116,9 @@ impl Fixture {
         let root =
             std::env::temp_dir().join(format!("narsor-obs-effects-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
-        let resolver = crate::environment_support::seeded_resolver(&root);
         write(&root, "workflows/triage.yaml", &triage_yaml());
         seed(&root);
+        let resolver = crate::environment_support::seeded_resolver(&root);
         let clock = Arc::new(ManualClock(Mutex::new(
             Utc.with_ymd_and_hms(2026, 11, 13, 12, 0, 0).unwrap(),
         )));
@@ -288,6 +290,7 @@ fn a_refused_request_creates_nothing_and_a_later_call_tries_again() {
         crate::environment_support::workflow_yaml("later"),
     )
     .unwrap();
+    approve(&fx.root);
     let created = fx.create(&run, unknown_workflow).unwrap();
     assert_eq!(created.outcome, ObserverEffectOutcome::Created);
     assert_eq!(fx.tasks(), 1);
@@ -357,6 +360,7 @@ fn a_set_run_creates_its_task_from_the_sets_workflow_first_then_the_local_one() 
 
     let from_set = fx.create(&run, review.clone()).unwrap();
     fs::remove_file(fx.root.join("sets/team/workflows/review.yaml")).unwrap();
+    approve(&fx.root);
     let local = fx.create(&run, review).unwrap();
     fx.finish(&run);
 
@@ -381,6 +385,8 @@ fn a_plain_name_finds_the_one_set_for_the_owner_but_never_another_set_for_a_set_
     write(&fx.root, "sets/ops/workflows/deploy.yaml", &yaml("deploy"));
     write(&fx.root, "sets/ops/workflows/lint.yaml", &yaml("lint"));
     write(&fx.root, "sets/team/workflows/lint.yaml", &yaml("lint"));
+    register_set(&fx.root, "ops");
+    approve(&fx.root);
     let request = |workflow: &str| -> CreateTaskRequest {
         serde_json::from_value(json!({"launch": {"workflow_id": workflow, "workflow_version": 1}}))
             .unwrap()
@@ -432,6 +438,7 @@ fn a_local_automation_run_names_a_set_workflow_by_its_qualified_name() {
             "sets/ops/workflows/deploy.yaml",
             &crate::environment_support::workflow_yaml("deploy"),
         );
+        register_set(root, "ops");
     });
     let run = fx.claim();
     let launch =

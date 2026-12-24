@@ -3,17 +3,17 @@
 //! the TUI's `R` and `n` use them (`/control/v1/repositories`, `/workflows`,
 //! `/capabilities`).
 //!
-//! Registering a repository by a path of the server's disk is a thing only
-//! the trusted local daemon does; any other server refuses it with the
-//! reason its capabilities give. A workflow file is read here and its text
+//! The listings are those of the approved catalogue. Adding and removing a
+//! repository changes the owner's folder and no server
+//! ([`add_repository`]). A workflow file is read here and its text
 //! validated by the server; a task always runs a catalogue workflow.
 
 use std::path::Path;
 
 use clap::Subcommand;
+use narsor_catalog_client::{Error, NewRepository, OwnerFolder, RepositoryChange};
 
 use crate::api::ApiClient;
-use crate::controller_protocol::CreateRepositoryRequest;
 use crate::domain::without_unsafe_chars;
 
 use super::commands::{CliError, Result};
@@ -25,7 +25,7 @@ use super::remote::failure;
 /// `narsor task repo …`.
 #[derive(Debug, Subcommand)]
 pub enum RepoCommand {
-    /// Lists the registered repositories, ordered by id.
+    /// Lists the repositories of the approved catalogue, ordered by id.
     List,
     /// Shows every registered field.
     Show {
@@ -33,7 +33,8 @@ pub enum RepoCommand {
         #[arg(value_name = "ID")]
         id: String,
     },
-    /// Registers a repository under an id workflows can name.
+    /// Registers a repository in your catalogue folder, under an id workflows
+    /// can name. It needs an approval (`catalog approve`).
     Add {
         /// The identifier a workflow writes in `globals.workspaces.<name>.repository`.
         #[arg(value_name = "ID")]
@@ -55,7 +56,8 @@ pub enum RepoCommand {
         #[arg(long, value_name = "TEXT")]
         description: Option<String>,
     },
-    /// Removes a repository from the registry.
+    /// Removes a repository from your catalogue folder. It needs an approval
+    /// (`catalog approve`).
     Remove {
         /// The repository identifier.
         #[arg(value_name = "ID")]
@@ -63,101 +65,82 @@ pub enum RepoCommand {
     },
 }
 
-/// Runs one `narsor task repo` command.
-pub async fn repo(client: &ApiClient, command: RepoCommand) -> Result<()> {
-    match command {
-        RepoCommand::List => {
-            let listing = client
-                .control_repositories()
-                .await
-                .map_err(|error| failure("Could not list the repositories", error))?;
-            if listing.repositories.is_empty() && listing.unreadable.is_empty() {
-                println!("No repositories registered.");
-                return Ok(());
-            }
-            if !listing.repositories.is_empty() {
-                println!("{}", repository_header());
-                for repository in &listing.repositories {
-                    println!("{}", repository_row(repository));
-                }
-            }
-            if listing.unreadable.is_empty() {
-                return Ok(());
-            }
-            // Like `narsor repo list`: what loaded is shown, what did not is
-            // named, and the exit code says the registry is not whole.
-            for unreadable in &listing.unreadable {
-                eprintln!("{}", without_unsafe_chars(unreadable));
-            }
-            Err(CliError::failure(format!(
-                "{} registry entr(y/ies) could not be read; they are named above.",
-                listing.unreadable.len()
-            )))
-        }
-        RepoCommand::Show { id } => {
-            let listing = client
-                .control_repositories()
-                .await
-                .map_err(|error| failure("Could not read the repository registry", error))?;
-            let entry = listing
-                .repositories
-                .iter()
-                .find(|repository| repository.id == id)
-                .ok_or_else(|| {
-                    CliError::failure(format!("Repository '{id}' is not registered."))
-                })?;
-            println!("Repository:     {}", entry.id);
-            println!("Name:           {}", entry.name);
-            println!("Provider:       {}", entry.provider);
-            println!("Remote:         {}", entry.remote);
-            println!(
-                "Default branch: {}",
-                entry.default_branch.as_deref().unwrap_or("-")
-            );
-            println!(
-                "Description:    {}",
-                entry.description.as_deref().unwrap_or("-")
-            );
-            Ok(())
-        }
-        RepoCommand::Add {
-            id,
-            remote,
-            name,
-            provider,
-            default_branch,
-            description,
-        } => {
-            let added = client
-                .control_add_repository(&CreateRepositoryRequest {
-                    id,
-                    remote,
-                    name,
-                    provider,
-                    default_branch,
-                    description,
-                })
-                .await
-                .map_err(|error| failure("Could not register the repository", error))?;
-            println!(
-                "Registered repository '{}' -> {}",
-                without_unsafe_chars(&added.id),
-                without_unsafe_chars(&added.remote)
-            );
-            Ok(())
-        }
-        RepoCommand::Remove { id } => {
-            let removed = client
-                .control_remove_repository(&id)
-                .await
-                .map_err(|error| failure(&format!("Could not remove repository '{id}'"), error))?;
-            println!(
-                "Removed repository '{}'.",
-                without_unsafe_chars(&removed.id)
-            );
-            Ok(())
+/// `repo list`: the repositories of the approved catalogue.
+pub async fn list_repositories(client: &ApiClient) -> Result<()> {
+    let listing = client
+        .control_repositories()
+        .await
+        .map_err(|error| failure("Could not list the repositories", error))?;
+    if listing.repositories.is_empty() && listing.unreadable.is_empty() {
+        println!("No repositories registered.");
+        return Ok(());
+    }
+    if !listing.repositories.is_empty() {
+        println!("{}", repository_header());
+        for repository in &listing.repositories {
+            println!("{}", repository_row(repository));
         }
     }
+    if listing.unreadable.is_empty() {
+        return Ok(());
+    }
+    // Like `narsor repo list`: what loaded is shown, what did not is
+    // named, and the exit code says the registry is not whole.
+    for unreadable in &listing.unreadable {
+        eprintln!("{}", without_unsafe_chars(unreadable));
+    }
+    Err(CliError::failure(format!(
+        "{} registry entr(y/ies) could not be read; they are named above.",
+        listing.unreadable.len()
+    )))
+}
+
+/// `repo show`: one repository of the approved catalogue.
+pub async fn show_repository(client: &ApiClient, id: &str) -> Result<()> {
+    let listing = client
+        .control_repositories()
+        .await
+        .map_err(|error| failure("Could not read the repository registry", error))?;
+    let entry = listing
+        .repositories
+        .iter()
+        .find(|repository| repository.id == id)
+        .ok_or_else(|| CliError::failure(format!("Repository '{id}' is not registered.")))?;
+    println!("Repository:     {}", entry.id);
+    println!("Name:           {}", entry.name);
+    println!("Provider:       {}", entry.provider);
+    println!("Remote:         {}", entry.remote);
+    println!(
+        "Default branch: {}",
+        entry.default_branch.as_deref().unwrap_or("-")
+    );
+    println!(
+        "Description:    {}",
+        entry.description.as_deref().unwrap_or("-")
+    );
+    Ok(())
+}
+
+/// What a command prints after a change in the owner's folder.
+pub(super) const APPROVAL_NEEDED: &str = "The instance does not have this change before an \
+     approval: `narsor-cli catalog approve`.\n";
+
+/// `repo add`: a new file in the owner's folder. Gives the text to print.
+pub fn add_repository(folder: &OwnerFolder, repository: NewRepository) -> Result<String> {
+    edited("Registered", folder.add_repository(repository))
+}
+
+/// `repo remove`, as [`add_repository`].
+pub fn remove_repository(folder: &OwnerFolder, id: &str) -> Result<String> {
+    edited("Removed", folder.remove_repository(id))
+}
+
+fn edited(what: &str, change: std::result::Result<RepositoryChange, Error>) -> Result<String> {
+    let change = change.map_err(|error| CliError::failure(error.to_string()))?;
+    Ok(format!(
+        "{what} repository '{}' ({}) in {}.\n{APPROVAL_NEEDED}",
+        change.id, change.remote, change.folder
+    ))
 }
 
 /// `narsor task workflows` — the workflows a task can be created from.

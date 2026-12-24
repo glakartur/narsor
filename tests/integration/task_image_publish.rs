@@ -1,7 +1,8 @@
-//! Publishing the task image (U4, AE6): a controller that runs images
-//! reports so in its heartbeat, new tasks wait until a record is published,
-//! and the publication starts them. The owner API and the controller routes
-//! over HTTP in front of a real `ProtocolService` over a seeded catalogue.
+//! The task image of the approved catalogue: a controller that runs images
+//! reports so in its heartbeat, new tasks wait until the owner approves a
+//! version with an image, and the approval starts them. The owner API and the
+//! controller routes over HTTP in front of a real `ProtocolService` over a
+//! seeded catalogue.
 
 use std::fs;
 use std::path::PathBuf;
@@ -14,13 +15,19 @@ use narsor_controller_client::ControllerClient;
 use narsor_engine::auth::{ControllerCredential, ControllerKey};
 use narsor_engine::controller_protocol::{
     CreateEnrollmentRequest, HeartbeatRequest, ImageCapability, ImageUser, ProtocolService,
-    PublishTaskImageRequest, TaskImageRecord,
+    TaskImageRecord,
 };
 use narsor_engine::domain::TaskId;
 use narsor_engine::orchestration::{ControlPlane, QueueReason};
 use narsor_engine::persistence::ServerStatePaths;
-use narsor_protocol::controller::{CreateTaskRequest, LaunchRequest, RuntimeKind};
+use narsor_protocol::controller::{
+    ActiveRuntime, ActiveRuntimeQuery, CatalogueCommitRequest, CreateTaskRequest, LaunchRequest,
+    RuntimeKind,
+};
 use narsor_server::api::{start_with_services, ApiHandle, ApiServices};
+
+use crate::automation_support::write;
+use crate::environment_support::catalogue_of;
 
 const DIGEST: &str = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
@@ -37,6 +44,7 @@ impl Drop for TempRoot {
 /// an owner client and an enrolled controller that holds the lease.
 struct Fixture {
     _root: TempRoot,
+    state: PathBuf,
     service: Arc<ProtocolService>,
     server: ApiHandle,
     owner: ApiClient,
@@ -44,6 +52,12 @@ struct Fixture {
 }
 
 impl Fixture {
+    /// What the server answers the controller for the default profile.
+    async fn active(&self) -> ActiveRuntime {
+        let query = ActiveRuntimeQuery::default();
+        self.controller.active_runtime(&query).await.unwrap()
+    }
+
     async fn new() -> Self {
         let root = std::env::temp_dir().join(format!("narsor-task-image-{}", uuid::Uuid::new_v4()));
         let state = root.join("state");
@@ -54,13 +68,11 @@ impl Fixture {
             ControlPlane::new(ServerStatePaths::new(&state)),
             crate::environment_support::seeded_resolver(&state),
         ));
-        let server = start_with_services(
-            catalog,
-            ApiServices {
-                control: Some(Arc::clone(&service)),
-                ..ApiServices::default()
-            },
-        )
+        let server = start_with_services(ApiServices {
+            control: Some(Arc::clone(&service)),
+            catalogue: Some(crate::environment_support::store(&state)),
+            ..ApiServices::default()
+        })
         .await
         .expect("start the server");
         let url = format!("http://{}", server.addr());
@@ -87,11 +99,30 @@ impl Fixture {
         );
         Self {
             _root: TempRoot(root),
+            state,
             service,
             server,
             owner,
             controller,
         }
+    }
+
+    /// The owner approves the catalogue with the image `record` of `kind`.
+    async fn approve_image(&self, kind: RuntimeKind, record: &TaskImageRecord) {
+        let definition = format!("runtime/{}.yaml", kind.definition_name());
+        write(&self.state, &definition, "base: debian:trixie-slim\n");
+        let (mut content, files) = catalogue_of(&self.state);
+        let status = self.owner.catalogue_status().await.unwrap();
+        if let Some(active) = &status.active {
+            content.images = active.content.images.clone();
+        }
+        content.images.insert(kind, record.clone());
+        let request = CatalogueCommitRequest {
+            expected: status.active_id().cloned(),
+            content,
+            files,
+        };
+        self.owner.commit_catalogue(&request).await.unwrap();
     }
 
     async fn report(&self, capability: ImageCapability) {
@@ -147,7 +178,7 @@ fn record() -> TaskImageRecord {
 }
 
 #[tokio::test]
-async fn a_task_waits_for_the_first_publication_and_starts_with_it() {
+async fn a_task_waits_for_the_first_image_and_starts_with_its_approval() {
     let fixture = Fixture::new().await;
     let user = ImageUser {
         uid: 1000,
@@ -167,39 +198,23 @@ async fn a_task_waits_for_the_first_publication_and_starts_with_it() {
         .expect("the status");
     assert_eq!(status.record, None);
     assert_eq!(status.target, Some(ImageCapability::Registry { user }));
-    assert_eq!(fixture.controller.task_image().await.unwrap(), None);
+    assert_eq!(fixture.active().await.image, None);
 
     // The automations' image is another record: the task still waits.
-    let for_automations = PublishTaskImageRequest {
-        expected_generation: None,
-        record: record(),
-    };
     fixture
-        .owner
-        .publish_task_image(RuntimeKind::Automation, &for_automations)
-        .await
-        .expect("publish for the automations");
+        .approve_image(RuntimeKind::Automation, &record())
+        .await;
     assert_eq!(
         fixture.reason("task-waits"),
         Some(QueueReason::TaskImageMissing)
     );
 
-    let published = fixture
-        .owner
-        .publish_task_image(
-            RuntimeKind::Runner,
-            &PublishTaskImageRequest {
-                expected_generation: None,
-                record: record(),
-            },
-        )
-        .await
-        .expect("publish");
+    fixture.approve_image(RuntimeKind::Runner, &record()).await;
 
     assert_eq!(fixture.reason("task-waits"), Some(QueueReason::Admitted));
     assert_eq!(
-        fixture.controller.task_image().await.unwrap(),
-        Some(published)
+        fixture.active().await.image.map(|image| image.record),
+        Some(record())
     );
     drop(fixture.server);
 }
@@ -212,10 +227,7 @@ async fn a_controller_that_runs_no_images_starts_tasks_without_a_record() {
 
     assert_eq!(fixture.reason("task-process"), Some(QueueReason::Admitted));
     assert_eq!(
-        fixture
-            .service
-            .published_task_image(RuntimeKind::Runner)
-            .unwrap(),
+        fixture.service.published_task_image(RuntimeKind::Runner),
         None
     );
 }
@@ -244,15 +256,7 @@ async fn a_task_gets_no_secret_of_the_automations_components() {
     ] {
         let mut record = record();
         record.components = serde_json::from_value(components.into()).unwrap();
-        let request = PublishTaskImageRequest {
-            expected_generation: None,
-            record,
-        };
-        fixture
-            .owner
-            .publish_task_image(kind, &request)
-            .await
-            .expect("publish");
+        fixture.approve_image(kind, &record).await;
     }
     let spec = TaskLaunchSpec::for_controller(
         "wf",
@@ -265,12 +269,12 @@ async fn a_task_gets_no_secret_of_the_automations_components() {
         },
     );
 
-    let published = fixture.controller.task_image().await.unwrap().unwrap();
+    let active = fixture.active().await;
     let environment = assemble(
         &spec,
-        &crate::environment_support::kubernetes_environment(&fixture._root.0),
+        &crate::environment_support::kubernetes_environment(),
         &crate::environment_support::KUBERNETES_CAPABILITY,
-        Some(&published.record),
+        &active,
     )
     .expect("the environment");
 

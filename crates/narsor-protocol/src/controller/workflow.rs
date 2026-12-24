@@ -45,7 +45,6 @@ pub struct WorkflowInputView {
 pub enum WorkflowSource {
     BuiltIn,
     Catalog,
-    User,
 }
 
 /// One workflow a task may be created from.

@@ -28,12 +28,14 @@ use tokio::signal::unix::{signal, SignalKind};
 
 use crate::api::{ApiHandle, ApiServices, ServerSecurity};
 use crate::auth_gate::NetworkAuth;
+use crate::catalogue::CatalogueStore;
 use crate::local_controller::{controller_program, LocalController, LocalControllerSettings};
 use crate::observer_worker::{
     follow_placement, worker_program, ObserverPlan, ObserverWorker, ObserverWorkerSettings,
 };
 use crate::settings::{LocalControllerPlan, ServerSettings};
 use narsor_engine::auth::{OidcVerifier, OwnerStore, SecurityPlan, StartupOwnership};
+use narsor_engine::catalogue::CatalogueHandle;
 use narsor_engine::config::{local_controller, Resolved, SettingKey};
 use narsor_engine::controller_protocol::{
     AutoResumePass, ProtocolConfig, ProtocolService, SlotReleaseTimings, WorkerPlacement,
@@ -43,7 +45,6 @@ use narsor_engine::launch::{CatalogLaunchResolver, HarnessDefaults};
 use narsor_engine::observers::ObserverStore;
 use narsor_engine::orchestration::ControlPlane;
 use narsor_engine::persistence::{DaemonInfo, DefaultHarnessSelector};
-use narsor_engine::workflows::WorkflowResolver;
 
 use narsor_shared::automation_secrets::AutomationSecretsDir;
 use narsor_shared::cli_error::{CliError, Result};
@@ -144,12 +145,17 @@ pub async fn run_daemon(config: &Resolved, settings: ServerSettings) -> Result<(
                 CliError::failure(format!("could not load default harness selection: {error}"))
             })?,
     );
-    // Tasks resolve against the same catalogue and start on the same live
+    // Tasks resolve against the approved catalogue and start on the same live
     // default harness a local harnessless step would use; their runners
     // follow it afterwards, through the control plane's answers (U7).
+    let catalogue = Arc::new(CatalogueStore::open(paths.clone()).map_err(|error| {
+        CliError::failure(format!("could not open the approved catalogue: {error}"))
+    })?);
+    if let Err(reason) = catalogue.snapshot().approved() {
+        tracing::warn!("daemon: {reason}; no task starts before that");
+    }
     let launch = Arc::new(CatalogLaunchResolver::new(
-        config.catalog_dir(),
-        WorkflowResolver::new(config.catalog_dir()),
+        Arc::clone(&catalogue) as Arc<dyn CatalogueHandle>,
         owner_defaults,
         Arc::clone(&selector) as Arc<dyn HarnessDefaults>,
     ));
@@ -179,10 +185,6 @@ pub async fn run_daemon(config: &Resolved, settings: ServerSettings) -> Result<(
         .as_ref()
         .map(|plan| crate::bootstrap::register(&control, plan));
     let _scheduler = spawn_periodic_admission(Arc::clone(&control));
-    // The shared catalog sets: a loop of its own, since a fetch can take
-    // minutes (KTD9).
-    let catalog_sets = catalog_sets(config, &paths, &automation_secrets);
-    let _catalog_sets_loop = crate::catalog_sets::spawn_loop(Arc::clone(&catalog_sets));
     // The platform admin's status route and the gateway's sleep status, on
     // the internal listener only.
     let gateway_secret = Arc::new(crate::gateway_secret::GatewaySecret::new(
@@ -204,19 +206,17 @@ pub async fn run_daemon(config: &Resolved, settings: ServerSettings) -> Result<(
                 Arc::clone(auth),
                 gateway_secret,
                 observers_enabled,
-                Some(Arc::clone(&catalog_sets)),
             )),
         ),
         ServerSecurity::Trusted { .. } => None,
     };
 
     let api_handle = crate::api::serve(
-        config.catalog_dir().to_path_buf(),
         ApiServices {
             harness_selector: Some(selector),
             control: Some(Arc::clone(&control)),
             local_launch: Some(launch),
-            catalog_sets: Some(catalog_sets),
+            catalogue: Some(catalogue),
             internal_routes,
             oidc_client,
             local_controller_listener: local_controller_plan
@@ -335,7 +335,7 @@ pub async fn run_daemon(config: &Resolved, settings: ServerSettings) -> Result<(
 }
 
 /// The directory with the automations' secrets, for the server's own worker,
-/// its local controller and the fetch of catalog sets. The default one is
+/// and its local controller. The default one is
 /// created here, before any of them starts: the worker refuses a missing
 /// directory. A configured one is the owner's to create.
 pub fn prepare_automation_secrets(config: &Resolved) -> Result<AutomationSecretsDir> {
@@ -360,7 +360,6 @@ fn local_controller_settings(
     config_args.extend(local_controller::default_args(
         plan.network_server,
         &config.list(SettingKey::LocalWorkspaceRoots),
-        config.catalog_dir(),
         automation_secrets.dir(),
     ));
     Ok(LocalControllerSettings {
@@ -537,32 +536,6 @@ pub fn run_periodic_pass(control: &ProtocolService) -> AutoResumePass {
     // records the runs no worker finished in time as lost.
     control.observer_pass();
     resumed
-}
-
-/// The shared catalog sets of the server's catalogue: fetched with git in a
-/// HOME of their own under the server's state, with the fetch secrets of
-/// `automation_secrets` (read whether the observer worker is on or not,
-/// KTD7).
-fn catalog_sets(
-    config: &Resolved,
-    paths: &narsor_engine::persistence::ServerStatePaths,
-    automation_secrets: &AutomationSecretsDir,
-) -> Arc<crate::catalog_sets::CatalogSets> {
-    let status_dir = paths.catalog_sets_dir();
-    // The git HOME, the SSH host keys and the SSH key copies live beside the
-    // set statuses (on the state volume in Kubernetes, so host keys survive
-    // a restart); no name ends in `.json`, so none is read as a status.
-    let git = narsor_engine::catalog_sets::SetGitFiles::under(&status_dir);
-    let fetcher = narsor_engine::catalog_sets::GitSetFetcher::new(git.clone());
-    crate::catalog_sets::CatalogSets::new(
-        narsor_engine::catalog_sets::SetSync::new(
-            config.catalog_dir(),
-            Arc::new(fetcher),
-            Some(automation_secrets.dir().to_path_buf()),
-            status_dir,
-        ),
-        git,
-    )
 }
 
 /// The server's security from its checked `plan` (U7).

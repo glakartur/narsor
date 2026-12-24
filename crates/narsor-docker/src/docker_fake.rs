@@ -6,9 +6,8 @@
 //!
 //! It keeps images and containers in memory, records every call, and can be
 //! told to fail: an unavailable or rootless daemon, a daemon that stops
-//! answering, failing builds, a hook that runs inside a build and one that
-//! runs before every call (to make them slow or to wait on the test). It
-//! hands the container events a test emits to whoever follows them, and can
+//! answering, failing builds, and a hook that runs before every call (to
+//! make it slow or to wait on the test). It hands the container events a test emits to whoever follows them, and can
 //! end that stream.
 //!
 //! With [`FakeDocker::run_programs`] a started container also runs its
@@ -58,14 +57,12 @@ enum FeedItem {
     End,
 }
 
-type BuildHook = Arc<dyn Fn(&BuildRequest) + Send + Sync>;
 type CallHook = Arc<dyn Fn(&DockerCall) + Send + Sync>;
 
 /// The in-memory Docker. Cheap to share behind an `Arc`.
 #[derive(Default)]
 pub struct FakeDocker {
     state: Mutex<FakeState>,
-    build_hook: Mutex<Option<BuildHook>>,
     call_hook: Mutex<Option<CallHook>>,
     /// The events and stream ends emitted and not yet delivered.
     feed: Mutex<VecDeque<FeedItem>>,
@@ -222,15 +219,6 @@ impl FakeDocker {
     /// Pulls fail with `error` (`None` lets them succeed again).
     pub fn fail_pulls_with(&self, error: Option<DockerError>) {
         self.lock().pull_failure = error;
-    }
-
-    /// Runs `hook` inside every build, outside the fake's lock, before the
-    /// image appears: a test can sleep or wait on a channel in it.
-    pub fn on_build(&self, hook: impl Fn(&BuildRequest) + Send + Sync + 'static) {
-        *self
-            .build_hook
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(hook));
     }
 
     /// Runs `hook` before every call, outside the fake's lock: a test can
@@ -497,16 +485,7 @@ impl DockerTransport for FakeDocker {
     }
 
     fn build_image(&self, request: &BuildRequest) -> DockerResult<ImageInfo> {
-        drop(self.begin(DockerCall::BuildImage(request.clone()))?);
-        let hook = self
-            .build_hook
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        if let Some(hook) = hook {
-            hook(request);
-        }
-        let mut state = self.lock();
+        let mut state = self.begin(DockerCall::BuildImage(request.clone()))?;
         if let Some(error) = &state.build_failure {
             return Err(error.clone());
         }

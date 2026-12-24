@@ -60,7 +60,7 @@ impl ContractTarget for LocalDockerTarget {
         let program = stub_runner::install(&scratch.join("bin"));
         let docker = Arc::new(FakeDocker::new());
         docker.run_programs();
-        // The image a one-shot build left in the daemon and published.
+        // The image that the build of an approval left in the daemon.
         let image = docker.add_image("narsor-task-image:contract", BTreeMap::new());
         Some(Self {
             docker,
@@ -83,18 +83,11 @@ impl ContractTarget for LocalDockerTarget {
             &self.program,
         );
         config.docker = Some(transport.clone());
-        let catalog = self.scratch.join("catalog");
-        fs::create_dir_all(&catalog).unwrap();
-        config.environment = Some(crate::environment_support::local_environment(
-            &catalog,
-            Vec::new(),
-        ));
         config.container_mode = Some(ContainerMode {
-            images: TaskImages::new(transport, &state, Some(&state_root)),
+            images: TaskImages::new(transport, &state),
             secrets: SecretStore::of(&state),
             state_root,
             user,
-            host_home: None,
             config_file: None,
             runner_args: Vec::new(),
             automation_secrets: None,

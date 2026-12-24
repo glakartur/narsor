@@ -4,6 +4,138 @@ This page tells you what to do before and after an update that changes the
 protocol between the processes or the stored data. Updates that are not
 listed here need no special order.
 
+## Update to the approved catalogue only
+
+The server reads catalogue files only from the versions that you approve, and
+every route that changed a single item is gone. **Until the first approval the
+instance refuses new tasks, and tasks that wait stay in the queue.** Nothing is
+converted.
+
+### What changes
+
+| Area | Before | After |
+|---|---|---|
+| `server.catalog` | The folder that the server read, by default the root | **Breaking:** not read; a warning at start. Move the value to `client.catalog`. |
+| `client.catalog` not set | The folder of `server.catalog` | `catalog` below `global.root` |
+| `~/.config/narsor/workflows/` | A second place for workflows | **Breaking:** not read. Move the files to `workflows/` of your catalogue folder. |
+| A task without an approved catalogue | Used `server.catalog` | A new task is refused with ``no catalogue is approved on this instance yet: approve one with `narsor-cli catalog approve` ``. A task that exists waits with `waiting for an approved catalogue (narsor-cli catalog approve)`. |
+| Catalog sets | The server fetched them every day with the `secret` of the registration | Your computer fetches them with your own git access. `secret` is not used for a fetch. |
+| `/control/v1/catalog-sets` and its routes, `PUT` of `/control/v1/task-image` and `/control/v1/automation-image`, `POST` and `DELETE` of `/control/v1/repositories` | Changed one item | **Breaking:** unknown routes (`404` or `405`) |
+| `narsor-controller local image check`, `build` | Checked and built an image | **Breaking:** gone. `narsor-cli catalog check` and `catalog approve` |
+| Images with only the label `io.narsor.controller` | Removed by the controller when nothing used them | Never removed by Narsor |
+| Instance chart: `narsor-catalog` | Seeded, and copied at each start of the server | Not rendered and not read. An existing one stays in the cluster. |
+| Instance chart: `server.catalogInit` | Resources of the init container `catalog` | `server.secretsInit`, of the init container `observer-secrets`. The old value is ignored. |
+| Instance chart: `catalog.files` | Extra keys of `narsor-catalog` | Ignored |
+| Request body that a proxy must let through | No requirement | 48 MiB, for an approval (see [the proxy rules](server.md#network-mode)). The gateway chart sets it for ingress-nginx. |
+| Role of the Kubernetes controller | Could read events | Cannot: it never did |
+| Example admission rules | No rule for ConfigMaps | The controller creates and deletes only `narsor-component-*`, and a task Pod mounts only these. The older examples accept the component files, but do not limit the controller. |
+| `frontend` install role | Also `narsor-controller` | `narsor`, `narsor-cli`, `narsor-web`. The installer leaves an existing `narsor-controller` in place: delete it when no server runs on that computer. |
+
+### Before the update
+
+1. Save the catalogue of the instance. On your own computer or a server, it is
+   the folder of `server.catalog`. On Kubernetes, copy it from the volume of the
+   server, where it has the layout of a catalogue folder, also with the
+   repositories of `repo add`:
+
+   ```bash
+   mkdir -p ~/.narsor/catalog
+   kubectl -n narsor-u-alice exec deploy/narsor-server -c server -- \
+     tar -C /var/lib/narsor/catalog --exclude=./sets -cf - . | tar -C ~/.narsor/catalog -xf -
+   ```
+
+2. Copy your runtime files (`runtime/`) from your computer into the same folder.
+3. Delete a `sets/` folder from it. A folder of an owner has only the
+   registration, `catalog-sets.yaml`.
+
+### Update order
+
+1. Update the server, the controllers and the clients together: the versions
+   cannot be mixed.
+2. When your cluster uses the example admission rules, install the current ones
+   (see [Cluster contract](cluster-contract.md)).
+3. In the configuration of your computer, set `client.catalog` to your folder and
+   delete `server.catalog`. When neither was set, the catalogue was the root
+   itself: move `workflows/`, `profiles/`, `repositories/`, `automations/`,
+   `queues/`, `runtime/` and `catalog-sets.yaml` to `catalog/` below it.
+4. For values of your own in the instance chart, rename `server.catalogInit` to
+   `server.secretsInit` and delete `catalog.files`.
+5. Make the first approval:
+
+   ```console
+   $ narsor-cli catalog check           # asks for your consent to fetch the sets
+   $ narsor-cli catalog approve --sets
+   ```
+
+   The approval refuses a file that cannot be used, and names it. Correct it,
+   then approve again. It also builds the images: the instance does not take over
+   the images that were published before.
+
+The waiting tasks and the queues go on by themselves.
+
+### After the update
+
+Delete what nothing reads any more, after the first approval:
+
+| Where | What |
+|---|---|
+| Computer of the server, `{state}/narsor-server/` | `task-image.json`, `automation-image.json`, `catalog-sets/` |
+| Your computer, `{state}/` | `narsor-image/` |
+| Kubernetes | `kubectl -n narsor-u-alice delete configmap narsor-catalog`; `catalog/` on the volume of the server |
+| The Docker daemon of a local controller | Old images, when no task uses them: `docker image ls --filter label=io.narsor.controller` lists them |
+
+A container of a task that exists can still need an old image. Refresh the
+environment of such a task before you delete its image
+(`narsor-cli task refresh-env <task>`).
+
+### Rollback
+
+Before you delete anything of the table above, install the older version and
+restore `server.catalog`. The older version reads its folder and its published
+images again, and ignores the approved versions. A task that was created or
+refreshed after the update keeps the image of its environment.
+
+## Update to the approval in the terminal
+
+`narsor-cli` compares your catalogue folder with the approved catalogue,
+builds the images and activates both together. See
+[`catalog`](../user/cli.md#catalog).
+
+| Before | After |
+|---|---|
+| `narsor-cli image check` | **Breaking:** gone. `catalog check` looks for new versions, and `catalog diff` has the exit code `3` when something waits. |
+| `narsor-cli image build`, `image publish` | **Breaking:** gone. `catalog approve` builds and activates. It needs a terminal. The registry of `--push` is the setting `client.image.registry`. |
+| `narsor-cli image skip` | **Breaking:** gone. The answer `s` in `catalog approve` |
+| `narsor-cli catalog-set list`, `update`, `check` | **Breaking:** gone. `catalog status`, `catalog check`, `catalog approve --sets` |
+| `narsor-cli catalog-set forget-host-key` | **Breaking:** gone. The problem of the set names an `ssh-keygen -R` command. |
+| `narsor-cli repo add` and `repo remove` changed the instance | **Breaking:** they change your folder, and the change needs an approval. |
+
+A build that waits for publication from `image build` is not taken over:
+publish it before the update, or approve the catalogue after it.
+
+## Update to component files from the server
+
+The controller gets the profile, the published image and the files of the
+components from the server, in one answer, and reads no catalogue of its own.
+
+| Area | Before | After |
+|---|---|---|
+| `home` of a component | Copied files of the controller's computer | **Breaking:** refused. Put the files in the folder `files/` of the component and copy them in a [`start` script](../user/local-docker.md#the-start-script-and-its-files). |
+| Published image with `home` | Copied the files | **Breaking:** the record is not readable. Publish an image without `home` before the update. |
+| `controller.local.catalog` | The controller's catalogue directory | Not read |
+| `catalog_dir` of `backend.yaml` | The mount of `narsor-catalog` | **Breaking:** the controller does not start. Delete the key. |
+| Rights of the Kubernetes controller | None on ConfigMaps | `list`, `create` and `delete`; without them no task whose component has files starts |
+| A profile edit in `narsor-catalog` | Reached the controller without a restart | Restart `narsor-server` |
+| A local controller for a server on another machine | Ran with restrictions | **Breaking:** refused at start (see [An external local controller](server.md#an-external-local-controller)) |
+| `controller.local.remote_repositories` | Chose which repository addresses such a controller cloned | Not read |
+| `--remote-repositories`, `--accept-host-home` and `--allow-env` of `narsor-controller local` | Options of such a controller | **Breaking:** unknown options; the controller does not start. Delete them from your start command. |
+| `narsor-cli repository-address` | Approved the repository addresses of such a controller | **Breaking:** the command is gone. Delete `repository-addresses.json` and the folder `environments/` in `{state_root}/narsor-controller-local/`; nothing reads them. |
+
+Update the server, the controllers and the runtime image together: an older
+controller asks for a route that is gone, so its tasks do not start. On
+Kubernetes, delete `catalog_dir` from `backend.yaml` before you start the new
+controller; the chart does not change that ConfigMap after the installation.
+
 ## Update to the repository credential for the task's git
 
 A repository's `git_credential` is now the git access of the whole task to
@@ -54,12 +186,6 @@ hand.
 > the update until you publish `runtime-automation` and store its values.
 > Nothing counts as a failure during this time. Tasks that run continue, and
 > new tasks use the published task image.
->
-> **Exception:** if a component of the published image copies host files
-> (`home`, Docker mode only), new tasks and refreshed tasks **do not start**
-> while the old `runtime.yaml` is in the catalogue. The controller needs the
-> new files to confirm the host files. Do step 1 of
-> [After the update](#after-the-update) immediately.
 
 ### What changes
 
@@ -68,8 +194,8 @@ hand.
 | Definition | `{catalog}/runtime/runtime.yaml` with `task_image` | `runtime-runner.yaml`, `runtime-automation.yaml` and one `components/<name>/component.yaml` for each component (see [The runtime definitions](../user/local-docker.md#the-runtime-definitions)). **Breaking:** a `runtime.yaml` that is still there is refused, also next to the new files. |
 | `task_image.secrets` | Secrets for every task | A component with only a secret |
 | `tools` in `runtime.yaml` and in a profile | Tool images | **Breaking:** refused. Use a component, or a base image that has the tool. |
-| Script of a catalog set | `install: { set: team/glab/install.sh }` | The name `team/glab` in `components`. The set must supply a `component.yaml`, without `home`. |
-| New secret of a set component | Not possible | Needs your consent in a manual check (see [Changes of catalog sets](../user/task-image.md#changes-of-catalog-sets)) |
+| Script of a catalog set | `install: { set: team/glab/install.sh }` | The name `team/glab` in `components`. The set must supply a `component.yaml`. |
+| New secret of a set component | Not possible | Needs your consent in a manual check (see [Consent](../user/cli.md#consent)) |
 | Image of automation scripts | The task image | The image of `runtime-automation` |
 | `narsor-cli` for scripts in the Docker mode | The component `narsor-cli` of the task image | Narsor supplies it. **Breaking:** the component is refused. The install role `server` installs `narsor-cli`. |
 | `narsor-cli image build`, `publish`, `skip` | No runtime | **Breaking:** `--runtime runner` or `--runtime automation` is required. |
@@ -77,7 +203,7 @@ hand.
 | `--runtime <FILE>` of `image check` and `image build` | Named the definition file | **Breaking:** `--definition <FILE>`, together with `--runtime <RUNTIME>` |
 | `narsor-cli secret set <name>` (and `narsor-controller local secret set`) | Wrote to the token store | **Breaking:** `--runtime` is required. `automation` writes to the secrets directory of the automations. |
 | `server.observer.secrets_dir` empty | No secrets | `{state}/narsor-automation-secrets`, for the automations and for the fetch secrets of catalog sets |
-| Component secrets for scripts | None | Every script gets the secrets and host files of `runtime-automation` |
+| Component secrets for scripts | None | Every script gets the secrets of `runtime-automation` |
 | Local process mode, `placement: server` | Tasks also got the component secrets of a published image | Tasks get only the secrets of their profile and Git. Scripts get only those of their `automation.yaml`. |
 | Changed automation secret on Kubernetes | Applied to the next worker Pod | Reaches the next script; do not delete the Pod |
 
@@ -112,7 +238,8 @@ order:
    |---|---|
    | `task_image.base` | `base` of both runtime files |
    | the names of the components | `components` of `runtime-runner.yaml`, and of `runtime-automation.yaml` for those that your scripts call |
-   | `install`, `version`, `secrets`, `home` of a component | `components/<name>/component.yaml` |
+   | `install`, `version`, `secrets` of a component | `components/<name>/component.yaml` |
+   | `home` of a component | the folder `files/` and a `start` script (see [The start script and its files](../user/local-docker.md#the-start-script-and-its-files)) |
    | each entry of `task_image.secrets` | a component with only this secret |
    | the component `narsor-cli` | nothing: delete it |
    | `tools` | a component for each tool |
@@ -241,8 +368,8 @@ Catalog sets and task clones accept `https://` and SSH remotes to any host,
 with a token, a user name and password, or an SSH key (see
 [Git access](../user/catalogue.md#git-access)). A local controller that
 serves a server on another machine makes a task wait for your approval of
-each repository address (see
-[Repository addresses](server.md#repository-addresses)). Nothing is
+each repository address (a later version refuses such a server: see
+[Update to component files from the server](#update-to-component-files-from-the-server)). Nothing is
 migrated: a token secret keeps working as it is.
 
 ### What changes
@@ -325,7 +452,7 @@ tasks while Docker does not answer, and those starts fail as before.
 
 The task image is no longer read from the catalogue of the instance. The
 owner builds it on their own computer and publishes it through the server
-(see [The runtime images: check, build and publish](../user/task-image.md)).
+(see [The runtime images](../user/task-image.md)).
 The definition and the `image` commands below have another form after the
 [update to separate runtimes](#update-to-separate-runtimes-for-tasks-and-automations).
 The runtime bundle of Kubernetes task Pods comes from the Narsor release.
@@ -1288,8 +1415,7 @@ runs.
 ### The catalogue in a ConfigMap
 
 The `runtime.yaml` key of a catalogue ConfigMap now maps to
-`runtime/runtime.yaml` (see
-[The catalogue in a ConfigMap](../user/catalogue.md#the-catalogue-in-a-configmap)).
+`runtime/runtime.yaml`.
 If you keep your own copy of the init script, change that mapping. Also make
 the script delete `{catalog}/runtime.yaml` before the copy, as it already
 empties `automations/` and `queues/`. Otherwise, on a catalogue that
@@ -1619,6 +1745,10 @@ old installation is still alive. To recover by hand:
    the tasks (D58).
 
 ### Controllers started by hand
+
+> **Note:** a later version refuses a server on another machine (see
+> [Update to component files from the server](#update-to-component-files-from-the-server)).
+> The steps below are only for the version of this section.
 
 A controller started by hand (`narsor-controller local`) on another machine
 now takes `--state-root` (by default `$XDG_STATE_HOME/narsor`) and

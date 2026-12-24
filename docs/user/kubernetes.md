@@ -43,14 +43,11 @@ to the project as **Read-only**.
 
 With the role `admin` in your namespace you own:
 
-- the catalogue (profiles, workflows, automations, queues, repositories)
-  in the ConfigMap `narsor-catalog`;
-- the images of the two runtimes, one for tasks and one for automation
-  scripts: you define them on your computer, build them with your own Docker,
-  push them to a registry the cluster can pull from, and publish them with
-  `narsor-cli image build --runtime runner` and `--runtime automation` (see
-  [The runtime images: check, build and publish](task-image.md)). No `kubectl`
-  is needed for it;
+- the [catalogue](catalogue.md) (profiles, workflows, automations, queues,
+  repositories, the runtimes): you edit it in a folder on your computer and
+  approve it (see [The first approval](../install/README.md#the-first-approval)).
+  The approval builds the [images](task-image.md) with your own Docker or
+  Podman and pushes them to your registry. It needs no `kubectl`;
 - the controller's settings (`backend.yaml`) in the ConfigMap
   `narsor-controller-config`: the task resources (default and largest),
   within the namespace quota, and the name of the task Secret;
@@ -65,17 +62,12 @@ The administrator keeps the namespace, its quotas and admission rules, the
 gateway and the Narsor version. The Narsor version also sets the runtime
 bundle (the runner of the task Pods): you never set it.
 
-Edit these objects with `kubectl`, then restart the Deployment that reads
-them: `kubectl rollout restart deploy/narsor-server` for the workflows,
-automations and queues of the catalogue,
-`deploy/narsor-controller` for `backend.yaml`. The controller reads the
-profiles from its own read-only mount of `narsor-catalog`, so an edit of
-them needs no restart. A new key of the task
+Edit `backend.yaml` with `kubectl`, then restart its reader:
+`kubectl rollout restart deploy/narsor-controller`. A new key of the task
 Secret is used at the next start of a task. A changed key of
-`narsor-observer-secrets` reaches the automation scripts without a restart;
-only the fetch secret of a catalog set needs a restart of the server. An
-upgrade of the instance never replaces or deletes the two ConfigMaps (see
-[User-owned objects](../operations/instance-chart.md#user-owned-objects)).
+`narsor-observer-secrets` reaches the automation scripts without a restart. An
+upgrade of the instance never replaces or deletes `narsor-controller-config`
+(see [User-owned objects](../operations/instance-chart.md#user-owned-objects)).
 
 The keys of `backend.yaml` are listed in
 [The instance chart](../operations/instance-chart.md#user-owned-objects).

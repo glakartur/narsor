@@ -20,7 +20,7 @@ flowchart TB
         direction LR
         c1["task StorageClass<br/>reclaimPolicy: Delete"]
         c2["quota that admits<br/>the largest task"]
-        c3["admission rules: no privileged<br/>Pods, no hostPath, controller<br/>cannot delete itself"]
+        c3["admission rules: no privileged<br/>Pods, no hostPath, controller<br/>cannot delete itself, only its<br/>own ConfigMaps"]
         c4["task egress<br/>NetworkPolicy"]
     end
     doctor["narsor-admin doctor<br/>tries the forbidden thing,<br/>expects a refusal"]
@@ -156,8 +156,8 @@ on `limits.cpu` and no LimitRange, set these values in `values` of
 | `server.resources.limits.cpu` | `500m` |
 | `controller.resources.limits.cpu` | `250m` |
 
-The init container `catalog` of the server has all four values by default
-(`server.catalogInit.resources`). Each container in
+The init container `observer-secrets` of the server has all four values by default
+(`server.secretsInit.resources`). Each container in
 `server.extraContainers` needs its own values. The controller sets the
 values of all task Pods.
 
@@ -174,7 +174,8 @@ node. An admission rule that acts on requests from the namespace's
 `doctor` first asks whether the controller's Role allows creating Pods
 (`kubectl auth can-i --as`). It then dry-runs, as the controller, the task
 Pod the controller generates (its labels, service account, security
-contexts and the largest task's resources) as the control. Only when the
+contexts, the largest task's resources, and a `projected` volume with the
+ConfigMap of a component) as the control. Only when the
 control is accepted does it dry-run each forbidden variant, changed only
 in the forbidden field. A variant counts as denied only when admission
 refuses it: a webhook (`denied the request`), a ValidatingAdmissionPolicy
@@ -182,13 +183,19 @@ refuses it: a webhook (`denied the request`), a ValidatingAdmissionPolicy
 RBAC, a quota, a missing object or schema validation leaves the outcome
 unverified. An accepted variant is not delivered.
 
+A rule that refuses `projected` volumes with a ConfigMap refuses the control
+too, and both outcomes are unverified with `the unchanged task Pod was refused
+too: …`. Do not accept this: tasks with component files could not start. Permit
+the volume type, with the names `narsor-component-*` only.
+
 Recommended, not checked by `doctor`: refuse the rest of the shape the
 controller never generates (host namespaces, host ports, privilege
 escalation, added capabilities, a service account other than
 `narsor-task`, a mounted service-account token, images not pinned by
 digest, `envFrom` and `valueFrom` other than the runner's agent arguments,
-volumes other than `emptyDir`, the task's own PVC, Secrets and projected
-Secrets). The example below has these rules.
+volumes other than `emptyDir`, the task's own PVC, Secrets, and `projected`
+volumes with Secrets or ConfigMaps named `narsor-component-*`). The example
+below has these rules.
 
 ### The controller cannot delete itself (`controller-protected`)
 
@@ -200,6 +207,9 @@ old object's `narsor.dev/component` label: `workload` or `reader` for Pods,
 `narsor-automation-worker`. The controller has no `update` or `patch` right, so it
 cannot relabel an object before deleting it.
 
+The same rule must limit the ConfigMaps that the controller deletes (see
+[The controller makes only its own ConfigMaps](#the-controller-makes-only-its-own-configmaps)).
+
 `doctor` proves the rule through the state PVC `narsor-controller-state`:
 during the install the controller Pod does not exist yet (0 replicas). One
 rule over both kinds, as in the example, covers the Pod too. The dry-run
@@ -207,6 +217,42 @@ delete runs only against the existing state PVC, and only when the
 controller's Role allows deleting PVCs; otherwise the outcome is
 unverified. A delete denied by admission is delivered; an accepted delete
 is not delivered.
+
+### The controller makes only its own ConfigMaps
+
+Recommended, not checked by `doctor`. The controller keeps the files and
+`start` scripts of the components in immutable ConfigMaps (see
+[User-owned objects](instance-chart.md#user-owned-objects)). Its Role has
+these rights on ConfigMaps, and Kubernetes cannot limit them to a name prefix
+or a label:
+
+| Right | What the controller uses it for | What an admission rule must limit |
+| --- | --- | --- |
+| `create` | the ConfigMap of a component | the name `narsor-component-*`, the labels `app.kubernetes.io/managed-by: narsor` and `narsor.dev/component: component-files`, and `immutable: true` |
+| `delete` | a ConfigMap that no active version and no Pod uses | the same name and labels, on the old object |
+| `list` | its own ConfigMaps, by label | nothing: admission does not see a read |
+
+Without these rules, a compromised controller can create any ConfigMap in the
+namespace and delete any, also `narsor-controller-config`. With them, this
+stays possible:
+
+- it can read every ConfigMap of the namespace. Put no secret in a ConfigMap;
+- it can create a `narsor-component-*` ConfigMap with any content, and delete
+  its own ones. A Pod checks the files only against the list in the same
+  ConfigMap.
+
+### The controller makes only Secrets of the type `Opaque`
+
+Recommended, not checked by `doctor`. The controller creates a Secret with the
+credential of each launch, and its Role has no other right on Secrets.
+Kubernetes writes a token of the named service account into a Secret of the
+type `kubernetes.io/service-account-token`. Without a rule, a compromised
+controller can create such a Secret for any service account of the namespace,
+and read the token in a task Pod. The rule permits only the type `Opaque`.
+
+A task Pod can still mount every Secret of the namespace that no other rule
+protects, because the owner chooses the names of the task Secrets. Put no
+other secret into this namespace.
 
 ### Task egress is limited (`task-egress-limited`)
 
@@ -414,6 +460,12 @@ spec:
         (has(v.emptyDir) || has(v.persistentVolumeClaim) || has(v.secret) || has(v.projected)))
       message: "only emptyDir, the task's PVC, Secret and projected volumes"
     - expression: >-
+        variables.volumes.all(v, !has(v.projected) || !has(v.projected.sources) ||
+        v.projected.sources.all(s, has(s.secret) ||
+        (has(s.configMap) && has(s.configMap.name) &&
+        s.configMap.name.startsWith('narsor-component-'))))
+      message: "a projected volume holds only Secrets and the ConfigMaps of component files (narsor-component-*)"
+    - expression: >-
         variables.volumes.all(v, !has(v.persistentVolumeClaim) ||
         (object.metadata.name.endsWith('-reader') ?
         (v.persistentVolumeClaim.claimName ==
@@ -480,8 +532,88 @@ spec:
       matchLabels:
         narsor.dev/policy: enforce
 ---
-# The controller needs delete to archive task Pods and PVCs. This guard
-# keeps that right away from the controller's own state PVC and Pod. The
+# The controller creates only the credentials of a launch. Another type of
+# Secret would give it the token of any service account of the namespace.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: narsor-launch-secrets
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["secrets"]
+  matchConditions:
+    - name: controller-created-secrets
+      expression: >-
+        request.userInfo.username ==
+        'system:serviceaccount:' + request.namespace + ':narsor-controller'
+  validations:
+    - expression: "has(object.type) && object.type == 'Opaque'"
+      message: "the controller creates only Secrets of the type Opaque"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: narsor-launch-secrets
+spec:
+  policyName: narsor-launch-secrets
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        narsor.dev/policy: enforce
+---
+# The files of the components: the only ConfigMaps the controller makes.
+# RBAC cannot limit a create to a name prefix or a label.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: narsor-component-files
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["configmaps"]
+  matchConditions:
+    - name: controller-created-config-maps
+      expression: >-
+        request.userInfo.username ==
+        'system:serviceaccount:' + request.namespace + ':narsor-controller'
+  validations:
+    - expression: "object.metadata.name.startsWith('narsor-component-')"
+      message: "the controller creates only the ConfigMaps of component files (narsor-component-*)"
+    - expression: >-
+        has(object.metadata.labels) &&
+        'app.kubernetes.io/managed-by' in object.metadata.labels &&
+        object.metadata.labels['app.kubernetes.io/managed-by'] == 'narsor' &&
+        'narsor.dev/component' in object.metadata.labels &&
+        object.metadata.labels['narsor.dev/component'] == 'component-files'
+      message: "a ConfigMap of component files carries app.kubernetes.io/managed-by: narsor and narsor.dev/component: component-files"
+    - expression: "has(object.immutable) && object.immutable == true"
+      message: "a ConfigMap of component files is immutable"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: narsor-component-files
+spec:
+  policyName: narsor-component-files
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        narsor.dev/policy: enforce
+---
+# The controller needs delete to archive task Pods and PVCs, and to remove
+# the ConfigMaps of component files. This guard keeps that right away from
+# the controller's own state PVC and Pod and from every other ConfigMap. The
 # old object is checked, and the controller has no update or patch right,
 # so it cannot relabel a control-plane object before it deletes it.
 apiVersion: admissionregistration.k8s.io/v1
@@ -495,7 +627,7 @@ spec:
       - apiGroups: [""]
         apiVersions: ["v1"]
         operations: ["DELETE"]
-        resources: ["pods", "persistentvolumeclaims"]
+        resources: ["pods", "persistentvolumeclaims", "configmaps"]
   matchConditions:
     - name: controller-initiated-delete
       expression: >-
@@ -512,8 +644,15 @@ spec:
         (request.resource.resource == 'persistentvolumeclaims' &&
         has(oldObject.metadata.labels) &&
         'narsor.dev/component' in oldObject.metadata.labels &&
-        oldObject.metadata.labels['narsor.dev/component'] == 'storage')
-      message: "the controller may delete only Narsor task Pods, the automation worker and task PVCs"
+        oldObject.metadata.labels['narsor.dev/component'] == 'storage') ||
+        (request.resource.resource == 'configmaps' &&
+        oldObject.metadata.name.startsWith('narsor-component-') &&
+        has(oldObject.metadata.labels) &&
+        'app.kubernetes.io/managed-by' in oldObject.metadata.labels &&
+        oldObject.metadata.labels['app.kubernetes.io/managed-by'] == 'narsor' &&
+        'narsor.dev/component' in oldObject.metadata.labels &&
+        oldObject.metadata.labels['narsor.dev/component'] == 'component-files')
+      message: "the controller may delete only Narsor task Pods, the automation worker, task PVCs and the ConfigMaps of component files"
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
@@ -534,5 +673,5 @@ the controller over can read these secrets through that Pod.
 
 On a Rancher cluster with Kyverno, a project owner can apply a part of these
 rules (no host access, the task StorageClass, the automation worker, the
-delete guard) as a namespaced Kyverno `Policy`; see the
+ConfigMaps of the components, the delete guard) as a namespaced Kyverno `Policy`; see the
 [rancher-kyverno site profile](../../deploy/site-profiles/rancher-kyverno/manifests/kyverno-policy.yaml).

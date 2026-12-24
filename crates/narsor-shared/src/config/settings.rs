@@ -125,15 +125,6 @@ pub const DEFAULT_LOCAL_ENGINE: &str = "docker";
 /// a rootful daemon, or the `podman` CLI (rootless or rootful).
 pub const LOCAL_ENGINES: [&str; 2] = ["docker", "podman"];
 
-/// What a local controller serving a control plane beyond this machine
-/// does with a repository address that server sends when nothing says
-/// otherwise: it waits for an approval on this computer.
-pub const DEFAULT_REMOTE_REPOSITORIES: &str = "approve";
-
-/// The ways a local controller serving a control plane beyond this machine
-/// treats the repository addresses that server sends.
-pub const REMOTE_REPOSITORY_MODES: [&str; 2] = ["approve", "trust"];
-
 /// The observer worker placements that may be explicitly selected.
 pub const OBSERVER_PLACEMENTS: [&str; 2] = ["server", PLACEMENT_TASK_IMAGE];
 
@@ -141,8 +132,8 @@ pub const OBSERVER_PLACEMENTS: [&str; 2] = ["server", PLACEMENT_TASK_IMAGE];
 /// published task image.
 pub const PLACEMENT_TASK_IMAGE: &str = "task_image";
 
-/// How often the task image is checked for updates when nothing says
-/// otherwise (`client.image.check_interval`): one day.
+/// How often a client looks for new versions of sets, tools and base images
+/// when nothing says otherwise (`client.image.check_interval`): one day.
 pub const DEFAULT_IMAGE_CHECK_INTERVAL_SECS: u64 = 24 * 60 * 60;
 
 /// How `client.image.check_interval` may also spell "no automatic check".
@@ -312,19 +303,25 @@ pub const REMOVED_FLAT_KEYS: [&str; 3] =
 
 /// Keys of the tree that were removed: ignored, never refused. Those of
 /// [`REPLACED_KEYS`] also give a startup warning.
-pub const REMOVED_KEYS: [&str; 3] = [
+pub const REMOVED_KEYS: [&str; 6] = [
+    "server.catalog",
     "server.defaults.backend",
     "server.bootstrap_enrollment.backend",
     "controller.local.docker.update_interval",
+    "controller.local.catalog",
+    "controller.local.remote_repositories",
 ];
 
 /// Removed keys of the tree that another setting replaces, with that
 /// setting: a configuration that still sets one gets a startup warning that
 /// names the replacement.
-pub const REPLACED_KEYS: [(&str, SettingKey); 1] = [(
-    "controller.local.docker.update_interval",
-    SettingKey::ClientImageCheckInterval,
-)];
+pub const REPLACED_KEYS: [(&str, SettingKey); 2] = [
+    ("server.catalog", SettingKey::ClientCatalog),
+    (
+        "controller.local.docker.update_interval",
+        SettingKey::ClientImageCheckInterval,
+    ),
+];
 
 /// Whether the dotted path `path` is a section that holds only removed
 /// keys now (`controller.local.docker`): read, so the removed keys in it are
@@ -355,10 +352,6 @@ pub enum SettingKey {
     GlobalRoot,
     /// The logging level, when `RUST_LOG` does not say otherwise.
     LogLevel,
-    /// Where the workflow definitions and the repository registry are read
-    /// from. Shareable between processes, and mountable read-only. Relative
-    /// to `global.root` unless absolute.
-    CatalogDir,
     /// The state root: every binary keeps its state in a directory of its
     /// own below it (`narsor-server/`, `narsor-controller-local/`, …).
     /// Relative to `global.root` unless absolute.
@@ -491,17 +484,6 @@ pub enum SettingKey {
     /// Host directories a task of this local controller may use as its
     /// workspace; not set: `server.local_workspace_roots`.
     LocalControllerWorkspaceRoots,
-    /// The catalogue this local controller reads `profiles/` from when it
-    /// assembles a task's environment, and `runtime/runtime-runner.yaml` and
-    /// `runtime/runtime-automation.yaml` when it confirms the host files of
-    /// tasks and of automation scripts; empty: the catalogue of the server
-    /// that starts it (`server.catalog`).
-    LocalControllerCatalog,
-    /// What a local controller serving a control plane beyond this machine
-    /// does with a repository address that server sends: `approve` (a new
-    /// address waits for an approval on this computer) or `trust` (every
-    /// address is cloned). Read when the controller starts.
-    LocalRemoteRepositories,
     /// Extra command-line arguments of the harness runs, listed by harness
     /// (`claude: [--flag]`). They win over the same arguments Narsor works
     /// out itself.
@@ -529,21 +511,30 @@ pub enum SettingKey {
     /// The server the clients talk to when neither `--server` nor
     /// `NARSOR_SERVER` names one; empty is the local daemon.
     ClientServer,
+    /// The owner's catalogue folder on this computer, which a client compares
+    /// with the approved catalogue of the instance. Relative to `global.root`
+    /// unless absolute.
+    ClientCatalog,
     /// How often a client checks the task image for updates at most;
     /// `off` (or `none`) turns the automatic check off.
     ClientImageCheckInterval,
     /// The registry prefix a task image is pushed to when the instance
-    /// needs a registry image and no build recorded one; empty is not set.
+    /// needs a registry image; empty is not set, and an approval then uses
+    /// the prefix of its last push.
     ClientImageRegistry,
+    /// The container engine that builds an image for a registry: `docker` or
+    /// `podman`; empty is not set, and the one that is ready is used. An
+    /// image for a controller on this computer is always built with the
+    /// engine of that controller.
+    ClientImageEngine,
 }
 
 impl SettingKey {
     /// Every setting, in the order `config show` prints them: grouped by
     /// section, in the order of [`Section::ALL`].
-    pub const ALL: [SettingKey; 61] = [
+    pub const ALL: [SettingKey; 60] = [
         SettingKey::GlobalRoot,
         SettingKey::LogLevel,
-        SettingKey::CatalogDir,
         SettingKey::StateDir,
         SettingKey::WorkDir,
         SettingKey::AgentHarness,
@@ -589,8 +580,6 @@ impl SettingKey {
         SettingKey::LocalEngine,
         SettingKey::LocalInsecureProcessMode,
         SettingKey::LocalControllerWorkspaceRoots,
-        SettingKey::LocalControllerCatalog,
-        SettingKey::LocalRemoteRepositories,
         SettingKey::AgentArgs,
         SettingKey::ConductorModel,
         SettingKey::ConductorEffort,
@@ -600,16 +589,19 @@ impl SettingKey {
         SettingKey::WebToken,
         SettingKey::WebImageCheck,
         SettingKey::ClientServer,
+        SettingKey::ClientCatalog,
         SettingKey::ClientImageCheckInterval,
         SettingKey::ClientImageRegistry,
+        SettingKey::ClientImageEngine,
     ];
 
-    /// The three server directories, which are joined to `global.root` when
-    /// they are relative.
+    /// The directories that are joined to `global.root` when they are
+    /// relative: the two of the server and the catalogue folder of the
+    /// clients.
     pub const ROOTS: [SettingKey; 3] = [
-        SettingKey::CatalogDir,
         SettingKey::StateDir,
         SettingKey::WorkDir,
+        SettingKey::ClientCatalog,
     ];
 
     /// The path of the setting in the tree, segments joined by `.`.
@@ -620,7 +612,6 @@ impl SettingKey {
         match self {
             SettingKey::GlobalRoot => "global.root",
             SettingKey::LogLevel => "global.log_level",
-            SettingKey::CatalogDir => "server.catalog",
             SettingKey::StateDir => "server.state",
             SettingKey::WorkDir => "server.work",
             SettingKey::AgentHarness => "server.agent_harness",
@@ -666,8 +657,6 @@ impl SettingKey {
             SettingKey::LocalEngine => "controller.local.engine",
             SettingKey::LocalInsecureProcessMode => "controller.local.insecure_process_mode",
             SettingKey::LocalControllerWorkspaceRoots => "controller.local.workspace_roots",
-            SettingKey::LocalControllerCatalog => "controller.local.catalog",
-            SettingKey::LocalRemoteRepositories => "controller.local.remote_repositories",
             SettingKey::AgentArgs => "runner.agent_args",
             SettingKey::ConductorModel => "runner.conductor.model",
             SettingKey::ConductorEffort => "runner.conductor.effort",
@@ -677,8 +666,10 @@ impl SettingKey {
             SettingKey::WebToken => "web.token",
             SettingKey::WebImageCheck => "web.image_check",
             SettingKey::ClientServer => "client.server",
+            SettingKey::ClientCatalog => "client.catalog",
             SettingKey::ClientImageCheckInterval => "client.image.check_interval",
             SettingKey::ClientImageRegistry => "client.image.registry",
+            SettingKey::ClientImageEngine => "client.image.engine",
         }
     }
 
@@ -707,8 +698,6 @@ impl SettingKey {
             | SettingKey::LocalEngine
             | SettingKey::LocalInsecureProcessMode
             | SettingKey::LocalControllerWorkspaceRoots
-            | SettingKey::LocalControllerCatalog
-            | SettingKey::LocalRemoteRepositories
             | SettingKey::SlotReleaseGrace
             | SettingKey::SlotReleaseReadExtension
             | SettingKey::SlotReaderIdle
@@ -717,9 +706,10 @@ impl SettingKey {
             | SettingKey::WebImageCheck
             | SettingKey::ClientServer
             | SettingKey::ClientImageCheckInterval
-            | SettingKey::ClientImageRegistry => return None,
+            | SettingKey::ClientImageRegistry
+            | SettingKey::ClientImageEngine => return None,
             SettingKey::LogLevel => "log_level",
-            SettingKey::CatalogDir => "catalog_dir",
+            SettingKey::ClientCatalog => "catalog_dir",
             SettingKey::StateDir => "state_dir",
             SettingKey::WorkDir => "work_dir",
             SettingKey::AgentHarness => "agent_harness",
@@ -800,7 +790,6 @@ impl SettingKey {
         match self {
             SettingKey::GlobalRoot
             | SettingKey::LogLevel
-            | SettingKey::CatalogDir
             | SettingKey::StateDir
             | SettingKey::WorkDir
             | SettingKey::AgentHarness
@@ -846,8 +835,6 @@ impl SettingKey {
             | SettingKey::LocalEngine
             | SettingKey::LocalInsecureProcessMode
             | SettingKey::LocalControllerWorkspaceRoots
-            | SettingKey::LocalControllerCatalog
-            | SettingKey::LocalRemoteRepositories
             | SettingKey::AgentArgs
             | SettingKey::ConductorModel
             | SettingKey::ConductorEffort
@@ -857,8 +844,10 @@ impl SettingKey {
             | SettingKey::WebToken
             | SettingKey::WebImageCheck
             | SettingKey::ClientServer
+            | SettingKey::ClientCatalog
             | SettingKey::ClientImageCheckInterval
-            | SettingKey::ClientImageRegistry => false,
+            | SettingKey::ClientImageRegistry
+            | SettingKey::ClientImageEngine => false,
         }
     }
 
@@ -870,13 +859,13 @@ impl SettingKey {
     /// on for every command at once and make `tui` create a data directory and
     /// a log file on every run — a change of behaviour no requirement asks for.
     ///
-    /// The catalogue is `.`, the root itself (R23). The state and work
-    /// roots are `state` and `work` below it (KTD6): every binary keeps its
-    /// own directory below them, apart from the catalogue.
+    /// The catalogue folder, the state root and the work root are `catalog`,
+    /// `state` and `work` below the root (KTD6), so that nothing but the
+    /// catalogue is in the folder that an approval sends.
     pub fn built_in(self) -> SettingValue {
         match self {
             SettingKey::GlobalRoot => SettingValue::Path(PathBuf::from(DEFAULT_ROOT)),
-            SettingKey::CatalogDir => SettingValue::Path(PathBuf::from(".")),
+            SettingKey::ClientCatalog => SettingValue::Path(PathBuf::from("catalog")),
             SettingKey::StateDir => SettingValue::Path(PathBuf::from("state")),
             SettingKey::WorkDir => SettingValue::Path(PathBuf::from("work")),
             SettingKey::AgentHarness => SettingValue::Text(CLAUDE_CODE.to_string()),
@@ -894,9 +883,6 @@ impl SettingKey {
             SettingKey::LocalHome => SettingValue::Text(DEFAULT_LOCAL_HOME.to_string()),
             SettingKey::LocalMode => SettingValue::Text(DEFAULT_LOCAL_MODE.to_string()),
             SettingKey::LocalEngine => SettingValue::Text(DEFAULT_LOCAL_ENGINE.to_string()),
-            SettingKey::LocalRemoteRepositories => {
-                SettingValue::Text(DEFAULT_REMOTE_REPOSITORIES.to_string())
-            }
             SettingKey::SlotReleaseGrace => {
                 SettingValue::Duration(Some(DEFAULT_SLOT_RELEASE_GRACE_SECS))
             }
@@ -944,7 +930,6 @@ impl SettingKey {
             | SettingKey::CorsAllowedOrigins
             | SettingKey::LocalWorkspaceRoots
             | SettingKey::LocalControllerWorkspaceRoots
-            | SettingKey::LocalControllerCatalog
             | SettingKey::LocalCodexHome
             | SettingKey::LocalClaudeConfigDir
             | SettingKey::LocalClaudeProfileSource
@@ -953,7 +938,8 @@ impl SettingKey {
             | SettingKey::ObserverPlacement
             | SettingKey::ObserverScriptUser
             | SettingKey::ClientServer
-            | SettingKey::ClientImageRegistry => SettingValue::Text(String::new()),
+            | SettingKey::ClientImageRegistry
+            | SettingKey::ClientImageEngine => SettingValue::Text(String::new()),
         }
     }
 
@@ -1195,15 +1181,13 @@ mod tests {
     }
 
     #[test]
-    fn the_built_in_roots_put_state_and_work_below_the_root() {
-        // R23: the root is ./.narsor and the catalogue is the root itself;
-        // KTD6: state and work are directories of their own below it.
+    fn the_built_in_directories_are_each_a_folder_of_their_own_below_the_root() {
         assert_eq!(
             SettingKey::GlobalRoot.built_in(),
             SettingValue::Path(PathBuf::from("./.narsor"))
         );
         for (directory, expected) in [
-            (SettingKey::CatalogDir, "."),
+            (SettingKey::ClientCatalog, "catalog"),
             (SettingKey::StateDir, "state"),
             (SettingKey::WorkDir, "work"),
         ] {

@@ -24,14 +24,18 @@
 //!     daemon.instance.lock            -- held by the running daemon
 //!     auth/…                          -- network-mode installation owner
 //!     agent-harness.json              -- operator-selected default harness
-//!     task-image.json                 -- the published task image record
 //!     orchestration/…                 -- control-plane task records, leases,
 //!                                        controller identities, runner sessions
 //!     observer-worker-session.json    -- digest of the latest controller-
 //!                                        issued worker credential
 //!     materials/…                     -- bounded task materials (U9): manifests
 //!                                        and blobs, outside any workspace
-//!     catalog-sets/{prefix}.json      -- status of each shared catalog set
+//!     catalogue/instance.json         -- the identity of the instance
+//!     catalogue/active.json           -- names the active catalogue version;
+//!                                        the history of all versions
+//!     catalogue/versions/{number}/…   -- one immutable version: manifest.json
+//!                                        and files/
+//!     catalogue/staging/…             -- versions that are being written
 //!     observer-queues/entries/…       -- entries of observer queues (wait
 //!                                        episodes of decision gates)
 //!     observer-queues/automations/{queue}/{automation}/…
@@ -52,7 +56,6 @@
 //! [`ExecutionStore`]: crate::ExecutionStore
 
 use narsor_model::domain::ExecutionId;
-use narsor_protocol::controller::RuntimeKind;
 use std::path::{Path, PathBuf};
 
 /// Default root, relative to the process working directory.
@@ -97,12 +100,6 @@ pub const CLAIM_CODE_FILE: &str = "claim-code";
 /// may mount the configuration catalogue read-only while still allowing an
 /// operator to change the live default through the API.
 pub const AGENT_HARNESS_SELECTION_FILE: &str = "agent-harness.json";
-
-/// The published record of `runtime-runner` with its generation
-/// (`PUT /control/v1/task-image`), written atomically.
-pub const TASK_IMAGE_FILE: &str = "task-image.json";
-/// The same for `runtime-automation` (`PUT /control/v1/automation-image`).
-pub const AUTOMATION_IMAGE_FILE: &str = "automation-image.json";
 
 /// Digest of the latest controller-issued automation worker credential.
 pub const OBSERVER_WORKER_SESSION_FILE: &str = "observer-worker-session.json";
@@ -320,10 +317,22 @@ pub const AUTOMATION_STATE_LOCK_FILE: &str = "state.lock";
 /// runs only).
 pub const AUTOMATION_ERRORS_DIR: &str = "errors";
 
-/// The status files of the shared catalog sets, one `<prefix>.json` each:
-/// attempt times, the next attempt, the registration fingerprint and
-/// problems. The copies themselves live under the catalog root.
-pub const CATALOG_SETS_STATUS_DIR: &str = "catalog-sets";
+/// The approved versions of the catalogue (`narsor_server::catalogue`).
+pub const CATALOGUE_DIR: &str = "catalogue";
+
+/// The identity the server gave itself, inside [`CATALOGUE_DIR`].
+pub const CATALOGUE_INSTANCE_FILE: &str = "instance.json";
+
+/// The pointer to the active version with the history of all versions,
+/// inside [`CATALOGUE_DIR`]. Replacing it activates a version.
+pub const CATALOGUE_ACTIVE_FILE: &str = "active.json";
+
+/// One directory per kept version, by number, inside [`CATALOGUE_DIR`].
+pub const CATALOGUE_VERSIONS_DIR: &str = "versions";
+
+/// Versions that are being written, inside [`CATALOGUE_DIR`]. A version is
+/// renamed out of here, so what a start finds here is garbage.
+pub const CATALOGUE_STAGING_DIR: &str = "staging";
 
 /// The runtime state of observer queues, directly under the state root
 /// (see `narsor_engine::observers::store`): the queue entries, and the
@@ -635,16 +644,6 @@ impl ServerStatePaths {
         self.dir.join(AGENT_HARNESS_SELECTION_FILE)
     }
 
-    /// The published record of the runtime `kind`:
-    /// `{state}/narsor-server/task-image.json` or
-    /// `{state}/narsor-server/automation-image.json`
-    pub fn published_image_file(&self, kind: RuntimeKind) -> PathBuf {
-        self.dir.join(match kind {
-            RuntimeKind::Runner => TASK_IMAGE_FILE,
-            RuntimeKind::Automation => AUTOMATION_IMAGE_FILE,
-        })
-    }
-
     /// `{state}/narsor-server/observer-worker-session.json`
     pub fn observer_worker_session_file(&self) -> PathBuf {
         self.dir.join(OBSERVER_WORKER_SESSION_FILE)
@@ -847,10 +846,29 @@ impl ServerStatePaths {
             .join(event_file_name(sequence))
     }
 
-    /// `{state}/narsor-server/catalog-sets`: the status files of the
-    /// shared catalog sets.
-    pub fn catalog_sets_dir(&self) -> PathBuf {
-        self.dir.join(CATALOG_SETS_STATUS_DIR)
+    /// `{state}/narsor-server/catalogue`
+    pub fn catalogue_dir(&self) -> PathBuf {
+        self.dir.join(CATALOGUE_DIR)
+    }
+
+    /// `{state}/narsor-server/catalogue/instance.json`
+    pub fn catalogue_instance_file(&self) -> PathBuf {
+        self.catalogue_dir().join(CATALOGUE_INSTANCE_FILE)
+    }
+
+    /// `{state}/narsor-server/catalogue/active.json`
+    pub fn catalogue_active_file(&self) -> PathBuf {
+        self.catalogue_dir().join(CATALOGUE_ACTIVE_FILE)
+    }
+
+    /// `{state}/narsor-server/catalogue/versions`
+    pub fn catalogue_versions_dir(&self) -> PathBuf {
+        self.catalogue_dir().join(CATALOGUE_VERSIONS_DIR)
+    }
+
+    /// `{state}/narsor-server/catalogue/staging`
+    pub fn catalogue_staging_dir(&self) -> PathBuf {
+        self.catalogue_dir().join(CATALOGUE_STAGING_DIR)
     }
 
     /// `{state}/narsor-server/observer-queues`

@@ -108,7 +108,10 @@ async fn main() {
         args.token_command,
     );
     if let Err(error) = cli::commands::tui(&resolved, &flags, &target) {
-        eprintln!("{}", error.message);
+        // A signal ends the interface without a message.
+        if !error.message.is_empty() {
+            eprintln!("{}", error.message);
+        }
         std::process::exit(error.exit_code);
     }
 }

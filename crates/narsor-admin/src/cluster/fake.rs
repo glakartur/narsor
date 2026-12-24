@@ -56,6 +56,9 @@ pub struct FakeContract {
     pub host_path_allowed: bool,
     /// Admission lets the controller delete its state PVC.
     pub state_pvc_delete_allowed: bool,
+    /// Admission refuses a Pod with a `projected` volume of a ConfigMap, the
+    /// volume of the component files.
+    pub component_files_refused: bool,
     /// A quota refuses every Pod the controller creates.
     pub quota_refuses_pods: bool,
     /// The cluster refuses to impersonate the controller, with this message.
@@ -81,6 +84,7 @@ impl Default for FakeContract {
             privileged_allowed: false,
             host_path_allowed: false,
             state_pvc_delete_allowed: false,
+            component_files_refused: false,
             quota_refuses_pods: false,
             impersonation_refused: None,
             quota_refuses_probe_pod: false,
@@ -111,7 +115,7 @@ const ADMISSION_DENIAL: &str =
     "admission webhook \"validate.kyverno.svc-fail\" denied the request: refused by policy";
 
 /// The objects the instance chart renders for `values`: the seeded
-/// ConfigMaps and the two Deployments, in the chart's shape. A `null` in
+/// ConfigMap and the two Deployments, in the chart's shape. A `null` in
 /// `values` removes a default, as in Helm.
 fn rendered(values: &Value, contract: &FakeContract) -> Vec<Value> {
     let storage_class = values["storageClass"].as_str().unwrap_or("narsor-delete");
@@ -141,9 +145,9 @@ fn rendered(values: &Value, contract: &FakeContract) -> Vec<Value> {
             }}},
         })
     };
-    let catalog = container(
-        "catalog",
-        &values["server"]["catalogInit"],
+    let secrets = container(
+        "observer-secrets",
+        &values["server"]["secretsInit"],
         json!({
             "requests": {"cpu": "50m", "memory": "64Mi"},
             "limits": {"cpu": "250m", "memory": "128Mi"},
@@ -168,12 +172,7 @@ fn rendered(values: &Value, contract: &FakeContract) -> Vec<Value> {
             "metadata": {"name": "narsor-controller-config"},
             "data": {"backend.yaml": backend},
         }),
-        json!({
-            "kind": "ConfigMap",
-            "metadata": {"name": "narsor-catalog"},
-            "data": {"profile-default.yaml": "version: 1\n"},
-        }),
-        deployment("narsor-server", vec![catalog], server),
+        deployment("narsor-server", vec![secrets], server),
         deployment("narsor-controller", Vec::new(), controller),
     ]
 }
@@ -723,11 +722,12 @@ impl FakeCluster {
             .into_iter()
             .flatten()
             .any(|container| container["securityContext"]["privileged"] == true);
-        let host_path = spec["volumes"]
-            .as_array()
-            .into_iter()
+        let volumes = || spec["volumes"].as_array().into_iter().flatten();
+        let host_path = volumes().any(|volume| volume.get("hostPath").is_some());
+        let component_files = volumes()
+            .filter_map(|volume| volume["projected"]["sources"].as_array())
             .flatten()
-            .any(|volume| volume.get("hostPath").is_some());
+            .any(|source| source.get("configMap").is_some());
         if contract.quota_refuses_pods {
             DryRun::Refused(
                 "pods \"x\" is forbidden: exceeded quota: narsor-quota, requested: \
@@ -736,6 +736,7 @@ impl FakeCluster {
             )
         } else if (privileged && !contract.privileged_allowed)
             || (host_path && !contract.host_path_allowed)
+            || (component_files && contract.component_files_refused)
         {
             DryRun::Refused(ADMISSION_DENIAL.to_string())
         } else {

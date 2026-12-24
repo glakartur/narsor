@@ -8,8 +8,10 @@
 export const RELAYED_TIMEOUT_MS = 25_000;
 /** How long any other call may take. */
 export const DEFAULT_TIMEOUT_MS = 15_000;
-/** How long a manual task image check may take (its version scripts run). */
-export const TASK_IMAGE_CHECK_TIMEOUT_MS = 10 * 60_000;
+/** How long an answer about the catalogue may take: narsor-web can load a complete version first. */
+export const CATALOGUE_TIMEOUT_MS = 2 * 60_000;
+/** How long a check for new versions may take (git fetches, and scripts run). */
+export const CATALOGUE_CHECK_TIMEOUT_MS = 30 * 60_000;
 /** The `Prefer` header of every request. */
 export const PREFER_WAIT = 'wait=5';
 
@@ -108,6 +110,9 @@ export function splitFrames(buffer) {
 }
 
 const path = encodeURIComponent;
+
+/** The routes of a local narsor-web for the approval of the catalogue. */
+const CATALOGUE = '/gateway/v1/catalog';
 
 export class Api {
   /**
@@ -250,8 +255,6 @@ export class Api {
   // Workflows and repositories
   workflows() { return this.get('/control/v1/workflows'); }
   repositories() { return this.get('/control/v1/repositories'); }
-  addRepository(body) { return this.post('/control/v1/repositories', body); }
-  removeRepository(id) { return this.request('DELETE', `/control/v1/repositories/${path(id)}`); }
   branches(id) { return this.get(`/control/v1/repositories/${path(id)}/branches`); }
 
   // The automation queues (R23): read only, since automations and queues
@@ -259,23 +262,44 @@ export class Api {
   observerQueues() { return this.get('/control/v1/observer-queues'); }
   observerQueue(queue) { return this.get(`/control/v1/observer-queues/${path(queue)}`); }
 
-  // The shared catalog sets of the owner. An update does not wait for the
-  // fetch: the answer is the list, with the sets `requested` or `updating`.
-  catalogSets() { return this.get('/control/v1/catalog-sets'); }
-  /** Asks for an update of the set `prefix`, or of every set when it is `null`. */
-  updateCatalogSets(prefix = null) {
-    return this.post('/control/v1/catalog-sets/update', prefix ? { prefix } : {});
-  }
-  /** Asks for a local check of `catalog-sets.yaml` now: no git update of a set that is not due. */
-  checkCatalogSets() { return this.post('/control/v1/catalog-sets/check', {}); }
+  /** The approved catalogue: its versions, and the manifest of the active one. */
+  approvedCatalogue() { return this.get('/control/v1/catalogue'); }
 
-  // The image check of a local narsor-web, answered by narsor-web itself:
-  // `route` is `task-image` (the runner) or `automation-image`. The POST
-  // routes take no parameters.
-  taskImage(route) { return this.get(`/gateway/v1/${route}`); }
-  checkTaskImage(route) { return this.request('POST', `/gateway/v1/${route}/check`, { timeoutMs: TASK_IMAGE_CHECK_TIMEOUT_MS }); }
-  buildTaskImage(route) { return this.request('POST', `/gateway/v1/${route}/build`); }
-  skipTaskImage(route) { return this.request('POST', `/gateway/v1/${route}/skip`); }
+  // The approval of the catalogue, answered by a local narsor-web itself
+  // (`404` in the passthrough mode). A request names what the page showed,
+  // so narsor-web refuses it when something else is there by now.
+  /** The state, with what an approval would do that leaves out the choices `without`. */
+  catalogue(without = []) {
+    return this.get(CATALOGUE, { without: without.length ? without.join(',') : undefined }, { timeoutMs: CATALOGUE_TIMEOUT_MS });
+  }
+  /** Only whether a check runs. */
+  catalogueStatus() { return this.get(`${CATALOGUE}/status`); }
+  catalogueJob() { return this.get(`${CATALOGUE}/job`); }
+  /** What a new task must say about the folder, or `null`. */
+  folderNote() { return this.get(`${CATALOGUE}/note`); }
+  /** The branches of a repository that a catalog set registered. */
+  setBranches(repository) { return this.get(`${CATALOGUE}/branches`, { repository }, { timeoutMs: RELAYED_TIMEOUT_MS }); }
+  /** One action below the catalogue routes. */
+  change(action, body = {}, timeoutMs = CATALOGUE_TIMEOUT_MS) {
+    return this.post(`${CATALOGUE}/${action}`, body, { timeoutMs });
+  }
+  acceptAddress({ known, now }) { return this.change('address', { known, now }); }
+  checkCatalogue() { return this.change('check', {}, CATALOGUE_CHECK_TIMEOUT_MS); }
+  agree(without, consents) { return this.change('consents', { without, consents }); }
+  skipUpstream(proposal, without, choice) { return this.change('skip', { proposal, without, choice }); }
+  approve(proposal, without, consents) { return this.change('approve', { proposal, without, consents }); }
+  cancelApproval() { return this.change('cancel'); }
+  sendUnsent(builtAt) { return this.change('unsent/send', { built_at: builtAt }); }
+  discardUnsent(builtAt) { return this.change('unsent/discard', { built_at: builtAt }); }
+  mergeCatalogue() { return this.change('merge'); }
+  downloadCatalogue() { return this.change('download'); }
+  createExample() { return this.change('example'); }
+  resolveConflict(item) { return this.change('resolve', { item }); }
+  restorePreview() { return this.get(`${CATALOGUE}/restore`, undefined, { timeoutMs: CATALOGUE_TIMEOUT_MS }); }
+  restoreVersion(expected) { return this.change('restore', { expected }); }
+  /** Both change only the folder; the change waits for an approval. */
+  addRepository(body) { return this.change('repositories', body); }
+  removeRepository(id) { return this.request('DELETE', `${CATALOGUE}/repositories/${path(id)}`); }
 
   /**
    * The event stream from `cursor`: an async generator of envelopes

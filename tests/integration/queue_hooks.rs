@@ -36,6 +36,7 @@ use narsor_protocol::controller::ObserverDecideRequest;
 use serde_json::{json, Value};
 
 use crate::automation_support::{always_queue, automation, on_episodes_queue, write, CHECK_SCRIPT};
+use crate::environment_support::active_files;
 use crate::gate_support::{
     past_gates, queued_task, review_gate, runner_problem, running, wait_at, FIRST_RUNNER,
 };
@@ -1058,8 +1059,8 @@ fn a_missing_entry_of_an_episode_with_pending_out_is_added_back() {
 
 #[test]
 fn a_pending_entry_script_waits_while_a_catalogue_file_cannot_be_read() {
-    // An editor may save a broken file for a moment: the script is neither
-    // skipped nor run until the file is fixed, and the history says once
+    // A file of the active version is damaged for a moment: the script is
+    // neither skipped nor run until the file is fixed, and the history says once
     // which file it waits for. A problem that leaves the pair usable (a
     // second file of the same queue) holds nothing back.
     let duplicate = format!("queues/{QUEUE}.yml");
@@ -1074,18 +1075,19 @@ fn a_pending_entry_script_waits_while_a_catalogue_file_cannot_be_read() {
     ];
     for (case, file, waits) in cases {
         let fx = Fixture::new(&[(LABEL, IN_OUT)]);
-        let good = fs::read_to_string(fx.root.join(format!("queues/{QUEUE}.yaml"))).unwrap();
+        let files = active_files(&fx.root);
+        let good = fs::read_to_string(files.join(format!("queues/{QUEUE}.yaml"))).unwrap();
         let task = fx.waiting_task();
         if !waits {
-            write(&fx.root, &file, &good);
+            write(&files, &file, &good);
             let run = fx.claim_entry_script(LABEL);
             fx.finish(&run, 0);
             assert_eq!(fx.phase(&task), Some(GateAutomationPhase::Ready), "{case}");
             assert!(fx.waiting_warnings(&task).is_empty(), "{case}");
             continue;
         }
-        let good = fs::read_to_string(fx.root.join(&file)).unwrap();
-        write(&fx.root, &file, "automations: [unclosed\n");
+        let good = fs::read_to_string(files.join(&file)).unwrap();
+        write(&files, &file, "automations: [unclosed\n");
 
         assert!(fx.claim().is_none(), "{case}: claimed with a broken file");
         assert!(fx.claim().is_none(), "{case}: claimed with a broken file");
@@ -1098,7 +1100,7 @@ fn a_pending_entry_script_waits_while_a_catalogue_file_cannot_be_read() {
         assert_eq!(warnings.len(), 1, "{case}: {warnings:?}");
         assert!(warnings[0].contains(&file), "{case}: {}", warnings[0]);
 
-        write(&fx.root, &file, &good);
+        write(&files, &file, &good);
         let run = fx.claim_entry_script(LABEL);
         fx.finish(&run, 0);
         assert_eq!(fx.phase(&task), Some(GateAutomationPhase::Ready), "{case}");

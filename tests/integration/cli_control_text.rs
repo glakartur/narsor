@@ -47,10 +47,10 @@ fn a_workflow_of_the_catalogue_shows_source_description_and_inputs() {
 
     let mut broken = catalogue_workflow("broken", "x", Vec::new());
     broken.valid = false;
-    broken.source = WorkflowSource::User;
+    broken.source = WorkflowSource::Catalog;
     broken.violations = vec!["state 'a' leads nowhere".into()];
     let text = texts(workflow_lines(&broken));
-    assert!(text[0].ends_with("[user]  INVALID"), "{text:?}");
+    assert!(text[0].ends_with("[catalogue]  INVALID"), "{text:?}");
     assert!(text.iter().any(|line| line.contains("leads nowhere")));
 }
 

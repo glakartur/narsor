@@ -118,6 +118,12 @@ spec:
         (has(v.emptyDir) || has(v.persistentVolumeClaim) || has(v.secret) || has(v.projected)))
       message: "only emptyDir, the task's PVC, Secret and projected volumes"
     - expression: >-
+        variables.volumes.all(v, !has(v.projected) || !has(v.projected.sources) ||
+        v.projected.sources.all(s, has(s.secret) ||
+        (has(s.configMap) && has(s.configMap.name) &&
+        s.configMap.name.startsWith('narsor-component-'))))
+      message: "a projected volume holds only Secrets and the ConfigMaps of component files (narsor-component-*)"
+    - expression: >-
         variables.volumes.all(v, !has(v.persistentVolumeClaim) ||
         (object.metadata.name.endsWith('-reader') ?
         (v.persistentVolumeClaim.claimName ==
@@ -184,8 +190,88 @@ spec:
       matchLabels:
         narsor.dev/policy: enforce
 ---
-# The controller needs delete to archive task Pods and PVCs. This guard
-# keeps that right away from the controller's own state PVC and Pod. The
+# The controller creates only the credentials of a launch. Another type of
+# Secret would give it the token of any service account of the namespace.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: narsor-launch-secrets
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["secrets"]
+  matchConditions:
+    - name: controller-created-secrets
+      expression: >-
+        request.userInfo.username ==
+        'system:serviceaccount:' + request.namespace + ':narsor-controller'
+  validations:
+    - expression: "has(object.type) && object.type == 'Opaque'"
+      message: "the controller creates only Secrets of the type Opaque"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: narsor-launch-secrets
+spec:
+  policyName: narsor-launch-secrets
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        narsor.dev/policy: enforce
+---
+# The files of the components: the only ConfigMaps the controller makes.
+# RBAC cannot limit a create to a name prefix or a label.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: narsor-component-files
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["configmaps"]
+  matchConditions:
+    - name: controller-created-config-maps
+      expression: >-
+        request.userInfo.username ==
+        'system:serviceaccount:' + request.namespace + ':narsor-controller'
+  validations:
+    - expression: "object.metadata.name.startsWith('narsor-component-')"
+      message: "the controller creates only the ConfigMaps of component files (narsor-component-*)"
+    - expression: >-
+        has(object.metadata.labels) &&
+        'app.kubernetes.io/managed-by' in object.metadata.labels &&
+        object.metadata.labels['app.kubernetes.io/managed-by'] == 'narsor' &&
+        'narsor.dev/component' in object.metadata.labels &&
+        object.metadata.labels['narsor.dev/component'] == 'component-files'
+      message: "a ConfigMap of component files carries app.kubernetes.io/managed-by: narsor and narsor.dev/component: component-files"
+    - expression: "has(object.immutable) && object.immutable == true"
+      message: "a ConfigMap of component files is immutable"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: narsor-component-files
+spec:
+  policyName: narsor-component-files
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        narsor.dev/policy: enforce
+---
+# The controller needs delete to archive task Pods and PVCs, and to remove
+# the ConfigMaps of component files. This guard keeps that right away from
+# the controller's own state PVC and Pod and from every other ConfigMap. The
 # old object is checked, and the controller has no update or patch right,
 # so it cannot relabel a control-plane object before it deletes it.
 apiVersion: admissionregistration.k8s.io/v1
@@ -199,7 +285,7 @@ spec:
       - apiGroups: [""]
         apiVersions: ["v1"]
         operations: ["DELETE"]
-        resources: ["pods", "persistentvolumeclaims"]
+        resources: ["pods", "persistentvolumeclaims", "configmaps"]
   matchConditions:
     - name: controller-initiated-delete
       expression: >-
@@ -216,8 +302,15 @@ spec:
         (request.resource.resource == 'persistentvolumeclaims' &&
         has(oldObject.metadata.labels) &&
         'narsor.dev/component' in oldObject.metadata.labels &&
-        oldObject.metadata.labels['narsor.dev/component'] == 'storage')
-      message: "the controller may delete only Narsor task Pods, the automation worker and task PVCs"
+        oldObject.metadata.labels['narsor.dev/component'] == 'storage') ||
+        (request.resource.resource == 'configmaps' &&
+        oldObject.metadata.name.startsWith('narsor-component-') &&
+        has(oldObject.metadata.labels) &&
+        'app.kubernetes.io/managed-by' in oldObject.metadata.labels &&
+        oldObject.metadata.labels['app.kubernetes.io/managed-by'] == 'narsor' &&
+        'narsor.dev/component' in oldObject.metadata.labels &&
+        oldObject.metadata.labels['narsor.dev/component'] == 'component-files')
+      message: "the controller may delete only Narsor task Pods, the automation worker, task PVCs and the ConfigMaps of component files"
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

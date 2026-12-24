@@ -26,7 +26,6 @@ fn source_name(source: WorkflowSource) -> &'static str {
     match source {
         WorkflowSource::BuiltIn => "built-in",
         WorkflowSource::Catalog => "catalogue",
-        WorkflowSource::User => "user",
     }
 }
 

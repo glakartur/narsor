@@ -251,8 +251,9 @@ pub struct RegisteredSet {
     pub git_ref: Option<String>,
     /// The path of the set file in the repository.
     pub file: String,
-    /// The name of the fetch secret, a file of the server's secrets
-    /// directory.
+    /// The name of a fetch secret. No fetch uses it: the owner's computer
+    /// fetches with the owner's own git access. An automation or a component
+    /// of a set that names it is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret: Option<String>,
     /// The task secrets (`git_credential`) the set's repository entries may

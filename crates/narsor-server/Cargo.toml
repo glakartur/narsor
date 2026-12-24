@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+narsor-catalog = { path = "../narsor-catalog" }
 narsor-engine = { path = "../narsor-engine" }
 narsor-shared = { path = "../narsor-shared" }
 narsor-auth = { path = "../narsor-auth" }
@@ -16,6 +17,7 @@ mime = "0.3"
 axum = { version = "0.8", features = ["macros"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+thiserror = "2"
 tokio-stream = { version = "0.1", features = ["sync"] }
 tower-http = { version = "0.7", features = ["cors", "trace"] }
 uuid = { version = "1", features = ["v4", "serde"] }

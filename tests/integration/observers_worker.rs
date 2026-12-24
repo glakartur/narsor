@@ -498,32 +498,26 @@ async fn one_line_of_a_secret_variable_with_two_lines_is_masked() {
 /// Covers R9: whatever one script does to a file in HOME, the next one
 /// finds it as published, and nothing outside HOME is written.
 #[tokio::test]
-async fn a_file_secret_and_a_host_file_are_whole_again_for_every_script() {
+async fn a_file_secret_is_whole_again_for_every_script() {
     let fx = Fixture::new();
     let content = "host: gitlab.example.com\ntoken: glpat-one-long-line";
     let secrets = fx.secrets_dir(&[("glab-login", content)]);
-    let (mut options, home) = delivering(
+    let (options, home) = delivering(
         &fx,
         secrets,
         &["glab-login=file:.config/glab-cli/hosts.yml"],
     );
-    let host = fx.root.join("host");
-    fs::create_dir_all(&host).unwrap();
-    fs::write(host.join("aliases.yml"), "co: mr checkout\n").unwrap();
-    options.home_sources = vec![format!("{}=.config/glab-cli", host.display())
-        .parse()
-        .unwrap()];
     let outside = fx.root.join("outside");
     fs::write(&outside, "untouched").unwrap();
     let api = DueApi::new();
     let worker = Worker::new(Arc::clone(&api), ProcessRunner, options);
-    let check = "cd \"$HOME/.config/glab-cli\"; cat aliases.yml hosts.yml > \"$HOME/seen\"\n\
+    let check = "cd \"$HOME/.config/glab-cli\"; cat hosts.yml > \"$HOME/seen\"\n\
                  [ \"$(stat -c %a hosts.yml)\" = 600 ] || exit 4\n\
                  grep token hosts.yml >&2\n";
 
     for leave in [
         "rm -r ../glab-cli",
-        "echo other > hosts.yml; rm aliases.yml",
+        "echo other > hosts.yml",
         "rm hosts.yml; mkdir -p hosts.yml/x",
         &format!("rm hosts.yml; ln -s '{}' hosts.yml", outside.display()),
         &format!(
@@ -536,7 +530,7 @@ async fn a_file_secret_and_a_host_file_are_whole_again_for_every_script() {
         let (_, stderr) = output_of(&worker).await;
         assert_eq!(
             fs::read_to_string(home.join("seen")).unwrap(),
-            format!("co: mr checkout\n{content}\n"),
+            format!("{content}\n"),
             "before: {leave}"
         );
         assert_eq!(stderr, format!("{MASK}\n"), "one line of the file");
@@ -557,10 +551,6 @@ async fn what_is_missing_is_told_in_the_claim_until_the_owner_adds_it() {
         &["gitlab-token=env:GITLAB_TOKEN", "gitlab-token=file:.token"],
     );
     options.secrets_source = Some(source.clone());
-    let host = fx.root.join("glab-cli");
-    options.home_sources = vec![format!("{}=.config/glab-cli", host.display())
-        .parse()
-        .unwrap()];
     let api = DueApi::new();
     api.next("[ \"$GITLAB_TOKEN\" = \"$(cat \"$HOME/.token\")\" ]\n", &[]);
     let worker = Worker::new(Arc::clone(&api), ProcessRunner, options);
@@ -568,10 +558,8 @@ async fn what_is_missing_is_told_in_the_claim_until_the_owner_adds_it() {
     assert!(worker.run_once().await.unwrap().is_none());
     let claim = api.last_claim();
     assert_eq!(claim.missing_secrets, ["gitlab-token"]);
-    let problem = claim.problem.expect("the host files");
-    assert!(problem.contains("~/.config/glab-cli"), "{problem}");
+    assert_eq!(claim.problem, None);
 
-    fs::create_dir_all(&host).unwrap();
     fs::write(source.join("gitlab-token"), b"glpat-\0\n").unwrap();
     assert!(worker.run_once().await.unwrap().is_none());
     let claim = api.last_claim();
@@ -592,6 +580,67 @@ async fn what_is_missing_is_told_in_the_claim_until_the_owner_adds_it() {
     assert_eq!(api.last_claim().missing_secrets, ["gitlab-token"]);
     assert!(!fx.root.join("private/gitlab-token").exists());
     assert!(!fx.root.join("home/.token").exists());
+}
+
+/// The mounted directory of the component `name` with only `script`.
+fn component_mount(fx: &Fixture, name: &str, script: &str) -> PathBuf {
+    let mount = fx.root.join(name);
+    fs::create_dir_all(&mount).unwrap();
+    let manifest = json!({
+        "component": name,
+        "script": narsor_catalog::digest::sha256_hex(script.as_bytes()),
+    });
+    fs::write(mount.join("component.json"), manifest.to_string()).unwrap();
+    fs::write(mount.join("start"), script).unwrap();
+    mount
+}
+
+/// C9: the `start` scripts run once for the worker, before its first run,
+/// and not again for each automation script.
+#[tokio::test]
+async fn the_start_scripts_of_components_run_once_before_the_first_automation_script() {
+    let fx = Fixture::new();
+    let secrets = fx.secrets_dir(&[]);
+    let (mut options, home) = delivering(&fx, secrets, &[]);
+    options.component_start = vec![component_mount(
+        &fx,
+        "agent",
+        "echo started >> \"$HOME/log\"\n",
+    )];
+    let api = DueApi::new();
+    let worker = Worker::new(Arc::clone(&api), ProcessRunner, options);
+
+    for _ in 0..2 {
+        api.next("echo run >> \"$HOME/log\"\n", &[]);
+        output_of(&worker).await;
+    }
+
+    let log = fs::read_to_string(home.join("log")).unwrap();
+    assert_eq!(log, "started\nrun\nrun\n");
+}
+
+/// While a `start` script fails, the claim says why and gets no run. The
+/// component and the end of the output are named, but no secret.
+#[tokio::test]
+async fn a_failed_start_script_holds_the_automation_scripts_back() {
+    let fx = Fixture::new();
+    let secrets = fx.secrets_dir(&[("gitlab-token", "glpat-shared")]);
+    let (mut options, home) = delivering(&fx, secrets, &["gitlab-token=file:.token"]);
+    let script = "echo \"no login with $(cat \"$HOME/.token\")\"; exit 3\n";
+    options.component_start = vec![component_mount(&fx, "glab", script)];
+    let api = DueApi::new();
+    api.next("touch \"$HOME/ran\"\n", &[]);
+    let worker = Worker::new(Arc::clone(&api), ProcessRunner, options);
+
+    assert!(worker.run_once().await.unwrap().is_none());
+
+    let problem = api.last_claim().problem.expect("the failed script");
+    assert!(problem.contains("component 'glab'"), "{problem}");
+    assert!(
+        problem.contains(&format!("no login with {MASK}")),
+        "{problem}"
+    );
+    assert!(!home.join("ran").exists());
 }
 
 // ---------------------------------------------------------------------------

@@ -85,8 +85,8 @@ impl Fixture {
         fs::create_dir_all(root.join("state")).unwrap();
         fs::create_dir_all(root.join("work")).unwrap();
         let state = root.join("state");
+        crate::automation_support::write(&state, "workflows/triage.yaml", &triage_yaml());
         let resolver = crate::environment_support::seeded_resolver(&state);
-        fs::write(state.join("workflows").join("triage.yaml"), triage_yaml()).unwrap();
         let clock = Arc::new(ManualClock(Mutex::new(Utc::now())));
         let service = Arc::new(ProtocolService::new(
             ControlPlane::with_clock(ServerStatePaths::new(&state), clock.clone()),
@@ -439,7 +439,7 @@ async fn queue_list_shows_each_queue_with_its_automations_and_a_bad_file_with_it
     assert!(fx.cli(&["list"]).await.unwrap().starts_with("No queues."));
     crate::automation_support::mr_review(&fx.state);
     crate::automation_support::on_episodes_queue(
-        &fx.state,
+        &crate::environment_support::active_files(&fx.state),
         "broken",
         &["missing-automation"],
         "{interval_secs: 300}",

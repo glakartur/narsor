@@ -2,8 +2,8 @@
 
 This page is the reference for the operator of a Narsor control plane
 (`narsor-server`): its two modes, the network-mode settings, its one
-controller, controller identities, and an external local controller on
-another computer. The installation steps are in
+controller, controller identities, and a local controller that you start by
+hand. The installation steps are in
 [Install a network server](../install/server.md) and
 [Install on Kubernetes](../install/kubernetes.md); how the parts fit is in
 [Choose a setup](../install/README.md#how-the-parts-fit).
@@ -74,12 +74,26 @@ the client spoke HTTPS. The proxy must:
   when every listed scheme is `https`;
 * not rewrite the path, the query or the body (controller requests are
   signed over method, path with query, and body);
+* let through a request body of 48 MiB: an
+  [approval of the catalogue](../user/cli.md#catalog) sends the complete
+  catalogue in one request, and its files can have 32 MiB together. Every proxy
+  on the way needs this limit;
 * pass the `Authorization` header unchanged;
 * allow long-lived responses without buffering for
   `GET /control/v1/events/stream` (SSE): disable response buffering and use a
   read timeout well above the 15 s keep-alive interval. A stream also ends
   when the token it was opened with expires; clients reconnect with a fresh
   token and resume from their cursor.
+
+When a proxy refuses the size with `413`, the approval fails, the previous
+version stays active, and the owner sees:
+
+```text
+API error: a proxy before the server refuses a request of this size; it must let through 48 MiB
+```
+
+The finished version is kept. After you raise the limit, `narsor-cli catalog
+approve` offers to send it without a new build.
 
 **CORS.** Empty `server.cors_allowed_origins` sends no CORS headers at all, so
 browsers refuse every cross-origin call. List exact origins
@@ -146,7 +160,7 @@ has exactly one controller, which runs all its tasks. The setting
 | `server.controller` | Trusted mode | Network mode |
 | --- | --- | --- |
 | `local` | the built-in value: the server starts its own local controller | the server starts its own local controller, in the Docker work mode by default (below) |
-| `external` | refused | a controller enrolls from outside: the Kubernetes controller of an instance, or a local controller on another computer ([An external local controller](#an-external-local-controller)) |
+| `external` | refused | a controller enrolls from outside: the Kubernetes controller of an instance, or a local controller that you start by hand on the same computer ([An external local controller](#an-external-local-controller)) |
 | not set | `local` | refused: the server does not start and names the setting |
 
 The installer writes `local` for the `server` role; the instance chart
@@ -160,9 +174,10 @@ enrolls and talks `/controller/v1` over HTTP, like every controller. With
 `server.controller: local` the daemon starts it as its child with the state
 and work roots (`--state-root`, `--work-root`) and supervises it.
 
-The controller assembles each task's environment from the server's
-catalogue directory (`server.catalog`), unless `controller.local.catalog`
-names another one. Its work mode depends on the server's mode:
+The server gives the controller what it assembles each task's environment
+from: the profile, the image and the files of the components, all
+from the active version of the catalogue. The controller reads no catalogue
+directory. Its work mode depends on the server's mode:
 
 * **Trusted server:** the `process` mode by default
   (`controller.local.mode`); `docker` is allowed.
@@ -264,7 +279,10 @@ nonce); the control plane and the controller clocks must agree within
 3. Rotate the controller's Kubernetes service-account token (delete the
    Pod / token Secret so a new projected token is issued) and review the
    namespace's audit log.
-4. Enroll a fresh controller.
+4. On Kubernetes, delete the ConfigMaps of the components: a new controller
+   takes one that exists as it is.
+   `kubectl -n <namespace> delete configmap -l app.kubernetes.io/managed-by=narsor,narsor.dev/component=component-files`
+5. Enroll a fresh controller.
 
 ## The launch spec
 
@@ -275,8 +293,9 @@ A task's launch spec has two parts, each sealed by a digest:
   from the owner's catalogue and requests. The server seals it when the task
   is created.
 * **The environment** (image, runtime bundle, profile, secret names)
-  is assembled by the controller from its own configuration and the
-  published task image at the task's first start (see [The catalogue](../user/catalogue.md#who-reads-what)).
+  is assembled by the controller at the task's first start, from the profile
+  and the task image of the active version of the catalogue and from its own
+  runtime bundle (see [The catalogue](../user/catalogue.md#who-reads-what)).
   The controller seals it with its own digest and reports it; the server
   stores it as the task's pinned environment. Later starts use it again,
   and the controller checks it with its own rules each time. Only
@@ -308,92 +327,51 @@ retries, then reports the problem.
 
 ## An external local controller
 
-A network server can run its tasks on another computer — a laptop, a
-workstation — instead of its own host. Set `server.controller: external`
-and start `narsor-controller local` on that computer by hand. It is the
-server's one controller: the server then starts no controller of its own,
-and every task runs on that computer. The controller only opens outbound
-connections, so the computer needs no open port.
+You can start the local controller by hand instead of letting the server
+start it: set `server.controller: external` on a network server and start
+`narsor-controller local` on **the same computer**. It is then the server's
+one controller.
 
-**Read this first:** the Docker work mode is refused for a controller with
-a control plane beyond its machine, so the runner runs every task as the
-computer's user, without a container. Whoever controls the server can then
-run any program on that computer and read every file its user can read. Use
-it only with a server you control, and keep the computer's user free of
-what tasks must not see.
+**Only a server on the same computer.** `--control-plane` and
+`--runner-control-plane` accept only a loopback address (a loopback IP
+address or exactly `localhost`; no DNS). With any other address the
+controller stops before it contacts the server, in the process mode and in
+the Docker mode:
 
-The setup steps (set the controller, create the code, start the
-controller) are in
-[Install a network server](../install/server.md#5-optional-run-the-tasks-on-another-computer).
-The rest of this section describes what the controller allows.
+```text
+is not on this computer: a local controller runs tasks only for a server on
+the same computer.
+```
 
-**Its own catalogue and secrets.** The controller assembles each task's
-environment from its own configuration and the task image that the owner
-published: the profiles of `controller.local.catalog` (required: without
-it every task stops at start with a problem that names the setting), and
-the secrets of its own token store (`narsor-controller local secret set
-<name> --runtime runner` on that computer, value from standard input). A task that needs a secret the store does not hold stops at
-start. The controller checks the published record again before it uses
-it, and accepts no `home` source from a server beyond this machine. The
-controller also records each environment it assembles, and
-refuses an environment the server presents for a task that it did not
-assemble itself.
+To run tasks on another machine, run a server there, or use
+[Kubernetes](instance-chart.md).
 
-**Transport.** Beyond loopback (a loopback IP address or exactly
-`localhost`; no DNS) the controller accepts only `https://`, checks the
-server's certificate against the system's certificate store and follows no
-redirect. There is no option to turn the check off: to use a private CA, add
-it to the system store. `--runner-control-plane` follows the same rule, and
-a runner follows no redirect either.
-(Debug builds accept plain `http://` beyond loopback, for tests only.)
+**Enroll it.** Create the code as the owner with
+`narsor-cli controller enroll-code`. With `narsor-controller` and
+`narsor-runner` in one directory, start the controller. The code goes in the
+environment or in a file, never on the command line:
 
-**What the server may ask for.** A control plane beyond loopback is not
-trusted, so the controller checks every launch spec before anything of the
-task is created:
+```bash
+NARSOR_ENROLLMENT_CODE=<code> narsor-controller local \
+  --control-plane http://127.0.0.1:<port> \
+  --work-root ~/narsor-work
+```
 
-* tasks get a private HOME on task storage. `--home host` (or `controller.local.home:
-  host` in the configuration, or `NARSOR_CONTROLLER__LOCAL__HOME=host`) needs
-  `--accept-host-home`: tasks would then see your SSH keys, tokens and
-  harness logins. `--codex-home`, `--claude-config-dir` and
-  `--claude-profile-source` point at your own harness logins, so they need
-  `--accept-host-home` too; without it the configuration file's
-  `controller.local.codex_home`, `controller.local.claude_config_dir` and
-  `controller.local.claude_profile_source` are not used;
-* with a private HOME the runner and everything it starts inherit none of
-  your logins from the controller's environment: no `CODEX_HOME`,
-  `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_AUTH_TOKEN`,
-  `GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN`,
-  `GITHUB_ENTERPRISE_TOKEN`, `GH_CONFIG_DIR`, `GITLAB_TOKEN`, `GL_TOKEN`,
-  `GLAB_TOKEN`, `GLAB_CONFIG_DIR`, `SSH_AUTH_SOCK`, `SSH_ASKPASS`, `GIT_ASKPASS`,
-  `GIT_SSH`, `GIT_SSH_COMMAND`, `XDG_CONFIG_HOME` and no `GIT_CONFIG*`
-  variable;
-* a local workspace directory must lie inside the controller's work
-  directory, `<work root>/narsor-controller-local/`;
-* a Git workspace is cloned only from an `https://` or SSH remote (see
-  [Remotes](../user/catalogue.md#remotes)), and only from an address that
-  [Repository addresses](#repository-addresses) allows. The clone uses none
-  of your own git setup, also with `--accept-host-home`: no `~/.gitconfig`
-  or system configuration, no credential helper, SSH key, SSH config or
-  agent, no askpass helper. Only the `git_credential` of the repository,
-  from the controller's token store, is used. SSH checks the host keys that
-  the controller records (see
-  [SSH host keys](../user/catalogue.md#ssh-host-keys)), and git follows no
-  HTTP redirect;
-* a secret goes only into a variable a supported harness or tool reads
-  (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `CODEX_API_KEY`,
-  `CLAUDE_CODE_OAUTH_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN`); allow another one
-  with `--allow-env NAME`. A secret file stays inside the private HOME;
-* the runner program is always the `narsor-runner` beside the controller.
+It keeps its task storages in `<work root>/narsor-controller-local/`
+(`--work-root`, required) and its credential (`0600`) and records in
+`<state root>/narsor-controller-local/` (`--state-root`, by default
+`$XDG_STATE_HOME/narsor`). `narsor-cli controller list` shows whether it
+holds the lease.
 
-These checks keep the server from choosing what the runner touches. They do
-not keep a task's own code — what its harness runs — from reading the user's
-files.
+**Secrets.** The controller takes the values of the task secrets from its
+own token store (`narsor-controller local secret set <name> --runtime
+runner`, value from standard input). A task that needs a secret the store
+does not hold stops at start.
 
 **Configuration.** Started by hand, the controller reads the `global` and
 `controller` sections of the Narsor configuration file (`--config`, else the
-usual search) for its own settings (the HOME settings,
-`controller.local.catalog`, `controller.local.workspace_roots`,
-`controller.local.remote_repositories`): a flag wins over a
+usual search) for its own settings (the HOME settings and
+`controller.local.workspace_roots`): a flag wins over a
 `NARSOR_CONTROLLER__LOCAL__*` variable, which wins over the file.
 `--no-config` reads no file; the `NARSOR_GLOBAL__*` and
 `NARSOR_CONTROLLER__*` variables still apply. The local controller that a
@@ -401,82 +379,3 @@ server starts reads the file that won the server's own search
 (or none) and gets only the server's `NARSOR_GLOBAL__*` and
 `NARSOR_CONTROLLER__*` variables; the server checks the controller's
 sections before it starts and refuses to start on their errors.
-
-**Losing the computer.** Revoke its identity at once:
-`narsor-cli controller list`, then `narsor-cli controller revoke <id>`. The
-tasks show `controller offline` until another controller holds the lease.
-
-**Manual test.** Against a network server with `server.controller:
-external`: start the controller as above, check `narsor-cli controller list`
-(it holds the lease), create a task and watch it run in the TUI.
-
-Before this mode is released, a security specialist reviews these
-checks (R16, R17).
-
-### Repository addresses
-
-A controller that serves a control plane beyond this machine clones a
-repository only from an address that you allow on this computer. The
-setting `controller.local.remote_repositories` chooses how. Set it on this
-computer: the flag `--remote-repositories` wins over
-`NARSOR_CONTROLLER__LOCAL__REMOTE_REPOSITORIES`, which wins over the
-configuration file. The server cannot change it. The controller prints the
-mode at start.
-
-| Mode | What a task does |
-| --- | --- |
-| `approve` (default) | Waits until each repository address it clones is approved on this computer. |
-| `trust` | Clones every address that the server sends, from any host this computer can reach. |
-
-Both modes keep the other checks of this section: the clone uses none of
-your git setup, the task inherits none of your logins, and your HOME and
-harness logins need `--accept-host-home`.
-
-```mermaid
-flowchart LR
-    spec["launch spec<br/>from the server"] --> form{"https:// or SSH?"}
-    form -- no --> refused["the task stops"]
-    form -- yes --> mode{"mode"}
-    mode -- trust --> clone["host keys, clone"]
-    mode -- approve --> ok{"address<br/>approved?"}
-    ok -- yes --> clone
-    ok -- no --> wait["the task waits;<br/>address listed as waiting"]
-    wait -- "you approve it" --> clone
-    class clone focal
-    class form,mode,ok,wait narsor
-    class spec,refused ext
-    classDef narsor fill:#c7d2fe,stroke:#3730a3,color:#111827
-    classDef focal fill:#fde68a,stroke:#ea580c,color:#111827
-    classDef ext fill:#e5e7eb,stroke:#6b7280,color:#111827
-```
-
-Approve, list and withdraw the addresses on this computer:
-
-```console
-$ narsor-cli repository-address list
-$ narsor-cli repository-address approve 'https://git.example.com/team/api.git'
-$ narsor-cli repository-address withdraw 'https://git.example.com/team/api.git'
-```
-
-| Where | What you see when a task waits |
-| --- | --- |
-| The controller's standard error, once for each new address | `narsor-controller: a task needs repository address '<address>' (<host and port>), which is not approved on this computer; the task waits. Approve it with: narsor-cli repository-address approve '<address>'` |
-| The task's status detail | `waiting for approval of '<address>' on the controller's computer` |
-| `narsor-cli repository-address list` | The approved addresses and the waiting ones, each with its host and port. |
-
-* An address is the exact text that git gets. Any other text is another
-  address: a trailing `/`, another case, or `ssh://` for an approved
-  `https://` address. Approve the address as the controller prints it.
-* In the `approve` mode, an `https://` address with a user name or a
-  password in it (`https://user@host/…`) is refused, and the task stops.
-* A waiting task is not lost: the controller checks again every 10 s and
-  starts the task within seconds of the approval. Every launch checks again,
-  so after `withdraw` the next launch of that address waits.
-* The controller records the SSH host key of an address only after the
-  address is approved.
-* The approvals are in
-  `{state_root}/narsor-controller-local/repository-addresses.json` (`0600`).
-  It keeps the newest 100 waiting addresses. No server or API call writes
-  it. `narsor-cli repository-address --state-root DIRECTORY …` names the
-  controller's state root (default: that of a controller started by hand,
-  `$XDG_STATE_HOME/narsor`).

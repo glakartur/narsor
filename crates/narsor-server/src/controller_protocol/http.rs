@@ -60,7 +60,7 @@ use narsor_engine::materials::{
 };
 use narsor_engine::orchestration::{OwnerRef, TaskEvent};
 use narsor_engine::persistence::read_stats::IoStats;
-use narsor_protocol::controller::{RuntimeKind, MAX_SNAPSHOT_BODY};
+use narsor_protocol::controller::{ActiveRuntime, ActiveRuntimeQuery, MAX_SNAPSHOT_BODY};
 
 pub use super::observer_http::observer_routes;
 
@@ -438,7 +438,11 @@ where
 {
     let gated = Router::new()
         .route("/controller/v1/heartbeat", post(post_heartbeat))
-        .route("/controller/v1/task-image", get(get_task_image))
+        .route("/controller/v1/runtime", get(get_active_runtime))
+        .route(
+            "/controller/v1/component-files/{sha256}",
+            get(get_component_file),
+        )
         .route("/controller/v1/key", post(post_rotate_key))
         .route("/controller/v1/lease", post(post_acquire_lease))
         .route("/controller/v1/lease/renew", post(post_renew_lease))
@@ -1164,15 +1168,26 @@ async fn post_heartbeat(
     ))
 }
 
-/// `GET /controller/v1/task-image`: the published task image record the
-/// controller assembles environments from; `null` before the first
-/// publication.
-async fn get_task_image(
+/// `GET /controller/v1/runtime`: the profile, the image and the component
+/// starts of the active catalogue, which the controller starts tasks from.
+async fn get_active_runtime(
     State(service): State<Service>,
-) -> ProtocolResult<Json<Option<PublishedTaskImage>>> {
+    Query(query): Query<ActiveRuntimeQuery>,
+) -> ProtocolResult<Json<ActiveRuntime>> {
     Ok(Json(
-        blocking(&service, |s| s.published_task_image(RuntimeKind::Runner)).await?,
+        blocking(&service, move |s| s.active_runtime(&query)).await?,
     ))
+}
+
+/// `GET /controller/v1/component-files/{sha256}`: the bytes of one component
+/// file or `start` script; the caller checks them against its manifest.
+async fn get_component_file(
+    State(service): State<Service>,
+    Path(sha256): Path<String>,
+) -> ProtocolResult<Response> {
+    let content = blocking(&service, move |s| s.component_file(&sha256)).await?;
+    let binary = [(header::CONTENT_TYPE, "application/octet-stream")];
+    Ok((binary, Bytes::from_owner(content)).into_response())
 }
 
 async fn post_acquire_lease(

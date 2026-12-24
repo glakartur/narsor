@@ -1,245 +1,121 @@
-# The runtime images: check, build and publish
+# The runtime images
 
 An instance has two **runtimes**. Each is a base image and a list of
-components, and has its own image, secrets and publication:
+components, and has its own image and secrets:
 
-| Runtime | `--runtime` | Definition on your computer | Who uses the published image | Name in the TUI and the web |
-| --- | --- | --- | --- | --- |
-| `runtime-runner` | `runner` | `{catalog}/runtime/runtime-runner.yaml` | Every task that runs in an image (the local Docker mode, Kubernetes). It is the **task image**. | *Runner image* |
-| `runtime-automation` | `automation` | `{catalog}/runtime/runtime-automation.yaml` | The scripts of the [automations](automations.md), in the same work modes. | *Automation image* |
+| Runtime | `--runtime` | Definition in your catalogue folder | Who uses the image |
+| --- | --- | --- | --- |
+| `runtime-runner` | `runner` | `{catalog}/runtime/runtime-runner.yaml` | Every task that runs in an image (the local Docker mode, Kubernetes). It is the **task image**. |
+| `runtime-automation` | `automation` | `{catalog}/runtime/runtime-automation.yaml` | The scripts of the [automations](automations.md), in the same work modes. |
 
-The keys of the files are in
-[The runtime definitions](local-docker.md#the-runtime-definitions). Narsor
-checks on your computer whether each image is current, shows what changed,
-and builds and publishes it only after you confirm.
+The images are a part of the approved catalogue. An approval builds the images
+that must change on your computer and activates them together with the other
+changes. Nothing is built or activated before you agree. The controller of the
+instance builds no image.
 
-The runtimes are independent. A check, a build, a skip or a publication of
-one does not change the other. An instance without automations does not need
-`runtime-automation`: without the file and without a published image, the
-clients show nothing to do for it.
+| Topic | Page |
+| --- | --- |
+| The keys of the definitions and the components | [The runtime definitions](local-docker.md#the-runtime-definitions) |
+| Approve, look for new versions, skip them | [`narsor-cli catalog`](cli.md#catalog), [*Catalogue*](tui.md#the-catalogue) in the TUI, [the Catalogue page](web.md#the-catalogue-page) |
+| The question before a script runs on your computer | [Consent](cli.md#consent) |
 
-A controller in the local process mode runs no image: then nothing is
-checked, built or published.
+An instance without automations does not need `runtime-automation`. In the local
+process mode nothing runs in an image, and an approval builds none.
 
 ## How it works
 
-The flow is the same for each runtime:
-
 ```mermaid
 flowchart LR
-    def["runtime-runner.yaml or<br/>runtime-automation.yaml,<br/>components/<br/>on your computer"] --> check["narsor-controller<br/>local image check"]
-    check --> state["state file of the runtime<br/>{state}/narsor-image/"]
-    state --> ui["narsor-cli, TUI, narsor-web:<br/>the proposal"]
-    ui -- "Build" --> build["narsor-controller<br/>local image build<br/>(build, push)"]
-    build --> ui2["the client publishes"]
-    ui2 --> server["server: one published<br/>record for each runtime"]
-    server -- "runner" --> ctl["controller: new tasks<br/>run the published image"]
-    server -- "automation" --> worker["controller: the automation<br/>worker runs the published image"]
-    class def,state ext
-    class check,build,ui,ui2,ctl,worker narsor
-    class server focal
+    def["your catalogue folder<br/>runtime/"] --> approve["approval on<br/>your computer:<br/>build, push"]
+    approve --> version["active version<br/>on the server:<br/>catalogue + one image<br/>for each runtime"]
+    version -- "runtime-runner" --> tasks["new tasks"]
+    version -- "runtime-automation" --> worker["automation scripts"]
+    class def ext
+    class approve,tasks,worker narsor
+    class version focal
     classDef narsor fill:#c7d2fe,stroke:#3730a3,color:#111827
     classDef focal fill:#fde68a,stroke:#ea580c,color:#111827
     classDef ext fill:#e5e7eb,stroke:#6b7280,color:#111827
 ```
 
-| Part | What it does |
-| --- | --- |
-| `narsor-controller local image check` and `build`, on your computer | Run the `version` scripts, read the digest of the base, build the image and push it. They write the result to the state file and exit. |
-| `narsor-cli`, the TUI, `narsor-web` | Start the one-shot controller, show its result, and publish a build through the server. |
-| The server | Stores one published record for each runtime. Holds new tasks while no image of `runtime-runner` is published, and automation scripts while none of `runtime-automation` is. |
-| The controller of the instance | Runs new tasks and the automation worker on the published images. It never builds an image and never runs a component script. |
-
-The clients start `narsor-controller` from the directory of their own
-binary. The roles `local`, `frontend` and `server` install it (see
-[Choose a role](../install/linux.md#2-choose-a-role)). Without it the TUI
-shows nothing about the images, and `narsor-cli image check` and
-`build` fail with an error.
-
 ## Where a build goes
 
-The controller of the instance reports what image it can run. The client
-compares that report with its own Docker daemon and chooses the target. The
-target is the same for both runtimes:
+The controller of the instance reports which images it can run. The approval
+compares this with the container engine of your computer:
 
-| The controller | Target | What a build does |
-| --- | --- | --- |
-| Local, process mode | none | Nothing. No check runs. |
-| Local, Docker mode, on the Docker daemon of your computer | this computer's Docker | Builds in your Docker and publishes the local image id. No push. |
-| Local, Docker mode, on another Docker daemon (a network server, a controller on another host) | a registry | Builds, pushes and publishes the digest. |
-| Kubernetes | a registry | Builds for `run_as_user:run_as_group` of `backend.yaml`, pushes and publishes the digest. |
-| Local, Docker mode, and its Docker does not answer | none | An image build is refused with `Docker on the controller does not answer; start Docker there and try again.` (see [When Docker does not answer](local-docker.md#when-docker-does-not-answer)). A change that [needs no image build](#changes-without-an-image-build) is published. |
-| Not connected yet | unknown | Nothing. Start the controller, wait until it connects, and try again. |
+| The controller | What an approval does |
+| --- | --- |
+| Local, process mode | Builds no image. |
+| Local, Docker mode, on the container engine of your computer | Builds in that engine. The version names the local image id. No push. |
+| Local, Docker mode, on another computer | Builds for a registry, pushes, and names the image by its digest. |
+| Kubernetes | The same, for the user and the group `run_as_user:run_as_group` of `backend.yaml`. |
+| Local, Docker mode, and its engine does not answer | Is refused: start the engine there (see [When Docker does not answer](local-docker.md#when-docker-does-not-answer)). |
+| No controller has reported yet | Is refused: start the controller, and wait until it connects. |
 
-For a registry target, the registry prefix is, in this order: `--push
-<PREFIX>` of `narsor-cli image build`, the prefix of the last pushed build
-of this runtime, then the setting `client.image.registry`. The image is
-`<PREFIX>/narsor-task-image` for both runtimes, pushed with your own
-`docker login`. A prefix with credentials (`user:password@`) is refused.
+For a registry, set `client.image.registry`. Without it, an approval uses the
+prefix of the last push to the same instance. The push uses your own
+`docker login` or `podman login`. `client.image.engine` chooses the engine that
+builds for a registry. See [the settings](configuration.md#the-settings).
+
 When the admission policy of your cluster allows images only from some
-registries, use one of them: Narsor has no registry allowlist.
+registries, use one of them.
 
-A component with `home` copies host files into HOME. Only a
-local Docker-mode controller on your own Docker daemon accepts it. A build
-for a registry target refuses it before the push.
+## When an image is built
 
-## Changes without an image build
+| Change | Image |
+| --- | --- |
+| The active version has no image of the runtime | built |
+| Another `base` | built |
+| A component with a script is added, removed or moved, or its `install` or `version` script changed | built |
+| A new version of a tool or of the base, found by a check | built, except when you skip it or leave it out |
+| The tasks run as another user, or the controller cannot run the present image | built |
+| Anything else | [stays](#changes-without-an-image-build) |
 
-A build keeps the published image when nothing in the image changes: the
-same base, task user, install and version scripts, versions and order. Then
-it only publishes a new record. Such changes are:
+### Changes without an image build
+
+An approval keeps the present image when the change is not in the image:
 
 - a component that has only secrets is added or removed;
 - the `secrets` of a component change;
-- the `home` of a component changes.
+- `files/` or the `start` script of a component change (see
+  [The start script and its files](local-docker.md#the-start-script-and-its-files)).
 
-The change still needs a publication, with the same command or button. It
-needs no `docker` on your computer. When Docker is not available and the
-base is a tag, the published digest of the base stays, and the check says
-that the base was not checked.
+## After an approval
 
-## When the check runs
-
-| Client | When it checks |
+| Changed | What happens |
 | --- | --- |
-| `narsor` (TUI) | At start, in the background, each runtime. |
-| `narsor-web` | At start and then periodically, in the background, each runtime, when `web.image_check` is `true` (see [The runtime images in the browser](web.md#the-runtime-images)). |
-| `narsor-cli image check` | When you run it: both runtimes, or the one of `--runtime`. |
+| The image of `runtime-runner` | New tasks run on it. Tasks that waited for an image start. |
+| `runtime-automation`: the image, or the secrets, the files or a `start` script of a component | The controller replaces the automation worker. A script that runs at that moment is lost, which is not a failure (see [Runs lost with their worker](automations.md#8-states-failures-and-changes)). |
 
-An automatic check runs at most once per `client.image.check_interval`
-(default `24h`; `off` turns the automatic check off), and at once when
-another image was published since the last check. A manual check runs
-always: `narsor-cli image check --force`, or **Check now** in the TUI and
-the web. The clients share one state file for each runtime, with a lock:
-when the TUI checked two hours ago, `narsor-web` shows that result and does
-not check again. A second check of the same runtime waits for the first one.
-
-## What the check finds
-
-The check compares the definition on your computer with the published
-record of the server:
-
-| The check shows | Why |
-| --- | --- |
-| `glab 1.52.0 → 1.53.0` | The `version` script prints another value than the published one. Values are compared as text, after trimming: a lower value is a change too. |
-| `glab: its scripts changed` | The text of an `install` or `version` script changed (a local file or a catalog set). |
-| `glab: secrets changed: new gitlab-token (env GITLAB_TOKEN)` | The component gets other secrets than the published ones. A changed variable or file is a removed and a new secret. |
-| `base debian:trixie-slim sha256:… → sha256:…` | The tag of `base` points to a new digest. A base named by digest is not checked. |
-| `the definition changed` | Another part of the definition changed, for example the order of the components. |
-| `no image is published yet` | The server has no published image of this runtime. |
-
-Warnings do not cause a proposal:
-
-| Warning | What to do |
-| --- | --- |
-| `claude-code: version unknown (…)` | The `version` script failed or ran longer than 60 s. Fix the script. |
-| `team/glab: its version script changed in a catalog set and was not run. …` | Do a manual check. See [Changes of catalog sets](#changes-of-catalog-sets). |
-| `team/glab: the catalog set asks for gitlab-token (env GITLAB_TOKEN). …` | Decide if the component may get the secret, then do a manual check. See [Changes of catalog sets](#changes-of-catalog-sets). |
-| `Docker is not available: …` | The base was not checked. An image cannot be built on this computer. Start Docker, then check again. |
-
-The `version` scripts of your own catalogue run without a question, as
-your user, with only `PATH`, `HOME` and `LANG`.
-
-### Changes of catalog sets
-
-Your runtime file has only the name of a set component, and other people
-can push a new script or a new secret into it. Therefore you must accept
-these changes of a [catalog set](catalogue.md#catalog-sets):
-
-| Change in the set | An automatic check | A manual check |
-| --- | --- | --- |
-| A `version` script | Does not run it, and warns. | Runs it and accepts its text. |
-| A new secret, or another variable or file for it | Shows it, and does not accept it. A build is refused until you accept. | Shows it and **accepts** it. |
-
-A manual check is `narsor-cli image check --runtime <runtime> --force`, or
-**Check now** in the TUI and the web. Read what it shows before you build.
-A build accepts no new secret. It runs changed `version` scripts.
-
-## The proposal
-
-Nothing is built or published without your confirmation, the first image
-included. Every proposal, build and problem names its runtime.
-
-| Choice (TUI, web) | Command | What it does |
-| --- | --- | --- |
-| **Build** | `narsor-cli image build --runtime <runtime>` | Builds the image, pushes it when the target is a registry, and publishes it. |
-| **Publish new version** | the same | Shown when [no image build is necessary](#changes-without-an-image-build), or when no component has an install script (a ready image). Publishes the change. For a ready image it resolves the digest of `base`. |
-| **Skip these versions** | `narsor-cli image skip --runtime <runtime>` | Hides exactly the proposed versions and base digest. Any other value shows the proposal again. A change of scripts or secrets cannot be hidden. |
-| **Later** | — | Closes the proposal. It comes back at the next check. |
-| **Check now** | `narsor-cli image check --runtime <runtime> --force` | Checks now, whatever the interval says, and accepts [changes of catalog sets](#changes-of-catalog-sets). |
-| **Publish** | `narsor-cli image publish --runtime <runtime>` | Sends a build that waits for publication. |
-
-```console
-$ narsor-cli image check --runtime runner
-runtime-runner: published registry.example/team/narsor-task-image@sha256:… (generation 3, 2026-12-18 09:12 UTC)
-Target: a registry the controller pulls from (task user 1000:1000)
-Last check: 2026-12-19 08:00 UTC
-Changes of runtime-runner:
-  glab 1.52.0 → 1.53.0
-Next: narsor-cli image build --runtime runner (or narsor-cli image skip --runtime runner to hide these versions)
-$ narsor-cli image build --runtime runner
-Built runtime-runner: registry.example/team/narsor-task-image@sha256:…
-Published runtime-runner: registry.example/team/narsor-task-image@sha256:… (generation 4). New tasks use it.
-These stopped tasks still use the older runtime. Refresh the environment of each to use the new one:
-  narsor-cli task refresh-env 7f3c9a21  # Fix the login form
-```
-
-The options and exit codes of the commands are in
-[`image`](cli.md#image).
-
-## After a publication
-
-| Published | What happens |
-| --- | --- |
-| `runtime-runner` | New tasks run on the new image. Tasks that waited for an image start. The automation worker is not touched. |
-| `runtime-automation` | The controller replaces the automation worker, also when only secrets or host files changed. A script that runs at that moment is lost. This is not a failure (see [Runs lost with their worker](automations.md#8-states-failures-and-changes)). No task changes. |
-
-- A running task keeps its image and its secrets. A stopped task keeps them
-  until you refresh its environment. The CLI lists the stopped tasks that
-  have an older image, or other component secrets or host files than the
-  published ones, with their `narsor-cli task refresh-env` commands. The TUI
-  and the web offer **Refresh environment** for them (see
-  [Refresh the environment of a task](local-docker.md#refresh-the-environment-of-a-task)).
-- A build that was not published (the server did not answer, the TUI was
-  closed) waits in the state file. The next start of the TUI or `narsor-web`
-  publishes it, or run `narsor-cli image publish --runtime <runtime>`.
-- A publication is refused when another image of the same runtime was
-  published after the build started, for example from your other computer.
-  The client then drops the build: check again and build from the current
-  image.
-- A publication is also refused when the server finds the record not valid,
-  for example because a set component asks for the secret that fetches a
-  catalog set. The client shows the reason and drops the build: correct the
-  cause and build again.
+A task that exists already keeps its image until you refresh its environment
+(see
+[Refresh the environment of a task](local-docker.md#refresh-the-environment-of-a-task)).
 
 ## A new instance
 
-A new instance has no published image. A task you create waits in the
-queue with
-`waiting for a task image to be published (narsor-cli image build --runtime runner)`.
-Build and publish the first image:
+A new instance has no approved catalogue. It refuses a new task and names the
+command. The steps are in
+[The first approval](../install/README.md#the-first-approval).
 
-```console
-$ narsor-cli image build --runtime runner --push registry.example/team   # a registry target
-$ narsor-cli image build --runtime runner                                # this computer's Docker
-```
+| Reason of a waiting task | What to do |
+| --- | --- |
+| `waiting for an approved catalogue (narsor-cli catalog approve)` | Approve a catalogue. |
+| `waiting for a catalogue with a task image (narsor-cli catalog approve)` | Add `runtime/runtime-runner.yaml` to your folder, then approve. |
 
-The task then starts without another action. If the instance has
-automations, build and publish `--runtime automation` too. Until then their
-queues wait and show the reason, and nothing counts as a failure.
+The task then starts without another action. Queues of automations wait in the
+same way for `runtime-automation`, and nothing counts as a failure.
 
 ## Problems at task start
 
-The controller checks the published record of `runtime-runner` again before
-it uses it. A task stops at its start with a problem when:
+The controller checks the image of `runtime-runner` again before it uses it. A
+task stops at its start with a problem when:
 
 | Problem | What to do |
 | --- | --- |
-| The published image is a local image of another Docker daemon (or a Kubernetes controller gets a local image) | Build again with `narsor-cli image build --runtime runner --push <PREFIX>`. |
-| The image was built for another task user than the controller runs | Build again with `narsor-cli image build --runtime runner`: the build takes the user from the controller. |
-| A component has `home`, and the controller runs on Kubernetes | Install the files in the image, or deliver them as a secret file. |
-| A `home` source of the record is not in the `runtime-runner` definition of the local controller's computer | Publish an image built from that definition, then run `narsor-cli task refresh-env <task>`. |
-| The local image of the record is not in the Docker daemon any more | Build and publish again, then run `narsor-cli task refresh-env <task>`. |
+| The image is a local image of another Docker daemon (or a Kubernetes controller gets a local image) | Set `client.image.registry` and run `narsor-cli catalog approve`. |
+| The image was built for another task user than the controller runs | Run `narsor-cli catalog approve`: the build takes the user from the controller. |
+| The `start` script of a component failed (`component '<name>': …`) | The problem shows the end of its output. When it says that the script is newer than the image of the task, run `narsor-cli task refresh-env <task>`. Otherwise restore the previous version of the catalogue, or correct the script (see [The start script and its files](local-docker.md#the-start-script-and-its-files)). |
+| The local image is not in the Docker daemon any more | Run `narsor-cli catalog approve` on the computer of that Docker daemon: it sees that the image is gone and builds it again. Then run `narsor-cli task refresh-env <task>`. |
 | The profile of the task names `tools` | Add each tool as a component of `runtime-runner`, and delete `tools` from the profile. |
 
 Every secret that a component of `runtime-runner` names must have a value
@@ -248,24 +124,3 @@ for the tasks: in the token store (local) or in the task Secret
 
 The problems of `runtime-automation` show in the queue views: see
 [Where the worker runs](../operations/observer-worker.md#where-the-worker-runs).
-
-## The state file
-
-The check state is on your computer, not in the catalogue. Each runtime has
-its own:
-
-```text
-{state}/narsor-image/      0700: runtime-runner
-    state.json             0600: the last check, the skipped versions, the
-                           accepted scripts and secrets of catalog sets, a
-                           build that waits, the registry prefix of the last
-                           build
-    state.lock             held for a whole check or build
-    baseline.json          the published record the check compares with
-    automation/            0700: runtime-automation, the same files
-```
-
-`{state}` is the state root (`server.state`, see
-[The on-disk layout](configuration.md#the-on-disk-layout)). Every check
-compares with the record of the server, so two computers of the same owner
-show the same proposal.

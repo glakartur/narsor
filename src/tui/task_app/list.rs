@@ -268,6 +268,7 @@ pub fn state_icon(task: &TaskSummary) -> StateIcon {
             task.queue.as_ref().map(|queue| &queue.reason),
             Some(
                 QueueReason::ControllerOffline
+                    | QueueReason::CatalogueMissing
                     | QueueReason::TaskImageMissing
                     | QueueReason::DockerNotAnswering
                     | QueueReason::BackendUnknown { .. }

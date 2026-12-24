@@ -3,6 +3,9 @@
 //!
 //! # One task, four kinds of object
 //!
+//! The files and `start` scripts of components are a fifth kind, which
+//! belongs to no task: see [`super::component_copies`].
+//!
 //! * a **PVC** `narsor-…-storage` — the task storage (R9): Engine state,
 //!   workspace and private HOME. No owner reference: it outlives every Pod
 //!   and is deleted only by archive (R34);
@@ -50,7 +53,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
 
-use super::names;
+use super::{component_copies, names};
 use narsor_controller_runtime::backend::{
     BackendError, BackendResult, TaskResources, WorkloadLaunch,
 };
@@ -60,7 +63,7 @@ use narsor_shared::config::{HarnessHome, AGENT_ARGS_ENV};
 pub use narsor_shared::kubernetes_backend::{split_secret_key, KubernetesBackendConfig};
 
 use narsor_controller_runtime::environment::{
-    task_resources, CatalogLayout, ControllerKind, EnvironmentConfig, ResourceLimits, SecretLocator,
+    task_resources, ControllerKind, EnvironmentConfig, ResourceLimits, SecretLocator,
 };
 use narsor_model::domain::ResourceProfile;
 
@@ -75,16 +78,14 @@ pub fn image_capability(config: &KubernetesBackendConfig) -> ImageCapability {
     }
 }
 
-/// What the Kubernetes controller assembles environments from: the
-/// mounted `narsor-catalog` ConfigMap (flat keys), its task resources, its
-/// runtime bundle and the task Secret every declared secret is a key of.
+/// What the Kubernetes controller assembles environments with, beside the
+/// answer of the server: its task resources, its runtime bundle and the task
+/// Secret every declared secret is a key of.
 pub fn environment_config(config: &KubernetesBackendConfig) -> EnvironmentConfig {
     let profile = |settings: narsor_shared::kubernetes_backend::TaskResourceSettings| {
         ResourceProfile::new(settings.cpu_millicores, settings.memory_mib)
     };
     EnvironmentConfig {
-        catalog_dir: config.catalog_dir.clone().into(),
-        catalog_layout: CatalogLayout::Flat,
         kind: ControllerKind::Images {
             resources: ResourceLimits {
                 default: profile(config.default_task_resources),
@@ -251,7 +252,7 @@ pub fn plan(
     let base_image = environment.base_image.as_ref().ok_or_else(|| {
         rejected(
             "the task has no base image; a Kubernetes task runs in the published task image: \
-             publish one with `narsor-cli image build --runtime runner`, then run \
+             approve a catalogue with one (`narsor-cli catalog approve`), then run \
              `narsor-cli task refresh-env`",
         )
     })?;
@@ -591,8 +592,11 @@ pub fn pod(
     );
     // Host keys are public: they go as arguments, like the digests.
     args.extend(plan.ssh_args.iter().cloned());
+    if launch.start.image_outdated {
+        args.push("--image-outdated".into());
+    }
 
-    json!({
+    let mut pod = json!({
         "apiVersion": "v1",
         "kind": "Pod",
         "metadata": {
@@ -636,7 +640,13 @@ pub fn pod(
             }],
             "volumes": volumes,
         },
-    })
+    });
+    component_copies::mount(
+        &mut pod,
+        launch.start.version.as_ref(),
+        &launch.start.components,
+    );
+    pod
 }
 
 /// The read-only runner's Pod for one launch (D63).

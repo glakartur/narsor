@@ -1,7 +1,5 @@
 //! HTTP/SSE client transport and sibling-server discovery.
 
-pub mod task_image;
-
 pub mod config {
     pub use narsor_shared::config::*;
 }
@@ -24,7 +22,7 @@ pub mod api {
 
     pub use client::{
         error_kind, reconnect_delay, ApiClient, BranchRead, BranchSource, CallFailure,
-        FailureObserver, ForwardAuth, UsageRead, UsageSource,
+        CatalogueWriteError, FailureObserver, ForwardAuth, UsageRead, UsageSource,
     };
     pub use connect::{connect, resolve_server, ServerOrigin, ServerTarget};
     pub use discovery::{ensure_daemon_running, DiscoveryError};

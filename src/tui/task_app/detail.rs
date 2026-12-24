@@ -2244,7 +2244,8 @@ pub fn queue_text(task: &TaskSummary) -> String {
                 short_age((task.as_of - queue.since).num_seconds())
             ),
             QueueReason::Admitted => "admitted, waits to start".to_string(),
-            QueueReason::TaskImageMissing => "waits for a published task image".to_string(),
+            QueueReason::CatalogueMissing => "waits for an approved catalogue".to_string(),
+            QueueReason::TaskImageMissing => "waits for a catalogue with a task image".to_string(),
             QueueReason::DockerNotAnswering => "waits for Docker on the controller".to_string(),
             QueueReason::BackendUnknown { .. } => "backend unknown".to_string(),
             QueueReason::Unrecognized => "queued".to_string(),

@@ -105,6 +105,7 @@ fn place_name(stack: Stack, tab: Option<DetailTab>) -> String {
         Some(Context::StepConversation) => in_details("Progress: step conversation"),
         Some(Context::AgentConversation) => in_details("Conversation"),
         Some(Context::Conductor) => in_details("Conductor"),
+        Some(Context::RepositoryEdits) => "Repositories".to_string(),
         Some(_) => in_details(tab.map_or("Details", DetailTab::title)),
         None => match stack.base {
             Context::Global => "Narsor",
@@ -122,6 +123,9 @@ fn place_name(stack: Stack, tab: Option<DetailTab>) -> String {
             Context::QueueDetail => "Queue",
             Context::ViewMenu => "View menu",
             Context::Help => "Help",
+            Context::Catalogue => "Catalogue",
+            Context::CatalogueConfirm => "Catalogue: question",
+            Context::RepositoryEdits => "Repositories",
             Context::Axis
             | Context::HistoryAxis
             | Context::StepConversation

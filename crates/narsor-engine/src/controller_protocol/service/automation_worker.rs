@@ -15,15 +15,22 @@
 //! and nothing counts as a failure, while
 //!
 //! 1. `runtime-automation` is not published;
-//! 2. the worker is too old to say whether it has the secrets and host files
-//!    the runtime declares: its claim has no body;
+//! 2. the worker is too old to say whether it has the secrets the runtime
+//!    declares: its claim has no body;
 //! 3. the worker says that a secret has no value or that it cannot prepare
-//!    HOME.
+//!    its environment, the `start` scripts of the components included.
 //!
 //! A claim is decided from its own body. The queue views, the schedule and
 //! the sleep verdict use the last claim of the current worker
 //! ([`WorkerClaim`]); without one — the worker is new, or the server
 //! started again — they hold nothing back, and the next claim decides.
+//!
+//! A controller's worker also gets no script of an approved catalogue version
+//! while it runs from another definition than that version has
+//! ([`ProtocolService::hold_of_definition`]): after an activation, the old
+//! worker must not run a new script. Only the claims wait for this. Runs still
+//! fall due and keep the instance awake, because the controller replaces the
+//! worker by itself.
 
 use std::sync::{MutexGuard, PoisonError};
 
@@ -34,19 +41,20 @@ use narsor_protocol::controller::{
 };
 use narsor_protocol::display::without_unsafe_chars;
 
+use crate::catalogue::CatalogueSnapshot;
 use crate::controller_protocol::credentials::{BearerToken, ControllerRecord};
-use crate::controller_protocol::error::ProtocolResult;
+use crate::controller_protocol::error::{ProtocolError, ProtocolResult};
 use crate::controller_protocol::service::ProtocolService;
 use crate::domain::is_reference_name;
 
 /// Why scripts wait before the first publication of `runtime-automation`.
 pub(crate) const AUTOMATION_RUNTIME_MISSING: &str =
-    "runtime-automation is not published: automation scripts wait. Build and publish it with \
-     `narsor-cli image build --runtime automation`";
+    "runtime-automation is not published: automation scripts wait. Approve a \
+     catalogue with it: `narsor-cli catalog approve`";
 
 /// Why scripts wait for a worker that does not say what it has.
 const WORKER_TOO_OLD: &str = "the automation worker is older than this server and cannot get the \
-     secrets and host files of runtime-automation: automation scripts wait. Update the controller \
+     secrets of runtime-automation: automation scripts wait. Update the controller \
      to the version of the server";
 
 /// The Kubernetes Secret with the values of the automations' secrets.
@@ -60,9 +68,14 @@ const NO_CAPABLE_CONTROLLER: &str = "server.observer.placement is 'task_image', 
      controller cannot run the automation worker: automation scripts wait. Remove the setting, \
      or use a controller that runs task images";
 
+/// Why the worker of a controller gets no script of the active version.
+const WORKER_OF_OTHER_DEFINITION: &str = "the automation worker does not run from the \
+     runtime-automation of the active catalogue version: automation scripts wait until the \
+     controller has replaced it";
+
 /// Longest problem of the worker kept from a controller's report, in
-/// characters.
-const MAX_WORKER_PROBLEM: usize = 500;
+/// characters. The end of the output of a `start` script must fit.
+const MAX_WORKER_PROBLEM: usize = 1500;
 
 /// Who runs the automation worker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -277,27 +290,37 @@ impl ProtocolService {
         {
             return Ok(None);
         }
-        Ok(self
-            .published_task_image(RuntimeKind::Automation)?
-            .map(|published| WantedAutomationWorker {
-                components: AutomationWorkerComponent::of_record(&published.record),
-                image: published.record.image,
-            }))
+        let catalogue = self.catalogue();
+        let Some(published) = catalogue.image(RuntimeKind::Automation) else {
+            return Ok(None);
+        };
+        Ok(Some(WantedAutomationWorker {
+            components: AutomationWorkerComponent::of_record(&published.record),
+            image: published.record.image,
+            start: catalogue
+                .start_manifests(RuntimeKind::Automation)
+                .map_err(|error| ProtocolError::Internal(error.to_string()))?,
+            version: catalogue.version().map(|version| version.id().clone()),
+        }))
     }
 
     /// Why no automation script may run now; `None` when scripts may run.
     /// While it says something no run falls due, nothing is claimed and
     /// nothing counts as a failure. A store error is logged and holds
     /// nothing back.
-    pub(crate) fn automation_hold(&self) -> Option<String> {
+    pub(crate) fn automation_hold(&self, catalogue: &CatalogueSnapshot) -> Option<String> {
         self.logged_worker_site()
-            .and_then(|site| self.hold_at(&site, self.last_worker_claim().as_ref()))
+            .and_then(|site| self.hold_at(catalogue, &site, self.last_worker_claim().as_ref()))
     }
 
     /// Notes what the worker that holds the current credential says in a
     /// claim, for the views, and returns why this claim gets no run. The
     /// caller holds the worker gate, so the credential does not change.
-    pub(crate) fn hold_of_claim(&self, body: Option<&ObserverClaimRequest>) -> Option<String> {
+    pub(crate) fn hold_of_claim(
+        &self,
+        catalogue: &CatalogueSnapshot,
+        body: Option<&ObserverClaimRequest>,
+    ) -> Option<String> {
         let site = self.logged_worker_site()?;
         // The server's own worker gets nothing of a runtime.
         let claim = self
@@ -307,9 +330,35 @@ impl ProtocolService {
                 incarnation,
                 body: body.map(cleaned_claim),
             });
-        let hold = self.hold_at(&site, claim.as_ref());
+        let hold = self.hold_at(catalogue, &site, claim.as_ref());
         *self.lock_worker_claim() = claim;
         hold
+    }
+
+    /// Why the worker that holds the current credential gets no script of
+    /// `catalogue`: it was created from another definition than that version
+    /// has. Without a version, and for the server's own worker, which runs
+    /// from no definition, there is no reason. What cannot be read counts as
+    /// another definition: the next claim looks again.
+    pub(crate) fn hold_of_definition(&self, catalogue: &CatalogueSnapshot) -> Option<String> {
+        if self.observer_worker_key.is_active() {
+            return None;
+        }
+        let other = match catalogue.automation_worker_definition() {
+            Ok(None) => false,
+            Ok(Some(definition)) => self
+                .credentials
+                .observer_worker_session_lacks(definition)
+                .unwrap_or_else(|error| {
+                    tracing::warn!(%error, "automations: cannot read the worker credential");
+                    true
+                }),
+            Err(error) => {
+                tracing::warn!(%error, "automations: cannot read runtime-automation of the active version");
+                true
+            }
+        };
+        other.then(|| WORKER_OF_OTHER_DEFINITION.to_string())
     }
 
     /// What the current worker said in its last claim.
@@ -335,15 +384,20 @@ impl ProtocolService {
     }
 
     /// What the owner must know of the automation worker: why scripts wait,
-    /// else why the controller's worker does not run.
-    pub(crate) fn automation_worker_problem(&self) -> Option<String> {
+    /// else why the controller's worker does not run, else that it runs from
+    /// another definition than the active one.
+    pub(crate) fn automation_worker_problem(
+        &self,
+        catalogue: &CatalogueSnapshot,
+    ) -> Option<String> {
         let site = self.logged_worker_site()?;
-        let hold = self.hold_at(&site, self.last_worker_claim().as_ref());
+        let hold = self.hold_at(catalogue, &site, self.last_worker_claim().as_ref());
         hold.or(match site {
             WorkerSite::Controller(record) => record
                 .automation_worker
                 .and_then(|report| report.problem)
-                .map(|problem| format!("the automation worker does not run: {problem}")),
+                .map(|problem| format!("the automation worker does not run: {problem}"))
+                .or_else(|| self.hold_of_definition(catalogue)),
             _ => None,
         })
     }
@@ -357,22 +411,21 @@ impl ProtocolService {
     }
 
     /// Why scripts wait with the worker at `site` that said `claim` last.
-    fn hold_at(&self, site: &WorkerSite, claim: Option<&WorkerClaim>) -> Option<String> {
+    fn hold_at(
+        &self,
+        catalogue: &CatalogueSnapshot,
+        site: &WorkerSite,
+        claim: Option<&WorkerClaim>,
+    ) -> Option<String> {
         match site {
             WorkerSite::Off => None,
             WorkerSite::Server => self.automation_worker.server_problem.clone(),
             WorkerSite::Nowhere => Some(NO_CAPABLE_CONTROLLER.to_string()),
             WorkerSite::Controller(controller) => {
-                match self.published_task_image(RuntimeKind::Automation) {
-                    Ok(None) => Some(AUTOMATION_RUNTIME_MISSING.to_string()),
-                    Ok(Some(published)) => {
-                        hold_of_worker(&published.record, claim?.body.as_ref(), controller)
-                    }
-                    Err(error) => {
-                        tracing::warn!(%error, "automations: cannot read the published runtime");
-                        None
-                    }
-                }
+                let Some(published) = catalogue.image(RuntimeKind::Automation) else {
+                    return Some(AUTOMATION_RUNTIME_MISSING.to_string());
+                };
+                hold_of_worker(&published.record, claim?.body.as_ref(), controller)
             }
         }
     }
@@ -409,9 +462,7 @@ fn hold_of_worker(
         reasons.push(format!("{more} more secrets have no value"));
     }
     if let Some(problem) = &body.problem {
-        reasons.push(format!(
-            "the secrets or host files of runtime-automation cannot be prepared: {problem}"
-        ));
+        reasons.push(format!("runtime-automation cannot be prepared: {problem}"));
     }
     (!reasons.is_empty()).then(|| format!("automation scripts wait: {}", reasons.join("; ")))
 }

@@ -16,20 +16,21 @@
 //!   (`<controller state>/images/<hash>.json`) names, else the newest image
 //!   labelled with [`DEFINITION_LABEL`] for that hash.
 //!
-//! [`TaskImages::collect_garbage`] removes the images this controller's
-//! label marks ([`CONTROLLER_LABEL`], see [`controller_id`]; the one-shot
-//! `local image build` sets it) that no root keeps:
+//! [`TaskImages::collect_garbage`] removes the images of the instance
+//! ([`INSTANCE_LABEL`], set by the approval of a catalogue) that no root
+//! keeps:
+//! - the images of the versions the server keeps and of a finished version
+//!   that a client of this computer has not sent ([`KeptImages`]). The
+//!   controller does not collect when it does not know one of the two;
 //! - the images per-task and live workload records name;
-//! - the published images of the image states of this computer, one state
-//!   for each runtime (the baseline of the last check and a build waiting
-//!   for publication);
 //! - the image the cache entry of a definition names while the definition
 //!   is in use (an image the records name was built from it), and every
 //!   image of a definition a task asked for within the keep time (KTD5);
 //! - every image built within the keep time.
 //!
-//! Images of other controllers on the same daemon are never touched, and
-//! nothing is collected while a pull runs.
+//! Images of other instances on the same daemon, and those of older versions
+//! that name no instance, are never touched, and nothing is collected while a
+//! pull runs.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -39,19 +40,14 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use narsor_model::domain::TaskImage;
-use narsor_protocol::controller::RuntimeKind;
-use narsor_shared::task_image_state::TaskImageStateStore;
+use narsor_protocol::controller::{KeptImages, RuntimeKind};
 use serde::Deserialize;
 
-use narsor_docker::task_image::{create_private_dir, sha256_hex};
+use narsor_docker::task_image::{create_private_dir, sha256_hex, INSTANCE_LABEL};
 pub use narsor_docker::task_image::{BUILT_AT_LABEL, DEFINITION_LABEL, MANAGED_LABEL};
 
 use super::docker::{DockerError, DockerTransport};
 use crate::local::paths::ControllerStatePaths;
-
-/// The label of the controller that built the image: its `controller-id`
-/// ([`controller_id`]).
-pub const CONTROLLER_LABEL: &str = "io.narsor.controller";
 
 /// How long after a pull failed because the daemon did not answer it runs
 /// again.
@@ -129,12 +125,6 @@ struct Inner {
     docker: Arc<dyn DockerTransport>,
     /// `<controller dir>/images`.
     dir: PathBuf,
-    /// The value of [`CONTROLLER_LABEL`] on the images this controller's
-    /// one-shot builds made.
-    controller_id: String,
-    /// The image states of this computer, whose published images stay: one
-    /// for each runtime.
-    states: Vec<TaskImageStateStore>,
     /// When a failed pull runs again.
     schedule: PullSchedule,
     /// What this process knows about each pull, by reference. Never held
@@ -182,34 +172,21 @@ struct CacheEntry {
 }
 
 impl TaskImages {
-    /// The images of the controller whose state is `paths`; `state_root`
-    /// holds the image states of this computer (`None`: none is read).
-    pub fn new(
-        docker: Arc<dyn DockerTransport>,
-        paths: &ControllerStatePaths,
-        state_root: Option<&Path>,
-    ) -> Self {
-        Self::with_schedule(docker, paths, state_root, PullSchedule::default())
+    /// The images of the controller whose state is `paths`.
+    pub fn new(docker: Arc<dyn DockerTransport>, paths: &ControllerStatePaths) -> Self {
+        Self::with_schedule(docker, paths, PullSchedule::default())
     }
 
     /// [`Self::new`] whose failed pulls run again on `schedule`.
     pub fn with_schedule(
         docker: Arc<dyn DockerTransport>,
         paths: &ControllerStatePaths,
-        state_root: Option<&Path>,
         schedule: PullSchedule,
     ) -> Self {
         Self {
             inner: Arc::new(Inner {
                 docker,
                 dir: paths.images_dir(),
-                controller_id: controller_id(paths),
-                states: state_root
-                    .iter()
-                    .flat_map(|root| {
-                        RuntimeKind::ALL.map(|kind| TaskImageStateStore::new(root, kind))
-                    })
-                    .collect(),
                 schedule,
                 pulls: Mutex::new(HashMap::new()),
             }),
@@ -265,12 +242,11 @@ impl TaskImages {
             let (image, next) = match runtime {
                 RuntimeKind::Runner => (
                     "task image",
-                    "build and publish the task image again (`narsor-cli image build --runtime \
-                     runner`), then run `narsor-cli task refresh-env`",
+                    "approve the catalogue again, which builds it (`narsor-cli catalog approve`), then run `narsor-cli task refresh-env`",
                 ),
                 RuntimeKind::Automation => (
                     "image of runtime-automation",
-                    "build and publish it again (`narsor-cli image build --runtime automation`)",
+                    "approve the catalogue again, which builds it (`narsor-cli catalog approve`)",
                 ),
             };
             return ImageState::Failed(format!(
@@ -360,11 +336,14 @@ impl TaskImages {
         )
     }
 
-    /// Removes the images this controller's label marks that no root keeps
-    /// (see the module doc); `referenced` are the images per-task and live
-    /// workload records name. Does nothing while a pull runs. Returns how
-    /// many images were removed.
-    pub fn collect_garbage(&self, referenced: &HashSet<String>) -> Result<usize, DockerError> {
+    /// Removes the images of the instance that no root keeps (see the module doc); `referenced` are the images per-task and
+    /// live workload records name, `kept` those of the catalogue. Does
+    /// nothing while a pull runs. Returns how many images were removed.
+    pub fn collect_garbage(
+        &self,
+        referenced: &HashSet<String>,
+        kept: &KeptImages,
+    ) -> Result<usize, DockerError> {
         let inner = &self.inner;
         if inner
             .lock_pulls()
@@ -376,7 +355,7 @@ impl TaskImages {
         let now = SystemTime::now();
         let mut keep = HashSet::new();
         let mut used_definitions = HashSet::new();
-        for reference in referenced.iter().chain(&inner.published_images()) {
+        for reference in referenced.iter().chain(&kept.images) {
             if let Some(info) = inner.docker.inspect_image(reference)? {
                 used_definitions.extend(info.labels.get(DEFINITION_LABEL).cloned());
                 keep.insert(info.id);
@@ -393,12 +372,11 @@ impl TaskImages {
                 inner.forget(&hash);
             }
         }
-        let filters = [
-            format!("{MANAGED_LABEL}=true"),
-            format!("{CONTROLLER_LABEL}={}", inner.controller_id),
-        ];
         let mut removed = 0;
-        for id in inner.docker.list_images(&filters)? {
+        for id in inner.docker.list_images(&[
+            format!("{MANAGED_LABEL}=true"),
+            format!("{INSTANCE_LABEL}={}", kept.instance),
+        ])? {
             if keep.contains(&id) {
                 continue;
             }
@@ -481,27 +459,6 @@ impl Inner {
         ))
     }
 
-    /// The images of the image states of this computer: for each runtime
-    /// the published record its last check compared against and a build
-    /// waiting for publication. An unreadable state keeps nothing.
-    fn published_images(&self) -> Vec<String> {
-        self.states
-            .iter()
-            .flat_map(|store| {
-                let baseline = store.read_baseline().ok().flatten();
-                let pending = store
-                    .read()
-                    .ok()
-                    .and_then(|state| state.pending_publication);
-                baseline
-                    .map(|published| published.record)
-                    .into_iter()
-                    .chain(pending.map(|pending| pending.record))
-            })
-            .filter_map(|record| record.image.as_str().map(str::to_owned))
-            .collect()
-    }
-
     fn cache_path(&self, hash: &str) -> PathBuf {
         self.dir.join(format!("{hash}.json"))
     }
@@ -573,15 +530,13 @@ impl Inner {
     }
 }
 
-/// The [`CONTROLLER_LABEL`] value of the controller whose state is `paths`
-/// (KTD8): its `controller-id` file, written once.
+/// The id of the controller whose state is `paths`: its `controller-id`
+/// file, written once. It keeps the workers of two controllers on one daemon
+/// apart.
 ///
 /// A missing file is initialised to the first 16 hex digits of the sha256
-/// of the canonical path of the controller's state directory — the value
-/// the label had when it was computed from the controller's directory at
-/// every start, so a controller keeps recognising the images it built for
-/// as long as its directory does not move. When the file cannot be
-/// written, the computed value is used for this run.
+/// of the canonical path of the controller's state directory. When the file
+/// cannot be written, the computed value is used for this run.
 pub fn controller_id(paths: &ControllerStatePaths) -> String {
     let file = paths.controller_id_file();
     if let Ok(text) = fs::read_to_string(&file) {

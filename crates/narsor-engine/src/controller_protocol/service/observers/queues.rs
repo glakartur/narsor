@@ -53,7 +53,8 @@ impl ProtocolService {
         &self,
         owner: &OwnerRef,
     ) -> ProtocolResult<ObserverQueueListResponse> {
-        let catalog = self.automation_catalog();
+        let catalogue = self.catalogue();
+        let catalog = self.automation_catalog(&catalogue);
         let entries = self.owned_entries(owner)?;
         let names: BTreeSet<String> = catalog
             .queues
@@ -62,7 +63,7 @@ impl ProtocolService {
             .chain(problem_queues(&catalog))
             .chain(entries.iter().map(|entry| entry.queue.clone()))
             .collect();
-        let worker_problem = self.automation_worker_problem();
+        let worker_problem = self.automation_worker_problem(&catalogue);
         let queues = names
             .into_iter()
             .map(|name| {
@@ -103,13 +104,14 @@ impl ProtocolService {
         owner: &OwnerRef,
         queue: &str,
     ) -> ProtocolResult<ObserverQueueView> {
-        let catalog = self.automation_catalog();
+        let catalogue = self.catalogue();
+        let catalog = self.automation_catalog(&catalogue);
         let found = catalog.queues.get(queue);
         let mut problems: Vec<CatalogProblemView> = queue_problems(&catalog, queue)
             .into_iter()
             .map(problem_view)
             .collect();
-        if let Some(reason) = self.automation_worker_problem() {
+        if let Some(reason) = self.automation_worker_problem(&catalogue) {
             problems.push(CatalogProblemView {
                 file: AUTOMATION_WORKER.to_string(),
                 reason,

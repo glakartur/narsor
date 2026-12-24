@@ -10,8 +10,7 @@
 //!                       │ ────────────────── │
 //!                       │   Harness          │
 //!                       │   Limit            │
-//!                       │   Runner image     │
-//!                       │   Automation image │
+//!                       │   Catalogue        │
 //!                       │   Help             │
 //!                       │   Quit             │
 //!                       ╰────────────────────╯
@@ -27,17 +26,15 @@
 //!
 //! The items reuse the entry points the keys had: a view goes through
 //! [`super::TaskApp::switch_view`] (by [`Request::SwitchView`]), Harness and
-//! Limit through [`Request::OpenHarness`] and [`Request::OpenLimit`], an
-//! image opens its dialog ([`super::task_image`]) and is listed only while the
-//! TUI checks it and the instance uses its runtime, Help opens the help.
+//! Limit through [`Request::OpenHarness`] and [`Request::OpenLimit`],
+//! Catalogue opens its window ([`super::catalogue`]) and is listed only when
+//! this interface has a client for it, Help opens the help.
 //!
 //! The geometry of the last frame is kept for the mouse: where the header
 //! drew the view name ([`ViewMenu::name_area`]) and where each item was drawn
 //! ([`ViewMenu::item_at`]).
 
 use crossterm::event::KeyEvent;
-use narsor_api_client::task_image::text::title;
-use narsor_protocol::controller::RuntimeKind;
 use ratatui::layout::{Position, Rect};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
@@ -56,9 +53,8 @@ pub enum MenuItem {
     Harness,
     /// Change the limit of tasks processed at once.
     Limit,
-    /// The image of a runtime: the proposal, the build. Only while it is
-    /// available ([`super::task_image::TaskImage::is_available`]).
-    TaskImage(RuntimeKind),
+    /// The owner's catalogue: what waits for an approval.
+    Catalogue,
     /// The help of the view below.
     Help,
     /// Leave the interface.
@@ -68,15 +64,14 @@ pub enum MenuItem {
 impl MenuItem {
     /// Every item, top to bottom (R6): the views, then — below a separator —
     /// the installation items.
-    pub const ALL: [MenuItem; 10] = [
+    pub const ALL: [MenuItem; 9] = [
         MenuItem::View(MainView::Tasks),
         MenuItem::View(MainView::History),
         MenuItem::View(MainView::Queues),
         MenuItem::View(MainView::Repositories),
         MenuItem::Harness,
         MenuItem::Limit,
-        MenuItem::TaskImage(RuntimeKind::Runner),
-        MenuItem::TaskImage(RuntimeKind::Automation),
+        MenuItem::Catalogue,
         MenuItem::Help,
         MenuItem::Quit,
     ];
@@ -87,7 +82,7 @@ impl MenuItem {
             Self::View(view) => view.title(),
             Self::Harness => "Harness",
             Self::Limit => "Limit",
-            Self::TaskImage(runtime) => title(runtime),
+            Self::Catalogue => "Catalogue",
             Self::Help => "Help",
             Self::Quit => "Quit",
         }
@@ -109,8 +104,9 @@ pub struct ViewMenu {
     /// The items of the open menu: [`MenuItem::ALL`] without the ones that
     /// do not apply now.
     items: Vec<MenuItem>,
-    /// The images that need the user: their items carry a marker.
-    attention: Vec<RuntimeKind>,
+    /// Something in the catalogue waits for the owner: its item carries a
+    /// marker.
+    attention: bool,
     name_area: Option<Rect>,
     area: Option<Rect>,
     item_areas: Vec<(Rect, MenuItem)>,
@@ -193,14 +189,11 @@ impl TaskApp {
         self.view_menu.items = MenuItem::ALL
             .into_iter()
             .filter(|item| match item {
-                MenuItem::TaskImage(runtime) => self.task_image(*runtime).is_available(),
+                MenuItem::Catalogue => self.catalogue.is_some(),
                 _ => true,
             })
             .collect();
-        self.view_menu.attention = RuntimeKind::ALL
-            .into_iter()
-            .filter(|runtime| self.task_image(*runtime).needs_attention())
-            .collect();
+        self.view_menu.attention = self.catalogue_needs_attention();
         self.view_menu.open_on(item);
     }
 
@@ -253,7 +246,7 @@ impl TaskApp {
             Action::Quit => {
                 if self.view_menu.selected() == Some(MenuItem::Quit) {
                     self.view_menu.close();
-                    self.quit = true;
+                    self.leave();
                 } else {
                     self.view_menu.open_on(MenuItem::Quit);
                 }
@@ -276,8 +269,8 @@ impl TaskApp {
             MenuItem::View(view) => Request::SwitchView(view),
             MenuItem::Harness => Request::OpenHarness,
             MenuItem::Limit => Request::OpenLimit,
-            MenuItem::TaskImage(runtime) => {
-                self.open_task_image(runtime);
+            MenuItem::Catalogue => {
+                self.open_catalogue();
                 Request::None
             }
             MenuItem::Help => {
@@ -285,7 +278,7 @@ impl TaskApp {
                 Request::None
             }
             MenuItem::Quit => {
-                self.quit = true;
+                self.leave();
                 Request::None
             }
         }
@@ -308,7 +301,7 @@ pub(super) fn render(frame: &mut Frame, screen: Rect, app: &mut TaskApp, styles:
     let warn = app.detail().has_drafts();
     let rows = menu_rows(
         &app.view_menu.items,
-        &app.view_menu.attention,
+        app.view_menu.attention,
         cursor,
         current,
         warn,
@@ -360,7 +353,7 @@ pub(super) fn render(frame: &mut Frame, screen: Rect, app: &mut TaskApp, styles:
 /// separator and the warning).
 fn menu_rows(
     items: &[MenuItem],
-    attention: &[RuntimeKind],
+    attention: bool,
     cursor: MenuItem,
     current: MainView,
     warn: bool,
@@ -409,7 +402,7 @@ fn menu_rows(
             Span::styled(format!("{:<label_width$}", item.label()), label_role),
             Span::styled(format!(" {}", keys[index]), styles.of(Role::Done)),
         ];
-        if matches!(item, MenuItem::TaskImage(runtime) if attention.contains(&runtime)) {
+        if attention && item == MenuItem::Catalogue {
             spans.push(Span::styled("!", styles.of(Role::Attention)));
         }
         let mut line = Line::from(spans);

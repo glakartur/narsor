@@ -25,6 +25,7 @@ use std::future::Future;
 
 use tokio::task::{AbortHandle, JoinSet};
 
+use super::catalogue::CatalogueJob;
 use super::new_task::CloneSource;
 use super::{problems, TaskApp};
 use crate::api::{ApiClient, ClientError, HarnessSelectionSnapshot};
@@ -33,8 +34,6 @@ use crate::controller_protocol::{
     TaskListResponse, WorkflowListResponse,
 };
 use crate::tui::spinner::Spinner;
-use narsor_api_client::task_image::text::title;
-use narsor_protocol::controller::RuntimeKind;
 
 /// What to do with the answer of a read, once it is back.
 type Apply = Box<dyn FnOnce(&mut TaskApp) + Send>;
@@ -185,12 +184,8 @@ pub(super) enum JobKey {
     Usage,
     /// Writing the problem log to a file (`D`).
     Dump,
-    /// The check of the image of a runtime: at start, and "Check now".
-    ImageCheck(RuntimeKind),
-    /// The build of the image of a runtime and its publication.
-    ImageBuild(RuntimeKind),
-    /// "Skip these versions" of the image of a runtime.
-    ImageSkip(RuntimeKind),
+    /// A read or an action of the owner's catalogue.
+    Catalogue(CatalogueJob),
 }
 
 impl JobKey {
@@ -217,9 +212,7 @@ impl JobKey {
             Self::Queue(queue) => format!("Automations — queue {queue}"),
             Self::Usage => "harness usage".to_string(),
             Self::Dump => "problem log dump".to_string(),
-            Self::ImageCheck(runtime) => format!("{} — check", title(*runtime)),
-            Self::ImageBuild(runtime) => format!("{} — build and publish", title(*runtime)),
-            Self::ImageSkip(runtime) => format!("{} — skip", title(*runtime)),
+            Self::Catalogue(job) => job.label().to_string(),
         }
     }
 
@@ -293,15 +286,12 @@ impl TaskApp {
     }
 
     /// Whether a read is under way whose answer the screen waits for: what
-    /// animates the marker. The usage limits run unseen; the task image
-    /// jobs animate it only while their dialog is open.
+    /// animates the marker. The usage limits run unseen; the jobs of
+    /// the catalogue animate it only while its window is open.
     pub fn is_loading(&self) -> bool {
-        let dialog = self.task_image_dialog().map(|dialog| dialog.runtime());
         self.background.running.keys().any(|key| match key {
             JobKey::Usage => false,
-            JobKey::ImageCheck(runtime)
-            | JobKey::ImageBuild(runtime)
-            | JobKey::ImageSkip(runtime) => dialog == Some(*runtime),
+            JobKey::Catalogue(_) => self.catalogue_dialog().is_some(),
             _ => true,
         })
     }
