@@ -1,7 +1,7 @@
 ---
 title: "feat: Approve the catalogue from the user's computer"
 type: feat
-status: active
+status: completed
 date: 2026-12-23
 origin: docs/brainstorms/2026-12-23-approve-catalogue-from-laptop-requirements.md
 ---
