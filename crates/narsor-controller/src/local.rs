@@ -462,13 +462,12 @@ fn secret_set(args: &SecretSetArgs, input: &mut impl std::io::Read) -> Result<()
             _ => ControllerError::usage(error.to_string()),
         })?;
     eprintln!(
-        "narsor-controller: stored secret '{}' for the {} in {}",
+        "narsor-controller: stored secret '{}' for the {}",
         args.name,
         match args.runtime {
             RuntimeKind::Runner => "tasks",
             RuntimeKind::Automation => "automations",
-        },
-        store.dir().display()
+        }
     );
     Ok(())
 }

@@ -597,7 +597,7 @@ fn clone_without_checkout(
         ));
     }
 
-    let secret_error = |source| WorkspaceError::GitSecret {
+    let of_repository = |source| WorkspaceError::GitSecret {
         repository: repository.to_string(),
         source,
     };
@@ -624,7 +624,7 @@ fn clone_without_checkout(
         remote_kind.as_ref(),
         setup.key_dir.as_deref(),
     )
-    .map_err(secret_error)?;
+    .map_err(of_repository)?;
 
     let target_arg = target.to_string_lossy().into_owned();
     let mut clone: Vec<&str> = secret.config_args();
@@ -637,7 +637,7 @@ fn clone_without_checkout(
         &target_arg,
     ]);
     let command =
-        git_command_with(&clone, &setup.access, &setup.ssh, secret.key()).map_err(secret_error)?;
+        git_command_with(&clone, &setup.access, &setup.ssh, secret.key()).map_err(of_repository)?;
     let run = git_run_command(command).map_err(|error| {
         WorkspaceError::git(
             repository,

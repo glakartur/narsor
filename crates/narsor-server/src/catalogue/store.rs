@@ -258,7 +258,7 @@ impl CatalogueStore {
         let manifest = self.manifest(&id)?;
         let mut files = BTreeMap::new();
         for (path, listed) in &manifest.content.files {
-            let source = self.version_dir(number).join(FILES_DIR).join(path);
+            let source = self.version_dir(id.number).join(FILES_DIR).join(path);
             let bytes = fs::read(&source).map_err(|error| PersistenceError::io(&source, error))?;
             if sha256_hex(&bytes) != listed.sha256 {
                 return Err(unusable(source, "it is not the file that was approved"));

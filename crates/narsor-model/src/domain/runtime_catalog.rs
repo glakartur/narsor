@@ -879,7 +879,7 @@ mod tests {
 
     #[test]
     fn an_unusable_component_is_refused_by_name() {
-        let secret = |delivery: &str| {
+        let delivered_as = |delivery: &str| {
             format!("install: {{ inline: x }}\nsecrets: [{{ name: t, {delivery} }}]\n")
         };
         let cases = [
@@ -900,12 +900,12 @@ mod tests {
                 "install: the inline",
             ),
             ("install: { set: a/b/c }".to_string(), "component.yaml: "),
-            (secret("env: PATH"), "secrets[0]: "),
-            (secret("env: LD_PRELOAD"), "secrets[0]: "),
-            (secret("env: NARSOR_TOKEN"), "secrets[0]: "),
-            (secret("env: ANTHROPIC_API_KEY"), "secrets[0]: "),
-            (secret("file: ../x"), "secrets[0]: "),
-            (secret("env: X, file: x"), "secrets[0]: "),
+            (delivered_as("env: PATH"), "secrets[0]: "),
+            (delivered_as("env: LD_PRELOAD"), "secrets[0]: "),
+            (delivered_as("env: NARSOR_TOKEN"), "secrets[0]: "),
+            (delivered_as("env: ANTHROPIC_API_KEY"), "secrets[0]: "),
+            (delivered_as("file: ../x"), "secrets[0]: "),
+            (delivered_as("env: X, file: x"), "secrets[0]: "),
         ];
         for (component, expected) in cases {
             let catalog = Catalog::with_components("one");
