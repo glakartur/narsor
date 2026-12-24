@@ -59,7 +59,7 @@ use narsor_controller_runtime::backend::{
 };
 use narsor_controller_runtime::LaunchSpecs;
 use narsor_model::domain::{SecretGrant, TaskImage, TaskLaunchSpec, TaskRepositorySource};
-use narsor_protocol::controller::RuntimeKind;
+use narsor_protocol::controller::{InstanceId, KeptImages, RuntimeKind};
 
 use super::backend::LocalBackendConfig;
 use super::docker_check::DockerCheck;
@@ -213,13 +213,22 @@ impl ContainerRunners {
         }
     }
 
-    /// Removes the task images no root keeps (KTD12, see [`image`]);
-    /// nothing outside the Docker mode. A failure is only logged.
-    pub(super) fn collect_image_garbage(&self) {
+    /// The images of the unsent versions of the clients that share the state
+    /// root; none outside the Docker mode.
+    pub(super) fn unsent_images(&self) -> BTreeMap<InstanceId, BTreeSet<String>> {
+        let mode = self.config.container_mode.as_ref();
+        mode.map(|mode| narsor_catalog_client::unsent_images(&mode.state_root))
+            .unwrap_or_default()
+    }
+
+    /// Removes the task images that neither `kept` nor another root keeps
+    /// (KTD12, see [`image`]); nothing outside the Docker mode. A failure is
+    /// only logged.
+    pub(super) fn collect_images(&self, kept: &KeptImages) {
         let Some(mode) = &self.config.container_mode else {
             return;
         };
-        match mode.images.collect_garbage(&self.referenced_images()) {
+        match mode.images.collect_garbage(&self.referenced_images(), kept) {
             Ok(0) => {}
             Ok(removed) => tracing::info!(removed, "local backend: removed unused task images"),
             Err(error) => tracing::warn!(%error, "local backend: cannot collect task images"),
@@ -271,9 +280,10 @@ impl ContainerRunners {
             | DockerError::TooOld { .. } => BackendError::rejected(format!(
                 "the docker work mode cannot start the task: {error}"
             )),
-            DockerError::Unreachable(_) | DockerError::Missing(_) | DockerError::Failed { .. } => {
-                docker_error(&error)
-            }
+            DockerError::Unreachable(_)
+            | DockerError::Missing(_)
+            | DockerError::Cancelled
+            | DockerError::Failed { .. } => docker_error(&error),
         })?;
         let image = self.run_image(mode, task, spec)?;
         let inputs =
@@ -531,10 +541,6 @@ impl ContainerRunners {
                 let problem = format!("cannot start the task's container: {error}");
                 return Ok(ended(task, record, None, problem));
             }
-        }
-        // The new image is named by a per-task record now; older ones may go.
-        if let Err(error) = mode.images.collect_garbage(&self.referenced_images()) {
-            tracing::warn!(%error, "local backend: cannot collect task images");
         }
         let WorkloadKind::Container { container } = &started.kind else {
             unreachable!("a container record")

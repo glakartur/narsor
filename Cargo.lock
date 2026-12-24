@@ -2004,6 +2004,7 @@ dependencies = [
  "chrono",
  "clap",
  "libc",
+ "narsor-catalog-client",
  "narsor-controller-client",
  "narsor-controller-runtime",
  "narsor-docker",

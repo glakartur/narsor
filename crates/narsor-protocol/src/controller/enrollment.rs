@@ -1,13 +1,13 @@
 //! Controller enrollment, key rotation, heartbeat and runner credential DTOs.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::controller::{
-    CatalogueFile, CatalogueVersionId, ImageCapability, LeaseView, PublishedTaskImage, RuntimeKind,
-    TaskImageRecord, TaskImageReference, TaskImageSecret,
+    CatalogueFile, CatalogueVersionId, ImageCapability, InstanceId, LeaseView, PublishedTaskImage,
+    RuntimeKind, TaskImageRecord, TaskImageReference, TaskImageSecret,
 };
 use crate::identifier::TaskId;
 
@@ -171,6 +171,27 @@ pub struct ActiveRuntime {
     /// approval.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub start: BTreeMap<RuntimeKind, Vec<ComponentStartManifest>>,
+    /// The images that the server can still name to a controller. `None`
+    /// when it cannot tell: then no image may be removed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept_images: Option<KeptImages>,
+}
+
+/// The images of an instance that must stay in every container engine: those
+/// of the versions whose files the server keeps.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeptImages {
+    /// The instance, which the images of its catalogue have as a label.
+    pub instance: InstanceId,
+    /// Local image ids and registry references by digest.
+    pub images: BTreeSet<String>,
+}
+
+impl KeptImages {
+    /// Adds the image of `record`.
+    pub fn add(&mut self, record: &TaskImageRecord) {
+        self.images.extend(record.image.as_str().map(str::to_owned));
+    }
 }
 
 impl HeartbeatRequest {

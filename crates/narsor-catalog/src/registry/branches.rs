@@ -153,6 +153,8 @@ fn check_listable(remote: &str) -> Result<(), BranchListError> {
 fn run_with_limit(command: Command, limit: Duration) -> Result<Finished, BranchListError> {
     run_bounded(command, limit).map_err(|stopped| match stopped {
         Stopped::TimedOut => BranchListError::TimedOut { limit },
+        // Nothing cancels this run.
+        Stopped::Cancelled => BranchListError::Failed("git was cancelled".to_string()),
         Stopped::Spawn(error) => BranchListError::Failed(format!("could not run git: {error}")),
         Stopped::Wait(error) => BranchListError::Failed(format!("could not wait for git: {error}")),
     })

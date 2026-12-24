@@ -22,7 +22,7 @@ use narsor_catalog::profiles::{CatalogReadError, CatalogReader};
 use narsor_catalog::worker_definition::{start_manifest, worker_definition};
 use narsor_protocol::controller::{
     AutomationWorkerComponent, CatalogueManifest, CatalogueVersionId, ComponentStartManifest,
-    PublishedTaskImage, RuntimeKind,
+    KeptImages, PublishedTaskImage, RuntimeKind,
 };
 
 use crate::automations::{
@@ -47,6 +47,13 @@ pub trait CatalogueHandle: Send + Sync {
     /// activation. None by default.
     fn superseded(&self) -> Vec<CatalogueSnapshot> {
         Vec::new()
+    }
+
+    /// The images of the active version and of every earlier one that still
+    /// has its files, with the instance they belong to. `None`, also by
+    /// default, when that cannot be told.
+    fn kept_images(&self) -> Option<KeptImages> {
+        None
     }
 }
 

@@ -296,6 +296,13 @@ impl Resolved {
         self.text(SettingKey::ClientImageRegistry)
     }
 
+    /// The container engine that builds an image for a registry
+    /// (`client.image.engine`); `None` when it is not set.
+    pub fn image_engine(&self) -> Option<ContainerEngine> {
+        self.text(SettingKey::ClientImageEngine)
+            .and_then(ContainerEngine::from_name)
+    }
+
     /// Whether `narsor-web` checks the task image for updates
     /// (`web.image_check`).
     pub fn web_image_check(&self) -> bool {

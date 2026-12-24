@@ -949,13 +949,11 @@ async fn run(args: LocalArgs) -> Result<(), ControllerError> {
     }
     let backend = LocalBackend::new(backend_config);
     if setup.mode == LocalMode::Docker {
-        let collector = backend.clone();
-        // Images no root keeps any more go at start (KTD12), and the daemon
-        // is checked once for the first heartbeat (KTD2), then in the
-        // background; a failure is only logged and reported.
+        let checked = backend.clone();
+        // The daemon is checked once for the first heartbeat (KTD2), then in
+        // the background; a failure is only logged and reported.
         let _ = tokio::task::spawn_blocking(move || {
-            collector.collect_image_garbage();
-            collector.check_docker();
+            checked.check_docker();
         })
         .await;
     }

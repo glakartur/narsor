@@ -29,10 +29,15 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc;
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use narsor_shared::cancel::CancelToken;
 use narsor_shared::config::local_controller::{podman_daemon_id, ContainerEngine, MACHINE_ID_FILE};
+use narsor_shared::config::ENV_PREFIX;
+use narsor_shared::process_group::end_with_this_thread;
 use serde_json::Value;
+
+use crate::supervise::{supervise, Limits, Lines, Stopped, Stream};
 
 /// The oldest Podman the work mode runs on: the first with every option and
 /// output format this transport uses (`--userns=keep-id`, `--pull never`,
@@ -51,8 +56,9 @@ pub const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// unreachable daemon.
 pub const BUILD_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
-/// How often a running call is checked for its end.
-const WAIT_STEP: Duration = Duration::from_millis(10);
+/// How long a cancelled call may take to end in order. The engine's program
+/// uses it to stop the containers of a build that it runs itself (Podman).
+const STOP_GRACE: Duration = Duration::from_secs(5);
 
 /// How much of a failed command's output an error keeps (the end of it,
 /// where a build log has its error).
@@ -78,6 +84,8 @@ pub enum DockerError {
     TooOld { found: String, needed: String },
     /// The container or image does not exist.
     Missing(String),
+    /// The caller cancelled the call, and its processes are gone.
+    Cancelled,
     /// Any other failure: the command and what it said.
     Failed { command: String, message: String },
 }
@@ -110,6 +118,7 @@ impl fmt::Display for DockerError {
                  or newer"
             ),
             Self::Missing(message) => write!(f, "{message}"),
+            Self::Cancelled => write!(f, "the call was cancelled"),
             Self::Failed { command, message } => write!(f, "`{command}` failed: {message}"),
         }
     }
@@ -304,6 +313,12 @@ pub struct DockerCli {
     program: PathBuf,
     call_timeout: Duration,
     build_timeout: Duration,
+    /// Stops the call that runs, and every later one.
+    cancel: CancelToken,
+    /// Gets each line that a pull, a build or a push writes.
+    output: Option<mpsc::Sender<String>>,
+    /// Whether the calls belong to a client; see [`Self::for_client`].
+    is_client: bool,
 }
 
 impl DockerCli {
@@ -317,6 +332,35 @@ impl DockerCli {
             program: PathBuf::from(engine.as_str()),
             call_timeout: CALL_TIMEOUT,
             build_timeout: BUILD_TIMEOUT,
+            cancel: CancelToken::default(),
+            output: None,
+            is_client: false,
+        }
+    }
+
+    /// The transport of a program that a person started for a build: `cancel`
+    /// stops its calls, `output` gets the lines of the long ones, and a call
+    /// ends with the thread that waits for it. The engine's program, its
+    /// plugins and its credential helpers get none of the `NARSOR_*`
+    /// variables, which can hold the token of a server.
+    pub fn for_client(
+        engine: ContainerEngine,
+        cancel: CancelToken,
+        output: mpsc::Sender<String>,
+    ) -> Self {
+        Self {
+            cancel,
+            output: Some(output),
+            is_client: true,
+            ..Self::new(engine)
+        }
+    }
+
+    /// The same transport with `program` in place of the engine's own.
+    pub fn running(self, program: impl Into<PathBuf>) -> Self {
+        Self {
+            program: program.into(),
+            ..self
         }
     }
 
@@ -349,18 +393,99 @@ impl DockerCli {
     fn docker<S: AsRef<std::ffi::OsStr>>(&self, args: &[S]) -> DockerResult<String> {
         call_output(
             self.name(),
-            run(self.name(), &self.program, args, self.call_timeout)?,
+            self.run(self.name(), &self.program, args, self.call_timeout, None)?,
             args,
         )
     }
 
-    /// Runs a pull or a build and returns its standard output.
+    /// Runs a pull, a build or a push and returns its standard output.
     fn docker_long<S: AsRef<std::ffi::OsStr>>(&self, args: &[S]) -> DockerResult<String> {
         call_output(
             self.name(),
-            run(self.name(), &self.program, args, self.build_timeout)?,
+            self.run(
+                self.name(),
+                &self.program,
+                args,
+                self.build_timeout,
+                self.output.as_ref(),
+            )?,
             args,
         )
+    }
+
+    /// Runs `program` with `args`, in a process group of its own, for at most
+    /// `timeout`, and hands its lines to `output`. A call that does not end in
+    /// time is killed with its group and reads as an unreachable daemon.
+    fn run<S: AsRef<std::ffi::OsStr>>(
+        &self,
+        name: &str,
+        program: &Path,
+        args: &[S],
+        timeout: Duration,
+        output: Option<&mpsc::Sender<String>>,
+    ) -> DockerResult<CallOutput> {
+        if self.cancel.is_cancelled() {
+            return Err(DockerError::Cancelled);
+        }
+        let mut command = Command::new(program);
+        command
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0);
+        if self.is_client {
+            end_with_this_thread(&mut command);
+            for (name, _) in std::env::vars_os() {
+                if name.as_encoded_bytes().starts_with(ENV_PREFIX.as_bytes()) {
+                    command.env_remove(name);
+                }
+            }
+        }
+        let child = command
+            .spawn()
+            .map_err(|error| spawn_failure(name, &error, args))?;
+        let limits = Limits {
+            timeout,
+            cancel: &self.cancel,
+            stop_grace: STOP_GRACE,
+            ends_leftovers: false,
+        };
+        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        let mut lines = [Lines::default(), Lines::default()];
+        let mut on_line = |line| {
+            if let Some(output) = output {
+                // Nobody listens any more: the call goes on without.
+                let _ = output.send(line);
+            }
+        };
+        let ended = supervise(child, &limits, &mut |stream, bytes| {
+            let (all, lines) = match stream {
+                Stream::Out => (&mut stdout, &mut lines[0]),
+                Stream::Err => (&mut stderr, &mut lines[1]),
+            };
+            all.extend_from_slice(bytes);
+            lines.push(bytes, &mut on_line);
+        });
+        for rest in &mut lines {
+            rest.end(&mut on_line);
+        }
+        match ended {
+            Ok(status) => Ok(CallOutput {
+                status,
+                stdout,
+                stderr,
+            }),
+            Err(Stopped::Cancelled) => Err(DockerError::Cancelled),
+            Err(Stopped::TimedOut) => Err(DockerError::Unreachable(format!(
+                "`{}` did not answer within {timeout:?}",
+                command_line(name, args)
+            ))),
+            Err(Stopped::Wait(error)) => Err(DockerError::Failed {
+                command: command_line(name, args),
+                message: format!("cannot wait for {name}: {error}"),
+            }),
+        }
     }
 
     fn run_flags(&self) -> RunFlags {
@@ -451,18 +576,19 @@ impl DockerTransport for DockerCli {
                     "{{.Digest}}".to_string(),
                     format!("docker://{reference}"),
                 ];
-                let output = match run(SKOPEO, Path::new(SKOPEO), &args, self.call_timeout) {
-                    Ok(output) => call_output(SKOPEO, output, &args)?,
-                    Err(DockerError::NotInstalled(_)) => {
-                        return Err(DockerError::Failed {
-                            command: "skopeo inspect".into(),
-                            message: "skopeo is not installed; Podman reads registry digests \
+                let output =
+                    match self.run(SKOPEO, Path::new(SKOPEO), &args, self.call_timeout, None) {
+                        Ok(output) => call_output(SKOPEO, output, &args)?,
+                        Err(DockerError::NotInstalled(_)) => {
+                            return Err(DockerError::Failed {
+                                command: "skopeo inspect".into(),
+                                message: "skopeo is not installed; Podman reads registry digests \
                                       with skopeo"
-                                .into(),
-                        })
-                    }
-                    Err(error) => return Err(error),
-                };
+                                    .into(),
+                            })
+                        }
+                        Err(error) => return Err(error),
+                    };
                 parse_skopeo_digest(&output)
             }
         }
@@ -603,7 +729,7 @@ impl DockerTransport for DockerCli {
         let args = container_logs_args(name, tail);
         // `logs` replays the container's standard error on its own standard
         // error, which is where a loader writes.
-        let output = run(self.name(), &self.program, &args, self.call_timeout)?;
+        let output = self.run(self.name(), &self.program, &args, self.call_timeout, None)?;
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
         if output.status.success() {
@@ -1025,75 +1151,12 @@ struct CallOutput {
     stderr: Vec<u8>,
 }
 
-/// Runs `program` with `args`, in a process group of its own, for at most
-/// `timeout`. A call that does not end in time is killed with its group and
-/// reads as an unreachable daemon.
-fn run<S: AsRef<std::ffi::OsStr>>(
-    name: &str,
-    program: &Path,
-    args: &[S],
-    timeout: Duration,
-) -> DockerResult<CallOutput> {
-    let mut child = Command::new(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0)
-        .spawn()
-        .map_err(|error| spawn_failure(name, &error, args))?;
-    // Both pipes are read while the call runs, so a call with much output
-    // never blocks on a full pipe.
-    let stdout = read_all(child.stdout.take().expect("stdout is piped"));
-    let stderr = read_all(child.stderr.take().expect("stderr is piped"));
-    let deadline = Instant::now() + timeout;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(WAIT_STEP),
-            Ok(None) => {
-                kill_group(&mut child);
-                // The readers end when the killed group closes the pipes;
-                // nobody waits for them.
-                return Err(DockerError::Unreachable(format!(
-                    "`{}` did not answer within {timeout:?}",
-                    command_line(name, args)
-                )));
-            }
-            Err(error) => {
-                kill_group(&mut child);
-                return Err(DockerError::Failed {
-                    command: command_line(name, args),
-                    message: format!("cannot wait for {name}: {error}"),
-                });
-            }
-        }
-    };
-    Ok(CallOutput {
-        status,
-        stdout: stdout.join().unwrap_or_default(),
-        stderr: stderr.join().unwrap_or_default(),
-    })
-}
-
 fn read_all(mut pipe: impl io::Read + Send + 'static) -> JoinHandle<Vec<u8>> {
     std::thread::spawn(move || {
         let mut bytes = Vec::new();
         let _ = pipe.read_to_end(&mut bytes);
         bytes
     })
-}
-
-/// Kills the process group `child` leads, then `child`, and reaps it.
-pub(crate) fn kill_group(child: &mut std::process::Child) {
-    if let Ok(pid) = libc::pid_t::try_from(child.id()) {
-        // SAFETY: a plain signal to the process group the child leads.
-        unsafe {
-            libc::kill(-pid, libc::SIGKILL);
-        }
-    }
-    let _ = child.kill();
-    let _ = child.wait();
 }
 
 /// The standard output of a call of `name` that succeeded, else its error.
@@ -1356,6 +1419,8 @@ fn tail_text(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
     use super::*;
 
     #[test]

@@ -15,12 +15,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
-use std::io::{self, Read as _};
+use std::io;
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::CommandExt as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
 use std::time::Duration;
 
 use narsor_model::domain::runtime_catalog::component_name_problem;
@@ -29,12 +28,13 @@ use narsor_protocol::controller::{
     ImageUser, TaskImageBase, TaskImageComponentRecord, TaskImageRecord, TaskImageReference,
     TaskImageSecret, TASK_IMAGE_RECORD_VERSION,
 };
+use narsor_shared::cancel::CancelToken;
+use narsor_shared::process_group::end_with_this_thread;
 use narsor_shared::task_image_state::Finding;
 use sha2::{Digest as _, Sha256};
 
-use crate::docker::{
-    kill_group, BuildRequest, DockerError, DockerResult, DockerTransport, ImageInfo, UserIds,
-};
+use crate::docker::{BuildRequest, DockerError, DockerResult, DockerTransport, ImageInfo, UserIds};
+use crate::supervise::{supervise, Limits, Stopped};
 
 /// Builds `image` for `user` in the fresh directory `context` as `tag`,
 /// with `versions` as the components' build arguments and `labels` on the
@@ -79,6 +79,10 @@ pub const MANAGED_LABEL: &str = "io.narsor.managed";
 
 /// The label with the definition hash of the image.
 pub const DEFINITION_LABEL: &str = "io.narsor.definition";
+
+/// The label with the id of the instance whose catalogue defines the image,
+/// on the images that a client built for an approval.
+pub const INSTANCE_LABEL: &str = "io.narsor.instance";
 
 /// The label with the build time (RFC 3339).
 pub const BUILT_AT_LABEL: &str = "io.narsor.built-at";
@@ -226,6 +230,7 @@ fn write_context(context: &Path, image: &TaskImage, user: UserIds) -> Result<(),
 pub enum ScriptError {
     Start(io::Error),
     TimedOut(Duration),
+    Cancelled,
     Exited(std::process::ExitStatus),
 }
 
@@ -234,9 +239,20 @@ impl std::fmt::Display for ScriptError {
         match self {
             Self::Start(error) => write!(f, "cannot start: {error}"),
             Self::TimedOut(timeout) => write!(f, "did not end within {}s", timeout.as_secs_f32()),
+            Self::Cancelled => write!(f, "was cancelled"),
             Self::Exited(status) => write!(f, "failed ({status})"),
         }
     }
+}
+
+/// Where and how long a `version` script runs.
+pub struct ScriptRun<'a> {
+    /// Its working directory; `None`: that of this process.
+    pub dir: Option<&'a Path>,
+    pub timeout: Duration,
+    /// How many bytes of its output are kept.
+    pub cap: usize,
+    pub cancel: &'a CancelToken,
 }
 
 /// Runs a `version` script with `sh -c` on the host, with only PATH, HOME
@@ -247,6 +263,21 @@ pub fn run_version_script(
     timeout: Duration,
     cap: usize,
 ) -> Result<String, ScriptError> {
+    let run = ScriptRun {
+        dir: None,
+        timeout,
+        cap,
+        cancel: &CancelToken::default(),
+    };
+    run_version_script_as(script, &run)
+}
+
+/// [`run_version_script`] as `run` says. When it returns, nothing is left of
+/// the process group of the script, also when the script ended by itself.
+pub fn run_version_script_as(script: &str, run: &ScriptRun<'_>) -> Result<String, ScriptError> {
+    if run.cancel.is_cancelled() {
+        return Err(ScriptError::Cancelled);
+    }
     let mut command = Command::new("sh");
     command
         .arg("-c")
@@ -255,33 +286,34 @@ pub fn run_version_script(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        // Its own process group, so a timeout kills what it started too.
+        // Its own process group, so a stop ends what it started too.
         .process_group(0);
+    if let Some(dir) = run.dir {
+        command.current_dir(dir);
+    }
     for name in VERSION_SCRIPT_ENV {
         if let Some(value) = std::env::var_os(name) {
             command.env(name, value);
         }
     }
-    let mut child = command.spawn().map_err(ScriptError::Start)?;
-    let mut stdout = child.stdout.take().expect("stdout is piped");
-    let (sender, receiver) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut output = Vec::new();
-        let _ = (&mut stdout)
-            .take(u64::try_from(cap).unwrap_or(u64::MAX))
-            .read_to_end(&mut output);
-        // Drain the rest so the script does not block on a full pipe.
-        let _ = io::copy(&mut stdout, &mut io::sink());
-        let _ = sender.send(output);
-    });
-    let output = match receiver.recv_timeout(timeout) {
-        Ok(output) => output,
-        Err(_) => {
-            kill_group(&mut child);
-            return Err(ScriptError::TimedOut(timeout));
-        }
+    end_with_this_thread(&mut command);
+    let child = command.spawn().map_err(ScriptError::Start)?;
+    let limits = Limits {
+        timeout: run.timeout,
+        cancel: run.cancel,
+        stop_grace: Duration::ZERO,
+        ends_leftovers: true,
     };
-    let status = child.wait().map_err(ScriptError::Start)?;
+    let mut output = Vec::new();
+    let status = supervise(child, &limits, &mut |_, bytes| {
+        let kept = bytes.len().min(run.cap - output.len());
+        output.extend_from_slice(&bytes[..kept]);
+    })
+    .map_err(|stopped| match stopped {
+        Stopped::TimedOut => ScriptError::TimedOut(run.timeout),
+        Stopped::Cancelled => ScriptError::Cancelled,
+        Stopped::Wait(error) => ScriptError::Start(error),
+    })?;
     if !status.success() {
         return Err(ScriptError::Exited(status));
     }

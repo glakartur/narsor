@@ -1059,6 +1059,11 @@ const OPTIONAL_SETTINGS: &[(SettingKey, &str, &str)] = &[
         "\"\"",
         "Registry prefix a task image is pushed to when the instance needs a registry image, for example registry.example/team; empty is not set.",
     ),
+    (
+        SettingKey::ClientImageEngine,
+        "\"\"",
+        "Container engine that builds an image for a registry: docker or podman; empty uses the one that is ready.",
+    ),
 ];
 
 /// Settings never suggested as commented defaults: `init` writes the root

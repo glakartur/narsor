@@ -29,6 +29,7 @@ pub mod cli_error {
 
 pub mod api_error;
 pub mod automation_secrets;
+pub mod cancel;
 pub mod catalog_paths;
 pub mod claude_profile;
 pub mod component_start;
@@ -41,6 +42,7 @@ pub mod kubernetes_backend;
 pub mod masking;
 pub mod pkce;
 pub mod private_files;
+pub mod process_group;
 pub mod process_liveness;
 pub mod qualified_name;
 pub mod run_paths;

@@ -57,11 +57,21 @@ impl ProtocolService {
                 start.insert(kind, manifests);
             }
         }
+        // After the snapshot: what an activation meanwhile adds is kept too.
+        let mut kept_images = self.launch.kept_images();
+        if let (Some(kept), None) = (&mut kept_images, catalogue.version()) {
+            for kind in RuntimeKind::ALL {
+                if let Some(published) = self.image_record(&catalogue, kind)? {
+                    kept.add(&published.record);
+                }
+            }
+        }
         Ok(ActiveRuntime {
             version: catalogue.version().map(|version| version.id().clone()),
             profile,
             image: self.image_record(&catalogue, RuntimeKind::Runner)?,
             start,
+            kept_images,
         })
     }
 

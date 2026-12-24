@@ -4,10 +4,14 @@
 //! server thread.
 
 use std::io::{self, Read};
-use std::process::{Child, Command, Stdio};
+use std::os::unix::process::CommandExt as _;
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
+
+use narsor_shared::cancel::CancelToken;
+use narsor_shared::process_group::{has_ended, stop_alone, stop_group};
 
 /// The most of each output stream that is read.
 const MAX_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
@@ -18,6 +22,10 @@ const POLL_INTERVAL: Duration = Duration::from_millis(20);
 /// wrote is in the pipe by then; a longer wait is only for a program that it
 /// left behind, for example a cache of a credential helper.
 const OUTPUT_GRACE: Duration = Duration::from_secs(2);
+
+/// How long an attended process may take to end after a cancel: git removes
+/// its unfinished files.
+const ATTENDED_STOP_GRACE: Duration = Duration::from_secs(2);
 
 /// What a process that ended by itself left.
 pub struct Finished {
@@ -56,6 +64,8 @@ pub enum Stopped {
     Spawn(io::Error),
     /// The process passed the time limit and was killed.
     TimedOut,
+    /// The caller cancelled the run, and the process is gone.
+    Cancelled,
     /// Waiting for the process failed.
     Wait(io::Error),
 }
@@ -63,43 +73,63 @@ pub enum Stopped {
 /// Runs `command` with no input, kills it after `limit`, and returns its
 /// exit status and output.
 ///
-/// On Unix the process runs in its own process group and a stop kills the
-/// whole group: `git fetch` writes through helper processes (`index-pack`,
+/// The process runs in its own process group and a stop kills the whole
+/// group: `git fetch` writes through helper processes (`index-pack`,
 /// `remote-https`) that would otherwise go on writing after their parent is
 /// killed.
-pub fn run_bounded(mut command: Command, limit: Duration) -> Result<Finished, Stopped> {
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut command, 0);
-    run(command, Some(limit))
+pub fn run_bounded(command: Command, limit: Duration) -> Result<Finished, Stopped> {
+    run_bounded_until(command, limit, &CancelToken::default())
 }
 
-/// [`run_bounded`], and the process has no controlling terminal: a program
-/// that opens `/dev/tty` to ask something fails at once. In a process group
-/// alone it would stop, and wait there until the limit.
-pub fn run_detached(mut command: Command, limit: Duration) -> Result<Finished, Stopped> {
-    #[cfg(unix)]
+/// [`run_bounded`], which `cancel` stops too.
+pub fn run_bounded_until(
+    mut command: Command,
+    limit: Duration,
+    cancel: &CancelToken,
+) -> Result<Finished, Stopped> {
+    command.process_group(0);
+    run(command, Some(limit), cancel)
+}
+
+/// [`run_bounded_until`], and the process has no controlling terminal: a
+/// program that opens `/dev/tty` to ask something fails at once. In a process
+/// group alone it would stop, and wait there until the limit.
+pub fn run_detached(
+    mut command: Command,
+    limit: Duration,
+    cancel: &CancelToken,
+) -> Result<Finished, Stopped> {
     // SAFETY: `setsid` is async-signal-safe, takes nothing and touches no
-    // memory. The new session is also a new process group, so `kill` ends
+    // memory. The new session is also a new process group, so a stop ends
     // all of it.
     unsafe {
-        std::os::unix::process::CommandExt::pre_exec(&mut command, || {
+        command.pre_exec(|| {
             if libc::setsid() == -1 {
                 return Err(io::Error::last_os_error());
             }
             Ok(())
         });
     }
-    run(command, Some(limit))
+    run(command, Some(limit), cancel)
 }
 
 /// Runs `command` for a person who waits for it: it stays in the process
 /// group of this process, so it can ask on the terminal and Ctrl-C reaches
-/// it. It has no time limit.
-pub fn run_attended(command: Command) -> Result<Finished, Stopped> {
-    run(command, None)
+/// it. It has no time limit. A cancel ends the process alone; its helpers end
+/// when it closes their pipes.
+pub fn run_attended(command: Command, cancel: &CancelToken) -> Result<Finished, Stopped> {
+    run(command, None, cancel)
 }
 
-fn run(mut command: Command, limit: Option<Duration>) -> Result<Finished, Stopped> {
+/// `limit` is `None` for a process that does not lead a group of its own.
+fn run(
+    mut command: Command,
+    limit: Option<Duration>,
+    cancel: &CancelToken,
+) -> Result<Finished, Stopped> {
+    if cancel.is_cancelled() {
+        return Err(Stopped::Cancelled);
+    }
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -111,18 +141,21 @@ fn run(mut command: Command, limit: Option<Duration>) -> Result<Finished, Stoppe
 
     let deadline = limit.map(|limit| Instant::now() + limit);
     let status = loop {
-        let stop = match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if deadline.is_some_and(|at| Instant::now() >= at) => Some(Stopped::TimedOut),
-            Ok(None) => None,
-            Err(error) => Some(Stopped::Wait(error)),
+        let stop = match has_ended(&child) {
+            _ if cancel.is_cancelled() => Stopped::Cancelled,
+            Ok(true) => break child.wait().map_err(Stopped::Wait)?,
+            Ok(false) if deadline.is_some_and(|at| Instant::now() >= at) => Stopped::TimedOut,
+            Ok(false) => {
+                thread::sleep(POLL_INTERVAL);
+                continue;
+            }
+            Err(error) => Stopped::Wait(error),
         };
-        if let Some(stop) = stop {
-            kill(&mut child);
-            let _ = child.wait();
-            return Err(stop);
+        match limit {
+            Some(_) => stop_group(&mut child, Duration::ZERO),
+            None => stop_alone(&mut child, ATTENDED_STOP_GRACE),
         }
-        thread::sleep(POLL_INTERVAL);
+        return Err(stop);
     };
     let read_until = Instant::now() + OUTPUT_GRACE;
     let stdout = stdout.finish(read_until);
@@ -134,18 +167,6 @@ fn run(mut command: Command, limit: Option<Duration>) -> Result<Finished, Stoppe
         stdout: String::from_utf8_lossy(&stdout.bytes).into_owned(),
         stderr: String::from_utf8_lossy(&stderr.bytes).into_owned(),
     })
-}
-
-fn kill(child: &mut Child) {
-    #[cfg(unix)]
-    if let Ok(pgid) = libc::pid_t::try_from(child.id()) {
-        // SAFETY: `killpg` takes two integers and touches no memory of ours.
-        // `pgid` is the group that `process_group(0)` made for this child.
-        unsafe {
-            libc::killpg(pgid, libc::SIGKILL);
-        }
-    }
-    let _ = child.kill();
 }
 
 /// The first `MAX_OUTPUT_BYTES` of a stream, and whether it had more.
@@ -240,8 +261,12 @@ mod tests {
     fn a_program_that_stays_behind_with_the_output_does_not_hold_the_answer() {
         let started = Instant::now();
 
-        let finished = run_detached(shell("sleep 30 & echo $!"), Duration::from_secs(20))
-            .unwrap_or_else(|_| panic!("the process did not end by itself"));
+        let finished = run_detached(
+            shell("sleep 30 & echo $!"),
+            Duration::from_secs(20),
+            &CancelToken::default(),
+        )
+        .unwrap_or_else(|_| panic!("the process did not end by itself"));
 
         assert!(finished.success);
         assert!(started.elapsed() < Duration::from_secs(10));

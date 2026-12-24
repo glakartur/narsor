@@ -1,5 +1,6 @@
 //! Platform-neutral contract shared by execution backends and the reconciler.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::sync::Arc;
 
@@ -13,7 +14,8 @@ use narsor_model::domain::runtime_catalog::start_manifest_problem;
 use narsor_model::domain::{ResolvedEnvironment, SecretGrant, TaskLaunchSpec};
 use narsor_protocol::controller::{
     is_automation_secret_env, ActiveRuntime, AutomationWorkerReport, CatalogueVersionId,
-    ComponentStartManifest, HeartbeatRequest, ImageCapability, WantedAutomationWorker,
+    ComponentStartManifest, HeartbeatRequest, ImageCapability, InstanceId, KeptImages,
+    WantedAutomationWorker,
 };
 use narsor_protocol::identifier::TaskId;
 use narsor_protocol::launch::{unsupported_launch_spec_version, LaunchSpecEnvelope};
@@ -631,6 +633,20 @@ pub trait ExecutionBackend: Send + Sync + 'static {
         _active: &[ComponentCopy],
     ) -> impl Future<Output = BackendResult<()>> + Send {
         async { Ok(()) }
+    }
+
+    /// The images that finished but unsent versions of this computer need,
+    /// for each instance where that is known. None by default, for a backend
+    /// that keeps no images.
+    fn unsent_images(&self) -> impl Future<Output = BTreeMap<InstanceId, BTreeSet<String>>> + Send {
+        async { BTreeMap::new() }
+    }
+
+    /// Removes the old images of `kept.instance` and of this controller that
+    /// neither `kept` nor anything on the platform names. A failure is only
+    /// logged. Nothing to do by default.
+    fn collect_images(&self, _kept: KeptImages) -> impl Future<Output = ()> + Send {
+        async {}
     }
 
     /// Whether the backend can run the instance's automation worker from

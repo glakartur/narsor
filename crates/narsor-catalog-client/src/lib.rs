@@ -32,7 +32,8 @@
 //! | `facts`, `differences` | what the files mean, and what changes by source |
 //! | `consent` | what may run or be fetched on this computer |
 //! | `merge` | the three-way comparison with another computer's version |
-//! | `images` | the trait of the container engine, and when an image is needed |
+//! | `images` | when an image is needed, and the container engine that makes it |
+//! | `signals` | the signals that end a client |
 //! | `state` | what this computer remembers of an instance |
 //! | `client`, `job` | the actions and the running approval |
 //! | `shown` | the only type of text that leaves this crate for a display |
@@ -53,6 +54,7 @@ mod merge;
 mod overview;
 mod server;
 mod shown;
+mod signals;
 mod state;
 
 pub use choice::{Choice, Selection};
@@ -71,4 +73,5 @@ pub use overview::{
 };
 pub use server::CatalogueServer;
 pub use shown::Shown;
-pub use state::CatalogueStatePaths;
+pub use signals::{StopSignal, StopSignals};
+pub use state::{unsent_images, CatalogueStatePaths};

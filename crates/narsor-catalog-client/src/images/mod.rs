@@ -4,11 +4,13 @@
 //! reads the versions, builds and pushes. This crate calls it on a thread
 //! where it may block, and only with components whose scripts the owner agreed
 //! to run on this computer.
+//!
+//! [`LocalEngine`] is the real one: Docker or Podman of this computer.
+
+mod local;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::Arc;
 
 use narsor_docker::task_image::{
     definition_hash, published_record, record_secrets, script_hash, BuiltTaskImage,
@@ -17,6 +19,9 @@ use narsor_model::domain::runtime_catalog::RuntimeDefinition;
 use narsor_protocol::controller::{
     ImageCapability, InstanceId, RuntimeKind, TaskImageRecord, TaskImageReference,
 };
+pub use narsor_shared::cancel::CancelToken;
+
+pub use local::{Connect, EngineSettings, LocalEngine};
 
 /// Reads versions, builds and pushes the images of the runtimes.
 ///
@@ -37,6 +42,9 @@ pub struct Work<'a> {
     pub instance: &'a InstanceId,
     /// The staged catalogue. Nothing else may be read for a build.
     pub catalogue: &'a Path,
+    /// An empty private directory for the files of a build. It is removed
+    /// after the work or, when the program was killed, at its next start.
+    pub scratch: &'a Path,
     /// What the controller of the instance can run; never
     /// [`ImageCapability::None`] or [`ImageCapability::Unrecognized`].
     pub target: &'a ImageCapability,
@@ -47,6 +55,7 @@ pub struct Work<'a> {
     pub may_run: BTreeSet<String>,
     /// Where images of this instance were pushed last.
     pub registry_prefix: Option<String>,
+    /// Stops the work until the version is sent.
     pub cancel: CancelToken,
     /// Takes the output, line by line.
     pub output: &'a (dyn Fn(&str) + Sync),
@@ -83,40 +92,6 @@ pub enum EngineError {
     /// [`Work::cancel`] was set.
     Cancelled,
     Failed(String),
-}
-
-/// Stops an approval until its version is sent.
-#[derive(Debug, Clone, Default)]
-pub struct CancelToken(Arc<AtomicU8>);
-
-impl CancelToken {
-    const OPEN: u8 = 0;
-    const CANCELLED: u8 = 1;
-    const SEALED: u8 = 2;
-
-    /// Asks the work to stop. `false`: it is too late, the send has started.
-    pub fn cancel(&self) -> bool {
-        self.leave_open(Self::CANCELLED) != Self::SEALED
-    }
-
-    pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::SeqCst) == Self::CANCELLED
-    }
-
-    /// Ends the time in which a cancel is possible. `false`: it was cancelled.
-    pub(crate) fn seal(&self) -> bool {
-        self.leave_open(Self::SEALED) != Self::CANCELLED
-    }
-
-    fn leave_open(&self, next: u8) -> u8 {
-        match self
-            .0
-            .compare_exchange(Self::OPEN, next, Ordering::SeqCst, Ordering::SeqCst)
-        {
-            Ok(_) => next,
-            Err(found) => found,
-        }
-    }
 }
 
 /// What the image of one runtime needs.

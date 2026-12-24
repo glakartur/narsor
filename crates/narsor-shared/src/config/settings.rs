@@ -532,14 +532,20 @@ pub enum SettingKey {
     /// `off` (or `none`) turns the automatic check off.
     ClientImageCheckInterval,
     /// The registry prefix a task image is pushed to when the instance
-    /// needs a registry image and no build recorded one; empty is not set.
+    /// needs a registry image; empty is not set, and an approval then uses
+    /// the prefix of its last push.
     ClientImageRegistry,
+    /// The container engine that builds an image for a registry: `docker` or
+    /// `podman`; empty is not set, and the one that is ready is used. An
+    /// image for a controller on this computer is always built with the
+    /// engine of that controller.
+    ClientImageEngine,
 }
 
 impl SettingKey {
     /// Every setting, in the order `config show` prints them: grouped by
     /// section, in the order of [`Section::ALL`].
-    pub const ALL: [SettingKey; 61] = [
+    pub const ALL: [SettingKey; 62] = [
         SettingKey::GlobalRoot,
         SettingKey::LogLevel,
         SettingKey::CatalogDir,
@@ -601,6 +607,7 @@ impl SettingKey {
         SettingKey::ClientCatalog,
         SettingKey::ClientImageCheckInterval,
         SettingKey::ClientImageRegistry,
+        SettingKey::ClientImageEngine,
     ];
 
     /// The directories that are joined to `global.root` when they are
@@ -680,6 +687,7 @@ impl SettingKey {
             SettingKey::ClientCatalog => "client.catalog",
             SettingKey::ClientImageCheckInterval => "client.image.check_interval",
             SettingKey::ClientImageRegistry => "client.image.registry",
+            SettingKey::ClientImageEngine => "client.image.engine",
         }
     }
 
@@ -718,7 +726,8 @@ impl SettingKey {
             | SettingKey::ClientServer
             | SettingKey::ClientCatalog
             | SettingKey::ClientImageCheckInterval
-            | SettingKey::ClientImageRegistry => return None,
+            | SettingKey::ClientImageRegistry
+            | SettingKey::ClientImageEngine => return None,
             SettingKey::LogLevel => "log_level",
             SettingKey::CatalogDir => "catalog_dir",
             SettingKey::StateDir => "state_dir",
@@ -859,7 +868,8 @@ impl SettingKey {
             | SettingKey::ClientServer
             | SettingKey::ClientCatalog
             | SettingKey::ClientImageCheckInterval
-            | SettingKey::ClientImageRegistry => false,
+            | SettingKey::ClientImageRegistry
+            | SettingKey::ClientImageEngine => false,
         }
     }
 
@@ -957,7 +967,8 @@ impl SettingKey {
             | SettingKey::ObserverPlacement
             | SettingKey::ObserverScriptUser
             | SettingKey::ClientServer
-            | SettingKey::ClientImageRegistry => SettingValue::Text(String::new()),
+            | SettingKey::ClientImageRegistry
+            | SettingKey::ClientImageEngine => SettingValue::Text(String::new()),
         }
     }
 

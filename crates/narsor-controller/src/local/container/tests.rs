@@ -140,12 +140,13 @@ mod containers {
         controller_id, definition_hash, PullSchedule, TaskImages, BUILT_AT_LABEL, CONTROLLER_LABEL,
         DEFINITION_LABEL,
     };
+    use narsor_docker::task_image::INSTANCE_LABEL;
     use narsor_model::domain::{
         ComponentSecret, ImageDigest, ImageSource, ImageSpec, PinnedImageComponent,
         ResolvedEnvironment, ResolvedImage, ResourceProfile, SecretDelivery, SecretReference,
         TaskImageComponent, TaskRepository, TaskWorkspace,
     };
-    use narsor_protocol::controller::RuntimeKind;
+    use narsor_protocol::controller::{InstanceId, KeptImages, RuntimeKind};
 
     const USER: UserIds = UserIds {
         uid: 1000,
@@ -1311,9 +1312,10 @@ mod containers {
     }
 
     /// KTD12: garbage collection keeps every root (the images the records
-    /// name, the published image of each runtime on this computer, the
-    /// image of a definition a task asked for, a recent build) and removes
-    /// only an old image of this controller that none of them names.
+    /// name, the images of the catalogue, the published image of each runtime
+    /// on this computer, the image of a definition a task asked for, a recent
+    /// build) and removes only an old image of the instance or of this
+    /// controller that none of them names.
     #[tokio::test]
     async fn garbage_collection_never_removes_a_published_image_or_a_pinned_tasks_image() {
         let fixture = Fixture::new();
@@ -1384,13 +1386,42 @@ mod containers {
             .await
             .unwrap();
 
-        fixture.backend_ref().collect_image_garbage();
+        // What clients built for approvals, all longer ago than the keep time.
+        let instance = InstanceId::generate();
+        let approved = |name: &str, instance: &InstanceId| {
+            let labels = [
+                (MANAGED_LABEL, "true"),
+                (INSTANCE_LABEL, instance.as_str()),
+                (BUILT_AT_LABEL, "2020-01-01T00:00:00Z"),
+            ];
+            let labels = labels.map(|(label, value)| (label.to_string(), value.to_string()));
+            fixture.docker.add_image(name, labels.into())
+        };
+        let previous = approved("previous:1", &instance);
+        let unnamed = approved("unnamed:1", &instance);
+        let other_instance = approved("other:1", &InstanceId::generate());
+
+        let kept = KeptImages {
+            instance,
+            images: [previous.clone()].into(),
+        };
+        fixture.backend_ref().collect_images(kept).await;
 
         let left = fixture.docker.image_ids();
-        for kept in [&fixture.published, &automation, &pinned, &recent, &stranger] {
+        for kept in [
+            &fixture.published,
+            &automation,
+            &pinned,
+            &recent,
+            &stranger,
+            &previous,
+            &other_instance,
+        ] {
             assert!(left.contains(kept), "{kept} stays: {left:?}");
         }
-        assert!(!left.contains(&old), "only the old unnamed image goes");
+        for gone in [&old, &unnamed] {
+            assert!(!left.contains(gone), "only the old unnamed images go");
+        }
     }
 
     /// D58: an unreachable daemon is "cannot tell", never a loss; a    /// D58: an unreachable daemon is "cannot tell", never a loss; a

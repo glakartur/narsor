@@ -18,7 +18,8 @@ use narsor_engine::persistence::paths::ServerStatePaths;
 use narsor_engine::persistence::PersistenceError;
 use narsor_protocol::controller::{
     CatalogueContent, CatalogueFileBytes, CatalogueManifest, CatalogueVersionId,
-    CatalogueVersionRecord, CatalogueVersionResponse, InstanceId, CATALOGUE_MANIFEST_FORMAT,
+    CatalogueVersionRecord, CatalogueVersionResponse, InstanceId, KeptImages,
+    CATALOGUE_MANIFEST_FORMAT,
 };
 use serde::{Deserialize, Serialize};
 
@@ -148,6 +149,37 @@ impl CatalogueHandle for CatalogueStore {
                 Some(CatalogueSnapshot::of_version(files, manifest))
             })
             .collect()
+    }
+
+    fn kept_images(&self) -> Option<KeptImages> {
+        let mut kept = KeptImages {
+            instance: self.instance.clone(),
+            images: BTreeSet::new(),
+        };
+        // No activation changes or removes a version meanwhile.
+        let superseded = self.lock_writer();
+        // An operation that started before an activation still gives out what
+        // its own version says.
+        for snapshot in superseded.iter().filter_map(|(_, held)| held.upgrade()) {
+            if let Some(version) = snapshot.version() {
+                let images = version.manifest().content.images.values();
+                images.for_each(|record| kept.add(record));
+            }
+        }
+        let history = self.status().history;
+        for record in history.iter().rev().take(KEPT_VERSIONS) {
+            match self.manifest(&record.id) {
+                Ok(manifest) => {
+                    let images = manifest.content.images.values();
+                    images.for_each(|record| kept.add(record));
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "catalogue: the images of a version are not known");
+                    return None;
+                }
+            }
+        }
+        Some(kept)
     }
 }
 

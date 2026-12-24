@@ -10,7 +10,7 @@ path = "src/lib.rs"
 [dependencies]
 narsor-api-client = { path = "../narsor-api-client" }
 narsor-catalog = { path = "../narsor-catalog" }
-# The rules of an image record; the build itself runs behind `images::ImageEngine`.
+# The rules of an image record, and the engine behind `images::LocalEngine`.
 narsor-docker = { path = "../narsor-docker" }
 narsor-model = { path = "../narsor-model" }
 narsor-protocol = { path = "../narsor-protocol" }
@@ -23,6 +23,6 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml = "0.9"
 thiserror = "2"
-tokio = { version = "1", features = ["rt", "sync"] }
+tokio = { version = "1", features = ["macros", "rt", "signal", "sync"] }
 tracing = "0.1"
 uuid = { version = "1", features = ["v4"] }

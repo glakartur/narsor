@@ -42,7 +42,8 @@ use crate::shown::Shown;
 use crate::state::{Base, LastCheckState, Merging, StateStore, Unsent, UpstreamState};
 
 /// Makes the fetcher of catalog sets for a check that may ask or not.
-pub type FetcherFor = Arc<dyn Fn(Prompts) -> Arc<dyn SetFetcher> + Send + Sync>;
+/// Its fetches end when the token is cancelled.
+pub type FetcherFor = Arc<dyn Fn(Prompts, CancelToken) -> Arc<dyn SetFetcher> + Send + Sync>;
 
 /// What a [`CatalogueClient`] works with.
 #[derive(Clone)]
@@ -63,7 +64,9 @@ pub struct ClientOptions {
 
 /// Fetches catalog sets with the owner's own access.
 pub fn owner_fetcher() -> FetcherFor {
-    Arc::new(|prompts| Arc::new(GitSetFetcher::with_owner_access(prompts)))
+    Arc::new(|prompts, cancel| {
+        Arc::new(GitSetFetcher::with_owner_access(prompts).cancelled_by(cancel))
+    })
 }
 
 /// The approval flow. A clone is the same client, with the same job.
@@ -82,10 +85,12 @@ struct Inner {
     /// The active version, to load it once.
     active: Mutex<Option<Arc<Active>>>,
     job: JobSlot,
-    /// Stops the scripts of a check.
-    check: Mutex<CancelToken>,
-    /// Held while the scripts of a check run.
-    scripts: Arc<tokio::sync::Mutex<()>>,
+    /// Cancelled by [`CatalogueClient::shutdown`], which puts a new one here.
+    /// An action takes it when it begins: a shutdown stops the check that has
+    /// it, and an approval that has it does not start any more.
+    stop: Mutex<CancelToken>,
+    /// Held while a check runs git and scripts.
+    checking: Arc<tokio::sync::Mutex<()>>,
 }
 
 fn guard<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -112,8 +117,8 @@ impl CatalogueClient {
                 options,
                 active: Mutex::new(None),
                 job: Mutex::new(None),
-                check: Mutex::new(CancelToken::default()),
-                scripts: Arc::default(),
+                stop: Mutex::new(CancelToken::default()),
+                checking: Arc::default(),
             }),
         }
     }
@@ -321,8 +326,9 @@ impl CatalogueClient {
     /// Fetches the catalog sets and reads the versions of the tools. Only
     /// what has the consent of the owner is fetched or run.
     pub async fn check(&self, prompts: Prompts) -> Result<LastCheckView, Error> {
+        let cancel = self.stop_token();
         let (lock, situation) = self.begin().await?;
-        self.run_check(lock, situation, prompts).await
+        self.run_check(lock, situation, prompts, cancel).await
     }
 
     /// [`Self::check`] in the background when the last one is older than
@@ -350,20 +356,17 @@ impl CatalogueClient {
         lock: PrivateFileLock,
         mut situation: Situation,
         prompts: Prompts,
+        cancel: CancelToken,
     ) -> Result<LastCheckView, Error> {
-        let cancel = CancelToken::default();
-        *guard(&self.inner.check) = cancel.clone();
-        let fetcher = (self.inner.options.fetcher)(prompts);
+        let fetcher = (self.inner.options.fetcher)(prompts, cancel.clone());
         let engine = self.inner.options.engine.clone();
-        let scripts = self.inner.scripts.clone();
+        let checking = self.inner.checking.clone();
         blocking(move || {
             let _lock = lock;
+            // Before the first look at the token: `shutdown` cancels first
+            // and then takes it.
+            let _checking = checking.blocking_lock();
             let mut problems = fetch_sets(&situation, fetcher, &cancel)?;
-            let _scripts = scripts.blocking_lock();
-            // After the lock: `shutdown` cancels first and then takes it.
-            if cancel.is_cancelled() {
-                return Err(Error::refused("the check was stopped"));
-            }
             situation.state = situation.store.read()?;
             let found = read_upstream(&situation, engine.as_ref(), cancel, &mut problems)?;
             let last_check = LastCheckState {
@@ -394,6 +397,7 @@ impl CatalogueClient {
         selection: &Selection,
         agreed: &[ConsentId],
     ) -> Result<(), Error> {
+        let stop = self.stop_token();
         let (lock, situation) = self.begin().await?;
         let has_own_folder = selection.includes(&Choice::Own);
         let (seen, selection, agreed) = (seen.clone(), selection.clone(), agreed.to_vec());
@@ -426,7 +430,7 @@ impl CatalogueClient {
         })
         .await?;
         let job = Arc::new(Job::new());
-        *guard(&self.inner.job) = Some(job.clone());
+        self.set_job(&job, &stop)?;
         let approval = Approval {
             has_own_folder,
             folder,
@@ -469,15 +473,31 @@ impl CatalogueClient {
             .is_some_and(|job| job.is_running() && job.cancel.cancel())
     }
 
-    /// Stops what can be stopped and waits for the end of the job and of the
-    /// scripts of a check. Call it before the program ends, also after a
-    /// signal. It does not wait for a `git` that fetches a set: that one can
-    /// wait for a slow host, and ends by its own time limit.
+    /// Stops what can be stopped and waits until nothing that this client
+    /// started runs any more: the job with its builds, and a check with its
+    /// git and its scripts. Call it before the program ends, also after a
+    /// signal ([`Self::until_signal`]). A version that is being sent is sent
+    /// to the end.
     pub async fn shutdown(&self) {
-        guard(&self.inner.check).cancel();
+        std::mem::take(&mut *guard(&self.inner.stop)).cancel();
         self.cancel();
         self.wait_job().await;
-        let _scripts = self.inner.scripts.lock().await;
+        let _checking = self.inner.checking.lock().await;
+    }
+
+    fn stop_token(&self) -> CancelToken {
+        guard(&self.inner.stop).clone()
+    }
+
+    /// Makes `job` the one of this client, unless a [`Self::shutdown`] came
+    /// after `stop` was taken: it could have looked for a job already.
+    fn set_job(&self, job: &Arc<Job>, stop: &CancelToken) -> Result<(), Error> {
+        let mut slot = guard(&self.inner.job);
+        if stop.is_cancelled() {
+            return Err(Error::refused("the program is ending"));
+        }
+        *slot = Some(job.clone());
+        Ok(())
     }
 
     // -----------------------------------------------------------------
@@ -487,6 +507,7 @@ impl CatalogueClient {
     /// Sends the finished version as it was approved, also when the folder
     /// has changed since. The result is that of the [job](Self::wait_job).
     pub async fn send_unsent(&self) -> Result<(), Error> {
+        let stop = self.stop_token();
         let (lock, situation) = self.begin().await?;
         let (situation, unsent) = blocking(move || {
             let unsent = situation
@@ -504,7 +525,7 @@ impl CatalogueClient {
         let job = Arc::new(Job::new());
         job.cancel.seal();
         job.sending();
-        *guard(&self.inner.job) = Some(job.clone());
+        self.set_job(&job, &stop)?;
         let server = self.inner.options.server.clone();
         tokio::spawn(async move {
             let result = send(server.as_ref(), &situation.store, &unsent).await;
@@ -761,6 +782,10 @@ fn last_check_view(last: &LastCheckState) -> LastCheckView {
     }
 }
 
+fn check_stopped() -> Error {
+    Error::refused("the check for new versions was stopped")
+}
+
 /// Fetches each registered set that has a consent. Gives the problems.
 fn fetch_sets(
     situation: &Situation,
@@ -787,7 +812,7 @@ fn fetch_sets(
     }
     for set in read.usable() {
         if cancel.is_cancelled() {
-            break;
+            return Err(check_stopped());
         }
         let prefix = &set.prefix;
         if !situation.state.consents.contains(&registration_id(set).0) {
@@ -800,6 +825,10 @@ fn fetch_sets(
         let status = sync
             .sync_one(set, Utc::now(), SyncTrigger::Request)
             .map_err(Error::disk)?;
+        // Its problem is the stop, which says nothing about the set.
+        if cancel.is_cancelled() && !status.problems.is_empty() {
+            return Err(check_stopped());
+        }
         if status.problems.is_empty() {
             situation.store.update(|state| {
                 state.fetched.insert(prefix.clone(), set.clone());
@@ -837,9 +866,11 @@ fn read_upstream(
         .filter(|(_, id)| situation.state.consents.contains(&id.0))
         .map(|(name, _)| name.clone())
         .collect();
+    let scratch = situation.store.stage(&Files::new())?;
     let result = engine.upstream(&Work {
         instance: &situation.status.instance_id,
         catalogue: &draft.staged.dir,
+        scratch: &scratch.dir,
         target,
         runtimes: draft.kept.clone(),
         may_run: may_run.clone(),
@@ -849,11 +880,9 @@ fn read_upstream(
     });
     let mut found = match result {
         Ok(found) => found,
-        Err(error) => {
-            problems.push(match error {
-                EngineError::Cancelled => "the check for new versions was stopped".to_string(),
-                EngineError::Failed(why) => format!("no new versions could be read: {why}"),
-            });
+        Err(EngineError::Cancelled) => return Err(check_stopped()),
+        Err(EngineError::Failed(why)) => {
+            problems.push(format!("no new versions could be read: {why}"));
             return Ok(BTreeMap::new());
         }
     };
@@ -1108,7 +1137,8 @@ fn settle(store: &StateStore, unsent: &Unsent, id: &CatalogueVersionId) -> Resul
 
 fn failed(message: impl AsRef<str>, is_kept: bool) -> JobResult {
     JobResult::Failed {
-        message: Shown::line(message),
+        // The end of the output of a build has lines.
+        message: Shown::text(message),
         problems: Vec::new(),
         is_kept,
     }
@@ -1231,10 +1261,15 @@ impl Approval {
         let instance = self.situation.status.instance_id.clone();
         let registry_prefix = self.situation.state.registry_prefix.clone();
         let (thread_target, runtimes) = (target.clone(), builds.clone());
+        let scratch = match self.situation.store.stage(&Files::new()) {
+            Ok(scratch) => scratch,
+            Err(error) => return Err(failed(error.to_string(), false)),
+        };
         let built = tokio::task::spawn_blocking(move || {
             let result = engine.build(&Work {
                 instance: &instance,
                 catalogue: &staged.dir,
+                scratch: &scratch.dir,
                 target: &thread_target,
                 runtimes,
                 may_run,

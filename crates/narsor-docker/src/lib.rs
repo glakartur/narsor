@@ -9,4 +9,5 @@
 
 pub mod docker;
 pub mod docker_fake;
+mod supervise;
 pub mod task_image;

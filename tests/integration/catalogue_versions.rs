@@ -351,6 +351,23 @@ fn an_operation_reads_only_the_version_it_started_with() {
 }
 
 #[test]
+fn the_images_of_the_active_and_the_previous_version_are_kept_or_not_known() {
+    let server = Server::new();
+    let store = server.open();
+    let ids = [1, 2, 3].map(|version| approve(&store, version));
+
+    let kept = store.kept_images().unwrap();
+    assert_eq!(&kept.instance, store.instance_id());
+    let named = |version| image(version).image.as_str().unwrap().to_string();
+    assert_eq!(kept.images, [named(2), named(3)].into());
+
+    let versions = server.paths().catalogue_versions_dir();
+    let manifest = versions.join(ids[1].number.to_string());
+    fs::write(manifest.join("manifest.json"), "{").unwrap();
+    assert_eq!(store.kept_images(), None);
+}
+
+#[test]
 fn a_repeated_commit_makes_no_version_and_a_restore_makes_a_new_one() {
     let server = Server::new();
     let store = server.open();

@@ -41,10 +41,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+use narsor_shared::cancel::CancelToken;
 use narsor_shared::git::{check_git_remote, RemoteKind, RemoteWording};
 use thiserror::Error;
 
-use crate::git::bounded_run::{run_bounded, Finished, Stopped};
+use crate::git::bounded_run::{run_bounded_until, Finished, Stopped};
 use crate::git::command::{
     check_ref, check_remote, git_command_with, redact_credentials, redact_remote, GitAccess,
 };
@@ -75,6 +76,9 @@ pub enum FetchError {
         /// The time limit it passed.
         limit: Duration,
     },
+    /// The caller cancelled the fetch, and its git is gone.
+    #[error("the fetch was cancelled")]
+    Cancelled,
     /// `ssh` refused the host key of the remote.
     #[error("{}", host_key_text(.0))]
     HostKey(HostKeyProblem),
@@ -198,6 +202,7 @@ enum ReadyAccess {
 pub struct GitSetFetcher {
     access: SetAccess,
     policy: RemotePolicy,
+    cancel: CancelToken,
 }
 
 impl GitSetFetcher {
@@ -207,6 +212,7 @@ impl GitSetFetcher {
         Self {
             access: SetAccess::Pinned(files),
             policy: RemotePolicy::HttpsOrSsh,
+            cancel: CancelToken::default(),
         }
     }
 
@@ -216,7 +222,13 @@ impl GitSetFetcher {
         Self {
             access: SetAccess::Owner(prompts),
             policy: RemotePolicy::HttpsOrSsh,
+            cancel: CancelToken::default(),
         }
+    }
+
+    /// The same fetcher, whose git `cancel` stops.
+    pub fn cancelled_by(self, cancel: CancelToken) -> Self {
+        Self { cancel, ..self }
     }
 
     /// A fetcher that also reads a repository at a path on this disk, for
@@ -285,7 +297,11 @@ impl GitSetFetcher {
 
     /// Runs one git command in `target` within `limit`; its stdout.
     fn run(&self, step: &'static str, target: &Path, git: Step<'_>) -> Result<String, FetchError> {
-        let ended = run_bounded(self.command(target, git.args, git.key)?, git.limit);
+        let ended = run_bounded_until(
+            self.command(target, git.args, git.key)?,
+            git.limit,
+            &self.cancel,
+        );
         let finished = ended_by_itself(ended, step, git.limit)?;
         if !finished.success {
             if let Some(problem) = registered_host_key_problem(&finished.stderr, git.ssh_host) {
@@ -303,8 +319,13 @@ impl GitSetFetcher {
         wanted: &str,
         target: &Path,
     ) -> Result<(), FetchError> {
-        let git = OwnerGit::read(target, prompts)
-            .map_err(|problem| FetchError::Failed(redact_remote(&problem, url)))?;
+        let git =
+            OwnerGit::read_until(target, prompts, self.cancel.clone()).map_err(|problem| {
+                if self.cancel.is_cancelled() {
+                    return FetchError::Cancelled;
+                }
+                FetchError::Failed(redact_remote(&problem, url))
+            })?;
         let ended = git.run(&fetch_args(url, wanted), FETCH_STEP_LIMIT);
         let finished = ended_by_itself(ended, "fetch", FETCH_STEP_LIMIT)?;
         let needs_answer =
@@ -392,6 +413,7 @@ fn ended_by_itself(
     limit: Duration,
 ) -> Result<Finished, FetchError> {
     ended.map_err(|stopped| match stopped {
+        Stopped::Cancelled => FetchError::Cancelled,
         Stopped::TimedOut => FetchError::TimedOut { step, limit },
         Stopped::Spawn(error) => FetchError::Failed(format!("could not run git: {error}")),
         Stopped::Wait(error) => FetchError::Failed(format!("could not wait for git: {error}")),

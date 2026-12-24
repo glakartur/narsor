@@ -881,6 +881,12 @@ pub fn value_from_text(setting: SettingKey, text: &str) -> Result<SettingValue, 
 
         SettingKey::LocalEngine => one_of(text, "container engine", &settings::LOCAL_ENGINES),
 
+        // Empty text is "not set": the engine that is ready.
+        SettingKey::ClientImageEngine if text.trim().is_empty() => {
+            Ok(SettingValue::Text(String::new()))
+        }
+        SettingKey::ClientImageEngine => one_of(text, "container engine", &settings::LOCAL_ENGINES),
+
         SettingKey::LocalRemoteRepositories => one_of(
             text,
             "remote repository mode",

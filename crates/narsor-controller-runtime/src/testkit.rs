@@ -15,7 +15,7 @@
 //! `tests/kubernetes_adapter.rs`, which uses the adapter owned by
 //! `narsor-controller`) share one implementation.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -28,8 +28,8 @@ use crate::component_start::ComponentCopy;
 use crate::controller::ControllerLink;
 use narsor_protocol::controller::{
     AckResponse, ActiveRuntime, ActiveRuntimeQuery, CommandAck, CommandsResponse,
-    EnvironmentReport, EnvironmentReportResponse, HeartbeatResponse, LeaseView,
-    ObserverWorkerCredentialRequest, ObserverWorkerCredentialResponse, ReportRequest,
+    EnvironmentReport, EnvironmentReportResponse, HeartbeatResponse, InstanceId, KeptImages,
+    LeaseView, ObserverWorkerCredentialRequest, ObserverWorkerCredentialResponse, ReportRequest,
     ReportResponse, RunnerCredentialRequest, RunnerCredentialResponse,
 };
 use narsor_protocol::identifier::TaskId;
@@ -325,6 +325,14 @@ impl<B: ExecutionBackend> ExecutionBackend for Probed<B> {
 
     async fn keep_component_copies(&self, active: &[ComponentCopy]) -> BackendResult<()> {
         self.inner.keep_component_copies(active).await
+    }
+
+    async fn unsent_images(&self) -> BTreeMap<InstanceId, BTreeSet<String>> {
+        self.inner.unsent_images().await
+    }
+
+    async fn collect_images(&self, kept: KeptImages) {
+        self.inner.collect_images(kept).await;
     }
 
     fn image_capability(&self) -> Option<narsor_protocol::controller::ImageCapability> {

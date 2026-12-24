@@ -15,6 +15,7 @@ use serde_json::Value;
 use thiserror::Error;
 use tokio::sync::watch;
 
+use narsor_protocol::controller::KeptImages;
 pub use narsor_protocol::controller::TaskDefaultHarness;
 pub use narsor_protocol::controller::WorkspaceRequest;
 
@@ -151,6 +152,14 @@ pub trait LaunchResolver: Send + Sync {
     /// [`CatalogueHandle::superseded`]: crate::catalogue::CatalogueHandle::superseded
     fn superseded_catalogues(&self) -> Vec<CatalogueSnapshot> {
         Vec::new()
+    }
+
+    /// The images that no controller may remove
+    /// ([`CatalogueHandle::kept_images`]). `None` by default: not known.
+    ///
+    /// [`CatalogueHandle::kept_images`]: crate::catalogue::CatalogueHandle::kept_images
+    fn kept_images(&self) -> Option<KeptImages> {
+        None
     }
 
     /// Resolves and validates `intent` against `catalogue` into the sealed

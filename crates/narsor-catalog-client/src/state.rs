@@ -244,6 +244,36 @@ impl StateStore {
     }
 }
 
+/// The images of the finished versions that this computer has not sent, for
+/// each instance that a client knows here. An instance whose version cannot
+/// be read is left out: what it needs is not known.
+pub fn unsent_images(state_root: &Path) -> BTreeMap<InstanceId, BTreeSet<String>> {
+    let Ok(entries) = fs::read_dir(state_root.join(CATALOGUE_STATE_DIR)) else {
+        return BTreeMap::new();
+    };
+    let instances = entries
+        .flatten()
+        .filter_map(|entry| InstanceId::try_from(entry.file_name().into_string().ok()?).ok());
+    let mut images = BTreeMap::new();
+    for instance in instances {
+        match StateStore::new(state_root, &instance).unsent() {
+            Ok(unsent) => {
+                let records = unsent
+                    .iter()
+                    .flat_map(|it| it.request.content.images.values());
+                let names = records
+                    .filter_map(|record| record.image.as_str().map(str::to_owned))
+                    .collect();
+                images.insert(instance, names);
+            }
+            Err(error) => {
+                tracing::warn!(%instance, "the images of an unsent version are not known: {error}");
+            }
+        }
+    }
+    images
+}
+
 /// A complete catalogue in a directory of its own.
 pub(crate) struct Staged {
     pub dir: PathBuf,

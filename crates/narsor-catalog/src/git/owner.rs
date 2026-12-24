@@ -32,6 +32,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+use narsor_shared::cancel::CancelToken;
+use narsor_shared::process_group::end_with_this_thread;
+
 use super::bounded_run::{run_attended, run_detached, Finished, Stopped};
 use super::git_ssh::host_key_problem;
 
@@ -85,6 +88,8 @@ pub enum Prompts {
 pub struct OwnerGit {
     dir: PathBuf,
     prompts: Prompts,
+    /// Stops every run.
+    cancel: CancelToken,
     /// The settings of the owner that would win over [`FIXED_SETTINGS`],
     /// because they are for one URL or one hook.
     switched_off: Vec<String>,
@@ -96,13 +101,20 @@ impl OwnerGit {
     /// Reads the owner's setup as it applies in the repository `dir`. The
     /// error says why git could not read it.
     pub fn read(dir: &Path, prompts: Prompts) -> Result<Self, String> {
+        Self::read_until(dir, prompts, CancelToken::default())
+    }
+
+    /// [`Self::read`], where `cancel` stops this and every later run.
+    pub fn read_until(dir: &Path, prompts: Prompts, cancel: CancelToken) -> Result<Self, String> {
         let mut command = base_command(dir, prompts);
         command.args(["config", "--null", "--list"]);
-        let listed = run_detached(command, SETUP_LIMIT).map_err(|stopped| match stopped {
-            Stopped::Spawn(error) => format!("could not run git: {error}"),
-            Stopped::Wait(error) => format!("could not wait for git: {error}"),
-            Stopped::TimedOut => "git config did not end and was stopped".to_string(),
-        })?;
+        let listed =
+            run_detached(command, SETUP_LIMIT, &cancel).map_err(|stopped| match stopped {
+                Stopped::Spawn(error) => format!("could not run git: {error}"),
+                Stopped::Wait(error) => format!("could not wait for git: {error}"),
+                Stopped::Cancelled => "git config was cancelled".to_string(),
+                Stopped::TimedOut => "git config did not end and was stopped".to_string(),
+            })?;
         if !listed.success || listed.stdout_cut {
             return Err(format!(
                 "your git configuration could not be read: {}",
@@ -130,11 +142,14 @@ impl OwnerGit {
         };
         let ssh_command = match prompts {
             Prompts::Ask => None,
-            Prompts::Never => batch_ssh_command(dir, last("core.sshcommand"), last("ssh.variant")),
+            Prompts::Never => {
+                batch_ssh_command(dir, last("core.sshcommand"), last("ssh.variant"), &cancel)
+            }
         };
         Ok(Self {
             dir: dir.to_path_buf(),
             prompts,
+            cancel,
             switched_off,
             ssh_command,
         })
@@ -166,11 +181,15 @@ impl OwnerGit {
     /// Runs [`Self::command`]. In the background it ends after `limit` with
     /// all its processes. With [`Prompts::Ask`] there is no limit: a person
     /// answers in their own time, and stops it with Ctrl-C.
+    ///
+    /// Git ends with the thread that calls this: a killed client could not
+    /// hold it to the limit any more.
     pub fn run(&self, args: &[&str], limit: Duration) -> Result<Finished, Stopped> {
-        let command = self.command(args);
+        let mut command = self.command(args);
+        end_with_this_thread(&mut command);
         match self.prompts {
-            Prompts::Never => run_detached(command, limit),
-            Prompts::Ask => run_attended(command),
+            Prompts::Never => run_detached(command, limit, &self.cancel),
+            Prompts::Ask => run_attended(command, &self.cancel),
         }
     }
 }
@@ -236,6 +255,7 @@ fn batch_ssh_command(
     dir: &Path,
     configured: Option<String>,
     configured_variant: Option<String>,
+    cancel: &CancelToken,
 ) -> Option<String> {
     // The order of git: `GIT_SSH_COMMAND`, `core.sshCommand`, `GIT_SSH`, ssh.
     let line = if let Some(line) = non_empty_env("GIT_SSH_COMMAND") {
@@ -254,7 +274,7 @@ fn batch_ssh_command(
         None => configured_variant,
     };
     let option = match variant.as_deref() {
-        None | Some("auto") => detected_batch_option(dir, line)?,
+        None | Some("auto") => detected_batch_option(dir, line, cancel)?,
         Some("plink" | "putty") => PLINK_BATCH,
         // Git itself runs TortoisePlink in batch mode, and `simple` takes
         // only a host and a command.
@@ -270,7 +290,7 @@ const PLINK_BATCH: &str = "-batch";
 /// The batch option of the program in `line`, found as git finds the kind of
 /// program: by its name, else by a run with `-G`, which only OpenSSH knows
 /// and which connects to nothing.
-fn detected_batch_option(dir: &Path, line: &str) -> Option<&'static str> {
+fn detected_batch_option(dir: &Path, line: &str, cancel: &CancelToken) -> Option<&'static str> {
     let program = first_word(line).to_ascii_lowercase();
     let name = program.rsplit(['/', '\\']).next().unwrap_or_default();
     match name.strip_suffix(".exe").unwrap_or(name) {
@@ -286,7 +306,7 @@ fn detected_batch_option(dir: &Path, line: &str) -> Option<&'static str> {
         .args(["ssh", "localhost"])
         .current_dir(dir);
     apply_environment(&mut probe, Prompts::Never);
-    run_detached(probe, SETUP_LIMIT)
+    run_detached(probe, SETUP_LIMIT, cancel)
         .is_ok_and(|finished| finished.success)
         .then_some(OPENSSH_BATCH)
 }

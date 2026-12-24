@@ -826,8 +826,9 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
         self.backend.image_capability() != Some(ImageCapability::None)
     }
 
-    /// Brings the backend's copies of components in line with the active
-    /// version, when that is due. A failure is tried again at the next time.
+    /// Brings the backend's copies of components and its old images in line
+    /// with the versions of the catalogue, when that is due. A failure is
+    /// tried again at the next time.
     async fn keep_component_copies(&mut self) -> Result<(), Interrupt> {
         let due = self.copies_kept.as_ref().is_none_or(|(version, at)| {
             *version != self.catalogue || at.elapsed() >= COPIES_INTERVAL
@@ -836,6 +837,9 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
             return Ok(());
         }
         self.copies_kept = Some((self.catalogue.clone(), Instant::now()));
+        // Before the question to the server: a version that is sent in between
+        // is in one of the two answers, or in both.
+        let mut unsent = self.backend.unsent_images().await;
         let asked = self
             .link
             .active_runtime(&ActiveRuntimeQuery::default())
@@ -847,6 +851,13 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
                 return Ok(());
             }
         };
+        if let Some(mut kept) = active.kept_images {
+            // Without both answers an image that is needed could go.
+            if let Some(unsent) = unsent.remove(&kept.instance) {
+                kept.images.extend(unsent);
+                self.backend.collect_images(kept).await;
+            }
+        }
         let manifests: Vec<_> = active.start.into_values().flatten().collect();
         let copies = match self.component_files.fetch(&self.link, &manifests).await? {
             Ok(copies) => copies,
@@ -2227,10 +2238,10 @@ mod tests {
     };
     use narsor_protocol::controller::{
         AutomationWorkerComponent, AutomationWorkerReport, ComponentStartManifest, ImageCapability,
-        PublishedTaskImage, ReportResponse, RunnerProgress, TaskImageReference,
-        WantedAutomationWorker,
+        InstanceId, KeptImages, PublishedTaskImage, ReportResponse, RunnerProgress,
+        TaskImageReference, WantedAutomationWorker,
     };
-    use std::collections::VecDeque;
+    use std::collections::{BTreeSet, VecDeque};
     use std::sync::{Arc, Mutex};
 
     /// What a scripted platform and control plane did, in order.
@@ -2288,6 +2299,10 @@ mod tests {
         launched_start: Option<LaunchStart>,
         /// The components of each update of the copies.
         kept_copies: Vec<Vec<String>>,
+        /// What the backend knows about unsent versions.
+        unsent_images: BTreeMap<InstanceId, BTreeSet<String>>,
+        /// The images that each collection of old ones had to keep.
+        collected: Vec<KeptImages>,
         /// Whether the stub's Docker answers, as it reports it.
         docker_answers: Option<bool>,
         /// What the pre-launch decision says; `None` proceeds.
@@ -2324,6 +2339,8 @@ mod tests {
                     assembled_with: Vec::new(),
                     launched_start: None,
                     kept_copies: Vec::new(),
+                    unsent_images: BTreeMap::new(),
+                    collected: Vec::new(),
                     docker_answers: None,
                     pre_launch: None,
                     provision_error: None,
@@ -2366,6 +2383,12 @@ mod tests {
             let names = active.iter().map(|copy| copy.manifest().component.clone());
             self.state().kept_copies.push(names.collect());
             Ok(())
+        }
+        async fn unsent_images(&self) -> BTreeMap<InstanceId, BTreeSet<String>> {
+            self.state().unsent_images.clone()
+        }
+        async fn collect_images(&self, kept: KeptImages) {
+            self.state().collected.push(kept);
         }
         fn launch_specs(&self) -> Option<LaunchSpecs> {
             Some(self.specs.clone())
@@ -3790,6 +3813,35 @@ mod tests {
         // A copy that was still used then can go later.
         rig.steps_for(COPIES_INTERVAL).await;
         assert_eq!(rig.backend.state().kept_copies.len(), 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn no_image_is_removed_before_all_images_that_are_needed_are_known() {
+        let mut rig = Rig::new(desired(RunnerState::Stopped, DesiredAction::Hold, false));
+        let instance = InstanceId::generate();
+        let kept = |image: &str| KeptImages {
+            instance: instance.clone(),
+            images: [image.to_string()].into(),
+        };
+        let mut unsent = BTreeMap::from([(InstanceId::generate(), BTreeSet::new())]);
+
+        // The server does not know its images, then this computer does not
+        // know the unsent ones of the instance.
+        for (number, answer) in [(1, None), (2, Some(kept("approved")))] {
+            let mut active = rig.activates(number, Vec::new());
+            active.kept_images = answer;
+            *rig.link.active.lock().unwrap() = active;
+            rig.backend.state().unsent_images = unsent.clone();
+            rig.steps_for(COPIES_INTERVAL).await;
+            assert_eq!(rig.backend.state().collected, []);
+        }
+
+        unsent.insert(instance.clone(), kept("unsent").images);
+        rig.backend.state().unsent_images = unsent;
+        rig.steps_for(COPIES_INTERVAL).await;
+        let mut both = kept("approved");
+        both.images.insert("unsent".to_string());
+        assert_eq!(rig.backend.state().collected, [both]);
     }
 
     /// R6, R7: a change of whether the backend's Docker answers is sent at

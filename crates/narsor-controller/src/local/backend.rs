@@ -36,6 +36,7 @@
 //! managed containers' events. Both only wake; the next observation tells
 //! what changed.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
 use std::io;
@@ -53,7 +54,9 @@ use narsor_controller_runtime::environment::{
 };
 use narsor_controller_runtime::LaunchSpecs;
 use narsor_model::domain::{ResolvedEnvironment, TaskId, TaskLaunchSpec};
-use narsor_protocol::controller::{ActiveRuntime, ImageCapability, ImageUser};
+use narsor_protocol::controller::{
+    ActiveRuntime, ImageCapability, ImageUser, InstanceId, KeptImages,
+};
 
 use super::container::docker::DockerTransport;
 use super::container::secrets::SecretStore;
@@ -284,12 +287,6 @@ impl LocalBackend {
     /// Where the task's storage lives.
     pub fn storage_dir(&self, task: &TaskResources) -> PathBuf {
         self.store.storage_dir(task)
-    }
-
-    /// Removes the task images no root keeps (KTD12); nothing outside the
-    /// Docker mode. Run at controller start; a failure is only logged.
-    pub fn collect_image_garbage(&self) {
-        self.containers.collect_image_garbage();
     }
 
     /// In the Docker mode, checks the daemon now (a blocking call), then
@@ -839,6 +836,21 @@ impl ExecutionBackend for LocalBackend {
         let active = active.to_vec();
         self.off_thread(move |backend| backend.containers.keep_component_copies(&active))
             .await
+    }
+
+    async fn unsent_images(&self) -> BTreeMap<InstanceId, BTreeSet<String>> {
+        let read = self.off_thread(|backend| Ok(backend.containers.unsent_images()));
+        read.await.unwrap_or_default()
+    }
+
+    async fn collect_images(&self, kept: KeptImages) {
+        let collected = self.off_thread(move |backend| {
+            backend.containers.collect_images(&kept);
+            Ok(())
+        });
+        if let Err(error) = collected.await {
+            tracing::warn!(%error, "local backend: cannot collect task images");
+        }
     }
 
     /// In the Docker mode; the process mode runs no task image.

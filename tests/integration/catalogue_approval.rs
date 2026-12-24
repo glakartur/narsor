@@ -41,10 +41,10 @@ use narsor_server::catalogue::CatalogueStore;
 
 const SET_URL: &str = "https://git.example.com/team/catalog.git";
 
-struct TempDir(PathBuf);
+pub(crate) struct TempDir(pub PathBuf);
 
 impl TempDir {
-    fn new() -> Self {
+    pub fn new() -> Self {
         let dir = std::env::temp_dir().join(format!("narsor-approval-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
         Self(dir)
@@ -57,7 +57,7 @@ impl Drop for TempDir {
     }
 }
 
-fn write(root: &Path, path: &str, text: &str) {
+pub(crate) fn write(root: &Path, path: &str, text: &str) {
     let path = root.join(path);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, text).unwrap();
@@ -89,7 +89,7 @@ fn tree(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     files
 }
 
-fn workflow(name: &str, version: u32) -> String {
+pub(crate) fn workflow(name: &str, version: u32) -> String {
     format!(
         "schema: v2\nname: {name}\nversion: {version}\nstates:\n  work:\n    action:\n      \
          type: script\n      command: \"true\"\n    choices:\n      success: {{ next: done }}\n  \
@@ -99,22 +99,23 @@ fn workflow(name: &str, version: u32) -> String {
 
 /// What a lost connection does to the next commit or restore.
 #[derive(Clone, Copy, PartialEq)]
-enum Write {
+pub(crate) enum Write {
     Works,
     IsNotReceived,
     AnswerIsLost,
 }
 
 /// The real API of one instance, with a controller that the test chooses.
-struct Instance {
+pub(crate) struct Instance {
     root: PathBuf,
-    _http: ApiHandle,
+    /// `None`: the API runs in another process.
+    http: Option<ApiHandle>,
     api: ApiClient,
     target: Mutex<Option<ImageCapability>>,
-    next_write: Mutex<Write>,
+    pub next_write: Mutex<Write>,
 }
 
-fn docker() -> ImageCapability {
+pub(crate) fn docker() -> ImageCapability {
     ImageCapability::Docker {
         daemon_id: "D".to_string(),
         user: ImageUser {
@@ -125,7 +126,7 @@ fn docker() -> ImageCapability {
 }
 
 impl Instance {
-    async fn start(root: PathBuf) -> Arc<Self> {
+    pub async fn start(root: PathBuf) -> Arc<Self> {
         let catalog = root.join("catalog");
         fs::create_dir_all(&catalog).unwrap();
         let live = LiveCatalogue::new(
@@ -152,18 +153,30 @@ impl Instance {
             ..ApiServices::default()
         };
         let http = start_with_services(catalog, services).await.unwrap();
-        let token = TokenSource::Static(http.token().to_string());
-        let api = ApiClient::remote(&format!("http://{}", http.addr()), token).unwrap();
-        Arc::new(Self {
-            root,
-            _http: http,
-            api,
-            target: Mutex::new(Some(docker())),
-            next_write: Mutex::new(Write::Works),
-        })
+        let mut instance = Self::at(root, &format!("http://{}", http.addr()), http.token());
+        instance.http = Some(http);
+        Arc::new(instance)
     }
 
-    fn set_target(&self, target: Option<ImageCapability>) {
+    /// The instance whose API is at `url`.
+    pub fn at(root: PathBuf, url: &str, token: &str) -> Self {
+        let token = TokenSource::Static(token.to_string());
+        Self {
+            root,
+            http: None,
+            api: ApiClient::remote(url, token).unwrap(),
+            target: Mutex::new(Some(docker())),
+            next_write: Mutex::new(Write::Works),
+        }
+    }
+
+    /// The URL and the token of the API.
+    pub fn access(&self) -> (String, String) {
+        let http = self.http.as_ref().unwrap();
+        (format!("http://{}", http.addr()), http.token().to_string())
+    }
+
+    pub fn set_target(&self, target: Option<ImageCapability>) {
         *self.target.lock().unwrap() = target;
     }
 
@@ -171,7 +184,7 @@ impl Instance {
         std::mem::replace(&mut *self.next_write.lock().unwrap(), Write::Works)
     }
 
-    async fn active(&self) -> CatalogueManifest {
+    pub async fn active(&self) -> CatalogueManifest {
         self.api.catalogue_status().await.unwrap().active.unwrap()
     }
 }
@@ -390,7 +403,7 @@ impl Computer {
             address: address.to_string(),
             server,
             engine: engine.clone(),
-            fetcher: Arc::new(move |_| {
+            fetcher: Arc::new(move |_, _| {
                 Arc::new(LocalFetcher {
                     repository: repository.clone(),
                     git: GitSetFetcher::for_local_tests(SetGitFiles::under(&git_files)),
@@ -440,7 +453,7 @@ impl Computer {
     }
 }
 
-fn consents(proposal: &Proposal) -> Vec<ConsentId> {
+pub(crate) fn consents(proposal: &Proposal) -> Vec<ConsentId> {
     proposal
         .waiting
         .iter()

@@ -52,6 +52,7 @@ use crate::domain::{
 use crate::persistence::{DefaultHarnessSelector, HarnessSelectionSnapshot};
 use crate::workflow::TemplateScope;
 use crate::workspace::provisioner::check_ref;
+use narsor_protocol::controller::KeptImages;
 use narsor_protocol::display::without_unsafe_chars;
 
 use crate::environment::resolver::{LaunchError, LaunchIntent, LaunchResolver};
@@ -535,6 +536,10 @@ impl LaunchResolver for CatalogLaunchResolver {
 
     fn superseded_catalogues(&self) -> Vec<CatalogueSnapshot> {
         self.catalogue.superseded()
+    }
+
+    fn kept_images(&self) -> Option<KeptImages> {
+        self.catalogue.kept_images()
     }
 
     fn default_harness(&self) -> Option<TaskDefaultHarness> {

@@ -16,9 +16,13 @@
 //!   (`<controller state>/images/<hash>.json`) names, else the newest image
 //!   labelled with [`DEFINITION_LABEL`] for that hash.
 //!
-//! [`TaskImages::collect_garbage`] removes the images this controller's
-//! label marks ([`CONTROLLER_LABEL`], see [`controller_id`]; the one-shot
-//! `local image build` sets it) that no root keeps:
+//! [`TaskImages::collect_garbage`] removes the images of the instance
+//! ([`INSTANCE_LABEL`], set by the approval of a catalogue) and those this
+//! controller's label marks ([`CONTROLLER_LABEL`], see [`controller_id`]; the
+//! one-shot `local image build` sets it) that no root keeps:
+//! - the images of the versions the server keeps and of a finished version
+//!   that a client of this computer has not sent ([`KeptImages`]). The
+//!   controller does not collect when it does not know one of the two;
 //! - the images per-task and live workload records name;
 //! - the published images of the image states of this computer, one state
 //!   for each runtime (the baseline of the last check and a build waiting
@@ -28,10 +32,11 @@
 //!   image of a definition a task asked for within the keep time (KTD5);
 //! - every image built within the keep time.
 //!
-//! Images of other controllers on the same daemon are never touched, and
+//! Images of other controllers and instances on the same daemon are never
+//! touched, and
 //! nothing is collected while a pull runs.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -39,11 +44,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use narsor_model::domain::TaskImage;
-use narsor_protocol::controller::RuntimeKind;
+use narsor_protocol::controller::{KeptImages, RuntimeKind};
 use narsor_shared::task_image_state::TaskImageStateStore;
 use serde::Deserialize;
 
-use narsor_docker::task_image::{create_private_dir, sha256_hex};
+use narsor_docker::task_image::{create_private_dir, sha256_hex, INSTANCE_LABEL};
 pub use narsor_docker::task_image::{BUILT_AT_LABEL, DEFINITION_LABEL, MANAGED_LABEL};
 
 use super::docker::{DockerError, DockerTransport};
@@ -360,11 +365,15 @@ impl TaskImages {
         )
     }
 
-    /// Removes the images this controller's label marks that no root keeps
-    /// (see the module doc); `referenced` are the images per-task and live
-    /// workload records name. Does nothing while a pull runs. Returns how
-    /// many images were removed.
-    pub fn collect_garbage(&self, referenced: &HashSet<String>) -> Result<usize, DockerError> {
+    /// Removes the images of the instance and of this controller that no root
+    /// keeps (see the module doc); `referenced` are the images per-task and
+    /// live workload records name, `kept` those of the catalogue. Does
+    /// nothing while a pull runs. Returns how many images were removed.
+    pub fn collect_garbage(
+        &self,
+        referenced: &HashSet<String>,
+        kept: &KeptImages,
+    ) -> Result<usize, DockerError> {
         let inner = &self.inner;
         if inner
             .lock_pulls()
@@ -376,7 +385,8 @@ impl TaskImages {
         let now = SystemTime::now();
         let mut keep = HashSet::new();
         let mut used_definitions = HashSet::new();
-        for reference in referenced.iter().chain(&inner.published_images()) {
+        let published = inner.published_images();
+        for reference in referenced.iter().chain(&kept.images).chain(&published) {
             if let Some(info) = inner.docker.inspect_image(reference)? {
                 used_definitions.extend(info.labels.get(DEFINITION_LABEL).cloned());
                 keep.insert(info.id);
@@ -393,12 +403,16 @@ impl TaskImages {
                 inner.forget(&hash);
             }
         }
-        let filters = [
-            format!("{MANAGED_LABEL}=true"),
+        let mut ours = BTreeSet::new();
+        for owner in [
+            format!("{INSTANCE_LABEL}={}", kept.instance),
             format!("{CONTROLLER_LABEL}={}", inner.controller_id),
-        ];
+        ] {
+            let filters = [format!("{MANAGED_LABEL}=true"), owner];
+            ours.extend(inner.docker.list_images(&filters)?);
+        }
         let mut removed = 0;
-        for id in inner.docker.list_images(&filters)? {
+        for id in ours {
             if keep.contains(&id) {
                 continue;
             }
