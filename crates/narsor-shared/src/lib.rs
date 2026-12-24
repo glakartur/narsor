@@ -46,5 +46,4 @@ pub mod process_group;
 pub mod process_liveness;
 pub mod qualified_name;
 pub mod run_paths;
-pub mod task_image_state;
 pub mod task_secrets;

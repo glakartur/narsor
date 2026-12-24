@@ -63,22 +63,19 @@ spec:
       securityContext:
         {{- include "narsor-instance.podSecurity" . | nindent 8 }}
       initContainers:
-        # Copies the catalogue (ConfigMap narsor-catalog, owned by the user)
-        # and the observer secrets at every start of the Pod.
-        - name: catalog
+        # Copies the secrets of the automations at every start of the Pod.
+        - name: observer-secrets
           image: {{ .Values.images.server | quote }}
           command:
             - sh
             - -ec
             - |
-              {{- .Files.Get "files/catalog-init.sh" | nindent 14 }}
+              {{- .Files.Get "files/observer-secrets.sh" | nindent 14 }}
           securityContext:
             {{- include "narsor-instance.restricted" . | nindent 12 }}
           resources:
-            {{- include "narsor-instance.catalogInitResources" . | nindent 12 }}
+            {{- include "narsor-instance.secretsInitResources" . | nindent 12 }}
           volumeMounts:
-            - { name: data, mountPath: /var/lib/narsor }
-            - { name: catalog, mountPath: /seed, readOnly: true }
             - { name: observer-secrets, mountPath: /seed-secrets, readOnly: true }
             - { name: run, mountPath: /run/narsor }
       containers:
@@ -125,11 +122,6 @@ spec:
         - name: config
           configMap:
             name: narsor-server-config
-        - name: catalog
-          configMap:
-            name: narsor-catalog
-            # Owned by the user; without it the catalogue on the volume stays.
-            optional: true
         - name: observer-secrets
           secret:
             secretName: narsor-observer-secrets

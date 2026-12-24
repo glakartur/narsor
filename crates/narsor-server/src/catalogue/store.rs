@@ -112,7 +112,7 @@ pub struct CatalogueStore {
     paths: ServerStatePaths,
     instance: InstanceId,
     /// What operations read until the first approval.
-    unapproved: Arc<dyn CatalogueHandle>,
+    unapproved: Arc<CatalogueSnapshot>,
     state: RwLock<CatalogueStatus>,
     /// Held while a version is written and activated. The versions that were
     /// active before, with the snapshots that may still be read.
@@ -131,7 +131,7 @@ impl std::fmt::Debug for CatalogueStore {
 impl CatalogueHandle for CatalogueStore {
     fn snapshot(&self) -> Arc<CatalogueSnapshot> {
         let active = self.read_state().active.clone();
-        active.unwrap_or_else(|| self.unapproved.snapshot())
+        active.unwrap_or_else(|| Arc::clone(&self.unapproved))
     }
 
     fn superseded(&self) -> Vec<CatalogueSnapshot> {
@@ -186,14 +186,10 @@ impl CatalogueHandle for CatalogueStore {
 impl CatalogueStore {
     /// Opens the store of the server's state at a start, and removes what an
     /// interrupted write left. The first start makes the id of the instance.
-    /// `unapproved` is the catalogue until a version is active.
     ///
     /// A state that cannot be read is an error: another catalogue than the
     /// approved one must not run in its place.
-    pub fn open(
-        paths: ServerStatePaths,
-        unapproved: Arc<dyn CatalogueHandle>,
-    ) -> Result<Self, CatalogueError> {
+    pub fn open(paths: ServerStatePaths) -> Result<Self, CatalogueError> {
         for dir in [
             paths.catalogue_versions_dir(),
             paths.catalogue_staging_dir(),
@@ -211,10 +207,12 @@ impl CatalogueStore {
                 ))
             }
         };
+        // The first version is 1: this directory never exists.
+        let nowhere = paths.catalogue_versions_dir().join("0");
         let store = Self {
             instance: instance_id(&paths)?,
             paths,
-            unapproved,
+            unapproved: Arc::new(CatalogueSnapshot::unapproved(nowhere)),
             state: RwLock::new(CatalogueStatus {
                 active: None,
                 history: Vec::new(),

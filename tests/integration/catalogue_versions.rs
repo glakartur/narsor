@@ -14,17 +14,17 @@ use narsor_controller_client::client::ControllerClient;
 use narsor_controller_runtime::backend::WorkerSpec;
 use narsor_controller_runtime::component_start::ComponentCopy;
 use narsor_engine::auth::{pop, ControllerCredential, ControllerKey};
-use narsor_engine::catalogue::{CatalogueHandle, CatalogueSnapshot, LiveCatalogue};
+use narsor_engine::catalogue::{CatalogueHandle, CatalogueSnapshot};
 use narsor_engine::controller_protocol::{
     ControllerIdentity, ProtocolConfig, ProtocolService, LOCAL_OWNER,
 };
 use narsor_engine::domain::TaskId;
 use narsor_engine::launch::{CatalogLaunchResolver, OwnerDefaults, StaticHarnessDefaults};
 use narsor_engine::orchestration::{
-    ControlPlane, ControllerReport, Observation, ObservedSummary, OwnerRef, SchedulingPolicy,
+    ControlPlane, ControllerReport, Observation, ObservedSummary, OwnerRef, QueueReason,
+    SchedulingPolicy,
 };
 use narsor_engine::persistence::ServerStatePaths;
-use narsor_engine::workflows::WorkflowResolver;
 use narsor_protocol::controller::{
     ActiveRuntimeQuery, AutomationWorkerReport, CatalogueCommitRequest, CatalogueContent,
     CatalogueFile, CatalogueFileBytes, CatalogueProblem, CatalogueRefusal, CatalogueVersionId,
@@ -46,7 +46,7 @@ const WORKFLOW: &str = "workflows/wf.yaml";
 /// must fit into it on a busy computer.
 const CLAIM_WAIT: Duration = Duration::from_millis(500);
 
-/// The state of a server and its `server.catalog`; removed on drop.
+/// The state of a server; removed on drop.
 struct Server(PathBuf);
 
 impl Drop for Server {
@@ -58,7 +58,7 @@ impl Drop for Server {
 impl Server {
     fn new() -> Self {
         let root = std::env::temp_dir().join(format!("narsor-versions-{}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(root.join("catalog/workflows")).unwrap();
+        fs::create_dir_all(&root).unwrap();
         Self(root)
     }
 
@@ -68,15 +68,7 @@ impl Server {
 
     /// What a start of the server does.
     fn open(&self) -> Arc<CatalogueStore> {
-        let catalog = self.0.join("catalog");
-        let workflows = WorkflowResolver::with_user_dir(&catalog, None);
-        let live = LiveCatalogue::new(catalog, workflows);
-        Arc::new(CatalogueStore::open(self.paths(), Arc::new(live)).unwrap())
-    }
-
-    /// The owner saves the workflow in `server.catalog`.
-    fn save_workflow(&self, version: u32) {
-        fs::write(self.0.join("catalog").join(WORKFLOW), workflow(version)).unwrap();
+        Arc::new(CatalogueStore::open(self.paths()).unwrap())
     }
 
     fn service(&self, catalogue: Arc<dyn CatalogueHandle>) -> ProtocolService {
@@ -209,8 +201,8 @@ fn workflow_in(snapshot: &CatalogueSnapshot) -> u32 {
     snapshot.workflow_definition("wf").unwrap().version
 }
 
-fn create_task(service: &ProtocolService, id: &str, version: u32) -> Result<(), String> {
-    let request = CreateTaskRequest {
+fn task_request(id: &str, version: u32) -> CreateTaskRequest {
+    CreateTaskRequest {
         task_id: Some(id.to_string()),
         launch: LaunchRequest {
             workflow_id: "wf".to_string(),
@@ -223,15 +215,18 @@ fn create_task(service: &ProtocolService, id: &str, version: u32) -> Result<(), 
             ticket: None,
             title: None,
         },
-    };
+    }
+}
+
+fn create_task(service: &ProtocolService, id: &str, version: u32) -> Result<(), String> {
     service
-        .create_task(&OwnerRef::new(LOCAL_OWNER), request)
+        .create_task(&OwnerRef::new(LOCAL_OWNER), task_request(id, version))
         .map(drop)
         .map_err(|error| error.to_string())
 }
 
 fn active_image(service: &ProtocolService) -> Option<TaskImageRecord> {
-    let published = service.published_task_image(RuntimeKind::Runner).unwrap();
+    let published = service.published_task_image(RuntimeKind::Runner);
     published.map(|published| published.record)
 }
 
@@ -240,16 +235,17 @@ fn a_saved_workflow_changes_no_new_task_before_its_approval() {
     let server = Server::new();
     let store = server.open();
     let service = server.service(store.clone());
+    // Where a server without a version store looked for a catalogue.
+    for root in [server.0.clone(), server.0.join("state")] {
+        fs::create_dir_all(root.join("workflows")).unwrap();
+        fs::write(root.join(WORKFLOW), workflow(1)).unwrap();
+    }
 
-    // Without a version the folder counts, as it is at each request.
-    server.save_workflow(1);
-    create_task(&service, "live-1", 1).unwrap();
-    server.save_workflow(2);
-    create_task(&service, "live-2", 2).unwrap();
+    let refused = create_task(&service, "saved", 1).unwrap_err();
+    assert!(refused.contains("narsor-cli catalog approve"), "{refused}");
     assert_eq!(active_image(&service), None);
 
     approve(&store, 2);
-    server.save_workflow(3);
     let refused = create_task(&service, "early", 3).unwrap_err();
     create_task(&service, "approved", 2).unwrap();
     assert!(refused.contains("is at version 2"), "{refused}");
@@ -502,9 +498,7 @@ impl Api {
             catalogue: Some(store.clone()),
             ..ApiServices::default()
         };
-        let http = start_with_services(server.0.join("catalog"), services)
-            .await
-            .unwrap();
+        let http = start_with_services(services).await.unwrap();
         let token = TokenSource::Static(http.token().to_string());
         let owner = ApiClient::remote(&format!("http://{}", http.addr()), token).unwrap();
         Self {
@@ -534,6 +528,48 @@ fn refusal<T: std::fmt::Debug>(result: Result<T, CatalogueWriteError>) -> Catalo
         Err(CatalogueWriteError::Refused(refusal)) => refusal,
         other => panic!("not a refusal: {other:?}"),
     }
+}
+
+#[tokio::test]
+async fn a_server_without_a_version_refuses_a_new_task_and_starts_a_waiting_one_after_the_approval()
+{
+    let server = Server::new();
+    let before = server.open();
+    approve(&before, 1);
+    create_task(&server.service(before.clone()), "waiting", 1).unwrap();
+    drop(before);
+    // An instance whose tasks are older than its version store.
+    fs::remove_dir_all(server.paths().catalogue_dir()).unwrap();
+
+    let api = Api::start(&server).await;
+    let controller = enrolled(&api.service);
+    heartbeat(&api.service, &controller);
+    let control = api.service.control_plane();
+    control
+        .acquire_lease(&controller.controller_id, chrono::Duration::hours(1))
+        .unwrap();
+    api.service.reschedule();
+    let queued = || {
+        let task = control.task(&TaskId::parse("waiting").unwrap()).unwrap();
+        task.queue.map(|queue| queue.reason)
+    };
+
+    assert_eq!(queued(), Some(QueueReason::CatalogueMissing));
+    let refused = api.owner.create_control_task(&task_request("new", 1)).await;
+    let Err(ClientError::Refused { code, message }) = refused else {
+        panic!("not a refusal: {refused:?}");
+    };
+    assert_eq!(code, "no_catalogue");
+    assert!(message.contains("narsor-cli catalog approve"), "{message}");
+
+    let first = commit_request(None, 1);
+    api.owner.commit_catalogue(&first).await.unwrap();
+
+    assert_eq!(queued(), Some(QueueReason::Admitted));
+    api.owner
+        .create_control_task(&task_request("new", 1))
+        .await
+        .unwrap();
 }
 
 #[tokio::test]

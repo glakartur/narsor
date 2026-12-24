@@ -343,8 +343,11 @@ pub enum QueueReason {
         limit: u32,
     },
     ControllerOffline,
-    /// The controller runs task images, and no task image is published
-    /// yet: the task starts when one is (`PUT /control/v1/task-image`).
+    /// No catalogue is approved on the server yet: the task starts after the
+    /// first approval.
+    CatalogueMissing,
+    /// The controller runs task images, and the active catalogue has none
+    /// for the runner: the task starts after the approval of one that has.
     TaskImageMissing,
     /// The controller's Docker daemon does not answer: no task can start
     /// in the local Docker mode until it does.
@@ -368,6 +371,9 @@ impl QueueReason {
                 format!("waiting for capacity: {running} of {limit} slots in use")
             }
             Self::ControllerOffline => "waiting for the backend's controller to come online".into(),
+            Self::CatalogueMissing => {
+                "waiting for an approved catalogue (narsor-cli catalog approve)".into()
+            }
             Self::TaskImageMissing => {
                 "waiting for a catalogue with a task image (narsor-cli catalog approve)".into()
             }

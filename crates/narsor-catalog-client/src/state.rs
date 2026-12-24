@@ -8,7 +8,7 @@
 //!     state.lock            held for one change of the files above
 //!     job.lock              held for a check, an approval, a merge…
 //!     fetched/              the copies of catalog sets, as a set store
-//!     status/               when each set was fetched
+//!     git/                  the HOME and known hosts of a git without the owner's access
 //!     staging/<uuid>/       a catalogue under inspection, with <uuid>.lock
 //! ```
 //!
@@ -73,10 +73,6 @@ impl CatalogueStatePaths {
 
     pub(crate) fn fetched_dir(&self) -> PathBuf {
         self.dir.join("fetched")
-    }
-
-    pub(crate) fn status_dir(&self) -> PathBuf {
-        self.dir.join("status")
     }
 
     /// The private HOME and the known hosts of a git that must not use the

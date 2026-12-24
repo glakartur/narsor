@@ -7,10 +7,6 @@ edition = "2021"
 name = "narsor_api_client"
 path = "src/lib.rs"
 
-[features]
-# Doubles of the task image flow's seams for other crates' tests.
-test-support = []
-
 [dependencies]
 narsor-protocol = { path = "../narsor-protocol" }
 narsor-shared = { path = "../narsor-shared" }

@@ -341,6 +341,7 @@ mod tests {
         root: PathBuf,
         clock: Arc<ManualClock>,
         service: Service,
+        launches: NoLaunches,
     }
 
     impl Drop for Fixture {
@@ -363,29 +364,48 @@ mod tests {
             let clock = Arc::new(ManualClock(Mutex::new(
                 Utc.with_ymd_and_hms(2026, 11, 13, 12, 0, 0).unwrap(),
             )));
-            let service = Self::service(&root, &clock, claim_wait);
+            let launches = NoLaunches::over(root.join("catalog"));
+            let service = Self::service(&root, &clock, &launches, claim_wait);
             Self {
                 root,
                 clock,
                 service,
+                launches,
             }
         }
 
         fn service(
             root: &std::path::Path,
             clock: &Arc<ManualClock>,
+            launches: &NoLaunches,
             claim_wait: StdDuration,
         ) -> Service {
             Arc::new(ProtocolService::with_config(
                 ControlPlane::with_clock(ServerStatePaths::new(root.join("state")), clock.clone()),
-                Arc::new(NoLaunches {
-                    catalog: root.join("catalog"),
-                }),
+                Arc::new(launches.clone()),
                 ProtocolConfig {
                     observer_claim_wait: claim_wait,
                     ..ProtocolConfig::default()
                 },
             ))
+        }
+
+        /// The same state and catalogue in a new process.
+        fn restarted(&self) -> Self {
+            Self {
+                root: self.root.join("unused"),
+                clock: Arc::clone(&self.clock),
+                service: Self::service(&self.root, &self.clock, &self.launches, StdDuration::ZERO),
+                launches: self.launches.clone(),
+            }
+        }
+
+        /// What a controller says its worker was created from when it follows
+        /// the active version.
+        fn active_definition(&self) -> Option<String> {
+            let catalogue = self.service.catalogue();
+            let definition = catalogue.automation_worker_definition().unwrap();
+            definition.map(str::to_string)
         }
 
         fn write(&self, relative: &str, text: &str) {
@@ -493,7 +513,7 @@ mod tests {
                 &identity,
                 ObserverWorkerCredentialRequest {
                     incarnation: "http-worker-1".into(),
-                    definition: None,
+                    definition: fx.active_definition(),
                 },
             )
             .unwrap();
@@ -501,22 +521,20 @@ mod tests {
     }
 
     /// The heartbeat of a controller that runs the automation worker, with
-    /// an image of the automations published for it.
+    /// an approved image of the automations for it.
     fn report_worker(fx: &Fixture, controller: &ControllerIdentity) {
         let digest = format!("sha256:{}", "a".repeat(64));
-        let publication = json!({"record": {
+        let record = json!({
             "version": 1,
             "image": {"kind": "registry", "reference": format!("registry.test/task@{digest}")},
             "user": "1000:1000",
             "base": {"reference": "debian:trixie-slim"},
             "definition_hash": "ab".repeat(32),
-        }});
-        fx.service
-            .publish_task_image(
-                RuntimeKind::Automation,
-                serde_json::from_value(publication).unwrap(),
-            )
-            .unwrap();
+        });
+        fx.launches.set_image(
+            RuntimeKind::Automation,
+            serde_json::from_value(record).unwrap(),
+        );
         fx.service
             .heartbeat(
                 controller,
@@ -770,22 +788,24 @@ mod tests {
     #[tokio::test]
     async fn a_claim_that_names_a_missing_secret_gets_no_run_until_it_has_it() {
         let fx = Fixture::new();
-        let (_, credential) = controller_worker_key(&fx);
+        let (identity, _) = controller_worker_key(&fx);
         let published = fx.service.published_task_image(RuntimeKind::Automation);
-        let mut record = published.unwrap().unwrap().record;
+        let mut record = published.unwrap().record;
         record.components = serde_json::from_value(json!([{
             "name": "glab",
             "script_hash": format!("sha256:{}", "c".repeat(64)),
             "secrets": [{"name": "gitlab-token", "env": "GITLAB_TOKEN"}],
         }]))
         .unwrap();
-        let request = narsor_protocol::controller::PublishTaskImageRequest {
-            expected_generation: Some(1),
-            record,
+        fx.launches.set_image(RuntimeKind::Automation, record);
+        let worker = ObserverWorkerCredentialRequest {
+            incarnation: "http-worker-2".into(),
+            definition: fx.active_definition(),
         };
-        fx.service
-            .publish_task_image(RuntimeKind::Automation, request)
-            .unwrap();
+        let issued = fx
+            .service
+            .issue_controller_observer_worker_credential(&identity, worker);
+        let credential = issued.unwrap().credential;
         fx.jira_queue();
         fx.service.observer_pass();
         let claim = |body: Value| fx.send("POST", "/observer/v1/worker/claim", &credential, body);
@@ -914,11 +934,7 @@ mod tests {
         assert_eq!(accepted.status(), StatusCode::OK);
 
         // The same state root, a new process: the digest lived in memory.
-        let restarted = Fixture {
-            root: fx.root.join("unused"),
-            clock: Arc::clone(&fx.clock),
-            service: Fixture::service(&fx.root, &fx.clock, StdDuration::ZERO),
-        };
+        let restarted = fx.restarted();
         let claim = restarted
             .send("POST", "/observer/v1/worker/claim", &current, Value::Null)
             .await;
@@ -945,11 +961,7 @@ mod tests {
             .await;
         assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
 
-        let restarted = Fixture {
-            root: fx.root.join("unused"),
-            clock: Arc::clone(&fx.clock),
-            service: Fixture::service(&fx.root, &fx.clock, StdDuration::ZERO),
-        };
+        let restarted = fx.restarted();
         let accepted_after_restart = restarted
             .send(
                 "POST",

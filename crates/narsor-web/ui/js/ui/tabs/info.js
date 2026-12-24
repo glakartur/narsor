@@ -35,7 +35,8 @@ function queueText(queue) {
     case 'controller_offline': return 'controller offline: nothing starts';
     case 'docker_not_answering': return 'waits for Docker on the controller: start Docker there';
     case 'admitted': return 'admitted, waits for the controller to start it';
-    case 'task_image_missing': return 'no task image is published: approve a catalogue with one (narsor-cli catalog approve)';
+    case 'catalogue_missing': return 'no catalogue is approved: nothing starts before that (narsor-cli catalog approve)';
+    case 'task_image_missing': return 'the catalogue has no task image: approve one with an image (narsor-cli catalog approve)';
     case 'backend_unknown': return `backend unknown: ${reason.detail ?? ''}`;
     default: return queue?.message ?? '';
   }

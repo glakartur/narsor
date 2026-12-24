@@ -52,6 +52,12 @@ pub struct LaunchIntent {
 /// there are none to leak: only references are ever read.
 #[derive(Debug, Error)]
 pub enum LaunchError {
+    /// No catalogue is approved yet, so there is nothing to start from.
+    #[error(
+        "no catalogue is approved on this instance yet: approve one with \
+         `narsor-cli catalog approve`"
+    )]
+    NoCatalogue,
     /// The workflow cannot be found or loaded.
     #[error("workflow '{workflow}' cannot be loaded: {message}")]
     UnknownWorkflow {
@@ -118,6 +124,7 @@ impl LaunchError {
     /// Stable machine-readable reason code for the API.
     pub fn code(&self) -> &'static str {
         match self {
+            LaunchError::NoCatalogue => "no_catalogue",
             LaunchError::UnknownWorkflow { .. } => "unknown_workflow",
             LaunchError::InvalidWorkflow { .. } => "invalid_workflow",
             LaunchError::WorkflowVersionMismatch { .. } => "workflow_version_mismatch",

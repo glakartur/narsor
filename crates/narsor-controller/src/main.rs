@@ -45,9 +45,8 @@ enum Backend {
 }
 
 /// `narsor-controller local`: the controller, or one of its hidden helper
-/// commands (`local secret set`, `local image check|build`,
-/// `local docker check`), which take none of the controller's
-/// arguments.
+/// commands (`local secret set`, `local docker check`), which take none of
+/// the controller's arguments.
 ///
 /// Written by hand because the derive cannot make the controller's
 /// arguments optional beside a subcommand: they hold a nested flatten, so

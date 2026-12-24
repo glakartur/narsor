@@ -57,8 +57,11 @@ impl ProtocolService {
             if !task.auto_resume_due(now) {
                 continue;
             }
-            let can_launch = *can_launch
-                .get_or_insert_with(|| self.controller_online() && !self.controller_docker_down());
+            let can_launch = *can_launch.get_or_insert_with(|| {
+                self.controller_online()
+                    && !self.controller_docker_down()
+                    && !self.catalogue_missing()
+            });
             if can_launch && self.auto_resume(task) {
                 pass.resumed.push(task.task_id.clone());
                 resumed = true;

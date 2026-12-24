@@ -25,9 +25,9 @@ use chrono::Utc;
 use narsor_catalog::git::command::redact_credentials;
 use narsor_docker::docker::{DockerCli, DockerError, DockerTransport};
 use narsor_docker::task_image::{
-    self, check_definition, definition_hash, is_ready_image, published_record,
-    run_version_script_as, BuiltTaskImage, ScriptError, ScriptRun, BUILT_AT_LABEL,
-    DEFINITION_LABEL, INSTANCE_LABEL, MANAGED_LABEL, VERSION_OUTPUT_CAP, VERSION_SCRIPT_TIMEOUT,
+    self, check_definition, definition_hash, is_ready_image, published_record, run_version_script,
+    BuiltTaskImage, ScriptError, ScriptRun, BUILT_AT_LABEL, DEFINITION_LABEL, INSTANCE_LABEL,
+    MANAGED_LABEL, VERSION_OUTPUT_CAP, VERSION_SCRIPT_TIMEOUT,
 };
 use narsor_model::domain::task_image_record::record_problems;
 use narsor_model::domain::{ImageReference, TaskImage, TaskImageComponent};
@@ -383,7 +383,7 @@ impl Session<'_> {
             cap: VERSION_OUTPUT_CAP,
             cancel: &self.work.cancel,
         };
-        Ok(match run_version_script_as(script, &run) {
+        Ok(match run_version_script(script, &run) {
             Ok(output) if output.is_empty() => Version::Empty,
             Ok(output) if output.chars().any(char::is_control) => {
                 Version::Unknown("its version script printed more than one line".to_string())

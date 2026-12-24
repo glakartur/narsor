@@ -198,8 +198,12 @@ pub fn lines(task: &TaskSummary, styles: &Styles, stale: bool) -> Vec<Line<'stat
             }
             QueueReason::ControllerOffline => "controller offline — nothing starts".to_string(),
             QueueReason::Admitted => "admitted, waits for the controller to start it".to_string(),
+            QueueReason::CatalogueMissing => {
+                "no catalogue is approved — nothing starts before that (narsor-cli catalog approve)"
+                    .to_string()
+            }
             QueueReason::TaskImageMissing => {
-                "no task image is published — approve a catalogue with one (narsor-cli catalog approve)"
+                "the catalogue has no task image — approve one with an image (narsor-cli catalog approve)"
                     .to_string()
             }
             QueueReason::DockerNotAnswering => {

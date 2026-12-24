@@ -972,15 +972,15 @@ fn quota_fits_task_follows_the_defaulting_and_the_quota_of_kubernetes() {
             json!({"limits.cpu": "9"}),
             None,
             "narsor-server container server: limits.cpu, narsor-controller container controller: limits.cpu",
-            "catalog",
+            "observer-secrets",
         ),
         // A missing limit of the init container only.
         (
-            "values:\n  server: {resources: {limits: {cpu: 500m}}, catalogInit: {resources: {limits: {cpu: null}}}}\n  \
+            "values:\n  server: {resources: {limits: {cpu: 500m}}, secretsInit: {resources: {limits: {cpu: null}}}}\n  \
              controller: {resources: {limits: {cpu: 250m}}}\n",
             json!({"limits.cpu": "9"}),
             None,
-            "narsor-server init container catalog: limits.cpu",
+            "narsor-server init container observer-secrets: limits.cpu",
             "container server",
         ),
         // The default of a LimitRange fills the two limits: 1 + 1 + 2 CPU.
@@ -1014,11 +1014,11 @@ fn quota_fits_task_follows_the_defaulting_and_the_quota_of_kubernetes() {
             json!({"cpu": "9"}),
             None,
             "narsor-server container server: requests.cpu",
-            "catalog",
+            "observer-secrets",
         ),
         // An init container above the containers is the demand of the Pod.
         (
-            "values: {server: {catalogInit: {resources: {requests: {cpu: 600m}}}}}\n",
+            "values: {server: {secretsInit: {resources: {requests: {cpu: 600m}}}}}\n",
             json!({"requests.cpu": "2600m"}),
             None,
             "need 2650m",
@@ -1149,14 +1149,9 @@ fn drop_protection(cluster: &FakeCluster) {
 }
 
 #[test]
-fn doctor_dry_runs_task_pods_from_the_runtime_bundle_without_a_runtime_catalogue() {
+fn doctor_dry_runs_task_pods_from_the_runtime_bundle() {
     let cluster = FakeCluster::default();
     add_ready(&cluster, &config(""), "alice", "1.4.0");
-    let catalog = cluster
-        .object(Some("narsor-u-alice"), "configmap", "narsor-catalog")
-        .unwrap()
-        .expect("the seeded catalogue");
-    assert!(catalog["data"].get("runtime.yaml").is_none(), "{catalog}");
     cluster.dry_run_pods.borrow_mut().clear();
 
     doctor_alice(&cluster, false)

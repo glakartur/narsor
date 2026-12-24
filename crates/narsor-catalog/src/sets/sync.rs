@@ -1,28 +1,21 @@
-//! One sync of one shared catalog set, from fetch to swap, with its status;
-//! and the rule that decides which sets are due.
+//! One sync of one shared catalog set, from fetch to swap.
 //!
 //! ```text
-//! sync_one: secret file -> fetch into sets/.fetch/<prefix>-<nanos>
+//! sync_one: fetch into sets/.fetch/<prefix>-<nanos>
 //!           -> read the set file -> check every listed path
 //!           -> copy into a staging generation -> commit (swap) -> prune
-//!           -> status {state}/narsor-server/catalog-sets/<prefix>.json
 //! ```
 //!
 //! A failure at any step is a problem of that set: the staging generation is
-//! dropped, the previous generation stays in use, and the next attempt is
-//! one hour later. A success sets the next attempt one day later. The
-//! temporary fetch folder is always removed. Only a copy that came from
-//! another URL than the registered one is removed first: the registration
-//! must never apply to the items of another repository.
+//! dropped and the previous generation stays in use. The temporary fetch
+//! folder is always removed. Only a copy that came from another URL than the
+//! registered one is removed first: the registration must never apply to the
+//! items of another repository.
 //!
 //! An item whose *contents* are broken (a workflow that is not valid) is
 //! copied: it shows in the views of its kind, like a broken local item. Only
 //! problems of the set as a whole (the set file, a listed path, a symbolic
 //! link, a limit, the fetch) stop the sync.
-//!
-//! Each fact is in one file: `set.json` of the generation holds what the
-//! copy is (URL, ref, commit, fetch time); the status file holds the
-//! attempts, the next attempt, the registration fingerprint and problems.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -30,23 +23,13 @@ use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Utc};
 use narsor_shared::git::{repository_address, without_credentials};
-use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use super::fetch::SetFetcher;
-use super::store::{SetMeta, SetStore, SetStoreError, StagingGeneration};
-use crate::digest::hex;
+use super::store::{SetMeta, SetStore, StagingGeneration};
 use crate::domain::catalog_set::{RegisteredSet, Registrations, SetFile, SetItemKind};
 use crate::git::command::redact_remote;
-use crate::persistence::{read_json, write_json_atomic, CatalogPaths, PersistenceError};
-
-/// The next attempt after a successful sync.
-pub const SUCCESS_INTERVAL_HOURS: i64 = 24;
-
-/// The next attempt after a failed sync.
-pub const FAILURE_INTERVAL_HOURS: i64 = 1;
 
 /// The most files one set may copy.
 pub const MAX_SET_FILES: usize = 1000;
@@ -59,44 +42,6 @@ const MAX_SET_FILE_BYTES: u64 = 1024 * 1024;
 
 /// The git metadata folder of a checkout, which no listed path may name.
 const GIT_DIR: &str = ".git";
-
-/// The status of one set, kept in `<status_dir>/<prefix>.json`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SetStatus {
-    /// The [`fingerprint`] of the registration of the last attempt.
-    pub fingerprint: String,
-    /// When the last attempt ended.
-    pub last_attempt_at: DateTime<Utc>,
-    /// When the last successful attempt ended.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_success_at: Option<DateTime<Utc>>,
-    /// When the set is due again.
-    pub next_attempt_at: DateTime<Utc>,
-    /// The problems of the last attempt; empty after a success.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub problems: Vec<String>,
-}
-
-/// What started a sync; written to the log line of each swap.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SyncTrigger {
-    /// The first pass after the server started.
-    Start,
-    /// The regular schedule.
-    Schedule,
-    /// The owner asked for an update.
-    Request,
-}
-
-impl SyncTrigger {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            SyncTrigger::Start => "start",
-            SyncTrigger::Schedule => "schedule",
-            SyncTrigger::Request => "request",
-        }
-    }
-}
 
 /// One entry of the registration file and its own problems. An entry with
 /// problems is never synced, and its copy stays.
@@ -115,16 +60,15 @@ impl RegistrationEntry {
 /// The registration file as read: its entries and every problem with it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReadRegistrations {
-    /// The entries, in file order. Empty when the file is missing or
-    /// cannot be read.
+    /// The entries, in file order. Empty when the file cannot be parsed.
     pub entries: Vec<RegistrationEntry>,
-    /// Every problem of the file: a read or parse error, or the problems of
-    /// its entries. A missing file is no problem: no set is registered.
+    /// Every problem of the file: a parse error, or the problems of its
+    /// entries.
     pub problems: Vec<String>,
 }
 
 impl ReadRegistrations {
-    /// Whether the file has any problem. Then no set is removed.
+    /// Whether the file has any problem.
     pub fn has_problems(&self) -> bool {
         !self.problems.is_empty()
     }
@@ -176,50 +120,19 @@ impl ReadRegistrations {
     }
 }
 
-/// A fingerprint of what a sync of `set` fetches: its URL, ref, set file and
-/// secret name. A change makes the set due at once.
-pub fn fingerprint(set: &RegisteredSet) -> String {
-    let mut hash = Sha256::new();
-    for part in [
-        set.url.as_str(),
-        set.git_ref.as_deref().unwrap_or(""),
-        set.file.as_str(),
-        set.secret.as_deref().unwrap_or(""),
-    ] {
-        hash.update(part.len().to_le_bytes());
-        hash.update(part.as_bytes());
-    }
-    hex(&hash.finalize())
-}
-
-/// Syncs the registered sets of one catalog into its [`SetStore`].
+/// Syncs registered sets into the [`SetStore`] of one catalog.
 #[derive(Clone)]
 pub struct SetSync {
     store: SetStore,
-    catalog: CatalogPaths,
     fetcher: Arc<dyn SetFetcher>,
-    secrets_dir: Option<PathBuf>,
-    status_dir: PathBuf,
 }
 
 impl SetSync {
-    /// Syncs the sets registered in `{catalog_root}/catalog-sets.yaml`,
-    /// fetching with `fetcher`. A fetch secret is a file of `secrets_dir`,
-    /// which a fetcher with the owner's access does not need; the status
-    /// files go to `status_dir`.
-    pub fn new(
-        catalog_root: impl Into<PathBuf>,
-        fetcher: Arc<dyn SetFetcher>,
-        secrets_dir: Option<PathBuf>,
-        status_dir: impl Into<PathBuf>,
-    ) -> Self {
-        let catalog_root = catalog_root.into();
+    /// Syncs into `{catalog_root}/sets/`, fetching with `fetcher`.
+    pub fn new(catalog_root: impl Into<PathBuf>, fetcher: Arc<dyn SetFetcher>) -> Self {
         Self {
-            store: SetStore::new(&catalog_root),
-            catalog: CatalogPaths::new(catalog_root),
+            store: SetStore::new(catalog_root),
             fetcher,
-            secrets_dir,
-            status_dir: status_dir.into(),
         }
     }
 
@@ -228,191 +141,26 @@ impl SetSync {
         &self.store
     }
 
-    /// Reads `{catalog}/catalog-sets.yaml`.
-    pub fn read_registrations(&self) -> ReadRegistrations {
-        let path = self.catalog.catalog_sets_file();
-        match fs::read_to_string(&path) {
-            Ok(text) => ReadRegistrations::parse(&text),
-            Err(error) if error.kind() == ErrorKind::NotFound => ReadRegistrations::default(),
-            Err(error) => ReadRegistrations {
-                entries: Vec::new(),
-                // The file name only: the list shows it to the owner, and no
-                // answer names a path of the server.
-                problems: vec![format!(
-                    "could not read '{}': {error}",
-                    path.file_name().unwrap_or_default().to_string_lossy()
-                )],
-            },
-        }
+    /// Fetches, checks, copies and swaps in `set` at `now`; its problems
+    /// otherwise, without the credentials of its URL. A copy that came from
+    /// another URL than the registered one is removed before the fetch, so a
+    /// failed fetch leaves no copy.
+    pub fn sync_one(&self, set: &RegisteredSet, now: DateTime<Utc>) -> Result<(), Vec<String>> {
+        self.attempt(set, now).map_err(|problems| {
+            problems
+                .iter()
+                .map(|problem| redact_remote(problem, &set.url))
+                .collect()
+        })
     }
 
-    /// The status of `prefix`; `None` when it has none or it cannot be read.
-    pub fn status(&self, prefix: &str) -> Option<SetStatus> {
-        read_json(&self.status_file(prefix)).ok()
-    }
-
-    /// The usable sets that are due at `now`: a set the owner asked for
-    /// (`requested`), a set never attempted, a set whose registration
-    /// changed since the last attempt, a set whose next attempt has come,
-    /// and a set whose copy is missing after a successful attempt (the
-    /// catalog was emptied). A set whose last attempt failed waits for its
-    /// next attempt even without a copy.
-    pub fn due<'a>(
-        &self,
-        registrations: &'a ReadRegistrations,
-        now: DateTime<Utc>,
-        requested: &dyn Fn(&str) -> bool,
-    ) -> Vec<&'a RegisteredSet> {
-        registrations
-            .usable()
-            .filter(|set| requested(&set.prefix) || self.is_due(set, now))
-            .collect()
-    }
-
-    fn is_due(&self, set: &RegisteredSet, now: DateTime<Utc>) -> bool {
-        let Some(status) = self.status(&set.prefix) else {
-            return true;
-        };
-        let has_copy = matches!(self.store.current(&set.prefix), Ok(Some(_)));
-        status.fingerprint != fingerprint(set)
-            || now >= status.next_attempt_at
-            || (!has_copy && status.problems.is_empty())
-    }
-
-    /// Syncs `set` at `now` and writes its status, which it returns. A
-    /// failure is in the status; the error is only a status that could not
-    /// be written. A copy that came from another URL than the registered one
-    /// is removed before the fetch, so a failed fetch leaves no copy.
-    pub fn sync_one(
-        &self,
-        set: &RegisteredSet,
-        now: DateTime<Utc>,
-        trigger: SyncTrigger,
-    ) -> Result<SetStatus, PersistenceError> {
-        match self.attempt(set, now, trigger) {
-            Ok(()) => self.write_status(
-                set,
-                SetStatus {
-                    fingerprint: fingerprint(set),
-                    last_attempt_at: now,
-                    last_success_at: Some(now),
-                    next_attempt_at: now + Duration::hours(SUCCESS_INTERVAL_HOURS),
-                    problems: Vec::new(),
-                },
-            ),
-            Err(problems) => self.record_failure(set, now, problems),
-        }
-    }
-
-    /// Records a failed attempt of `set` that ended at `now` with
-    /// `problems`: the copy stays (unless it came from another repository,
-    /// see [`Self::sync_one`]), and the next attempt is one hour later.
-    /// The caller of [`Self::sync_one`] uses it when the attempt panicked,
-    /// so that every path that ends an attempt resets the next attempt.
-    pub fn record_failure(
-        &self,
-        set: &RegisteredSet,
-        now: DateTime<Utc>,
-        problems: Vec<String>,
-    ) -> Result<SetStatus, PersistenceError> {
-        let previous = self.status(&set.prefix);
-        self.write_status(
-            set,
-            SetStatus {
-                fingerprint: fingerprint(set),
-                last_attempt_at: now,
-                last_success_at: previous.and_then(|status| status.last_success_at),
-                next_attempt_at: now + Duration::hours(FAILURE_INTERVAL_HOURS),
-                problems: problems
-                    .iter()
-                    .map(|problem| redact_remote(problem, &set.url))
-                    .collect(),
-            },
-        )
-    }
-
-    fn write_status(
-        &self,
-        set: &RegisteredSet,
-        status: SetStatus,
-    ) -> Result<SetStatus, PersistenceError> {
-        fs::create_dir_all(&self.status_dir).map_err(|source| PersistenceError::Io {
-            path: self.status_dir.clone(),
-            source,
-        })?;
-        write_json_atomic(&self.status_file(&set.prefix), &status)?;
-        Ok(status)
-    }
-
-    /// Removes the copy and the status of every set that is no longer
-    /// registered, and returns their prefixes. Removes nothing when the
-    /// registration file has any problem, so a typo never removes working
-    /// items.
-    pub fn remove_unregistered(
-        &self,
-        registrations: &ReadRegistrations,
-    ) -> Result<Vec<String>, SetStoreError> {
-        if registrations.has_problems() {
-            return Ok(Vec::new());
-        }
-        let registered: BTreeSet<&str> = registrations
-            .entries
-            .iter()
-            .map(|entry| entry.set.prefix.as_str())
-            .collect();
-        let mut removed = Vec::new();
-        for prefix in self.store.prefixes()?.prefixes {
-            if !registered.contains(prefix.as_str()) {
-                self.store.remove(&prefix)?;
-                removed.push(prefix);
-            }
-        }
-        for prefix in self.status_prefixes() {
-            if !registered.contains(prefix.as_str()) {
-                let _ = fs::remove_file(self.status_file(&prefix));
-                if !removed.contains(&prefix) {
-                    removed.push(prefix);
-                }
-            }
-        }
-        removed.sort();
-        Ok(removed)
-    }
-
-    fn status_file(&self, prefix: &str) -> PathBuf {
-        self.status_dir.join(format!("{prefix}.json"))
-    }
-
-    fn status_prefixes(&self) -> Vec<String> {
-        let Ok(entries) = fs::read_dir(&self.status_dir) else {
-            return Vec::new();
-        };
-        entries
-            .flatten()
-            .filter_map(|entry| {
-                entry
-                    .file_name()
-                    .to_str()?
-                    .strip_suffix(".json")
-                    .map(str::to_owned)
-            })
-            .collect()
-    }
-
-    /// Fetches, checks, copies and swaps in `set`; its problems otherwise.
-    fn attempt(
-        &self,
-        set: &RegisteredSet,
-        now: DateTime<Utc>,
-        trigger: SyncTrigger,
-    ) -> Result<(), Vec<String>> {
+    fn attempt(&self, set: &RegisteredSet, now: DateTime<Utc>) -> Result<(), Vec<String>> {
         self.remove_copy_of_another_repository(set)?;
-        let secret = self.secret_file(set).map_err(|problem| vec![problem])?;
         let fetch_dir = self
             .store
             .new_fetch_dir(&set.prefix)
             .map_err(|error| vec![format!("could not make the fetch folder: {error}")])?;
-        let result = self.fetch_and_swap(set, secret.as_deref(), &fetch_dir, now, trigger);
+        let result = self.fetch_and_swap(set, &fetch_dir, now);
         if let Err(error) = fs::remove_dir_all(&fetch_dir) {
             if error.kind() != ErrorKind::NotFound {
                 tracing::warn!(
@@ -452,42 +200,15 @@ impl SetSync {
         Ok(())
     }
 
-    fn secret_file(&self, set: &RegisteredSet) -> Result<Option<PathBuf>, String> {
-        let Some(secret) = &set.secret else {
-            return Ok(None);
-        };
-        if !self.fetcher.uses_registered_secret() {
-            return Ok(None);
-        }
-        let Some(dir) = &self.secrets_dir else {
-            return Err(format!(
-                "the set names the secret '{secret}', but the server has no secrets directory \
-                 (server.observer.secrets_dir)"
-            ));
-        };
-        let path = dir.join(secret);
-        // A mounted Kubernetes secret is a link to a regular file.
-        match fs::metadata(&path) {
-            Ok(metadata) if metadata.is_file() => Ok(Some(path)),
-            // The setting, not the path: the owner's set list shows it.
-            _ => Err(format!(
-                "the secret '{secret}' is not a file of the secrets directory \
-                 (server.observer.secrets_dir)"
-            )),
-        }
-    }
-
     fn fetch_and_swap(
         &self,
         set: &RegisteredSet,
-        secret: Option<&Path>,
         fetch_dir: &Path,
         now: DateTime<Utc>,
-        trigger: SyncTrigger,
     ) -> Result<(), Vec<String>> {
         let commit = self
             .fetcher
-            .fetch(&set.url, set.git_ref.as_deref(), secret, fetch_dir)
+            .fetch(&set.url, set.git_ref.as_deref(), fetch_dir)
             .map_err(|error| {
                 vec![format!(
                     "the fetch of '{}' failed: {error}",
@@ -536,8 +257,6 @@ impl SetSync {
             prefix = %set.prefix,
             old_commit = old_commit.as_deref().unwrap_or("none"),
             new_commit = %commit,
-            trigger = trigger.as_str(),
-            at = %now.to_rfc3339(),
             "catalog set updated"
         );
         Ok(())
@@ -742,10 +461,8 @@ fn drop_staging(staging: StagingGeneration) {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use crate::git::git_ssh::HostKeyProblem;
     use crate::sets::fetch::FetchError;
     use std::collections::HashMap;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
 
     const URL: &str = "https://git.example.com/team/catalog.git";
@@ -777,7 +494,6 @@ mod tests {
     #[derive(Default)]
     struct FakeFetcher {
         answers: Mutex<HashMap<String, Answer>>,
-        calls: AtomicUsize,
     }
 
     impl FakeFetcher {
@@ -793,10 +509,7 @@ mod tests {
         }
 
         fn fail(&self, url: &str, reason: &str) {
-            self.fail_with(url, FetchError::Failed(reason.to_string()));
-        }
-
-        fn fail_with(&self, url: &str, error: FetchError) {
+            let error = FetchError::Failed(reason.to_string());
             self.answers
                 .lock()
                 .unwrap()
@@ -809,10 +522,8 @@ mod tests {
             &self,
             url: &str,
             _git_ref: Option<&str>,
-            _credential_file: Option<&Path>,
             target: &Path,
         ) -> Result<String, FetchError> {
-            self.calls.fetch_add(1, Ordering::SeqCst);
             let answer = self.answers.lock().unwrap().get(url).cloned();
             let (commit, files) = answer.expect("no answer for the URL")?;
             for (path, text) in files {
@@ -835,28 +546,14 @@ mod tests {
 
     impl Fixture {
         fn new() -> Self {
-            Self::with_secrets(None)
-        }
-
-        fn with_secrets(secrets: Option<&str>) -> Self {
             let scratch = Scratch::new();
             let fetcher = Arc::new(FakeFetcher::default());
-            let sync = SetSync::new(
-                scratch.0.join("catalog"),
-                fetcher.clone(),
-                secrets.map(|dir| scratch.0.join(dir)),
-                scratch.0.join("status"),
-            );
+            let sync = SetSync::new(scratch.0.join("catalog"), fetcher.clone());
             Self {
                 scratch,
                 fetcher,
                 sync,
             }
-        }
-
-        fn register(&self, yaml: &str) {
-            fs::create_dir_all(self.scratch.0.join("catalog")).unwrap();
-            fs::write(self.scratch.0.join("catalog/catalog-sets.yaml"), yaml).unwrap();
         }
 
         fn copy(&self, path: &str) -> Option<String> {
@@ -869,28 +566,6 @@ mod tests {
                 .current(prefix)
                 .unwrap()
                 .map(|meta| meta.commit)
-        }
-
-        /// One pass the way the server runs it: removes unregistered sets
-        /// and syncs every due set.
-        fn pass(
-            &self,
-            now: DateTime<Utc>,
-            requested: bool,
-            trigger: SyncTrigger,
-        ) -> (ReadRegistrations, Vec<(String, SetStatus)>) {
-            let registrations = self.sync.read_registrations();
-            self.sync.remove_unregistered(&registrations).unwrap();
-            let synced = self
-                .sync
-                .due(&registrations, now, &|_| requested)
-                .into_iter()
-                .map(|set| {
-                    let status = self.sync.sync_one(set, now, trigger).unwrap();
-                    (set.prefix.clone(), status)
-                })
-                .collect();
-            (registrations, synced)
         }
 
         fn fetch_dir_is_empty(&self) -> bool {
@@ -925,14 +600,11 @@ mod tests {
     }
 
     #[test]
-    fn a_sync_copies_the_listed_items_and_schedules_the_next_attempt_a_day_later() {
+    fn a_sync_copies_the_listed_items() {
         let fx = Fixture::new();
         fx.fetcher.serve(URL, "aaaa1111", &good_files());
 
-        let status = fx
-            .sync
-            .sync_one(&team(None), now(), SyncTrigger::Start)
-            .unwrap();
+        fx.sync.sync_one(&team(None), now()).unwrap();
 
         assert_eq!(
             fx.copy("team/workflows/review.yaml").unwrap(),
@@ -943,28 +615,18 @@ mod tests {
             "#!/bin/sh\n"
         );
         assert_eq!(fx.commit("team").as_deref(), Some("aaaa1111"));
-        assert_eq!(status.problems, Vec::<String>::new());
-        assert_eq!(status.last_success_at, Some(now()));
-        assert_eq!(status.next_attempt_at, now() + Duration::hours(24));
-        assert_eq!(fx.sync.status("team"), Some(status));
         assert!(fx.fetch_dir_is_empty());
     }
 
     #[test]
-    fn a_broken_set_file_keeps_the_previous_copy_and_retries_an_hour_later() {
+    fn a_broken_set_file_keeps_the_previous_copy() {
         let fx = Fixture::new();
         fx.fetcher.serve(URL, "aaaa1111", &good_files());
-        fx.sync
-            .sync_one(&team(None), now(), SyncTrigger::Start)
-            .unwrap();
+        fx.sync.sync_one(&team(None), now()).unwrap();
         fx.fetcher
             .serve(URL, "bbbb2222", &[("narsor-set.yaml", "name: [broken")]);
 
-        let later = now() + Duration::hours(25);
-        let status = fx
-            .sync
-            .sync_one(&team(None), later, SyncTrigger::Schedule)
-            .unwrap();
+        let problems = fx.sync.sync_one(&team(None), now()).unwrap_err();
 
         assert_eq!(fx.commit("team").as_deref(), Some("aaaa1111"));
         assert_eq!(
@@ -972,73 +634,25 @@ mod tests {
             "name: review\n"
         );
         assert!(
-            status.problems[0].contains("set file 'narsor-set.yaml'"),
-            "{status:?}"
+            problems[0].contains("set file 'narsor-set.yaml'"),
+            "{problems:?}"
         );
-        assert_eq!(status.last_success_at, Some(now()));
-        assert_eq!(status.next_attempt_at, later + Duration::hours(1));
         assert!(fx.fetch_dir_is_empty());
     }
 
     #[test]
-    fn a_changed_host_key_keeps_the_previous_copy_and_names_the_forget_command() {
+    fn the_problem_of_a_failed_fetch_has_no_credentials() {
         let fx = Fixture::new();
-        fx.fetcher.serve(URL, "aaaa1111", &good_files());
-        fx.sync
-            .sync_one(&team(None), now(), SyncTrigger::Start)
-            .unwrap();
-        fx.fetcher.fail_with(
-            URL,
-            FetchError::HostKey {
-                problem: HostKeyProblem::Changed {
-                    host: "git.example.com".to_string(),
-                    port: 2222,
-                },
-                known_hosts: "/state/known_hosts".into(),
-            },
-        );
-
-        let later = now() + Duration::hours(25);
-        let status = fx
-            .sync
-            .sync_one(&team(None), later, SyncTrigger::Schedule)
-            .unwrap();
-
-        assert_eq!(fx.commit("team").as_deref(), Some("aaaa1111"));
-        assert_eq!(
-            fx.copy("team/workflows/review.yaml").unwrap(),
-            "name: review\n"
-        );
-        let problem = status.problems.join("\n");
-        assert!(
-            problem.contains("ssh-keygen -R '[git.example.com]:2222' -f '/state/known_hosts'"),
-            "{problem}"
-        );
-        assert!(problem.contains("host key"), "{problem}");
-    }
-
-    #[test]
-    fn a_failed_set_does_not_stop_another_and_its_problem_has_no_credentials() {
-        let fx = Fixture::new();
-        let secret_url = "https://bot:s3cr3t@git.example.com/a.git";
-        fx.register(&format!(
-            "sets:\n\
-             - {{prefix: a, url: '{secret_url}', file: narsor-set.yaml}}\n\
-             - {{prefix: b, url: '{URL}', file: narsor-set.yaml}}\n"
-        ));
+        let mut set = team(None);
+        set.url = "https://bot:s3cr3t@git.example.com/a.git".into();
         fx.fetcher.fail(
-            secret_url,
-            &format!("fatal: could not read from '{secret_url}': access refused"),
+            &set.url,
+            &format!("fatal: could not read from '{}': access refused", set.url),
         );
-        fx.fetcher.serve(URL, "aaaa1111", &good_files());
 
-        let (_, synced) = fx.pass(now(), false, SyncTrigger::Start);
+        let problem = fx.sync.sync_one(&set, now()).unwrap_err().join("\n");
 
-        let statuses: HashMap<_, _> = synced.into_iter().collect();
-        assert!(statuses["b"].problems.is_empty());
-        assert_eq!(fx.commit("b").as_deref(), Some("aaaa1111"));
-        assert_eq!(fx.commit("a"), None);
-        let problem = statuses["a"].problems.join("\n");
+        assert_eq!(fx.commit("team"), None);
         assert!(problem.contains("access refused"), "{problem}");
         assert!(!problem.contains("s3cr3t"), "{problem}");
     }
@@ -1072,37 +686,27 @@ mod tests {
         for (listing, files, expected) in cases {
             let fx = Fixture::new();
             fx.fetcher.serve(URL, "aaaa1111", &good_files());
-            fx.sync
-                .sync_one(&team(None), now(), SyncTrigger::Start)
-                .unwrap();
+            fx.sync.sync_one(&team(None), now()).unwrap();
             let set_file = format!("name: Team\n{listing}\n");
             let mut served = vec![("narsor-set.yaml", set_file.as_str())];
             served.extend_from_slice(files);
             fx.fetcher.serve(URL, "bbbb2222", &served);
 
-            let status = fx
-                .sync
-                .sync_one(&team(None), now(), SyncTrigger::Request)
-                .unwrap();
+            let problems = fx.sync.sync_one(&team(None), now()).unwrap_err();
 
             assert!(
-                status.problems.iter().any(|p| p.contains(expected)),
-                "{listing}: {status:?}"
+                problems.iter().any(|p| p.contains(expected)),
+                "{listing}: {problems:?}"
             );
             assert_eq!(fx.commit("team").as_deref(), Some("aaaa1111"), "{listing}");
         }
     }
 
     #[test]
-    fn items_and_sets_that_are_no_longer_listed_are_removed() {
+    fn items_that_are_no_longer_listed_are_removed() {
         let fx = Fixture::new();
-        fx.register(&format!(
-            "sets:\n- {{prefix: team, url: '{URL}', file: narsor-set.yaml}}\n"
-        ));
         fx.fetcher.serve(URL, "aaaa1111", &good_files());
-        fx.sync
-            .sync_one(&team(None), now(), SyncTrigger::Start)
-            .unwrap();
+        fx.sync.sync_one(&team(None), now()).unwrap();
         fx.fetcher.serve(
             URL,
             "bbbb2222",
@@ -1115,60 +719,10 @@ mod tests {
             ],
         );
 
-        fx.sync
-            .sync_one(&team(None), now(), SyncTrigger::Request)
-            .unwrap();
+        fx.sync.sync_one(&team(None), now()).unwrap();
+
         assert_eq!(fx.copy("team/workflows/review.yaml"), None);
         assert!(fx.copy("team/automations/ci-green/check.sh").is_some());
-
-        fx.register("sets: []\n");
-        let removed = fx
-            .sync
-            .remove_unregistered(&fx.sync.read_registrations())
-            .unwrap();
-        assert_eq!(removed, vec!["team".to_string()]);
-        assert_eq!(fx.commit("team"), None);
-        assert_eq!(fx.sync.status("team"), None);
-    }
-
-    #[test]
-    fn a_bad_registration_entry_skips_its_sync_and_removes_no_set() {
-        let fx = Fixture::new();
-        fx.fetcher.serve(URL, "aaaa1111", &good_files());
-        fx.sync
-            .sync_one(&team(None), now(), SyncTrigger::Start)
-            .unwrap();
-        let mut other = team(None);
-        other.prefix = "other".into();
-        fx.sync.sync_one(&other, now(), SyncTrigger::Start).unwrap();
-        fx.register(&format!(
-            "sets:\n- {{prefix: team, url: '{URL}', file: narsor-set.yaml, secret: 'bad name'}}\n"
-        ));
-        let calls = fx.fetcher.calls.load(Ordering::SeqCst);
-
-        let later = now() + Duration::hours(48);
-        let (registrations, synced) = fx.pass(later, true, SyncTrigger::Request);
-
-        assert!(registrations.has_problems());
-        assert!(synced.is_empty());
-        assert_eq!(fx.fetcher.calls.load(Ordering::SeqCst), calls);
-        assert_eq!(fx.commit("team").as_deref(), Some("aaaa1111"));
-        assert_eq!(fx.commit("other").as_deref(), Some("aaaa1111"));
-    }
-
-    #[test]
-    fn a_missing_secret_file_is_a_problem_and_nothing_is_fetched() {
-        let fx = Fixture::with_secrets(Some("secrets"));
-        fs::create_dir_all(fx.scratch.0.join("secrets")).unwrap();
-        let mut set = team(None);
-        set.secret = Some("team-git".into());
-
-        let status = fx.sync.sync_one(&set, now(), SyncTrigger::Start).unwrap();
-
-        assert_eq!(fx.fetcher.calls.load(Ordering::SeqCst), 0);
-        assert_eq!(status.problems.len(), 1);
-        assert!(status.problems[0].contains("'team-git'"), "{status:?}");
-        assert_eq!(status.next_attempt_at, now() + Duration::hours(1));
     }
 
     #[test]
@@ -1180,9 +734,7 @@ mod tests {
         for case in ["moved", "unreadable source"] {
             let fx = Fixture::new();
             fx.fetcher.serve(URL, "aaaa1111", &good_files());
-            fx.sync
-                .sync_one(&team(None), now(), SyncTrigger::Start)
-                .unwrap();
+            fx.sync.sync_one(&team(None), now()).unwrap();
             let mut registered = team(None);
             if case == "moved" {
                 registered.url = other_url.into();
@@ -1192,15 +744,12 @@ mod tests {
                 fx.fetcher.fail(URL, "access refused");
             }
 
-            let status = fx
-                .sync
-                .sync_one(&registered, now(), SyncTrigger::Request)
-                .unwrap();
+            let problems = fx.sync.sync_one(&registered, now()).unwrap_err();
 
             assert_eq!(fx.copy("team/workflows/review.yaml"), None, "{case}");
             assert!(
-                status.problems.iter().any(|p| p.contains("access refused")),
-                "{case}: {status:?}"
+                problems.iter().any(|p| p.contains("access refused")),
+                "{case}: {problems:?}"
             );
         }
     }
@@ -1212,14 +761,11 @@ mod tests {
         let plain = fx.scratch.0.join("catalog/sets/team");
         fs::create_dir_all(&plain).unwrap();
 
-        let status = fx
-            .sync
-            .sync_one(&team(None), now(), SyncTrigger::Start)
-            .unwrap();
+        let problems = fx.sync.sync_one(&team(None), now()).unwrap_err();
 
         assert!(
-            status.problems.iter().any(|p| p.contains("could not swap")),
-            "{status:?}"
+            problems.iter().any(|p| p.contains("could not swap")),
+            "{problems:?}"
         );
         let generations = fx.scratch.0.join("catalog/sets/.generations/team");
         let leftovers: Vec<_> = fs::read_dir(&generations)
@@ -1227,36 +773,5 @@ mod tests {
             .unwrap_or_default();
         assert!(leftovers.is_empty(), "{leftovers:?}");
         assert!(plain.is_dir());
-    }
-
-    #[test]
-    fn due_follows_copy_schedule_registration_changes_and_requests() {
-        let fx = Fixture::new();
-        fx.register(&format!(
-            "sets:\n- {{prefix: team, url: '{URL}', ref: main, file: narsor-set.yaml}}\n"
-        ));
-        let registrations = fx.sync.read_registrations();
-        let is_due = |at: DateTime<Utc>, requested: bool| {
-            !fx.sync.due(&registrations, at, &|_| requested).is_empty()
-        };
-        assert!(is_due(now(), false), "no copy yet");
-
-        fx.fetcher.serve(URL, "aaaa1111", &good_files());
-        fx.sync
-            .sync_one(&team(Some("main")), now(), SyncTrigger::Start)
-            .unwrap();
-        assert!(!is_due(now() + Duration::hours(23), false));
-        assert!(is_due(now() + Duration::hours(25), false));
-        assert!(is_due(now() + Duration::hours(1), true), "requested");
-
-        fx.register(&format!(
-            "sets:\n- {{prefix: team, url: '{URL}', ref: v2, file: narsor-set.yaml}}\n"
-        ));
-        let changed = fx.sync.read_registrations();
-        assert_eq!(
-            fx.sync.due(&changed, now(), &|_| false).len(),
-            1,
-            "ref changed"
-        );
     }
 }

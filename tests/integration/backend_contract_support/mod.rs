@@ -271,15 +271,7 @@ impl<T: ContractTarget> Harness<T> {
             axum::serve(listener, router).await.expect("serve");
         });
         if let Some(record) = target.task_image() {
-            service
-                .publish_task_image(
-                    narsor_protocol::controller::RuntimeKind::Runner,
-                    narsor_protocol::controller::PublishTaskImageRequest {
-                        expected_generation: None,
-                        record,
-                    },
-                )
-                .expect("publish the task image");
+            crate::environment_support::publish(&state, &record);
         }
         let policy = auto_resume.then(|| spawn_policy(Arc::clone(&service)));
         let probe = Probed::new(target.backend());

@@ -152,16 +152,6 @@ impl StagingGeneration {
     }
 }
 
-/// The entries of `sets/`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct SetEntries {
-    /// The prefixes that have a link, sorted.
-    pub prefixes: Vec<String>,
-    /// Entries that are not links and do not start with `.`. Narsor did not
-    /// make them and leaves them alone, sorted.
-    pub not_links: Vec<PathBuf>,
-}
-
 /// The local copies of the shared catalog sets under `{catalog}/sets/`.
 #[derive(Debug, Clone)]
 pub struct SetStore {
@@ -182,8 +172,7 @@ impl SetStore {
     }
 
     /// `{catalog}/sets/.fetch/`: the folder of temporary fetch folders.
-    /// [`prefixes`](Self::prefixes) skips it and [`sweep`](Self::sweep)
-    /// empties it.
+    /// [`sweep`](Self::sweep) empties it.
     pub fn fetch_dir(&self) -> PathBuf {
         self.sets_dir.join(FETCH_DIR)
     }
@@ -302,28 +291,6 @@ impl SetStore {
         Ok(resolved.is_dir().then_some(resolved))
     }
 
-    /// The entries of `sets/`. Names that start with `.` are skipped.
-    pub fn prefixes(&self) -> Result<SetEntries> {
-        let mut entries = SetEntries::default();
-        for entry in read_dir_or_empty(&self.sets_dir)? {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') {
-                continue;
-            }
-            let file_type = entry
-                .file_type()
-                .map_err(|source| SetStoreError::io(entry.path(), source))?;
-            if file_type.is_symlink() {
-                entries.prefixes.push(name);
-            } else {
-                entries.not_links.push(entry.path());
-            }
-        }
-        entries.prefixes.sort();
-        entries.not_links.sort();
-        Ok(entries)
-    }
-
     /// Removes the link of `prefix`, all its generations and its staging
     /// entries. Refused with [`SetStoreError::NotALink`], and nothing is
     /// removed, when `sets/<prefix>` is not a link.
@@ -370,8 +337,8 @@ impl SetStore {
     }
 
     /// Deletes what a stopped run left behind for every prefix: staging
-    /// generations, temporary links and temporary fetch folders. Called at
-    /// the start of the sync loop.
+    /// generations, temporary links and temporary fetch folders. Run it
+    /// before the first fetch, while no other sync of this store runs.
     pub fn sweep(&self) -> Result<()> {
         for entry in read_dir_or_empty(&self.sets_dir)? {
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -677,25 +644,6 @@ mod tests {
         assert!(!store.sets_dir().join(GENERATIONS_DIR).join("team").exists());
         assert!(matches!(refused, Err(SetStoreError::NotALink { .. })));
         assert!(plain.join("workflows").is_dir());
-    }
-
-    #[test]
-    fn prefixes_lists_links_skips_dot_entries_and_reports_plain_folders() {
-        let scratch = Scratch::new();
-        let store = SetStore::new(&scratch.0);
-        commit_generation(&store, "team", "aaaaaaaaaaaa", "A");
-        std::os::unix::fs::symlink(
-            ".generations/team",
-            store.sets_dir().join(".staging-team-123"),
-        )
-        .unwrap();
-        store.new_fetch_dir("team").unwrap();
-        fs::create_dir_all(store.sets_dir().join("other")).unwrap();
-
-        let entries = store.prefixes().unwrap();
-
-        assert_eq!(entries.prefixes, vec!["team".to_owned()]);
-        assert_eq!(entries.not_links, vec![store.sets_dir().join("other")]);
     }
 
     #[test]

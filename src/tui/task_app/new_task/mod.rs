@@ -474,7 +474,6 @@ fn workflow_item(workflow: &WorkflowView, repositories: &[RepositoryView]) -> Ch
     let source = match workflow.source {
         WorkflowSource::BuiltIn => "built-in",
         WorkflowSource::Catalog => "from the catalogue",
-        WorkflowSource::User => "user",
     };
     let mut lines = Vec::new();
     if let Some(description) = workflow

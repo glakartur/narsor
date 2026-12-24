@@ -1,11 +1,12 @@
 //! The automation catalogue as the control plane reads it through the
-//! launch resolver: `always` queues are checked against the real workflow
-//! catalogue, and a script is read at the time of the call.
+//! launch resolver, also when a file of the active version cannot be used. An
+//! approval refuses such a file, so the tests damage it in the version.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::environment_support::{resolver, seed_catalog};
+use crate::automation_support::write;
+use crate::environment_support::{active_files, resolver, seed_catalog};
 use narsor_engine::automations::HookPhase;
 use narsor_engine::environment::LaunchResolver;
 use narsor_exec::catalog_sets::{SetMeta, SetStore};
@@ -52,11 +53,12 @@ fn an_always_queue_loads_and_one_with_the_removed_tasks_is_a_problem() {
     );
     let queue = "automations: [jira-new-issues]\nmode: always\nschedule: {interval_secs: 600}\n";
     root.write("queues/jira-intake.yaml", queue);
-    root.write(
+    let resolver = resolver(root.path());
+    write(
+        &active_files(root.path()),
         "queues/old-intake.yaml",
         &format!("{queue}tasks: {{workflow_id: wf}}\n"),
     );
-    let resolver = resolver(root.path());
 
     let catalogue = resolver.catalogue();
     let load = catalogue.automations();
@@ -94,8 +96,8 @@ fn commit_team_set(root: &Path, files: &[(&str, &str)]) {
 }
 
 #[test]
-fn a_set_automation_removed_by_an_update_leaves_its_queue_incomplete() {
-    // AE3: the next load after the update no longer has `team/ci-green`.
+fn a_set_automation_that_is_gone_leaves_its_queue_incomplete() {
+    // AE3: the next load no longer has `team/ci-green`.
     let root = TempRoot::new();
     root.write(
         "automations/jira-new-issues/automation.yaml",
@@ -118,10 +120,16 @@ fn a_set_automation_removed_by_an_update_leaves_its_queue_incomplete() {
             ("queues/review.yaml", queue),
         ],
     );
+    root.write(
+        "catalog-sets.yaml",
+        "sets:\n  - {prefix: team, url: 'https://git.example.com/team/catalog.git', \
+         file: narsor-set.yaml}\n",
+    );
     let resolver = resolver(root.path());
     let before = resolver.catalogue().automations();
 
-    commit_team_set(root.path(), &[("queues/review.yaml", queue)]);
+    let gone = active_files(root.path()).join("sets/team/automations/ci-green");
+    fs::remove_dir_all(gone).unwrap();
     let after = resolver.catalogue().automations();
 
     assert_eq!(before.problems, Vec::new());

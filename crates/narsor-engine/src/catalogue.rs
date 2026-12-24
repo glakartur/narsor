@@ -8,11 +8,10 @@
 //! version from removal.
 //!
 //! Until the first approval the server has no version. The handle then gives
-//! snapshots of the directory `server.catalog` ([`LiveCatalogue`]), which its
-//! owner may edit at any time: such a snapshot names the directory and keeps
-//! nothing of its content.
+//! [`CatalogueSnapshot::unapproved`], which holds the built-in workflows and
+//! nothing else, and no task starts ([`CatalogueSnapshot::approved`]).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
@@ -54,33 +53,6 @@ pub trait CatalogueHandle: Send + Sync {
     /// default, when that cannot be told.
     fn kept_images(&self) -> Option<KeptImages> {
         None
-    }
-}
-
-/// The directory `server.catalog`, read as it is at each read.
-#[derive(Debug, Clone)]
-pub struct LiveCatalogue {
-    directory: PathBuf,
-    workflows: WorkflowResolver,
-}
-
-impl LiveCatalogue {
-    /// The catalogue in `directory`, whose workflows `workflows` finds.
-    pub fn new(directory: impl Into<PathBuf>, workflows: WorkflowResolver) -> Self {
-        Self {
-            directory: directory.into(),
-            workflows,
-        }
-    }
-}
-
-impl CatalogueHandle for LiveCatalogue {
-    fn snapshot(&self) -> Arc<CatalogueSnapshot> {
-        Arc::new(CatalogueSnapshot::over(
-            self.directory.clone(),
-            self.workflows.clone(),
-            None,
-        ))
     }
 }
 
@@ -159,29 +131,28 @@ pub struct CatalogueSnapshot {
 }
 
 impl CatalogueSnapshot {
-    /// The version of `manifest`, whose files are in `directory`. Only its
-    /// own workflows and the built-in ones count, not those of the user that
-    /// runs the server.
+    /// The version of `manifest`, whose files are in `directory`.
     pub fn of_version(directory: PathBuf, manifest: CatalogueManifest) -> Self {
-        let workflows = WorkflowResolver::with_user_dir(&directory, None);
         let version = CatalogueVersion {
             id: manifest::version_id(&manifest),
             manifest,
             automation_worker: OnceLock::new(),
             start: OnceLock::new(),
         };
-        Self::over(directory, workflows, Some(version))
+        Self::over(directory, Some(version))
     }
 
-    fn over(
-        directory: PathBuf,
-        workflows: WorkflowResolver,
-        version: Option<CatalogueVersion>,
-    ) -> Self {
+    /// The state before the first approval. `directory` is a place where no
+    /// catalogue is, so that every read finds nothing.
+    pub fn unapproved(directory: PathBuf) -> Self {
+        Self::over(directory, None)
+    }
+
+    fn over(directory: PathBuf, version: Option<CatalogueVersion>) -> Self {
         Self {
             repositories: RepositoryRegistry::new(&directory),
+            workflows: WorkflowResolver::new(&directory),
             directory,
-            workflows,
             version,
         }
     }
@@ -191,9 +162,22 @@ impl CatalogueSnapshot {
         &self.directory
     }
 
-    /// The approved version, `None` for `server.catalog`.
+    /// The approved version, `None` before the first approval.
     pub fn version(&self) -> Option<&CatalogueVersion> {
         self.version.as_ref()
+    }
+
+    /// The approved version, or the refusal of what needs one: the built-in
+    /// workflows of a server without a version start no task either, because
+    /// their environment comes from the catalogue.
+    pub fn approved(&self) -> Result<&CatalogueVersion, LaunchError> {
+        self.version().ok_or(LaunchError::NoCatalogue)
+    }
+
+    /// The image record of `kind`; `None` without a version, and for one that
+    /// has no image for this runtime.
+    pub fn image(&self, kind: RuntimeKind) -> Option<PublishedTaskImage> {
+        self.version()?.image(kind)
     }
 
     /// The identity of what a worker must run from to get the scripts of this
@@ -324,12 +308,6 @@ impl CatalogueSnapshot {
     /// be used.
     pub fn automations(&self) -> AutomationCatalogLoad {
         AutomationCatalog::new(&self.directory).load()
-    }
-
-    /// The names of the secrets that fetch the registered catalog sets;
-    /// `None` when they cannot be told.
-    pub fn set_fetch_secrets(&self) -> Option<BTreeSet<String>> {
-        AutomationCatalog::new(&self.directory).fetch_secrets()
     }
 
     /// The text of `automation`'s `phase` script.

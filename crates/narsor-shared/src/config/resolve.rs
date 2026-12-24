@@ -7,8 +7,8 @@
 //! sets another, and each row of `config show` can name the one thing that
 //! decided it (R8).
 //!
-//! The three server directories are then joined to `global.root` when they
-//! are relative (R10); their source stays the source of their own key.
+//! The directories are then joined to `global.root` when they are relative
+//! (R10); their source stays the source of their own key.
 //!
 //! # Why this returns values and errors together
 //!
@@ -22,9 +22,7 @@
 //! The variables are read once, in `main`, and handed in as a map. Reaching
 //! for `std::env` deep inside resolution would leave the layering testable
 //! only through `std::env::set_var`, which races every other test in the same
-//! binary and produces failures that come and go. The seam is the same one
-//! [`WorkflowResolver::with_user_dir`](crate::workflows::WorkflowResolver::with_user_dir)
-//! provides.
+//! binary and produces failures that come and go. The caller names them instead.
 
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
@@ -193,12 +191,6 @@ impl Resolved {
         self.errors.iter().any(ConfigError::is_usage)
     }
 
-    /// Where workflow definitions and the repository registry are read from,
-    /// already joined to the root when it was written relative.
-    pub fn catalog_dir(&self) -> &Path {
-        self.root_of(SettingKey::CatalogDir)
-    }
-
     /// The owner's catalogue folder on this computer (`client.catalog`),
     /// already joined to the root when it was written relative.
     pub fn client_catalog(&self) -> &Path {
@@ -328,8 +320,8 @@ impl Resolved {
     /// The directory with the automations' secrets as configured
     /// (`server.observer.secrets_dir`), `None` when it is not set: the
     /// default is then [`AutomationSecretsDir`]'s. Read whether the observer
-    /// worker is on or not: the fetch secrets of catalog sets are files of
-    /// it too.
+    /// worker is on or not: `secret set` writes there and an approval looks
+    /// for missing values.
     ///
     /// [`AutomationSecretsDir`]: crate::automation_secrets::AutomationSecretsDir
     pub fn secrets_dir(&self) -> Option<PathBuf> {
@@ -470,7 +462,6 @@ pub fn resolve_with(
         values.insert(setting, (value, source));
     }
 
-    follow_server_catalog(&mut values);
     join_directories_to_root(&mut values);
 
     Resolved {
@@ -481,25 +472,12 @@ pub fn resolve_with(
     }
 }
 
-/// The clients use the folder of `server.catalog` when nothing sets
-/// `client.catalog`, so that one setting is enough on a computer with a
-/// server. The source is then that of `server.catalog`.
-fn follow_server_catalog(values: &mut BTreeMap<SettingKey, (SettingValue, Source)>) {
-    let Some(server) = values.get(&SettingKey::CatalogDir).cloned() else {
-        return;
-    };
-    if let Some(client) = values.get_mut(&SettingKey::ClientCatalog) {
-        if client.1 == Source::BuiltIn {
-            *client = server;
-        }
-    }
-}
-
-/// Joins every relative server directory of the scope to `global.root`.
+/// Joins every relative directory of the scope ([`SettingKey::ROOTS`]) to
+/// `global.root`.
 ///
 /// An absolute directory is used as it is. `.` components of the relative
-/// value are dropped, so the built-in `.` of the catalogue is the root
-/// itself (`./.narsor`, not `./.narsor/.`).
+/// value are dropped, so `.` is the root itself (`./.narsor`, not
+/// `./.narsor/.`).
 fn join_directories_to_root(values: &mut BTreeMap<SettingKey, (SettingValue, Source)>) {
     let Some(root) = values
         .get(&SettingKey::GlobalRoot)

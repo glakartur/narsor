@@ -179,7 +179,10 @@ fn run_with(
                 .expect("configuration mapping checked");
             insert_text(mapping, SettingKey::LocalMode, "docker");
             insert_text(mapping, SettingKey::LocalEngine, engine.as_str());
-            Some(owner_folder(existing.as_ref().unwrap_or(&parsed))?)
+            Some(resolved_directory(
+                existing.as_ref().unwrap_or(&parsed),
+                SettingKey::ClientCatalog,
+            )?)
         }
         // Process mode only with the consent; its description is the risk comment.
         LocalWorkMode::Process if role == InitRole::Server => {
@@ -934,11 +937,6 @@ const OPTIONAL_SETTINGS: &[(SettingKey, &str, &str)] = &[
         "HTTPS URL of the server narsor, narsor-cli and narsor-web use when no --server or NARSOR_SERVER is given; empty is the local daemon. narsor-cli auth login --server saves it.",
     ),
     (
-        SettingKey::ClientCatalog,
-        "catalog",
-        "Your catalogue folder on this computer, which narsor, narsor-cli and narsor-web compare with the approved catalogue of the instance, relative to global.root; not set: the folder of server.catalog.",
-    ),
-    (
         SettingKey::ClientImageCheckInterval,
         "24h",
         "How often narsor, narsor-cli and narsor-web check the task image for updates at most; off turns the automatic check off.",
@@ -965,8 +963,8 @@ const INSTALLER_SETTINGS: &[(SettingKey, &str)] = &[
         "Base directory of the installation; relative server directories are joined to it.",
     ),
     (
-        SettingKey::CatalogDir,
-        "Catalogue directory (workflows, backends, profiles), relative to global.root.",
+        SettingKey::ClientCatalog,
+        "Your catalogue folder on this computer, which narsor, narsor-cli and narsor-web compare with the approved catalogue of the instance, relative to global.root. The server never reads it.",
     ),
     (
         SettingKey::StateDir,
@@ -1189,7 +1187,7 @@ fn scalar_yaml(scalar: &Value) -> String {
         .unwrap_or_default()
 }
 
-/// Writes `global.root` and the three server directories relative to it,
+/// Writes `global.root` and the three directories relative to it,
 /// so an init-ed installation keeps `catalog`, `state` and `work` under the
 /// root. A setting the environment already gives is left out.
 fn set_root_paths(config: &mut Value, root: &Path) -> Result<()> {
@@ -1198,7 +1196,7 @@ fn set_root_paths(config: &mut Value, root: &Path) -> Result<()> {
         .expect("configuration mapping checked");
     for (key, value) in [
         (SettingKey::GlobalRoot, root.to_string_lossy().into_owned()),
-        (SettingKey::CatalogDir, "catalog".to_string()),
+        (SettingKey::ClientCatalog, "catalog".to_string()),
         (SettingKey::StateDir, "state".to_string()),
         (SettingKey::WorkDir, "work".to_string()),
     ] {
@@ -1378,18 +1376,8 @@ fn configure_server(
     Ok(())
 }
 
-/// A server directory as the server will use it: a relative value is joined
-/// to `global.root`, the way configuration resolution does it.
-/// The folder of `client.catalog`, which is that of `server.catalog` when
-/// the file does not set it.
-fn owner_folder(parsed: &config::FileValues) -> Result<PathBuf> {
-    let setting = match effective_setting(parsed, SettingKey::ClientCatalog)? {
-        Some(_) => SettingKey::ClientCatalog,
-        None => SettingKey::CatalogDir,
-    };
-    resolved_directory(parsed, setting)
-}
-
+/// A directory as the programs will use it: a relative value is joined to
+/// `global.root`, the way configuration resolution does it.
 fn resolved_directory(parsed: &config::FileValues, setting: SettingKey) -> Result<PathBuf> {
     let path_of = |setting: SettingKey| -> Result<PathBuf> {
         Ok(effective_setting(parsed, setting)?
@@ -1933,7 +1921,7 @@ mod tests {
             Some(&SettingValue::Path(PathBuf::from("/srv/narsor")))
         );
         assert_eq!(
-            written.get(SettingKey::CatalogDir),
+            written.get(SettingKey::ClientCatalog),
             Some(&SettingValue::Path(PathBuf::from("catalog")))
         );
         assert!(written.get(SettingKey::AgentHarness).is_none());
@@ -1990,9 +1978,12 @@ mod tests {
         set_root_paths(&mut config, Path::new("/srv/narsor")).unwrap();
         let text = validate_config(Path::new(PATH), &config).unwrap().0;
 
-        // The commented template stays; the section is added below it.
+        // The client section that init writes gets the server, and every other
+        // line stays, the commented template included.
         let edited = super::super::client_server::edit_config_text(&text, url).unwrap();
-        assert!(edited.starts_with(&text));
+        let added = format!("  server: \"{url}\"\n");
+        assert_eq!(edited.matches(&added).count(), 1, "{edited}");
+        assert_eq!(edited.replacen(&added, "", 1), text);
         // The uncommented default (`server: ""`) is filled in, not doubled.
         let uncommented = uncomment_all(&text);
         let edited = super::super::client_server::edit_config_text(&uncommented, url).unwrap();
@@ -2303,7 +2294,7 @@ mod tests {
             let install = Installation::new("rerun");
             // The catalogue the existing file names, not the default one.
             let catalog = install.root.join("elsewhere");
-            let config = format!("server:\n  catalog: {}\n", catalog.display());
+            let config = format!("client:\n  catalog: {}\n", catalog.display());
             fs::write(install.config(), &config).unwrap();
             let file = catalog.join(existing);
             fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -2344,7 +2335,7 @@ mod tests {
             fs::write(
                 install.config(),
                 format!(
-                    "server:\n  catalog: {}\ncontroller:\n  local:\n    mode: docker\n",
+                    "client:\n  catalog: {}\ncontroller:\n  local:\n    mode: docker\n",
                     catalog.display()
                 ),
             )

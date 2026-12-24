@@ -13,7 +13,7 @@ ARG BUSYBOX=busybox:1.37@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd69
 
 # Control plane: narsor-server starts narsor-observer-worker from its own
 # directory; automation scripts call narsor-cli and use curl, jq and git.
-# OpenSSH lets git fetch a catalog set over SSH.
+# OpenSSH lets git list the branches of a repository over SSH.
 FROM ${DEBIAN} AS server
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl git jq openssh-client \

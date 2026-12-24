@@ -279,30 +279,24 @@ impl BranchLister for Double {
 }
 
 async fn serve(root: &TempRoot, lister: Arc<Double>) -> ApiHandle {
-    let catalog = root.path().join("catalog");
-    fs::create_dir_all(&catalog).unwrap();
     // The owner routes of the control plane exist only with a control plane.
     let state = root.path().join("state");
     fs::create_dir_all(&state).unwrap();
-    let control = ProtocolService::new(
-        ControlPlane::new(ServerStatePaths::new(&state)),
-        crate::environment_support::seeded_resolver(&state),
-    );
-    let registry = RepositoryRegistry::new(&catalog);
-    registry
+    RepositoryRegistry::new(&state)
         .add(RepositoryEntry::new(
             "acme-api",
             "https://example.com/acme/api.git",
         ))
         .unwrap();
-    start_with_services(
-        catalog,
-        ApiServices {
-            control: Some(Arc::new(control)),
-            branch_lister: Some(lister),
-            ..ApiServices::default()
-        },
-    )
+    let control = ProtocolService::new(
+        ControlPlane::new(ServerStatePaths::new(&state)),
+        crate::environment_support::seeded_resolver(&state),
+    );
+    start_with_services(ApiServices {
+        control: Some(Arc::new(control)),
+        branch_lister: Some(lister),
+        ..ApiServices::default()
+    })
     .await
     .expect("start the server")
 }

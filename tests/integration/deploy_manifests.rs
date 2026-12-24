@@ -369,37 +369,37 @@ fn the_rancher_profile_fits_a_quota_without_a_limit_range() {
         ] {
             let of = |resources: &serde_json::Value| amount(&resources[kind][resource]);
             let server = of(&profile["server"]["resources"]);
-            let catalog = of(&profile["server"]["catalogInit"]["resources"]);
+            let init = of(&profile["server"]["secretsInit"]["resources"]);
             let controller = of(&profile["controller"]["resources"]);
-            assert!(catalog <= server, "{kind}.{resource} of catalog");
+            assert!(init <= server, "{kind}.{resource} of the init container");
             let sum = server + controller + task.as_u64().unwrap();
             assert!(sum <= quota, "{kind}.{resource}: {sum} of {quota}");
         }
     }
-    let catalog = &defaults["server"]["catalogInit"]["resources"];
+    let init = &defaults["server"]["secretsInit"]["resources"];
     let server = &defaults["server"]["resources"];
     for pointer in ["/requests/cpu", "/requests/memory", "/limits/memory"] {
         let of = |resources: &serde_json::Value| amount(resources.pointer(pointer).unwrap());
-        assert!(of(catalog) <= of(server), "{pointer} of catalog");
+        assert!(of(init) <= of(server), "{pointer} of the init container");
     }
 }
 
 /// `helm upgrade --reuse-values` from an older release brings no
-/// `server.catalogInit`, so the template has its own copy of the defaults.
+/// `server.secretsInit`, so the template has its own copy of the defaults.
 #[test]
-fn the_catalog_fallback_of_the_template_is_the_default_of_the_chart() {
+fn the_init_fallback_of_the_template_is_the_default_of_the_chart() {
     let chart =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("deploy/helm/narsor-instance");
     let read = |file: &str| std::fs::read_to_string(chart.join(file)).unwrap();
     let helpers = read("templates/_helpers.tpl");
     let fallback = helpers
-        .split_once("{{- define \"narsor-instance.catalogInitDefaults\" -}}")
+        .split_once("{{- define \"narsor-instance.secretsInitDefaults\" -}}")
         .and_then(|(_, rest)| rest.split_once("{{- end -}}"))
         .expect("the fallback")
         .0;
     let fallback: serde_json::Value = serde_yaml::from_str(fallback).unwrap();
     let values: serde_json::Value = serde_yaml::from_str(&read("values.yaml")).unwrap();
-    assert_eq!(fallback, values["server"]["catalogInit"]["resources"]);
+    assert_eq!(fallback, values["server"]["secretsInit"]["resources"]);
 }
 
 /// `helm template` of the instance chart with `values`: its output, or
@@ -503,15 +503,23 @@ fn the_chart_renders_the_owner_rule_only_with_a_value_and_never_with_an_owner_su
 }
 
 /// The controller Deployment, which every upgrade renders again, carries
-/// the runtime bundle of the release; the seeded catalogue, which an
-/// upgrade never changes, has no `runtime.yaml` (KTD6).
+/// the runtime bundle of the release. The chart holds no catalogue, also
+/// with the values of a release that seeded one.
 #[test]
-fn the_chart_takes_the_runtime_bundle_of_the_release_and_seeds_no_runtime_catalogue() {
+fn the_chart_takes_the_runtime_bundle_of_the_release_and_holds_no_catalogue() {
     let Some(first) = helm_template(&chart_values("1.4.0")) else {
         eprintln!("skipping: `helm` is not on PATH");
         return;
     };
-    let upgraded = helm_template(&chart_values("1.5.0")).unwrap();
+    let mut reused = chart_values("1.5.0");
+    merge(
+        &mut reused,
+        &serde_json::json!({
+            "server": {"catalogInit": {"resources": {"limits": {"cpu": "1"}}}},
+            "catalog": {"files": {"profile-default.yaml": "version: 1"}},
+        }),
+    );
+    let upgraded = helm_template(&reused).unwrap();
     for (version, rendered) in [("1.4.0", first), ("1.5.0", upgraded)] {
         let rendered = rendered.expect("the chart renders");
         let documents: Vec<serde_json::Value> = serde_yaml::Deserializer::from_str(&rendered)
@@ -526,8 +534,10 @@ fn the_chart_takes_the_runtime_bundle_of_the_release_and_seeds_no_runtime_catalo
                 .find(|object| object["kind"] == kind && object["metadata"]["name"] == name)
                 .unwrap_or_else(|| panic!("no {kind} {name}"))
         };
-        let catalog = &object("ConfigMap", "narsor-catalog")["data"];
-        assert!(catalog.get("runtime.yaml").is_none(), "{catalog}");
+        assert!(
+            !rendered.contains("narsor-catalog"),
+            "{version}: {rendered}"
+        );
         assert_eq!(
             controller_env(
                 object("Deployment", "narsor-controller"),
@@ -565,42 +575,37 @@ fn controller_env(deployment: &serde_json::Value, name: &str) -> Option<String> 
         .map(str::to_string)
 }
 
-/// The init scripts that copy the catalogue at every start of the server
-/// Pod: the chart's and the copy in the kind manifest.
-const CATALOG_INIT_SCRIPTS: [&str; 2] = [
-    "deploy/helm/narsor-instance/files/catalog-init.sh",
-    "deploy/kind/server.yaml",
-];
-
-/// The copies of the catalog sets live in `{catalog}/sets/` on the server's
-/// volume and must survive a restart: an init script removes only named
-/// folders below the catalogue root, never `sets` and never the root itself.
+/// The worker refuses a secrets directory that others can open.
 #[test]
-fn the_catalog_init_scripts_never_remove_the_catalog_sets_or_the_catalog_root() {
-    for script in CATALOG_INIT_SCRIPTS {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(script);
-        let text = std::fs::read_to_string(&path)
-            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-        let removed: Vec<&str> = text
-            .lines()
-            .map(str::trim)
-            .filter(|line| line.starts_with("rm "))
-            .flat_map(|line| line.split_whitespace().skip(1))
-            .filter(|word| !word.starts_with('-'))
-            .map(|word| word.trim_matches('"'))
-            .collect();
+fn the_init_script_of_the_chart_makes_the_secrets_of_the_automations_private() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let root = std::env::temp_dir().join(format!("narsor-init-{}", uuid::Uuid::new_v4()));
+    let (seed, secrets) = (root.join("seed"), root.join("run/secrets"));
+    // As a Secret volume shows its keys: a link to a file in a hidden folder.
+    std::fs::create_dir_all(seed.join("..data")).unwrap();
+    std::fs::write(seed.join("..data/gitlab-token"), "t0ken").unwrap();
+    std::os::unix::fs::symlink("..data/gitlab-token", seed.join("gitlab-token")).unwrap();
 
-        assert!(!removed.is_empty(), "{script}: no rm line found");
-        for target in removed {
-            let folder = target.strip_prefix("$root/").unwrap_or_else(|| {
-                panic!("{script}: '{target}' is not a folder below the catalogue root")
-            });
-            assert!(
-                !folder.is_empty()
-                    && !folder.contains(['/', '*', '?', '.', '$'])
-                    && folder != "sets",
-                "{script}: removes '{target}'"
-            );
-        }
-    }
+    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("deploy/helm/narsor-instance/files/observer-secrets.sh");
+    let status = std::process::Command::new("sh")
+        .arg("-e")
+        .arg(script)
+        .env("NARSOR_SEED_SECRETS", &seed)
+        .env("NARSOR_SECRETS_DIR", &secrets)
+        .status()
+        .unwrap();
+
+    assert!(status.success());
+    let mode = |path: &std::path::Path| {
+        std::fs::symlink_metadata(path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777
+    };
+    let copy = secrets.join("gitlab-token");
+    assert_eq!((mode(&secrets), mode(&copy)), (0o700, 0o600));
+    assert_eq!(std::fs::read_to_string(copy).unwrap(), "t0ken");
+    std::fs::remove_dir_all(&root).unwrap();
 }

@@ -108,11 +108,11 @@ The published bundle (`narsor-runtime`) holds **statically linked** Narsor
 binaries (musl) and no harness. Because they bring no libc dependency, any
 task base image that meets the contract below works, whether it uses glibc
 of any version or musl (Alpine). A harness (Claude Code, Codex, …) is not
-part of any published image; bring it in your task image.
+part of any Narsor image; bring it in your task image.
 
 ## The task base image
 
-The main container runs the published image of `runtime-runner` (see [The runtime images](../user/task-image.md)) with its command replaced
+The main container runs the approved image of `runtime-runner` (see [The runtime images](../user/task-image.md)) with its command replaced
 by `/opt/narsor/bin/narsor-runner`. The runner checks the contract before any
 work and reports a readable `base_image_contract` problem otherwise:
 
@@ -121,7 +121,7 @@ work and reports a readable `base_image_contract` problem otherwise:
   `ssh` too when a task clones a repository over SSH (see
   [Git access](../user/catalogue.md#git-access));
 * runs as **non-root** — by default uid/gid 1000 (`run_as_user`,
-  `run_as_group`, `fs_group`). The published image must be built for
+  `run_as_group`, `fs_group`). The task image must be built for
   `run_as_user:run_as_group`: a build takes the user from the controller,
   and a controller refuses an image built for another user;
 * `/etc/passwd` has an entry for the task uid and `/etc/group` one for its

@@ -70,10 +70,8 @@ impl ControllerStatePaths {
         self.dir.join("credential.lock")
     }
 
-    /// `controller-id`: the [`CONTROLLER_LABEL`] value of the images this
-    /// controller builds (KTD8).
-    ///
-    /// [`CONTROLLER_LABEL`]: super::container::image::CONTROLLER_LABEL
+    /// `controller-id`: what tells the automation worker of this controller
+    /// from that of another one on the same daemon.
     pub fn controller_id_file(&self) -> PathBuf {
         self.dir.join("controller-id")
     }

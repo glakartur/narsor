@@ -12,7 +12,7 @@ use std::process::{Child, Command};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use narsor_catalog::sets::{GitSetFetcher, SetGitFiles};
+use narsor_catalog::sets::GitSetFetcher;
 use narsor_catalog_client::images::{Connect, EngineSettings, LocalEngine};
 use narsor_catalog_client::{
     unsent_images, CatalogueClient, CatalogueServer, ClientOptions, Error, FetcherFor, JobResult,
@@ -63,8 +63,7 @@ fn program(program: PathBuf) -> Connect {
 
 /// For a folder without catalog sets.
 fn no_fetch() -> FetcherFor {
-    let files = SetGitFiles::under(Path::new("/nonexistent"));
-    Arc::new(move |_, _| Arc::new(GitSetFetcher::for_local_tests(files.clone())))
+    Arc::new(|_, _| Arc::new(GitSetFetcher::for_local_tests()))
 }
 
 /// A computer of the owner with the real image engine.
@@ -394,11 +393,8 @@ async fn a_shutdown_ends_a_fetch_from_a_host_that_does_not_answer() {
     let host = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = host.local_addr().unwrap().port();
     let home = root.0.join("a");
-    let git_files = home.join("git");
-    let fetcher: FetcherFor = Arc::new(move |_, cancel| {
-        let files = SetGitFiles::under(&git_files);
-        Arc::new(GitSetFetcher::new(files).cancelled_by(cancel))
-    });
+    let fetcher: FetcherFor =
+        Arc::new(|_, cancel| Arc::new(GitSetFetcher::for_local_tests().cancelled_by(cancel)));
     let settings = EngineSettings::default();
     let connect = always(&Arc::new(FakeDocker::new()));
     let owner = Computer::new(home, instance, settings, connect, fetcher);

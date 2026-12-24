@@ -303,7 +303,8 @@ pub const REMOVED_FLAT_KEYS: [&str; 3] =
 
 /// Keys of the tree that were removed: ignored, never refused. Those of
 /// [`REPLACED_KEYS`] also give a startup warning.
-pub const REMOVED_KEYS: [&str; 5] = [
+pub const REMOVED_KEYS: [&str; 6] = [
+    "server.catalog",
     "server.defaults.backend",
     "server.bootstrap_enrollment.backend",
     "controller.local.docker.update_interval",
@@ -314,10 +315,13 @@ pub const REMOVED_KEYS: [&str; 5] = [
 /// Removed keys of the tree that another setting replaces, with that
 /// setting: a configuration that still sets one gets a startup warning that
 /// names the replacement.
-pub const REPLACED_KEYS: [(&str, SettingKey); 1] = [(
-    "controller.local.docker.update_interval",
-    SettingKey::ClientImageCheckInterval,
-)];
+pub const REPLACED_KEYS: [(&str, SettingKey); 2] = [
+    ("server.catalog", SettingKey::ClientCatalog),
+    (
+        "controller.local.docker.update_interval",
+        SettingKey::ClientImageCheckInterval,
+    ),
+];
 
 /// Whether the dotted path `path` is a section that holds only removed
 /// keys now (`controller.local.docker`): read, so the removed keys in it are
@@ -348,10 +352,6 @@ pub enum SettingKey {
     GlobalRoot,
     /// The logging level, when `RUST_LOG` does not say otherwise.
     LogLevel,
-    /// Where the workflow definitions and the repository registry are read
-    /// from. Shareable between processes, and mountable read-only. Relative
-    /// to `global.root` unless absolute.
-    CatalogDir,
     /// The state root: every binary keeps its state in a directory of its
     /// own below it (`narsor-server/`, `narsor-controller-local/`, …).
     /// Relative to `global.root` unless absolute.
@@ -512,8 +512,8 @@ pub enum SettingKey {
     /// `NARSOR_SERVER` names one; empty is the local daemon.
     ClientServer,
     /// The owner's catalogue folder on this computer, which a client compares
-    /// with the approved catalogue of the instance; not set: the folder that
-    /// `server.catalog` names.
+    /// with the approved catalogue of the instance. Relative to `global.root`
+    /// unless absolute.
     ClientCatalog,
     /// How often a client checks the task image for updates at most;
     /// `off` (or `none`) turns the automatic check off.
@@ -532,10 +532,9 @@ pub enum SettingKey {
 impl SettingKey {
     /// Every setting, in the order `config show` prints them: grouped by
     /// section, in the order of [`Section::ALL`].
-    pub const ALL: [SettingKey; 61] = [
+    pub const ALL: [SettingKey; 60] = [
         SettingKey::GlobalRoot,
         SettingKey::LogLevel,
-        SettingKey::CatalogDir,
         SettingKey::StateDir,
         SettingKey::WorkDir,
         SettingKey::AgentHarness,
@@ -597,10 +596,9 @@ impl SettingKey {
     ];
 
     /// The directories that are joined to `global.root` when they are
-    /// relative: the three of the server and the catalogue folder of the
+    /// relative: the two of the server and the catalogue folder of the
     /// clients.
-    pub const ROOTS: [SettingKey; 4] = [
-        SettingKey::CatalogDir,
+    pub const ROOTS: [SettingKey; 3] = [
         SettingKey::StateDir,
         SettingKey::WorkDir,
         SettingKey::ClientCatalog,
@@ -614,7 +612,6 @@ impl SettingKey {
         match self {
             SettingKey::GlobalRoot => "global.root",
             SettingKey::LogLevel => "global.log_level",
-            SettingKey::CatalogDir => "server.catalog",
             SettingKey::StateDir => "server.state",
             SettingKey::WorkDir => "server.work",
             SettingKey::AgentHarness => "server.agent_harness",
@@ -708,12 +705,11 @@ impl SettingKey {
             | SettingKey::UsageWaitMargin
             | SettingKey::WebImageCheck
             | SettingKey::ClientServer
-            | SettingKey::ClientCatalog
             | SettingKey::ClientImageCheckInterval
             | SettingKey::ClientImageRegistry
             | SettingKey::ClientImageEngine => return None,
             SettingKey::LogLevel => "log_level",
-            SettingKey::CatalogDir => "catalog_dir",
+            SettingKey::ClientCatalog => "catalog_dir",
             SettingKey::StateDir => "state_dir",
             SettingKey::WorkDir => "work_dir",
             SettingKey::AgentHarness => "agent_harness",
@@ -794,7 +790,6 @@ impl SettingKey {
         match self {
             SettingKey::GlobalRoot
             | SettingKey::LogLevel
-            | SettingKey::CatalogDir
             | SettingKey::StateDir
             | SettingKey::WorkDir
             | SettingKey::AgentHarness
@@ -864,17 +859,13 @@ impl SettingKey {
     /// on for every command at once and make `tui` create a data directory and
     /// a log file on every run — a change of behaviour no requirement asks for.
     ///
-    /// The catalogue is `.`, the root itself (R23). The state and work
-    /// roots are `state` and `work` below it (KTD6): every binary keeps its
-    /// own directory below them, apart from the catalogue.
+    /// The catalogue folder, the state root and the work root are `catalog`,
+    /// `state` and `work` below the root (KTD6), so that nothing but the
+    /// catalogue is in the folder that an approval sends.
     pub fn built_in(self) -> SettingValue {
         match self {
             SettingKey::GlobalRoot => SettingValue::Path(PathBuf::from(DEFAULT_ROOT)),
-            // Resolution takes the value of `server.catalog` when nothing sets
-            // the folder of the clients (`crate::config::resolve`).
-            SettingKey::CatalogDir | SettingKey::ClientCatalog => {
-                SettingValue::Path(PathBuf::from("."))
-            }
+            SettingKey::ClientCatalog => SettingValue::Path(PathBuf::from("catalog")),
             SettingKey::StateDir => SettingValue::Path(PathBuf::from("state")),
             SettingKey::WorkDir => SettingValue::Path(PathBuf::from("work")),
             SettingKey::AgentHarness => SettingValue::Text(CLAUDE_CODE.to_string()),
@@ -1190,15 +1181,13 @@ mod tests {
     }
 
     #[test]
-    fn the_built_in_roots_put_state_and_work_below_the_root() {
-        // R23: the root is ./.narsor and the catalogue is the root itself;
-        // KTD6: state and work are directories of their own below it.
+    fn the_built_in_directories_are_each_a_folder_of_their_own_below_the_root() {
         assert_eq!(
             SettingKey::GlobalRoot.built_in(),
             SettingValue::Path(PathBuf::from("./.narsor"))
         );
         for (directory, expected) in [
-            (SettingKey::CatalogDir, "."),
+            (SettingKey::ClientCatalog, "catalog"),
             (SettingKey::StateDir, "state"),
             (SettingKey::WorkDir, "work"),
         ] {

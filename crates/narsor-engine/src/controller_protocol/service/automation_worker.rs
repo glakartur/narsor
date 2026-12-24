@@ -291,7 +291,7 @@ impl ProtocolService {
             return Ok(None);
         }
         let catalogue = self.catalogue();
-        let Some(published) = self.image_record(&catalogue, RuntimeKind::Automation)? else {
+        let Some(published) = catalogue.image(RuntimeKind::Automation) else {
             return Ok(None);
         };
         Ok(Some(WantedAutomationWorker {
@@ -422,16 +422,10 @@ impl ProtocolService {
             WorkerSite::Server => self.automation_worker.server_problem.clone(),
             WorkerSite::Nowhere => Some(NO_CAPABLE_CONTROLLER.to_string()),
             WorkerSite::Controller(controller) => {
-                match self.image_record(catalogue, RuntimeKind::Automation) {
-                    Ok(None) => Some(AUTOMATION_RUNTIME_MISSING.to_string()),
-                    Ok(Some(published)) => {
-                        hold_of_worker(&published.record, claim?.body.as_ref(), controller)
-                    }
-                    Err(error) => {
-                        tracing::warn!(%error, "automations: cannot read the published runtime");
-                        None
-                    }
-                }
+                let Some(published) = catalogue.image(RuntimeKind::Automation) else {
+                    return Some(AUTOMATION_RUNTIME_MISSING.to_string());
+                };
+                hold_of_worker(&published.record, claim?.body.as_ref(), controller)
             }
         }
     }

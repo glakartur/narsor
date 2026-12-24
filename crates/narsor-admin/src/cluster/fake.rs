@@ -111,7 +111,7 @@ const ADMISSION_DENIAL: &str =
     "admission webhook \"validate.kyverno.svc-fail\" denied the request: refused by policy";
 
 /// The objects the instance chart renders for `values`: the seeded
-/// ConfigMaps and the two Deployments, in the chart's shape. A `null` in
+/// ConfigMap and the two Deployments, in the chart's shape. A `null` in
 /// `values` removes a default, as in Helm.
 fn rendered(values: &Value, contract: &FakeContract) -> Vec<Value> {
     let storage_class = values["storageClass"].as_str().unwrap_or("narsor-delete");
@@ -141,9 +141,9 @@ fn rendered(values: &Value, contract: &FakeContract) -> Vec<Value> {
             }}},
         })
     };
-    let catalog = container(
-        "catalog",
-        &values["server"]["catalogInit"],
+    let secrets = container(
+        "observer-secrets",
+        &values["server"]["secretsInit"],
         json!({
             "requests": {"cpu": "50m", "memory": "64Mi"},
             "limits": {"cpu": "250m", "memory": "128Mi"},
@@ -168,12 +168,7 @@ fn rendered(values: &Value, contract: &FakeContract) -> Vec<Value> {
             "metadata": {"name": "narsor-controller-config"},
             "data": {"backend.yaml": backend},
         }),
-        json!({
-            "kind": "ConfigMap",
-            "metadata": {"name": "narsor-catalog"},
-            "data": {"profile-default.yaml": "version: 1\n"},
-        }),
-        deployment("narsor-server", vec![catalog], server),
+        deployment("narsor-server", vec![secrets], server),
         deployment("narsor-controller", Vec::new(), controller),
     ]
 }

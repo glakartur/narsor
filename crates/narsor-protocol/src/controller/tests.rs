@@ -5,15 +5,15 @@ use super::{usage_window_length, HarnessUsageReport, UsageLimit, UsageStatus};
 use super::{
     AttentionItem, AttentionKind, ConductorReadQuery, ControllerListResponse, ControllerView,
     ConversationPageQuery, ConversationUnavailableReason, CreateEnrollmentRequest,
-    CreateRepositoryRequest, CreateTaskRequest, EnrollmentResponse, ExecutionEventsQuery,
-    ExecutionEventsResponse, ExecutionEventsSource, Freshness, InputStatus, InputView,
-    LaunchRequest, MoveTaskRequest, MoveTaskTarget, Observation, ObservationView, ObservedSummary,
-    OperatorCommand, OperatorCommandStatus, OperatorCommandView, OwnerCommand, OwnerCommandRequest,
-    QueueReason, QueueView, RepositoryListResponse, RepositoryView, ResourceIdentity,
-    ResourceProfileRequest, RunnerState, SubmitInputRequest, SubmitInputResponse,
-    SubmitOperatorCommandRequest, SubmitOperatorCommandResponse, TaskDefaultHarness,
-    TimelineResponse, ValidateWorkflowRequest, ValidateWorkflowResponse, WorkflowInputType,
-    WorkflowInputView, WorkflowListResponse, WorkflowSource, WorkflowView, WorkspaceRequest,
+    CreateTaskRequest, EnrollmentResponse, ExecutionEventsQuery, ExecutionEventsResponse,
+    ExecutionEventsSource, Freshness, InputStatus, InputView, LaunchRequest, MoveTaskRequest,
+    MoveTaskTarget, Observation, ObservationView, ObservedSummary, OperatorCommand,
+    OperatorCommandStatus, OperatorCommandView, OwnerCommand, OwnerCommandRequest, QueueReason,
+    QueueView, RepositoryListResponse, RepositoryView, ResourceIdentity, ResourceProfileRequest,
+    RunnerState, SubmitInputRequest, SubmitInputResponse, SubmitOperatorCommandRequest,
+    SubmitOperatorCommandResponse, TaskDefaultHarness, TimelineResponse, ValidateWorkflowRequest,
+    ValidateWorkflowResponse, WorkflowInputType, WorkflowInputView, WorkflowListResponse,
+    WorkflowSource, WorkflowView, WorkspaceRequest,
 };
 
 #[test]
@@ -433,13 +433,6 @@ fn workflow_input_keeps_the_wire_type_field_and_snake_case_value() {
     assert_eq!(value["type"], "integer");
     assert_eq!(value["required"], true);
     assert!(value.get("input_type").is_none());
-}
-
-#[test]
-fn repository_request_refuses_unknown_fields() {
-    let value =
-        serde_json::json!({"id":"repo","remote":"https://example.test/r.git","secret":"no"});
-    assert!(serde_json::from_value::<CreateRepositoryRequest>(value).is_err());
 }
 
 #[test]

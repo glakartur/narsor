@@ -3,7 +3,7 @@
 //! | Entry | Access ([`ListingAccess`]) |
 //! | --- | --- |
 //! | registered by the owner | the server user's own git setup: configuration, credential helpers, SSH config, keys and agent |
-//! | named by a shared catalog set | none of it: a private HOME, Narsor's isolated SSH command, the server's set known-hosts file |
+//! | named by a shared catalog set | none of it: a private HOME, Narsor's isolated SSH command, a known-hosts file of Narsor's own |
 //!
 //! A set entry was written by the set's author, not by the owner, so its
 //! remote must not reach the server user's own logins. A remote that git
@@ -46,12 +46,11 @@ pub enum ListingAccess {
     /// None of it, for a repository a shared catalog set named: HOME is
     /// `home`, git speaks only `https` and `ssh`, and `ssh` uses no SSH
     /// config, agent or key of the user. Host keys are checked against
-    /// `known_hosts`, the server's set file, and a new host is recorded
-    /// there.
+    /// `known_hosts`, and a new host is recorded there.
     Pinned {
         /// A HOME that holds nothing of the user's.
         home: PathBuf,
-        /// The server's known-hosts file of the set fetch.
+        /// The known-hosts file of these listings.
         known_hosts: PathBuf,
     },
 }

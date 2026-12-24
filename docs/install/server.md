@@ -127,10 +127,10 @@ token source (see [Tokens](../user/connecting.md#tokens)) and
 `narsor-cli auth claim '<claim-code>'`. To give the installation to a known
 person without a code, see [The owner](../operations/server.md#the-owner).
 
-## 4. Publish the task image
+## 4. Approve the catalogue
 
-The server has no task image yet. A new task waits in the queue until you
-publish one. The controller on the VM runs tasks in its own Docker daemon,
+The server has no catalogue yet. It refuses a new task until you approve one,
+with the image that the tasks run in. The controller on the VM runs tasks in its own Docker daemon,
 so an image that you build on your own computer goes through a registry
 that the VM's Docker can pull from. On your computer, with the frontend,
 Docker or Podman and a login to that registry, set the registry in the
@@ -158,7 +158,7 @@ Automations of the catalogue need the observer worker, which is off by
 default. Turn it on as [The observer worker](../operations/observer-worker.md)
 describes. The scripts run in the image of `runtime-automation`: add that file to
 your catalogue and approve it as in step 4. The scripts wait until this image
-is published and every secret of its
+is approved and every secret of its
 components has a value on the VM.
 
 ## 6. Connect your other computers

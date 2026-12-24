@@ -19,7 +19,6 @@
 //! [`narsor_engine::auth::gate::require_owner`]: the process token in trusted mode,
 //! the installation owner's OIDC token in network mode (U7).
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::extract::{Extension, State};
@@ -39,7 +38,6 @@ use narsor_engine::api::dto::{
     HarnessSelectionSnapshot, RequestErrorResponse, SetHarnessSelectionRequest, StartTaskRequest,
     StartTaskResponse,
 };
-use narsor_engine::catalogue::{CatalogueHandle, LiveCatalogue};
 use narsor_engine::controller_protocol::{ProtocolError, ProtocolService};
 use narsor_engine::domain::catalog_set::{Lookup, SetItemKind};
 use narsor_engine::domain::TaskId;
@@ -52,7 +50,6 @@ use narsor_engine::persistence::{
 };
 use narsor_engine::registry::{BranchLister, GitBranchLister};
 use narsor_engine::tasks::{self, TaskError};
-use narsor_engine::workflows::WorkflowResolver;
 use narsor_protocol::controller::CatalogueRefusal;
 
 mod control;
@@ -60,17 +57,11 @@ pub mod internal;
 
 #[derive(Clone)]
 struct AppState {
-    /// The active catalogue: every read goes through a snapshot of it.
-    catalogue: Arc<dyn CatalogueHandle>,
     /// The approved versions, for the approval routes.
     catalogue_store: Option<Arc<CatalogueStore>>,
-    /// `server.catalog`, only for the routes that change a repository entry.
-    catalog_dir: PathBuf,
     harness_selector: Option<Arc<DefaultHarnessSelector>>,
     control: Option<Arc<narsor_engine::controller_protocol::ProtocolService>>,
     local_launch: Option<Arc<CatalogLaunchResolver>>,
-    /// The shared catalog sets `/control/v1/catalog-sets` lists and updates.
-    catalog_sets: Option<Arc<crate::catalog_sets::CatalogSets>>,
     /// Whether this is the trusted local daemon: only it serves the files
     /// of its own disk to its owner (U6).
     local: bool,
@@ -83,9 +74,9 @@ struct AppState {
 /// Builds the router of a server with one listener: [`public_router`] plus
 /// the observer routes (with a control plane). It serves no `/internal/v1`
 /// route.
-pub fn router(auth: OwnerAuth, catalog_dir: PathBuf, services: ApiServices) -> Router {
+pub fn router(auth: OwnerAuth, services: ApiServices) -> Router {
     let control = services.control.clone();
-    let mut router = public_router(auth, catalog_dir, services);
+    let mut router = public_router(auth, services);
     if let Some(control) = control {
         router = router.merge(protocol_http::observer_routes(control));
     }
@@ -140,33 +131,18 @@ pub fn local_controller_router(control: Option<Arc<ProtocolService>>) -> Router 
 /// controller outside the cluster reaches its control plane through the
 /// public URL (docs/operations/server.md, "A computer as a backend"). The
 /// observer routes are not here: see [`router`] and [`internal_router`].
-///
-/// `catalog_dir` is the daemon's own catalogue
-/// (`config::Resolved::catalog_dir`): what the routes read when `services`
-/// has no catalogue handle, and what they change.
-pub fn public_router(auth: OwnerAuth, catalog_dir: PathBuf, services: ApiServices) -> Router {
+pub fn public_router(auth: OwnerAuth, services: ApiServices) -> Router {
     let control = services.control.clone();
     let local = matches!(auth, OwnerAuth::Trusted { .. });
     let state = AppState {
-        catalogue: match &services.catalogue {
-            Some(store) => Arc::clone(store) as Arc<dyn CatalogueHandle>,
-            None => {
-                let workflows = services
-                    .workflows
-                    .unwrap_or_else(|| WorkflowResolver::new(&catalog_dir));
-                Arc::new(LiveCatalogue::new(&catalog_dir, workflows))
-            }
-        },
         catalogue_store: services.catalogue,
         local,
         connection_name: services
             .connection_name
             .unwrap_or_else(|| if local { "local" } else { "remote" }.to_string()),
-        catalog_dir,
         harness_selector: services.harness_selector,
         control: control.clone(),
         local_launch: services.local_launch,
-        catalog_sets: services.catalog_sets,
         branch_lister: services
             .branch_lister
             .unwrap_or_else(|| Arc::new(GitBranchLister::default())),
@@ -418,6 +394,10 @@ async fn post_start_task(
         message: error.to_string(),
     };
     let catalogue = launch.catalogue();
+    catalogue.approved().map_err(|error| ApiError::Refused {
+        code: error.code(),
+        message: error.to_string(),
+    })?;
     let workflow = catalogue
         .resolve_reference(SetItemKind::Workflow, &body.workflow, Lookup::Request)
         .map_err(invalid_reference)?;

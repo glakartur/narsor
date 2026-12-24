@@ -408,7 +408,7 @@ impl Check<'_> {
 
     fn workflows(&mut self) {
         // Without the user directory: only what is approved counts.
-        let resolver = WorkflowResolver::with_user_dir(self.root, None);
+        let resolver = WorkflowResolver::new(self.root);
         for (name, file) in self.items_of(ItemKind::Workflow) {
             let resolved = match resolver.resolve_name(&name) {
                 Ok(resolved) => resolved,

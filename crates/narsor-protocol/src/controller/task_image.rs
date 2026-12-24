@@ -80,13 +80,6 @@ impl FromStr for RuntimeKind {
 /// The only format of [`TaskImageRecord`] this build reads and writes.
 pub const TASK_IMAGE_RECORD_VERSION: u32 = 1;
 
-/// The error code of a `PUT` of a record ([`RuntimeKind::control_route`]) whose
-/// `expected_generation` is not the generation of the stored record.
-pub const TASK_IMAGE_GENERATION_CONFLICT_CODE: &str = "task_image_generation_conflict";
-
-/// The error code of a `PUT` whose record is refused by the validation.
-pub const TASK_IMAGE_INVALID_CODE: &str = "task_image_invalid";
-
 /// The task image as a build produced it: what a client publishes and what
 /// the controllers run. Unknown fields are refused, and a record with a
 /// `version` other than [`TASK_IMAGE_RECORD_VERSION`] is refused by the
@@ -119,39 +112,23 @@ pub struct TaskImageRecord {
     pub definition_hash: String,
 }
 
-/// A stored [`TaskImageRecord`] with what the server adds when it accepts
-/// it.
+/// A [`TaskImageRecord`] of the active catalogue with its version.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PublishedTaskImage {
-    /// Assigned by the server; one higher with every publication. A
-    /// publication names the generation it was based on
-    /// ([`PublishTaskImageRequest::expected_generation`]).
+    /// The number of the catalogue version that has the record.
     pub generation: u64,
-    /// When the server accepted the record.
+    /// When that version became active.
     pub published_at: DateTime<Utc>,
-    /// The record as published.
+    /// The record as approved.
     pub record: TaskImageRecord,
 }
 
-/// `PUT` of a runtime's record: publish it. The server refuses it
-/// with [`TASK_IMAGE_GENERATION_CONFLICT_CODE`] when the stored record's
-/// generation is not `expected_generation` (`None`: no record is stored
-/// yet), so a build based on an older record never replaces a newer one.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PublishTaskImageRequest {
-    /// The generation of the record the build compared against.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub expected_generation: Option<u64>,
-    /// The record to publish.
-    pub record: TaskImageRecord,
-}
-
-/// `GET` of a runtime's record: the published record and where a new build
+/// `GET` of a runtime's record: the approved record and where a new build
 /// must go.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskImageStatus {
-    /// The published record; `None` before the first publication.
+    /// The record; `None` when the active catalogue has no image for the
+    /// runtime.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub record: Option<PublishedTaskImage>,
     /// What the controller of the instance can run; `None` while no
@@ -438,27 +415,24 @@ mod tests {
     }
 
     #[test]
-    fn a_publish_request_round_trips_and_refuses_unknown_fields() {
-        let body = serde_json::json!({ "expected_generation": 3, "record": record_json() });
-        let request: PublishTaskImageRequest = serde_json::from_value(body.clone()).unwrap();
-        assert_eq!(request.expected_generation, Some(3));
+    fn a_record_round_trips_and_refuses_unknown_fields() {
+        let body = record_json();
+        let record: TaskImageRecord = serde_json::from_value(body.clone()).unwrap();
         assert_eq!(
-            request.record.user,
+            record.user,
             ImageUser {
                 uid: 1000,
                 gid: 1000
             }
         );
-        assert_eq!(serde_json::to_value(&request).unwrap(), body);
+        assert_eq!(serde_json::to_value(&record).unwrap(), body);
 
         let mut extra_top = body.clone();
-        extra_top["force"] = true.into();
-        let mut extra_record = body.clone();
-        extra_record["record"]["bundle"] = "x".into();
+        extra_top["bundle"] = "x".into();
         let mut extra_component = body;
-        extra_component["record"]["components"][0]["built"] = "x".into();
-        for refused in [extra_top, extra_record, extra_component] {
-            let error = serde_json::from_value::<PublishTaskImageRequest>(refused).unwrap_err();
+        extra_component["components"][0]["built"] = "x".into();
+        for refused in [extra_top, extra_component] {
+            let error = serde_json::from_value::<TaskImageRecord>(refused).unwrap_err();
             assert!(error.to_string().contains("unknown field"), "{error}");
         }
     }

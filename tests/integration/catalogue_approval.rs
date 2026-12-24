@@ -17,19 +17,17 @@ use futures::future::BoxFuture;
 use narsor_api_client::api::{ApiClient, CatalogueWriteError, ClientError, TokenSource};
 use narsor_catalog::digest::sha256_hex;
 use narsor_catalog::manifest::{content_digest, version_id};
-use narsor_catalog::sets::{FetchError, GitSetFetcher, SetFetcher, SetGitFiles};
+use narsor_catalog::sets::{FetchError, GitSetFetcher, SetFetcher};
 use narsor_catalog_client::images::{Built, EngineError, ImageEngine, RuntimeWork, Upstream, Work};
 use narsor_catalog_client::{
     BaseView, CatalogueClient, CatalogueServer, Choice, ClientOptions, ConsentId, ConsentKind,
     Error, ItemDifference, JobResult, Overview, Prompts, Proposal, Selection,
 };
 use narsor_docker::task_image::{published_record, BuiltTaskImage};
-use narsor_engine::catalogue::LiveCatalogue;
 use narsor_engine::controller_protocol::{ProtocolConfig, ProtocolService};
 use narsor_engine::launch::{CatalogLaunchResolver, OwnerDefaults, StaticHarnessDefaults};
 use narsor_engine::orchestration::ControlPlane;
 use narsor_engine::persistence::ServerStatePaths;
-use narsor_engine::workflows::WorkflowResolver;
 use narsor_protocol::controller::{
     CatalogueCommitRequest, CatalogueCommitResponse, CatalogueContent, CatalogueFile,
     CatalogueFileBytes, CatalogueManifest, CatalogueStatusResponse, CatalogueVersionId,
@@ -127,14 +125,8 @@ pub(crate) fn docker() -> ImageCapability {
 
 impl Instance {
     pub async fn start(root: PathBuf) -> Arc<Self> {
-        let catalog = root.join("catalog");
-        fs::create_dir_all(&catalog).unwrap();
-        let live = LiveCatalogue::new(
-            catalog.clone(),
-            WorkflowResolver::with_user_dir(&catalog, None),
-        );
         let state = ServerStatePaths::new(root.join("state"));
-        let store = Arc::new(CatalogueStore::open(state.clone(), Arc::new(live)).unwrap());
+        let store = Arc::new(CatalogueStore::open(state.clone()).unwrap());
         let resolver = CatalogLaunchResolver::new(
             store.clone(),
             OwnerDefaults {
@@ -152,7 +144,7 @@ impl Instance {
             catalogue: Some(store),
             ..ApiServices::default()
         };
-        let http = start_with_services(catalog, services).await.unwrap();
+        let http = start_with_services(services).await.unwrap();
         let mut instance = Self::at(root, &format!("http://{}", http.addr()), http.token());
         instance.http = Some(http);
         Arc::new(instance)
@@ -361,22 +353,12 @@ struct LocalFetcher {
 }
 
 impl SetFetcher for LocalFetcher {
-    fn fetch(
-        &self,
-        url: &str,
-        git_ref: Option<&str>,
-        credential_file: Option<&Path>,
-        target: &Path,
-    ) -> Result<String, FetchError> {
+    fn fetch(&self, url: &str, git_ref: Option<&str>, target: &Path) -> Result<String, FetchError> {
         assert_eq!(url, SET_URL);
         let repository = self.repository.as_ref().expect("no fetch is expected");
         *repository.fetches.lock().unwrap() += 1;
         let local = repository.dir.to_str().unwrap();
-        self.git.fetch(local, git_ref, credential_file, target)
-    }
-
-    fn uses_registered_secret(&self) -> bool {
-        false
+        self.git.fetch(local, git_ref, target)
     }
 }
 
@@ -401,7 +383,6 @@ impl Computer {
     ) -> Self {
         let home = root.join(name);
         let engine = Arc::new(Engine::default());
-        let git_files = home.join("git");
         let client = CatalogueClient::new(ClientOptions {
             state_root: home.join("state"),
             folder: home.join("catalog"),
@@ -411,7 +392,7 @@ impl Computer {
             fetcher: Arc::new(move |_, _| {
                 Arc::new(LocalFetcher {
                     repository: repository.clone(),
-                    git: GitSetFetcher::for_local_tests(SetGitFiles::under(&git_files)),
+                    git: GitSetFetcher::for_local_tests(),
                 })
             }),
             local_secrets: None,

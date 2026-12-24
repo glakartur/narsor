@@ -208,7 +208,8 @@ EOF
 
 # 4b. The rendered chart gives the controller its environment settings: the
 # task resources and the task Secret in backend.yaml, the slot limit in the
-# server configuration, no catalogue of its own and no catalogue backend key.
+# server configuration, and no part of the chart holds a catalogue. Values
+# that the chart removed change nothing.
 check_rendered() {
     local rendered="$WORK/rendered-alice.yaml" expected
     local -a template=(helm template narsor-alice deploy/helm/narsor-instance
@@ -216,18 +217,16 @@ check_rendered() {
         --set user=alice --set oidc.issuer=http://127.0.0.1 --set oidc.audience=narsor-api
         --set 'server.trustedProxies={127.0.0.1/32}')
     "${template[@]}" >"$rendered"
-    "${template[@]}" --set server.catalogInit=null | cmp -s - "$rendered" \
-        || fail "the values of a release older than server.catalogInit render another chart"
+    "${template[@]}" --set server.secretsInit=null \
+        --set server.catalogInit.resources.limits.cpu=1 --set 'catalog.files.x\.yaml=old' \
+        | cmp -s - "$rendered" || fail "the values of an older release render another chart"
     for expected in 'max_concurrent_tasks: 2' \
         'task_secret: "narsor-task-secrets"' 'max_task_resources:' 'default_task_resources:' \
         'value: /etc/narsor/controller/backend.yaml'; do
         grep -qF -- "$expected" "$rendered" || fail "the rendered chart has no '$expected'"
     done
-    if grep -qE 'catalog_dir:|mountPath: /etc/narsor/catalog' "$rendered"; then
-        fail "the rendered controller still reads the catalogue from a directory"
-    fi
-    if grep -qE '^  backend-[^:]*\.yaml:' "$rendered"; then
-        fail "the rendered catalogue still has a backend key"
+    if grep -qE 'narsor-catalog|catalog_dir:|/etc/narsor/catalog|^ +catalog:' "$rendered"; then
+        fail "the rendered chart still holds or reads a catalogue"
     fi
     ok "the rendered chart carries the controller's environment settings"
 }
@@ -366,16 +365,14 @@ check_admission() {
 check_seed_kept() {
     local ns=narsor-u-alice seed
     step "Seed kept in $ns"
-    kube -n "$ns" patch configmap narsor-catalog --type merge \
+    kube -n "$ns" patch configmap narsor-controller-config --type merge \
         -p '{"data": {"notes.txt": "edited by the user"}}' >/dev/null
     for seed in false true; do
         helm --kube-context "$CONTEXT" upgrade narsor-alice deploy/helm/narsor-instance \
             -n "$SYSTEM_NS" --reuse-values --set seed="$seed" >/dev/null
-        [[ "$(kube -n "$ns" get configmap narsor-catalog -o jsonpath='{.data.notes\.txt}')" \
-            == "edited by the user" ]] || fail "the catalogue edit is gone after the upgrade with seed=$seed"
-        kube -n "$ns" get configmap narsor-controller-config >/dev/null 2>&1 \
-            || fail "narsor-controller-config is gone after the upgrade with seed=$seed"
-        ok "$ns: the user's catalogue edit survives helm upgrade with seed=$seed"
+        [[ "$(kube -n "$ns" get configmap narsor-controller-config -o jsonpath='{.data.notes\.txt}')" \
+            == "edited by the user" ]] || fail "the user's edit is gone after the upgrade with seed=$seed"
+        ok "$ns: the user's edit survives helm upgrade with seed=$seed"
     done
 }
 

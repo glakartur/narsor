@@ -47,7 +47,7 @@ pub const POD: &str = "narsor-automation-worker";
 pub const COMPONENT: &str = "automation-worker";
 
 /// The Secret with the automations' secrets, one key per secret name. The
-/// owner creates it; the server reads its fetch secrets from it too.
+/// owner creates it.
 pub const SECRETS: &str = "narsor-observer-secrets";
 
 /// Annotation: the pinned image the Pod was created from.

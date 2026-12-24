@@ -320,7 +320,6 @@ fn workflow_source_name(source: WorkflowSource) -> &'static str {
     match source {
         WorkflowSource::BuiltIn => "built-in",
         WorkflowSource::Catalog => "root/catalog",
-        WorkflowSource::User => "user",
     }
 }
 

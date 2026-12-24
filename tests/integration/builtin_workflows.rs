@@ -33,10 +33,6 @@ impl TempRoot {
     fn root_workflows(&self) -> PathBuf {
         self.dir("root/workflows")
     }
-
-    fn user_workflows(&self) -> PathBuf {
-        self.dir("config/narsor/workflows")
-    }
 }
 
 impl Drop for TempRoot {
@@ -46,7 +42,7 @@ impl Drop for TempRoot {
 }
 
 fn resolver(root: &TempRoot) -> WorkflowResolver {
-    WorkflowResolver::with_user_dir(root.root(), Some(root.user_workflows()))
+    WorkflowResolver::new(root.root())
 }
 
 fn write_workflow(directory: &Path, name: &str, body: &str) -> PathBuf {
@@ -267,34 +263,6 @@ fn the_root_directory_shadows_the_builtin() {
 }
 
 #[test]
-fn the_user_directory_shadows_the_builtin_but_loses_to_the_root() {
-    let root = TempRoot::new();
-    write_workflow(
-        &root.user_workflows(),
-        "template.yaml",
-        &marked_definition("from-the-user-directory"),
-    );
-
-    let resolved = resolver(&root)
-        .resolve_name("template")
-        .expect("template resolves");
-    assert_eq!(resolved.origin.label(), "user");
-    assert!(resolved.source.contains("from-the-user-directory"));
-
-    write_workflow(
-        &root.root_workflows(),
-        "template.yaml",
-        &marked_definition("from-the-root"),
-    );
-
-    let resolved = resolver(&root)
-        .resolve_name("template")
-        .expect("template still resolves");
-    assert_eq!(resolved.origin.label(), "root");
-    assert!(resolved.source.contains("from-the-root"));
-}
-
-#[test]
 fn an_unknown_name_lists_the_available_builtin() {
     let root = TempRoot::new();
     let error = resolver(&root)
@@ -304,7 +272,6 @@ fn an_unknown_name_lists_the_available_builtin() {
 
     assert!(message.contains("no-such-workflow"));
     assert!(message.contains(&root.root_workflows().display().to_string()));
-    assert!(message.contains(&root.user_workflows().display().to_string()));
     assert!(message.contains("template"));
 }
 

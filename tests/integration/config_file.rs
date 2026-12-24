@@ -87,7 +87,7 @@ const BINARY_SCOPES: [Scope; 6] = [
 fn a_binary_gets_the_values_of_its_own_sections_only() {
     let values = parse_in(
         "global:\n  log_level: debug\n\
-         server:\n  catalog: /srv/catalog\n  agent_harness: opencode\n  oidc:\n    issuer: https://id.example.com\n\
+         server:\n  state: /srv/state\n  agent_harness: opencode\n  oidc:\n    issuer: https://id.example.com\n\
          web:\n  bind: 127.0.0.1:9000\n",
         Scope::SERVER,
     )
@@ -98,8 +98,8 @@ fn a_binary_gets_the_values_of_its_own_sections_only() {
         Some(&SettingValue::Text("debug".to_string()))
     );
     assert_eq!(
-        values.get(SettingKey::CatalogDir),
-        Some(&SettingValue::Path(PathBuf::from("/srv/catalog")))
+        values.get(SettingKey::StateDir),
+        Some(&SettingValue::Path(PathBuf::from("/srv/state")))
     );
     assert_eq!(
         values.get(SettingKey::AgentHarness),
@@ -115,7 +115,7 @@ fn a_binary_gets_the_values_of_its_own_sections_only() {
         "the web section is not the server's to read"
     );
     assert_eq!(
-        values.get(SettingKey::StateDir),
+        values.get(SettingKey::WorkDir),
         None,
         "absent, not defaulted"
     );

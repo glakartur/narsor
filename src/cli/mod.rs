@@ -125,14 +125,14 @@ pub struct Cli {
 pub enum Command {
     /// Checks a workflow definition and reports every violation at once.
     Validate {
-        /// A YAML file, or the name of a workflow on the search path.
+        /// A YAML file, or the name of a workflow.
         #[arg(value_name = "WORKFLOW")]
         workflow: String,
     },
 
     /// Runs a workflow with the given inputs.
     Run {
-        /// A YAML file, or the name of a workflow on the search path.
+        /// A YAML file, or the name of a workflow.
         #[arg(value_name = "WORKFLOW")]
         workflow: String,
 
@@ -423,8 +423,9 @@ pub enum DaemonCommand {
 
 /// The workflow half of the command line.
 ///
-/// Every one of these honours `server.catalog`, because `{catalog}/workflows`
-/// is one of the directories the resolver searches.
+/// `list` and `show` read the approved catalogue of the instance. `eject`
+/// writes to the owner's folder (`client.catalog`), and the change needs an
+/// approval.
 #[derive(Debug, Subcommand)]
 pub enum WorkflowCommand {
     /// Lists every workflow reachable right now, overrides marked.
@@ -432,18 +433,19 @@ pub enum WorkflowCommand {
 
     /// Prints the YAML that would run, and says on stderr where it came from.
     Show {
-        /// A YAML file, or the name of a workflow on the search path.
+        /// A YAML file, or the name of a workflow.
         #[arg(value_name = "WORKFLOW")]
         workflow: String,
     },
 
-    /// Writes a built-in workflow out as a file that then takes precedence.
+    /// Writes a built-in workflow out as a file of your catalogue folder. It
+    /// takes precedence after an approval (`catalog approve`).
     Eject {
         /// The name of the built-in workflow.
         #[arg(value_name = "NAME")]
         name: String,
 
-        /// Where to write it. Defaults to the user workflow directory.
+        /// Where to write it. Defaults to `workflows/` in your catalogue folder.
         #[arg(long = "to", value_name = "DIRECTORY")]
         to: Option<PathBuf>,
 
@@ -666,7 +668,9 @@ pub async fn run(cli: Cli, config: Resolved) -> i32 {
             };
             commands::input(&config, &flags, &execution_id, answer, file.as_deref()).await
         }
-        Command::Workflow { command } => remote::workflow(command, &target, &state, &flags).await,
+        Command::Workflow { command } => {
+            remote::workflow(command, &target, &config, &state, &flags).await
+        }
         Command::Repo { command } => {
             remote::repo_admin(command, &target, &config, &state, &flags).await
         }

@@ -5,12 +5,12 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use narsor_api_client::api::CatalogueWriteError;
 use narsor_catalog::git::owner::Prompts;
 use narsor_catalog::manifest::{content_digest, content_of};
 use narsor_catalog::registry::{BranchLister, GitBranchLister, ListingAccess, RepositoryRegistry};
-use narsor_catalog::sets::{GitSetFetcher, SetFetcher, SetGitFiles, SetSync, SyncTrigger};
+use narsor_catalog::sets::{GitSetFetcher, SetFetcher, SetSync};
 use narsor_docker::task_image::definition_hash;
 use narsor_protocol::controller::{
     CatalogueCommitRequest, CatalogueContent, CatalogueFileBytes, CatalogueStatusResponse,
@@ -19,7 +19,6 @@ use narsor_protocol::controller::{
 };
 use narsor_shared::config::Resolved;
 use narsor_shared::private_files::PrivateFileLock;
-use narsor_shared::task_image_state::is_due;
 
 use crate::choice::{Choice, Selection};
 use crate::compose::{registrations, set_prefixes, Parts};
@@ -274,10 +273,10 @@ impl CatalogueClient {
                         "no catalog set of the approved catalogue names a repository '{id}'"
                     ))
                 })?;
-            let git = SetGitFiles::under(&situation.store.paths.git_dir());
+            let git_dir = situation.store.paths.git_dir();
             let access = ListingAccess::Pinned {
-                home: git.home,
-                known_hosts: git.known_hosts,
+                home: git_dir.join("git-home"),
+                known_hosts: git_dir.join("known_hosts"),
             };
             // Before git looks at the token: `shutdown` cancels first and
             // then waits here.
@@ -912,7 +911,9 @@ fn fetch_sets(
         return Ok(Vec::new());
     };
     let paths = &situation.store.paths;
-    let sync = SetSync::new(paths.fetched_dir(), fetcher, None, paths.status_dir());
+    let sync = SetSync::new(paths.fetched_dir(), fetcher);
+    // The job lock is held, so what is there is of a client that was killed.
+    sync.store().sweep().map_err(Error::disk)?;
     let read = registrations(&folder.files);
     let mut problems = read.problems.clone();
     if !read.has_problems() {
@@ -938,24 +939,18 @@ fn fetch_sets(
             ));
             continue;
         }
-        let status = sync
-            .sync_one(set, Utc::now(), SyncTrigger::Request)
-            .map_err(Error::disk)?;
-        // Its problem is the stop, which says nothing about the set.
-        if cancel.is_cancelled() && !status.problems.is_empty() {
-            return Err(check_stopped());
-        }
-        if status.problems.is_empty() {
-            situation.store.update(|state| {
+        match sync.sync_one(set, Utc::now()) {
+            Ok(()) => situation.store.update(|state| {
                 state.fetched.insert(prefix.clone(), set.clone());
-            })?;
+            })?,
+            // Its problem is the stop, which says nothing about the set.
+            Err(_) if cancel.is_cancelled() => return Err(check_stopped()),
+            Err(found) => problems.extend(
+                found
+                    .iter()
+                    .map(|problem| format!("the catalog set '{prefix}': {problem}")),
+            ),
         }
-        problems.extend(
-            status
-                .problems
-                .iter()
-                .map(|problem| format!("the catalog set '{prefix}': {problem}")),
-        );
     }
     Ok(problems)
 }
@@ -1418,5 +1413,51 @@ impl Approval {
             }
         }
         Ok((staged, files))
+    }
+}
+
+/// Whether an automatic check is due at `now`: never with the interval
+/// `None` (off), always before the first check, and once `interval` has
+/// passed since `last_check`. A last check in the future (the clock went
+/// back) is due too, so a wrong clock cannot stop the checks.
+fn is_due(
+    now: DateTime<Utc>,
+    last_check: Option<DateTime<Utc>>,
+    interval: Option<Duration>,
+) -> bool {
+    let Some(interval) = interval else {
+        return false;
+    };
+    let Some(last_check) = last_check else {
+        return true;
+    };
+    match (now - last_check).to_std() {
+        Ok(elapsed) => elapsed >= interval,
+        Err(_) => true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_automatic_check_is_due_once_per_interval() {
+        let time = |text: &str| text.parse::<DateTime<Utc>>().unwrap();
+        let last = time("2026-12-18T08:00:00Z");
+        let day = Some(Duration::from_secs(24 * 3600));
+        for (now, last, interval, due) in [
+            ("2026-12-19T08:00:01Z", Some(last), day, true),
+            ("2026-12-18T10:00:00Z", Some(last), day, false),
+            ("2026-12-18T10:00:00Z", None, day, true),
+            ("2027-12-19T08:00:00Z", Some(last), None, false),
+            ("2026-12-17T08:00:00Z", Some(last), day, true),
+        ] {
+            assert_eq!(
+                is_due(time(now), last, interval),
+                due,
+                "{now} {last:?} {interval:?}"
+            );
+        }
     }
 }

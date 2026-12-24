@@ -1,7 +1,5 @@
 //! HTTP/SSE client transport and sibling-server discovery.
 
-pub mod task_image;
-
 pub mod config {
     pub use narsor_shared::config::*;
 }

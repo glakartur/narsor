@@ -54,6 +54,7 @@ impl ProtocolService {
             Ok(_) | Err(crate::orchestration::OrchestrationError::TaskNotFound(_)) => {}
             Err(error) => return Err(error.into()),
         }
+        catalogue.approved().map_err(launch_refusal)?;
         // Resolution reads configuration only; a refusal here returns before
         // the control plane is asked to store anything, so an invalid backend
         // limit, an unregistered secret, an unsupported harness or a missing
@@ -204,10 +205,13 @@ fn request_digest(request: &CreateTaskRequest) -> ProtocolResult<String> {
 }
 
 /// A launch that did not resolve, as the owner sees it: a `400` naming the
-/// reason, or a bare `500` when the catalogue could not even be read.
+/// reason, a `409` before the first approval, or a bare `500` when the catalogue could not even be read.
 pub(crate) fn launch_refusal(error: LaunchError) -> ProtocolError {
     if error.is_internal() {
         ProtocolError::Internal(error.to_string())
+    } else if matches!(error, LaunchError::NoCatalogue) {
+        // The same request succeeds after the first approval.
+        ProtocolError::conflict(error.code(), error.to_string())
     } else {
         ProtocolError::bad_request(error.code(), error.to_string())
     }

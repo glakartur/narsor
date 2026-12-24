@@ -163,24 +163,21 @@ fn server_directories_are_relative_to_the_root_unless_absolute() {
 }
 
 #[test]
-fn the_catalogue_folder_of_the_clients_follows_the_one_of_the_server_until_it_is_set() {
+fn the_catalogue_folder_of_the_clients_is_their_own_setting() {
     let root = TempRoot::new();
-    for (file, expected, named) in [
-        ("", "/srv/narsor", None),
+    for (file, expected, is_set) in [
+        ("", "/srv/narsor/catalog", false),
+        // The removed setting is named in a warning, and never read.
+        ("server:\n  catalog: old\n", "/srv/narsor/catalog", false),
         (
-            "server:\n  catalog: catalog\n",
-            "/srv/narsor/catalog",
-            Some("server.catalog"),
-        ),
-        (
-            "server:\n  catalog: catalog\nclient:\n  catalog: mine\n",
+            "server:\n  catalog: old\nclient:\n  catalog: mine\n",
             "/srv/narsor/mine",
-            Some("client.catalog"),
+            true,
         ),
         (
             "client:\n  catalog: /home/ann/catalogue\n",
             "/home/ann/catalogue",
-            Some("client.catalog"),
+            true,
         ),
     ] {
         root.user_config(&format!("global:\n  root: /srv/narsor\n{file}"));
@@ -192,11 +189,19 @@ fn the_catalogue_folder_of_the_clients_follows_the_one_of_the_server_until_it_is
                 Path::new(expected),
                 "{scope:?} {file}"
             );
-            let is_from_file =
-                matches!(resolved.source(SettingKey::ClientCatalog), Source::File(_));
-            assert_eq!(is_from_file, named.is_some(), "{scope:?} {file}");
+            let from_file = matches!(resolved.source(SettingKey::ClientCatalog), Source::File(_));
+            assert_eq!(from_file, is_set, "{scope:?} {file}");
         }
     }
+
+    root.user_config("server:\n  catalog: old\n");
+    let resolved = root.resolve(&Flags::default(), &[], Scope::SERVER);
+    let warning = narsor_engine::config::legacy::warning(&resolved, &Default::default())
+        .expect("a warning about the removed setting");
+    assert!(
+        warning.contains("server.catalog") && warning.contains("client.catalog"),
+        "{warning}"
+    );
 }
 
 /// `narsor-controller local` as the server starts it, for parsing the
@@ -285,7 +290,6 @@ fn the_root_flag_alone_moves_every_server_directory() {
         Scope::SERVER,
     );
 
-    assert_eq!(resolved.catalog_dir(), Path::new("/x"));
     assert_eq!(resolved.state_dir(), Path::new("/x/state"));
     assert_eq!(resolved.work_dir(), Path::new("/x/work"));
     assert_eq!(
@@ -305,9 +309,8 @@ fn with_nothing_anywhere_every_scoped_setting_is_built_in_and_nothing_fails() {
         assert_eq!(resolved.source(setting), &Source::BuiltIn, "{setting}");
     }
     assert_eq!(
-        resolved.catalog_dir().to_string_lossy(),
-        "./.narsor",
-        "the built-in catalogue is the root itself, not ./.narsor/."
+        resolved.client_catalog().to_string_lossy(),
+        "./.narsor/catalog"
     );
     assert_eq!(resolved.state_dir().to_string_lossy(), "./.narsor/state");
     assert_eq!(resolved.agent_harness(), "claude-code");

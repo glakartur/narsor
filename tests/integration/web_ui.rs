@@ -49,13 +49,10 @@ async fn server(root: &TempRoot) -> ApiHandle {
         ControlPlane::new(ServerStatePaths::new(&state)),
         crate::environment_support::seeded_resolver(&state),
     );
-    start_with_services(
-        catalog,
-        ApiServices {
-            control: Some(Arc::new(control)),
-            ..ApiServices::default()
-        },
-    )
+    start_with_services(ApiServices {
+        control: Some(Arc::new(control)),
+        ..ApiServices::default()
+    })
     .await
     .expect("start the server")
 }
@@ -334,7 +331,7 @@ async fn the_queue_reads_go_through_and_the_observer_management_routes_are_gone(
 }
 
 #[tokio::test]
-async fn the_catalog_sets_page_is_served_and_its_routes_go_through() {
+async fn the_catalog_sets_page_is_served_and_the_old_routes_are_unknown() {
     let root = TempRoot::new();
     let server = server(&root).await;
     let base = format!("http://{}", web(&server, TokenMode::Server).await);
@@ -350,17 +347,15 @@ async fn the_catalog_sets_page_is_served_and_its_routes_go_through() {
     let sets = served(&base, "/ui/js/ui/sets.js").await;
     assert!(sets.contains("approvedCatalogue") && !sets.contains("Update now"));
 
-    // The gateway passes the read to the server, which here has no sets and
-    // says so (not a 404 of the gateway). It does not pass the update.
+    // The gateway passes the read to the server, which has no such route any
+    // more. It does not pass the update.
     let read = http()
         .get(format!("{base}/control/v1/catalog-sets"))
         .bearer_auth(SESSION)
         .send()
         .await
         .unwrap();
-    assert_eq!(read.status(), StatusCode::SERVICE_UNAVAILABLE);
-    let body: Value = read.json().await.unwrap();
-    assert_eq!(body["code"], "catalog_sets_unavailable");
+    assert_eq!(read.status(), StatusCode::NOT_FOUND);
     let update = http()
         .post(format!("{base}/control/v1/catalog-sets/update"))
         .json(&json!({ "prefix": "team" }))

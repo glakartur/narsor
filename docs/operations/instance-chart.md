@@ -78,7 +78,7 @@ refuses a release in the instance namespace.
 | `server.ownerSubject` | `""` | `server.owner_subject` when set; the chart refuses it together with `owner.value` |
 | `server.publicPort`, `server.internalPort` | `8080`, `8081` | binds, container ports, Service |
 | `server.resources`, `controller.resources` | requests `50m/128Mi`, limit `1Gi`; requests `50m/64Mi`, limit `256Mi` | containers |
-| `server.catalogInit.resources` | requests `50m/64Mi`, limits `250m/128Mi` | the init container `catalog` of the server; an absent value gets its default. Keep the values at or below those of the server, so that they add nothing to the quota use |
+| `server.secretsInit.resources` | requests `50m/64Mi`, limits `250m/128Mi` | the init container `observer-secrets` of the server; an absent value gets its default. Keep the values at or below those of the server, so that they add nothing to the quota use |
 | `server.extraContainers`, `server.extraVolumes` | `[]` | appended to the server Pod |
 | `persistence.storageClassName` | `""` (cluster default) | server and controller state PVCs |
 | `persistence.serverSize`, `persistence.controllerSize` | `1Gi`, `16Mi` | PVCs |
@@ -88,7 +88,6 @@ refuses a release in the instance namespace.
 | `backend.storageMib`, `backend.startTimeoutSecs` | `10240`, `900` | `storage_mib`, `start_timeout_secs` of the seeded `backend.yaml` |
 | `backend.profileSecret` | `""` | `claude_profile_secret` of the seeded `backend.yaml` |
 | `backend.taskSecret` | `narsor-task-secrets` | `task_secret` of the seeded `backend.yaml`; the chart does not create the Secret (see [The task Secret](#the-task-secret)) |
-| `catalog.files` | `{}` | extra keys of the seeded catalogue (key scheme in [The catalogue in a ConfigMap](../user/catalogue.md#the-catalogue-in-a-configmap)) |
 | `seed` | `true` | render the user-owned objects that do not exist yet (below) |
 | `owner.kubeSubjects` | `[]` | RoleBinding `narsor-owner` to the ClusterRole `admin`; none when empty |
 | `owner.value` | `""` (no owner rule: the server makes a claim code) | `server.owner_value`; `narsor-admin instance add --owner` sets it (see [The owner](server.md#the-owner)) |
@@ -178,34 +177,19 @@ an observer or `/internal/v1` route on the public port, answer `404`.
 
 ## User-owned objects
 
-The ConfigMaps `narsor-catalog` ([The catalogue in a ConfigMap](../user/catalogue.md#the-catalogue-in-a-configmap)) and `narsor-controller-config`
-(`backend.yaml`) are **seeded once and then owned by the user** (the
-gateway's `narsor-gateway-state` is seeded and kept the same way): the
-chart renders each only when `seed` is true and no object of that name
-exists yet, and always with `helm.sh/resource-policy: keep`. An upgrade
-never replaces or deletes them. The seeded catalogue has
-`profile-default.yaml` (and the keys of `catalog.files`); the server
-reads its copy of the whole catalogue, the controller reads the profiles
-from its mount. The catalogue has no runtime definition: the images of the
-tasks and of the automation scripts come from the records that the owner
-publishes (see [The runtime images](../user/task-image.md)), and the runtime bundle from the
-controller Deployment. The user edits them with `kubectl`,
-together with their Secrets (the task Secret, the Claude profile, observer
-secrets in [`narsor-observer-secrets`](observer-worker.md#secrets-on-kubernetes)), and restarts the Deployment that
-reads them (`kubectl rollout restart deploy/narsor-server` for the
-catalogue's workflows, automations and queues, `deploy/narsor-controller`
-for `backend.yaml`). An edit of a profile, and a changed automation secret,
-reach the controller and the scripts without a restart.
+The ConfigMap `narsor-controller-config` (`backend.yaml`) is **seeded once and
+then owned by the user** (the gateway's `narsor-gateway-state` is seeded and
+kept the same way): the chart renders it only when `seed` is true and no object
+of that name exists yet, and always with `helm.sh/resource-policy: keep`. An
+upgrade never replaces or deletes it. The user edits it with `kubectl`, together
+with their Secrets (the task Secret, the Claude profile, observer secrets in
+[`narsor-observer-secrets`](observer-worker.md#secrets-on-kubernetes)), and
+restarts `deploy/narsor-controller` for a change of `backend.yaml`. A changed
+automation secret reaches the scripts without a restart.
 
-**Catalog sets.** The registration of the
-[catalog sets](../user/catalogue.md#catalog-sets) is the key
-`catalog-sets.yaml` of `narsor-catalog`. A change applies at the next start
-of the server Pod. The fetch secret of a set is a key of
-`narsor-observer-secrets`: the server reads it from its secrets directory.
-The copies of the sets are in `catalog/sets/` on the server's volume. They
-survive a restart: the init container never empties `sets/`. The SSH host
-keys that the server records for set fetches are on the same volume (see
-[SSH host keys](../user/catalogue.md#ssh-host-keys)).
+The chart has no [catalogue](../user/catalogue.md). The user approves it from
+their own computer, and the server keeps the versions on its volume. The runtime
+bundle comes from the controller Deployment.
 
 **The task StorageClass.** `storage_class` in `backend.yaml` names the
 class of every task PVC. It must have `reclaimPolicy: Delete`, because

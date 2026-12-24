@@ -12,7 +12,6 @@ use std::sync::Arc;
 use chrono::{Duration, Utc};
 use narsor_api_client::api::token::TokenSource;
 use narsor_api_client::api::{ApiClient, ClientError};
-use narsor_api_client::task_image::{stale_tasks_of, TaskImageServer};
 use narsor_controller_runtime::environment::requested_profile;
 use narsor_engine::controller_protocol::{
     CommandsQuery, ControllerIdentity, DesiredCommand, EnvironmentRefreshResult, EnvironmentReport,
@@ -26,8 +25,8 @@ use narsor_engine::orchestration::{
 };
 use narsor_engine::persistence::ServerStatePaths;
 use narsor_protocol::controller::{
-    ActiveRuntimeQuery, CreateTaskRequest, ImageCapability, LaunchRequest, PublishTaskImageRequest,
-    PublishedTaskImage, RuntimeKind, TaskActionId, TaskImageRecord, TaskSummary,
+    ActiveRuntimeQuery, CreateTaskRequest, ImageCapability, LaunchRequest, PublishedTaskImage,
+    RuntimeKind, TaskActionId, TaskImageRecord, TaskSummary,
 };
 use narsor_server::api::{start_with_services, ApiHandle, ApiServices};
 
@@ -67,13 +66,10 @@ impl Fixture {
             ControlPlane::new(ServerStatePaths::new(&state)),
             resolver,
         ));
-        let server = start_with_services(
-            catalog,
-            ApiServices {
-                control: Some(Arc::clone(&service)),
-                ..ApiServices::default()
-            },
-        )
+        let server = start_with_services(ApiServices {
+            control: Some(Arc::clone(&service)),
+            ..ApiServices::default()
+        })
         .await
         .expect("start the server");
         let client = ApiClient::remote(
@@ -81,15 +77,7 @@ impl Fixture {
             TokenSource::Static(server.token().to_string()),
         )
         .expect("a loopback client");
-        service
-            .publish_task_image(
-                RuntimeKind::Runner,
-                PublishTaskImageRequest {
-                    expected_generation: None,
-                    record: record(DAEMON, &[]),
-                },
-            )
-            .expect("the first publication");
+        crate::environment_support::publish(&state, &record(DAEMON, &[]));
         Self {
             _root: TempRoot(root),
             state,
@@ -256,27 +244,17 @@ impl Fixture {
         self.service.control_plane().task(&task_id()).unwrap()
     }
 
-    /// The owner publishes a new task image of the Docker daemon
+    /// The owner approves a new task image of the Docker daemon
     /// `daemon` with the components `components`.
     fn publish(&self, daemon: &str, components: &[&str]) {
         self.publish_record(record(daemon, components));
     }
 
     fn publish_record(&self, record: TaskImageRecord) -> PublishedTaskImage {
-        let generation = self
-            .service
-            .published_task_image(RuntimeKind::Runner)
-            .unwrap()
-            .map(|published| published.generation);
+        crate::environment_support::publish(&self.state, &record);
         self.service
-            .publish_task_image(
-                RuntimeKind::Runner,
-                PublishTaskImageRequest {
-                    expected_generation: generation,
-                    record,
-                },
-            )
-            .expect("the publication")
+            .published_task_image(RuntimeKind::Runner)
+            .expect("the image of the active version")
     }
 
     /// The controller's desired command for the task, read as it polls.
@@ -457,10 +435,10 @@ async fn a_refresh_pins_the_environment_assembled_at_the_next_start_and_names_th
 }
 
 /// A component with only a secret changes no image. Without it an open task
-/// still has the secret until its refresh, so the publication must list the
-/// task.
+/// still has the secret until its refresh, so the summary of the task must
+/// show it.
 #[tokio::test]
-async fn removing_a_secret_only_component_lists_the_task_that_still_has_the_secret() {
+async fn a_task_shows_that_it_still_has_the_secret_of_a_removed_component() {
     let fx = Fixture::new().await;
     let (_, lease) = fx.interrupted_task().await;
     let mut with_secret = record(DAEMON, &["database"]);
@@ -477,13 +455,14 @@ async fn removing_a_secret_only_component_lists_the_task_that_still_has_the_secr
         .unwrap();
     fx.resume(&lease, "resume-1").await.expect("assembled");
     fx.report(&lease, Observation::WorkloadLost { state_known: true });
-    let tasks = TaskImageServer::active_tasks(&fx.client).await.unwrap();
-    assert_eq!(stale_tasks_of(tasks.clone(), &with_secret), []);
+    let task = fx.client.control_task(TASK).await.unwrap();
+    let access = task.task_image_access.expect("the secrets of the task");
+    assert!(!access.is_outdated(&with_secret.record));
 
     let without = fx.publish_record(without);
 
     assert_eq!(without.record.image, with_secret.record.image);
-    assert_eq!(stale_tasks_of(tasks, &without).len(), 1);
+    assert!(access.is_outdated(&without.record));
     fx.server.shutdown().await;
 }
 

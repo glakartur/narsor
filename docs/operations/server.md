@@ -161,7 +161,7 @@ enrolls and talks `/controller/v1` over HTTP, like every controller. With
 and work roots (`--state-root`, `--work-root`) and supervises it.
 
 The server gives the controller what it assembles each task's environment
-from: the profile, the published image and the files of the components, all
+from: the profile, the image and the files of the components, all
 from the active version of the catalogue. The controller reads no catalogue
 directory. Its work mode depends on the server's mode:
 
@@ -277,7 +277,7 @@ A task's launch spec has two parts, each sealed by a digest:
   is created.
 * **The environment** (image, runtime bundle, profile, secret names)
   is assembled by the controller from its own configuration and the
-  published task image at the task's first start (see [The catalogue](../user/catalogue.md#who-reads-what)).
+  approved task image at the task's first start (see [The catalogue](../user/catalogue.md#who-reads-what)).
   The controller seals it with its own digest and reports it; the server
   stores it as the task's pinned environment. Later starts use it again,
   and the controller checks it with its own rules each time. Only

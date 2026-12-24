@@ -137,8 +137,7 @@ mod containers {
     use super::*;
     use crate::local::container::docker_fake::{DockerCall, FakeDocker};
     use crate::local::container::image::{
-        controller_id, definition_hash, PullSchedule, TaskImages, BUILT_AT_LABEL, CONTROLLER_LABEL,
-        DEFINITION_LABEL,
+        definition_hash, PullSchedule, TaskImages, BUILT_AT_LABEL, DEFINITION_LABEL,
     };
     use narsor_docker::task_image::INSTANCE_LABEL;
     use narsor_model::domain::{
@@ -146,7 +145,7 @@ mod containers {
         ResolvedEnvironment, ResolvedImage, ResourceProfile, SecretDelivery, SecretReference,
         TaskImageComponent, TaskRepository, TaskWorkspace,
     };
-    use narsor_protocol::controller::{InstanceId, KeptImages, RuntimeKind};
+    use narsor_protocol::controller::{InstanceId, KeptImages};
 
     const USER: UserIds = UserIds {
         uid: 1000,
@@ -154,7 +153,7 @@ mod containers {
     };
 
     /// A scratch backend in the Docker mode over a fake Docker, with a
-    /// published task image in the daemon (as the one-shot build left it),
+    /// approved task image in the daemon (as the build of an approval left it),
     /// a local workspace, a configuration file and a token
     /// store.
     struct Fixture {
@@ -185,10 +184,6 @@ mod containers {
                 "narsor-task-image:published",
                 BTreeMap::from([
                     (MANAGED_LABEL.to_string(), "true".to_string()),
-                    (
-                        CONTROLLER_LABEL.to_string(),
-                        controller_id(&scratch.backend.config.state),
-                    ),
                     (
                         BUILT_AT_LABEL.to_string(),
                         "2020-01-01T00:00:00Z".to_string(),
@@ -227,7 +222,6 @@ mod containers {
                 images: TaskImages::with_schedule(
                     self.docker.clone(),
                     &self.state(),
-                    Some(&self.root().join("state")),
                     self.schedule,
                 ),
                 secrets: self.store(),
@@ -1397,21 +1391,19 @@ mod containers {
     }
 
     /// KTD12: garbage collection keeps every root (the images the records
-    /// name, the images of the catalogue, the published image of each runtime
-    /// on this computer, the image of a definition a task asked for, a recent
-    /// build) and removes only an old image of the instance or of this
-    /// controller that none of them names.
+    /// name, the images of the catalogue, the image of a definition a task
+    /// asked for, a recent build) and removes only an old image of the
+    /// instance that none of them names. An image that an older version built
+    /// names a controller and no instance: it stays.
     #[tokio::test]
-    async fn garbage_collection_never_removes_a_published_image_or_a_pinned_tasks_image() {
+    async fn garbage_collection_removes_only_an_old_image_of_the_instance_that_nothing_names() {
         let fixture = Fixture::new();
         fixture.store().set("claude-token", "t").unwrap();
+        let instance = InstanceId::generate();
         let ours = |built_at: &str, definition: Option<&str>| {
             let mut labels = BTreeMap::from([
                 (MANAGED_LABEL.to_string(), "true".to_string()),
-                (
-                    CONTROLLER_LABEL.to_string(),
-                    controller_id(&fixture.state()),
-                ),
+                (INSTANCE_LABEL.to_string(), instance.to_string()),
                 (BUILT_AT_LABEL.to_string(), built_at.to_string()),
             ]);
             if let Some(hash) = definition {
@@ -1434,33 +1426,20 @@ mod containers {
             "stranger:1",
             BTreeMap::from([(MANAGED_LABEL.to_string(), "true".to_string())]),
         );
-        let automation = fixture
-            .docker
-            .add_image("automation:1", ours("2020-01-01T00:00:00Z", None));
-        for (kind, image) in [
-            (RuntimeKind::Runner, &fixture.published),
-            (RuntimeKind::Automation, &automation),
-        ] {
-            let published: narsor_protocol::controller::PublishedTaskImage =
-                serde_json::from_value(serde_json::json!({
-                    "generation": 1,
-                    "published_at": "2020-01-02T00:00:00Z",
-                    "record": {
-                        "version": 1,
-                        "image": {"kind": "local", "id": image, "daemon_id": "d"},
-                        "user": "1000:100",
-                        "base": {"reference": "debian:trixie-slim"},
-                        "definition_hash": "e".repeat(64),
-                    },
-                }))
-                .unwrap();
-            narsor_shared::task_image_state::TaskImageStateStore::new(
-                fixture.root().join("state"),
-                kind,
-            )
-            .write_baseline(Some(&published))
-            .unwrap();
-        }
+        let of_an_older_version = fixture.docker.add_image(
+            "older:1",
+            BTreeMap::from([
+                (MANAGED_LABEL.to_string(), "true".to_string()),
+                (
+                    "io.narsor.controller".to_string(),
+                    image::controller_id(&fixture.state()),
+                ),
+                (
+                    BUILT_AT_LABEL.to_string(),
+                    "2020-01-01T00:00:00Z".to_string(),
+                ),
+            ]),
+        );
         // A task pinned to the sealed definition asked for its image.
         let mut environment = ResolvedEnvironment::harness_only("claude-code");
         environment.task_image = Some(sealed);
@@ -1472,7 +1451,6 @@ mod containers {
             .unwrap();
 
         // What clients built for approvals, all longer ago than the keep time.
-        let instance = InstanceId::generate();
         let approved = |name: &str, instance: &InstanceId| {
             let labels = [
                 (MANAGED_LABEL, "true"),
@@ -1495,7 +1473,7 @@ mod containers {
         let left = fixture.docker.image_ids();
         for kept in [
             &fixture.published,
-            &automation,
+            &of_an_older_version,
             &pinned,
             &recent,
             &stranger,

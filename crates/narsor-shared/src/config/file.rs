@@ -577,7 +577,6 @@ pub fn split_list(text: &str) -> Vec<String> {
 pub fn value_from_text(setting: SettingKey, text: &str) -> Result<SettingValue, String> {
     match setting {
         SettingKey::GlobalRoot
-        | SettingKey::CatalogDir
         | SettingKey::StateDir
         | SettingKey::WorkDir
         | SettingKey::ClientCatalog => {
@@ -1088,9 +1087,9 @@ mod tests {
     use super::*;
 
     const PATH_SETTINGS: [SettingKey; 3] = [
-        SettingKey::CatalogDir,
         SettingKey::StateDir,
         SettingKey::WorkDir,
+        SettingKey::ClientCatalog,
     ];
 
     fn home() -> Option<&'static std::ffi::OsStr> {

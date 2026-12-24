@@ -1067,7 +1067,11 @@ pub struct SchedulingPolicy {
     /// Maximum tasks holding capacity (`server.max_concurrent_tasks`);
     /// `None` is unlimited.
     pub max_concurrent_tasks: Option<u32>,
-    /// The controller runs task images and none is published: a task that
+    /// No catalogue is approved yet: no task is admitted, and a reservation
+    /// that nothing started on is taken back. All wait with
+    /// [`QueueReason::CatalogueMissing`].
+    pub catalogue_missing: bool,
+    /// The controller runs task images and the catalogue has none: a task that
     /// needs one ([`TaskRecord::needs_task_image`]) is not admitted and
     /// waits with [`QueueReason::TaskImageMissing`] (KTD3).
     pub task_image_missing: bool,
@@ -1080,11 +1084,13 @@ pub struct SchedulingPolicy {
 
 impl SchedulingPolicy {
     /// Why `task` must wait whatever the capacity, while the controller is
-    /// online: its Docker does not answer, else the task needs a task
-    /// image and none is published. `None` when only capacity decides.
+    /// online: its Docker does not answer, else no catalogue is
+    /// approved, else the task needs a task image and the catalogue has none. `None` when only capacity decides.
     pub fn hold_reason(&self, task: &TaskRecord) -> Option<QueueReason> {
         if self.docker_down {
             Some(QueueReason::DockerNotAnswering)
+        } else if self.catalogue_missing {
+            Some(QueueReason::CatalogueMissing)
         } else if self.task_image_missing && task.needs_task_image() {
             Some(QueueReason::TaskImageMissing)
         } else {

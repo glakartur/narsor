@@ -121,6 +121,10 @@ pub async fn show_repository(client: &ApiClient, id: &str) -> Result<()> {
     Ok(())
 }
 
+/// What a command prints after a change in the owner's folder.
+pub(super) const APPROVAL_NEEDED: &str = "The instance does not have this change before an \
+     approval: `narsor-cli catalog approve`.\n";
+
 /// `repo add`: a new file in the owner's folder. Gives the text to print.
 pub fn add_repository(folder: &OwnerFolder, repository: NewRepository) -> Result<String> {
     edited("Registered", folder.add_repository(repository))
@@ -134,8 +138,7 @@ pub fn remove_repository(folder: &OwnerFolder, id: &str) -> Result<String> {
 fn edited(what: &str, change: std::result::Result<RepositoryChange, Error>) -> Result<String> {
     let change = change.map_err(|error| CliError::failure(error.to_string()))?;
     Ok(format!(
-        "{what} repository '{}' ({}) in {}.\nThe instance does not have this change before an \
-         approval: `narsor-cli catalog approve`.\n",
+        "{what} repository '{}' ({}) in {}.\n{APPROVAL_NEEDED}",
         change.id, change.remote, change.folder
     ))
 }

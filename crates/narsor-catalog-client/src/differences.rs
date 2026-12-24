@@ -239,7 +239,7 @@ pub(crate) fn registration_text(set: &RegisteredSet) -> Shown {
     lines.push(format!("ref: {git_ref}"));
     lines.push(format!("file: {}", set.file));
     if let Some(secret) = &set.secret {
-        lines.push(format!("fetch secret of the server: {secret}"));
+        lines.push(format!("secret that no part of the set may use: {secret}"));
     }
     if !set.credentials.is_empty() {
         lines.push(format!("task secrets: {}", set.credentials.join(", ")));

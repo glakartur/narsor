@@ -66,7 +66,6 @@ async fn network_server_with(
     fs::create_dir_all(&catalog).unwrap();
     fs::create_dir_all(&state).unwrap();
     let handle = serve(
-        catalog,
         ApiServices {
             control: Some(Arc::new(control_plane(&state))),
             local_controller_listener,

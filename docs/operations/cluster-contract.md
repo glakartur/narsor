@@ -156,8 +156,8 @@ on `limits.cpu` and no LimitRange, set these values in `values` of
 | `server.resources.limits.cpu` | `500m` |
 | `controller.resources.limits.cpu` | `250m` |
 
-The init container `catalog` of the server has all four values by default
-(`server.catalogInit.resources`). Each container in
+The init container `observer-secrets` of the server has all four values by default
+(`server.secretsInit.resources`). Each container in
 `server.extraContainers` needs its own values. The controller sets the
 values of all task Pods.
 

@@ -12,14 +12,14 @@ and a queue is in [Automations and queues](../user/automations.md).
 ## Where the worker runs
 
 Automation scripts have a [runtime](../user/task-image.md) of their own,
-`runtime-automation`. Its published image, secrets and component files are
+`runtime-automation`. Its image, secrets and component files are
 separate from those of the tasks:
 
 | Work mode | Who runs the worker | The tools of a script |
 | --- | --- | --- |
 | Local, process mode | the server, as its child process | the tools of the host |
-| Local, Docker mode | the local controller, in one container from the published image of `runtime-automation` | the tools of that image |
-| Kubernetes | the controller, in the Pod `narsor-automation-worker` from the published image of `runtime-automation` | the tools of that image |
+| Local, Docker mode | the local controller, in one container from the approved image of `runtime-automation` | the tools of that image |
+| Kubernetes | the controller, in the Pod `narsor-automation-worker` from the approved image of `runtime-automation` | the tools of that image |
 
 A worker of the server's own (the process mode, or
 `server.observer.placement: server`) uses nothing of `runtime-automation`.
@@ -40,7 +40,7 @@ show this reason.
 The instance has one worker at most. The controller starts a new one, with a
 new credential:
 
-- when you publish `runtime-automation`, also when only secrets changed;
+- when an approval changes the image or the secrets of `runtime-automation`;
 - when the active version of the catalogue changes the files or the `start`
   script of one of its components;
 - when the controller restarts;
@@ -49,7 +49,7 @@ new credential:
 
 Runs that were in progress are recorded as lost, not as failed (see
 [Runs lost with their worker](../user/automations.md#8-states-failures-and-changes)).
-A publication of `runtime-runner` does not touch the worker.
+A new image of `runtime-runner` does not touch the worker.
 
 While scripts wait, no run is due and nothing counts as a failure. The queue
 views show the reason:
@@ -67,7 +67,7 @@ views show the reason:
 > the container or the Pod, scripts run as the user of the worker. Each
 > script, those of catalog sets included, and each program of the image can
 > read all component secrets of `runtime-automation`, the
-> secrets of all other automations, the fetch secrets of the catalog sets,
+> secrets of all other automations,
 > and the worker's credential. Use only automations and components that you
 > trust. Tasks never get these secrets.
 
@@ -186,10 +186,6 @@ A controller that you start by hand has no secrets directory. Start it with
 secrets, and does not start when a component of `runtime-automation` has a
 secret.
 
-The server reads one more kind of file from this directory: the fetch secret
-of a [catalog set](../user/catalogue.md#secrets-and-credentials). It reads
-it even when the worker is off.
-
 ### Secrets on Kubernetes
 
 Keep the values in one Secret, `narsor-observer-secrets`, whose keys are the
@@ -204,9 +200,6 @@ Only the worker's Pod and the server's Pod mount it. The worker copies the
 files to a private directory in memory, and copies changed ones again before
 it asks for the next run. A change of the Secret reaches the scripts when
 the kubelet has updated the mounted files. No restart is necessary.
-
-Restart the server (`kubectl rollout restart deploy/narsor-server`) when
-you changed the fetch secret of a catalog set.
 
 A server Pod that runs the worker itself must not use the Secret volume as
 `server.observer.secrets_dir`: the volume is open to all users of the Pod, and

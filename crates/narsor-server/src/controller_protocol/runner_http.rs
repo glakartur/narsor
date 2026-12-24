@@ -90,9 +90,7 @@ impl Fixture {
         std::fs::create_dir_all(&root).unwrap();
         let service = Arc::new(ProtocolService::with_config(
             ControlPlane::new(ServerStatePaths::new(root.join("state"))),
-            Arc::new(NoLaunches {
-                catalog: root.join("catalog"),
-            }),
+            Arc::new(NoLaunches::over(root.join("catalog"))),
             config,
         ));
         let runners = (0..tasks)

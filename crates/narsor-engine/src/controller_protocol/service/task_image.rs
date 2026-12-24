@@ -1,39 +1,31 @@
-//! The published image of each runtime (KTD1–KTD3, KTD10): the record a
-//! client publishes after a build, the publication target the controllers'
-//! capability reports give, and the admission rule that holds new tasks
-//! while their controller needs an image and none is published for the
-//! runner.
-//!
-//! A record is one file of its runtime
-//! ([`ServerStatePaths::published_image_file`]) with its own generation,
-//! written atomically. Only this daemon writes it (the instance lock keeps a
-//! second one away), so an in-process lock makes the generation check and
-//! the write one step.
-//!
-//! [`ServerStatePaths::published_image_file`]: crate::persistence::ServerStatePaths::published_image_file
+//! The image of each runtime in the active catalogue, where the images of the
+//! next version must go, and the admission rules that hold tasks while there
+//! is no catalogue, no image for the runner, or no Docker on the controller.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use narsor_protocol::controller::{
-    docker_does_not_answer, ActiveRuntime, ActiveRuntimeQuery, ImageCapability,
-    PublishTaskImageRequest, PublishedTaskImage, RuntimeKind, TaskImageRecord, TaskImageStatus,
-    COMPONENT_FILE_GONE_CODE, TASK_IMAGE_GENERATION_CONFLICT_CODE, TASK_IMAGE_INVALID_CODE,
+    docker_does_not_answer, ActiveRuntime, ActiveRuntimeQuery, ImageCapability, PublishedTaskImage,
+    RuntimeKind, TaskImageRecord, TaskImageStatus, COMPONENT_FILE_GONE_CODE,
 };
 
 use crate::automations::set_secret_problem;
-use crate::catalogue::CatalogueSnapshot;
 use crate::controller_protocol::credentials::ControllerRecord;
 use crate::controller_protocol::error::{ProtocolError, ProtocolResult};
 use crate::controller_protocol::service::ProtocolService;
 use crate::domain::catalog_set::split_qualified;
 use crate::domain::task_image_record::{publication_problems, record_problems};
-use crate::orchestration::OrchestrationError;
-use crate::persistence::{read_json, write_json_atomic};
+use crate::environment::LaunchError;
 
 /// The refusal of a controller's question about a catalogue that cannot be
 /// read: it stops the task that asked, not the controller.
 const CATALOGUE_UNREADABLE_CODE: &str = "catalogue_unreadable";
+
+/// The refusal of a question that needs an approved catalogue.
+fn no_catalogue(error: LaunchError) -> ProtocolError {
+    ProtocolError::conflict(error.code(), error.to_string())
+}
 
 fn catalogue_unreadable(error: impl std::fmt::Display) -> ProtocolError {
     ProtocolError::conflict(CATALOGUE_UNREADABLE_CODE, error.to_string())
@@ -41,9 +33,11 @@ fn catalogue_unreadable(error: impl std::fmt::Display) -> ProtocolError {
 
 impl ProtocolService {
     /// What a controller starts tasks from, all of it of the catalogue that
-    /// is active now (KTD8).
+    /// is active now (KTD8). Refused before the first approval, with the
+    /// reason that a task then shows.
     pub fn active_runtime(&self, query: &ActiveRuntimeQuery) -> ProtocolResult<ActiveRuntime> {
         let catalogue = self.catalogue();
+        let version = catalogue.approved().map_err(no_catalogue)?.id().clone();
         let profile = match &query.profile {
             Some(id) => catalogue.profile_text(id).map_err(catalogue_unreadable)?,
             None => None,
@@ -57,21 +51,14 @@ impl ProtocolService {
                 start.insert(kind, manifests);
             }
         }
-        // After the snapshot: what an activation meanwhile adds is kept too.
-        let mut kept_images = self.launch.kept_images();
-        if let (Some(kept), None) = (&mut kept_images, catalogue.version()) {
-            for kind in RuntimeKind::ALL {
-                if let Some(published) = self.image_record(&catalogue, kind)? {
-                    kept.add(&published.record);
-                }
-            }
-        }
         Ok(ActiveRuntime {
-            version: catalogue.version().map(|version| version.id().clone()),
+            version: Some(version),
             profile,
-            image: self.image_record(&catalogue, RuntimeKind::Runner)?,
+            image: catalogue.image(RuntimeKind::Runner),
             start,
-            kept_images,
+            // After the snapshot: what an activation meanwhile adds is kept
+            // too.
+            kept_images: self.launch.kept_images(),
         })
     }
 
@@ -94,13 +81,12 @@ impl ProtocolService {
         ))
     }
 
-    /// `GET` of the record of `kind`: the published record, the publication
-    /// target and whether the Docker of the controller that
-    /// gives the target answers.
+    /// The image record of `kind`, the target of the next one and whether the
+    /// Docker of the controller that gives the target answers.
     pub fn task_image_status(&self, kind: RuntimeKind) -> ProtocolResult<TaskImageStatus> {
         let target = self.target_controller()?;
         Ok(TaskImageStatus {
-            record: self.published_task_image(kind)?,
+            record: self.published_task_image(kind),
             docker_answers: target.as_ref().and_then(|record| record.docker_answers),
             target: target.and_then(|record| record.image_capability),
         })
@@ -108,92 +94,8 @@ impl ProtocolService {
 
     /// The image record of `kind` that is active now; `None` when there is
     /// none.
-    pub fn published_task_image(
-        &self,
-        kind: RuntimeKind,
-    ) -> ProtocolResult<Option<PublishedTaskImage>> {
-        self.image_record(&self.catalogue(), kind)
-    }
-
-    /// The image record of `kind` that belongs to `catalogue`: that of its
-    /// version or, without a version, the one that was published alone.
-    pub(super) fn image_record(
-        &self,
-        catalogue: &CatalogueSnapshot,
-        kind: RuntimeKind,
-    ) -> ProtocolResult<Option<PublishedTaskImage>> {
-        match catalogue.version() {
-            Some(version) => Ok(version.image(kind)),
-            None => self.record_published_alone(kind),
-        }
-    }
-
-    /// The record that [`Self::publish_task_image`] stored.
-    fn record_published_alone(
-        &self,
-        kind: RuntimeKind,
-    ) -> ProtocolResult<Option<PublishedTaskImage>> {
-        let path = self.control.store().paths().published_image_file(kind);
-        if !path.exists() {
-            return Ok(None);
-        }
-        Ok(Some(read_json(&path).map_err(OrchestrationError::from)?))
-    }
-
-    /// `PUT` of the record of `kind`: validates it, checks that it was built
-    /// against the stored generation of `kind` (KTD10) and stores it one
-    /// generation higher. A record of the runner re-runs admission, so tasks
-    /// that waited for an image start; one of the automations wakes the
-    /// claims that wait and touches no task.
-    pub fn publish_task_image(
-        &self,
-        kind: RuntimeKind,
-        request: PublishTaskImageRequest,
-    ) -> ProtocolResult<PublishedTaskImage> {
-        let problems = image_problems(kind, &request.record, || {
-            self.catalogue().set_fetch_secrets()
-        });
-        if !problems.is_empty() {
-            return Err(ProtocolError::bad_request(
-                TASK_IMAGE_INVALID_CODE,
-                format!(
-                    "the record of {} is not valid: {}",
-                    kind.definition_name(),
-                    problems.join("; ")
-                ),
-            ));
-        }
-        let published = {
-            let _lock = self
-                .task_image_publication
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let stored = self
-                .record_published_alone(kind)?
-                .map(|stored| stored.generation);
-            if stored != request.expected_generation {
-                return Err(ProtocolError::conflict(
-                    TASK_IMAGE_GENERATION_CONFLICT_CODE,
-                    generation_conflict(kind, stored, request.expected_generation),
-                ));
-            }
-            let published = PublishedTaskImage {
-                generation: stored.map_or(1, |generation| generation + 1),
-                published_at: self.control.now(),
-                record: request.record,
-            };
-            write_json_atomic(
-                &self.control.store().paths().published_image_file(kind),
-                &published,
-            )
-            .map_err(OrchestrationError::from)?;
-            published
-        };
-        match kind {
-            RuntimeKind::Runner => self.reschedule(),
-            RuntimeKind::Automation => self.wake_observer_claims(),
-        }
-        Ok(published)
+    pub fn published_task_image(&self, kind: RuntimeKind) -> Option<PublishedTaskImage> {
+        self.catalogue().image(kind)
     }
 
     /// What image the controller of the instance runs, from its last
@@ -256,38 +158,29 @@ impl ProtocolService {
         }
     }
 
-    /// Whether `catalogue` has an image for the runner; a record that was
-    /// published alone is not read.
-    pub(super) fn has_task_image(&self, catalogue: &CatalogueSnapshot) -> bool {
-        match catalogue.version() {
-            Some(version) => version
-                .manifest()
-                .content
-                .images
-                .contains_key(&RuntimeKind::Runner),
-            None => self
-                .control
-                .store()
-                .paths()
-                .published_image_file(RuntimeKind::Runner)
-                .exists(),
-        }
+    /// Whether all tasks wait for the first approval of a catalogue
+    /// ([`QueueReason::CatalogueMissing`]).
+    ///
+    /// [`QueueReason::CatalogueMissing`]: crate::orchestration::QueueReason::CatalogueMissing
+    pub(crate) fn catalogue_missing(&self) -> bool {
+        self.catalogue().version().is_none()
     }
 
-    /// Whether new tasks wait for a published task image
+    /// Whether new tasks wait for a task image
     /// ([`QueueReason::TaskImageMissing`]): the controller runs images
-    /// (`docker` or `registry`) and no record is published. A controller
-    /// that reported nothing, or `none`, never makes a task wait.
+    /// (`docker` or `registry`) and the active catalogue has none for the
+    /// runner. A controller that reported nothing, or `none`, never makes a
+    /// task wait.
     ///
     /// The one rule admission and its tests share. It runs under the
-    /// schedule lock on every pass, so it looks for the record first: once
-    /// one is published, nothing else is read. A store error is logged and
+    /// schedule lock on every pass, so it looks for the record first: with
+    /// one, nothing else is read. A store error is logged and
     /// holds nothing back: the controller then reports the missing image
     /// itself when it assembles.
     ///
     /// [`QueueReason::TaskImageMissing`]: crate::orchestration::QueueReason::TaskImageMissing
     pub(crate) fn task_image_missing(&self) -> bool {
-        if self.has_task_image(&self.catalogue()) {
+        if self.published_task_image(RuntimeKind::Runner).is_some() {
             return false;
         }
         match self.task_image_target() {
@@ -346,23 +239,6 @@ fn fetch_secret_problems(
         .collect()
 }
 
-/// Why a publication based on `expected` does not replace `stored`.
-fn generation_conflict(kind: RuntimeKind, stored: Option<u64>, expected: Option<u64>) -> String {
-    let describe = |generation: Option<u64>| {
-        generation.map_or_else(
-            || "no published record".to_string(),
-            |generation| format!("generation {generation}"),
-        )
-    };
-    format!(
-        "the image of {} changed since this build: it was based on {}, the server has {}; \
-         check again and build from the current record",
-        kind.definition_name(),
-        describe(expected),
-        describe(stored)
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex};
@@ -371,7 +247,9 @@ mod tests {
     use narsor_protocol::controller::{
         HeartbeatRequest, ImageCapability, ImageUser, RuntimeKind, TaskImageStatus,
     };
+    use serde_json::{json, Value};
 
+    use super::image_problems;
     use crate::auth::pop;
     use crate::controller_protocol::service::test_launches::NoLaunches;
     use crate::controller_protocol::service::ProtocolService;
@@ -423,7 +301,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("narsor-task-image-{}", uuid::Uuid::new_v4()));
         let clock = Arc::new(ManualClock(Mutex::new(Utc::now())));
         let control = ControlPlane::with_clock(ServerStatePaths::new(&root), clock.clone());
-        let service = ProtocolService::new(control.clone(), Arc::new(NoLaunches::default()));
+        let service = ProtocolService::new(control.clone(), Arc::new(NoLaunches::empty()));
         let credentials = service.credentials();
         let mut ids = Vec::new();
         for reporter in reporters {
@@ -518,9 +396,78 @@ mod tests {
             let (status, missing) = status_of(reporters, holder);
 
             assert_eq!(status.target, expected, "{case}");
-            // Nothing is published: tasks wait exactly when an image runs.
+            // The catalogue has no image: tasks wait exactly when an image runs.
             assert_eq!(missing, needs_image, "{case}");
         }
+    }
+
+    /// An image may not have what a definition cannot say, and the
+    /// automations' image may not hand the token that fetches a set to that
+    /// set.
+    #[test]
+    fn an_image_with_a_forbidden_field_is_refused_with_the_reason() {
+        let digest = format!("sha256:{}", "a".repeat(64));
+        let component = |name: &str, secret: Value| json!([{ "name": name, "script_hash": digest, "secrets": [secret] }]);
+        let fetch = json!({ "name": "fetch-token", "env": "TOKEN" });
+        let other = json!({ "name": "other", "env": "TOKEN" });
+        let lower_case = json!({ "name": "t", "env": "token" });
+        let tools = json!({ "gh": format!("ghcr.io/narsor/tools/gh@{digest}") });
+        let registered = Some(["fetch-token".to_string()].into());
+        let (runner, automation) = (RuntimeKind::Runner, RuntimeKind::Automation);
+        let cases = [
+            (runner, "tools", tools, Some("tools:")),
+            (runner, "secrets", json!([other]), Some("secrets:")),
+            (
+                runner,
+                "components",
+                component("glab", lower_case.clone()),
+                None,
+            ),
+            (
+                automation,
+                "components",
+                component("glab", lower_case),
+                Some("[A-Z_][A-Z0-9_]*"),
+            ),
+            (
+                automation,
+                "components",
+                component("team/glab", fetch.clone()),
+                Some("'fetch-token' is the fetch secret"),
+            ),
+            // The owner's own component may use it.
+            (automation, "components", component("glab", fetch), None),
+        ];
+        let problems = |kind, field: &str, value: &Value, fetch_secrets| {
+            let mut record = json!({
+                "version": 1,
+                "image": { "kind": "local", "id": digest, "daemon_id": "D" },
+                "user": "1000:1000",
+                "base": { "reference": "debian:trixie-slim" },
+                "definition_hash": "ab".repeat(32),
+            });
+            record[field] = value.clone();
+            image_problems(kind, &serde_json::from_value(record).unwrap(), || {
+                fetch_secrets
+            })
+        };
+        for (kind, field, value, refusal) in cases {
+            let found = problems(kind, field, &value, registered.clone());
+            match refusal {
+                None => assert!(found.is_empty(), "{value}: {found:?}"),
+                Some(reason) => assert!(
+                    found.iter().any(|problem| problem.contains(reason)),
+                    "{reason}: {found:?}"
+                ),
+            }
+        }
+        let unknown = problems(
+            automation,
+            "components",
+            &component("team/glab", other),
+            None,
+        );
+        assert!(unknown[0].contains("cannot be read"), "{unknown:?}");
     }
 
     /// Docker that does not answer keeps the controller's target: the

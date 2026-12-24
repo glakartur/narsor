@@ -23,7 +23,7 @@ The main entities of the system and their responsibilities are presented below:
 | `Automation` | Scripts (`check`, optional `in` and `out`) that create tasks or serve decision gates | `{catalog}/automations/{name}/` |
 | `Queue` | The automations that serve a queue of gates or create tasks, with their mode and schedule | `{catalog}/queues/{name}.yaml`; runtime state per (queue, automation) in `{state}/narsor-server/observer-queues/automations/` |
 | `QueueEntry` | One wait episode of a `decision` gate with `watch`, on a queue | `{state}/narsor-server/observer-queues/entries/` in the control plane |
-| `CatalogSet` | A copy of a shared catalog set from git: workflows, automations, queues, repositories and components under the prefix `<prefix>/` | `{catalog}/sets/<prefix>` (link to a generation); status in `{state}/narsor-server/catalog-sets/<prefix>.json` |
+| `CatalogSet` | A copy of a shared catalog set from git: workflows, automations, queues, repositories and components under the prefix `<prefix>/` | `sets/<prefix>/` of a catalogue version; on the owner's computer also the last fetch |
 
 ---
 
@@ -354,41 +354,32 @@ create`, as the owner does; the tasks belong to the installation owner.
 
 A **catalog set** is a group of catalog items that a git repository
 publishes (D100; see [Catalog sets](../user/catalogue.md#catalog-sets)). The
-server keeps a copy of each registered set and reads the copy as it reads
-the local catalog.
+client of the owner fetches it, and an approval makes its copy a part of the
+catalogue version. The server reads the copy as it reads the local items.
 
 **Attributes of a registration** (one entry of `{catalog}/catalog-sets.yaml`):
 - `prefix`: the first part of the qualified names `<prefix>/<name>` of the
   set's items. `[a-z0-9][a-z0-9-]*`, 1–32 characters, unique.
 - `url`, `ref` (optional), `file`: where the set file is.
-- `secret` (optional): the fetch secret (a token, a user name and
-  password, or an SSH key), a file of the server's secrets directory.
+- `secret` (optional): not used for a fetch. An automation or a component of a
+  set that names it is refused.
 - `credentials` (optional): the task secrets that the set's repositories
   may name as `git_credential`.
 
 **Storage:**
 
 ```text
-{catalog}/catalog-sets.yaml                      the registrations
-{catalog}/sets/<prefix>                          symbolic link to the current generation
-{catalog}/sets/.generations/<prefix>/<generation>/
+catalog-sets.yaml, sets/<prefix>/                in the folder of the owner (the registrations) and in each version
+{state}/narsor-catalogue/<instance>/fetched/sets/<prefix>      link to the last fetch, on the owner's computer
+{state}/narsor-catalogue/<instance>/fetched/sets/.generations/<prefix>/<generation>/
     workflows/ automations/ queues/ repositories/ components/
     set.json                                     name, description, URL, ref, commit, fetch time
-{state}/narsor-server/catalog-sets/<prefix>.json the status: last attempt, next attempt, problems
-{state}/narsor-server/catalog-sets/known_hosts   the SSH host keys of set fetches (first use)
-{state}/narsor-server/catalog-sets/git-home/     the HOME of the fetch git, none of the user's setup
-{state}/narsor-server/catalog-sets/ssh-keys/     the private copy of an SSH key, during a fetch only
 ```
 
-- An update builds a new generation and renames a new link over
+- A fetch builds a new generation and renames a new link over
   `sets/<prefix>`. The rename is atomic.
 - The current and the previous generation are kept. Older ones are deleted.
-- One load of the automation catalog resolves the link once and reads all
-  files of a set from that generation.
-- A failed update changes no file of the copy. It records its problems in
-  the status.
-- A set that is no longer registered is removed only when the whole
-  registration file is usable.
+- A failed fetch changes no file of the copy. The check reports its problems.
 
 **Names** (`narsor_shared::qualified_name::Lookup`): in a set item (a
 queue's automation, a workflow's `watch.queue` and repositories, a task

@@ -52,9 +52,8 @@ Definition 'tests/fixtures/invalid/five_violations.yaml' is invalid — 5 violat
 
 `WORKFLOW` is the name of a workflow in the server's catalogue, never a
 file: the server does not open a path that a client sends. To run a file,
-put it in a workflow directory of the catalogue (for example
-`~/.config/narsor/workflows/`, see [Workflows](workflows.md)) and run it by
-its name.
+put it in `workflows/` of your catalogue folder, [approve](#catalog) it and run
+it by its name (see [Workflows](workflows.md)).
 
 Durably queues a task, then stays attached while the scheduler admits it,
 the controller provisions its workspace, and its execution reaches a stopping
@@ -68,7 +67,8 @@ the context as a boolean and not as a string. Missing required inputs are
 reported **before** anything is written to disk.
 
 ```console
-$ cp tests/fixtures/cli/greet.yaml ~/.config/narsor/workflows/
+$ cp tests/fixtures/cli/greet.yaml ~/.narsor/catalog/workflows/
+$ narsor-cli catalog approve
 $ narsor-cli run greet \
       --input "greeting=Good morning" \
       --input "script_path=$PWD/tests/fixtures/cli/announce.sh" \
@@ -759,7 +759,7 @@ Stores the value of a secret for one runtime. `--runtime` is required:
 | `--runtime` | Who gets the value |
 | --- | --- |
 | `runner` | The tasks: component and profile secrets, and the `git_credential` of repositories. For a `git_credential`, the value is a token, a user name and password, or an SSH key (see [Git secrets](catalogue.md#git-secrets)). |
-| `automation` | The automation scripts, and the fetch of catalog sets. |
+| `automation` | The automation scripts. |
 
 The value is read from standard input (a trailing newline is dropped), never
 from the command line. Works only next to the local daemon. The directories

@@ -48,14 +48,21 @@
 //! after the owner's `Pause` or `Stop` of a task that waited for the owner,
 //! until that wait's deadline, `ReleaseSlot`, a resume or an archive ends it.
 //!
-//! # No published task image
+//! # No approved catalogue
 //!
-//! While the controller runs task images and none is published
+//! Before the first approval ([`SchedulingPolicy::catalogue_missing`]) no
+//! task is admitted, also one with a pinned environment: its component files
+//! come from the active version. A reservation that nothing started on is
+//! taken back. The approval re-runs admission.
+//!
+//! # No task image
+//!
+//! While the controller runs task images and the catalogue has none
 //! ([`SchedulingPolicy::task_image_missing`]), a task whose environment
 //! the controller has yet to assemble is not admitted and shows
 //! [`QueueReason::TaskImageMissing`]; it takes no place in the capacity
 //! line. A task with a pinned environment keeps its image and is admitted
-//! as usual. A publication re-runs admission.
+//! as usual. An approval re-runs admission.
 //!
 //! # Docker does not answer
 //!
@@ -67,7 +74,7 @@
 //! for an offline controller: the controller holds their start until its
 //! Docker answers. The heartbeat that reports "answers" re-runs
 //! admission. An offline controller takes precedence, and this reason
-//! takes precedence over a missing task image.
+//! takes precedence over a missing catalogue and a missing task image.
 //!
 //! # An offline controller
 //!
@@ -98,8 +105,8 @@ use std::collections::HashMap;
 enum Verdict {
     /// Grant a reservation (or keep the one it holds).
     Admit,
-    /// Take the reservation back (the limit went below the slots in use) and
-    /// keep waiting, for this reason.
+    /// Take the reservation back (the limit went below the slots in use, or
+    /// there is no catalogue) and keep waiting, for this reason.
     Revoke(QueueReason),
     /// Keep waiting, for this reason.
     Wait(QueueReason),
@@ -127,9 +134,14 @@ impl ControlPlane {
         let mut in_use = slots_in_use(&self.store().list_tasks()?);
 
         // Reservations over a lowered limit are taken back, those of the
-        // lowest priority first. A task that holds compute is never one.
+        // lowest priority first, and all of them without a catalogue. A task
+        // that holds compute is never one.
         let mut revoked: Vec<&TaskId> = Vec::new();
-        if let Some(limit) = policy.max_concurrent_tasks {
+        let limit = match policy.catalogue_missing {
+            true => Some(0),
+            false => policy.max_concurrent_tasks,
+        };
+        if let Some(limit) = limit {
             let mut reserved: Vec<&TaskRecord> = tasks
                 .iter()
                 .filter(|task| {
@@ -167,8 +179,8 @@ impl ControlPlane {
             .collect();
         let mut still_waiting = Vec::new();
         for task in waiting {
-            // A task that waits for the controller's Docker or for a task
-            // image takes no place in the capacity line: when only the image
+            // A task that waits for the controller's Docker, the catalogue or
+            // a task image takes no place in the capacity line: when only the image
             // is missing, the tasks behind it may start.
             let held = online.then(|| policy.hold_reason(task)).flatten();
             if let Some(reason) = held {
@@ -316,8 +328,8 @@ impl ControlPlane {
     /// keeps or frees the task's slot — and it is decided under the
     /// schedule lock, like an admission. With a free slot the
     /// resume goes straight to `Provisioning`. Without one — or while the
-    /// controller's Docker does not answer, or the task needs a task image
-    /// that is not published — it does not fail and stops nothing (R11):
+    /// controller's Docker does not answer, or the catalogue or the task
+    /// image is missing — it does not fail and stops nothing (R11):
     /// the task goes to `Queued` holding nothing, at its own place in the
     /// queue, and a later [`ControlPlane::schedule`] pass gives it its
     /// reason and admits it when its turn comes.

@@ -1752,7 +1752,7 @@ mod tests {
         let service = ProtocolService::new(
             control,
             std::sync::Arc::new(
-                crate::controller_protocol::service::test_launches::NoLaunches::default(),
+                crate::controller_protocol::service::test_launches::NoLaunches::empty(),
             ),
         );
         (service, record)

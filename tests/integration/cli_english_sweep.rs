@@ -24,13 +24,12 @@ use narsor_engine::orchestration::{
     ControlPlane, ControllerReport, LeaseToken, Observation, ObservedSummary, OwnerCommand,
 };
 use narsor_engine::persistence::ServerStatePaths;
-use narsor_exec::catalog_sets::{FetchError, SetFetcher, SetSync};
+use narsor_exec::catalog_sets::{FetchError, ReadRegistrations, SetFetcher, SetSync};
 use narsor_protocol::controller::{
     CreateTaskRequest, LaunchRequest, MoveTaskRequest, MoveTaskTarget, SubmitCommentRequest,
     TaskSummary,
 };
 use narsor_server::api::{start_with_services, ApiHandle, ApiServices};
-use narsor_server::catalog_sets::CatalogSets;
 
 const TASK: &str = "task-sweep";
 
@@ -110,13 +109,10 @@ impl Fixture {
             ControlPlane::new(ServerStatePaths::new(&state)),
             resolver,
         ));
-        let server = start_with_services(
-            catalog,
-            ApiServices {
-                control: Some(Arc::clone(&service)),
-                ..ApiServices::default()
-            },
-        )
+        let server = start_with_services(ApiServices {
+            control: Some(Arc::clone(&service)),
+            ..ApiServices::default()
+        })
         .await
         .expect("start the server");
         let client = ApiClient::remote(
@@ -316,7 +312,6 @@ impl SetFetcher for GoneRepository {
         &self,
         _url: &str,
         _git_ref: Option<&str>,
-        _credential_file: Option<&std::path::Path>,
         _target: &std::path::Path,
     ) -> Result<String, FetchError> {
         Err(FetchError::Refused(
@@ -326,41 +321,24 @@ impl SetFetcher for GoneRepository {
 }
 
 #[test]
-fn the_catalog_set_problems_and_refusals_are_english() {
+fn the_catalog_set_problems_are_english() {
     let root = std::env::temp_dir().join(format!("narsor-sweep-sets-{}", uuid::Uuid::new_v4()));
-    let catalog = root.join("catalog");
-    fs::create_dir_all(&catalog).unwrap();
-    fs::write(
-        catalog.join("catalog-sets.yaml"),
+    let read = ReadRegistrations::parse(
         "sets:\n  - prefix: team\n    url: https://git.example.com/team/sets.git\n    \
          file: narsor-set.yaml\n  - prefix: ops\n    url: https://git.example.com/ops/sets.git\n    \
          file: narsor-set.yaml\n  - prefix: ops\n    url: https://git.example.com/b.git\n    \
          file: narsor-set.yaml\n  - prefix: Bad_Prefix\n    url: http://localhost/x.git\n    \
          file: narsor-set.yaml\n",
-    )
-    .unwrap();
-    let sets = CatalogSets::new(
-        SetSync::new(catalog, Arc::new(GoneRepository), None, root.join("status")),
-        narsor_engine::catalog_sets::SetGitFiles::under(&root.join("status")),
     );
-    let now = Utc::now();
-    let mut texts: Vec<String> = ["nope", "Bad_Prefix"]
-        .into_iter()
-        .filter_map(|prefix| sets.request(Some(prefix)).err())
-        .map(|refusal| refusal.to_string())
-        .collect();
-    sets.request(None).unwrap();
-    sets.run_pass(now);
-    let listing = sets.list();
-    texts.push(serde_json::to_string(&listing).unwrap());
+    let sync = SetSync::new(&root, Arc::new(GoneRepository));
+    let team = read.usable().next().expect("a set without a problem");
+    let failed = sync.sync_one(team, Utc::now()).unwrap_err();
     let _ = fs::remove_dir_all(&root);
 
+    let texts: Vec<String> = read.problems.iter().chain(&failed).cloned().collect();
     assert!(
-        listing
-            .sets
-            .iter()
-            .any(|set| set.last_attempt_at.is_some() && !set.problems.is_empty()),
-        "the sweep reads a set with problems: {listing:?}"
+        !failed.is_empty() && read.problems.len() >= 2,
+        "the sweep reads sets with problems: {texts:?}"
     );
     let polish: Vec<&String> = texts.iter().filter(|text| is_polish(text)).collect();
     assert!(

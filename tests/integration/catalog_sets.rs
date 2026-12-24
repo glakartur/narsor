@@ -12,11 +12,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Utc};
 use narsor_catalog::git::owner::{needed_an_answer, OwnerGit, Prompts};
-use narsor_exec::catalog_sets::{
-    FetchError, GitSetFetcher, SetFetcher, SetGitFiles, SetSync, SyncTrigger,
-};
+use narsor_exec::catalog_sets::{FetchError, GitSetFetcher, SetFetcher, SetSync};
 use narsor_exec::domain::catalog_set::RegisteredSet;
 
 struct TempRoot(PathBuf);
@@ -101,16 +99,7 @@ fn registered(prefix: &str, url: &Path, git_ref: Option<&str>) -> RegisteredSet 
 }
 
 fn local_sync(root: &Path, fetcher: GitSetFetcher) -> SetSync {
-    SetSync::new(
-        root.join("catalog"),
-        Arc::new(fetcher),
-        None,
-        root.join("status"),
-    )
-}
-
-fn set_git(root: &Path) -> SetGitFiles {
-    SetGitFiles::under(&root.join("set-git"))
+    SetSync::new(root.join("catalog"), Arc::new(fetcher))
 }
 
 fn now() -> DateTime<Utc> {
@@ -122,25 +111,19 @@ fn a_tag_ref_stays_at_its_commit_while_a_branch_ref_moves() {
     let root = TempRoot::new();
     let (work, bare) = set_repository(root.path());
     let first = git(&work, &["rev-parse", "HEAD"]);
-    let sync = local_sync(
-        root.path(),
-        GitSetFetcher::for_local_tests(set_git(root.path())),
-    );
+    let sync = local_sync(root.path(), GitSetFetcher::for_local_tests());
     let pinned = registered("pinned", &bare, Some("v1"));
     let moving = registered("moving", &bare, Some("main"));
     for set in [&pinned, &moving] {
-        let status = sync.sync_one(set, now(), SyncTrigger::Start).unwrap();
-        assert!(status.problems.is_empty(), "{status:?}");
+        sync.sync_one(set, now()).unwrap();
     }
 
     fs::write(work.join("flows/review.yaml"), "version: two\n").unwrap();
     git(&work, &["commit", "--quiet", "-am", "second"]);
     let second = git(&work, &["rev-parse", "HEAD"]);
     git(&work, &["push", "--quiet", bare.to_str().unwrap(), "main"]);
-    let later = now() + Duration::hours(25);
     for set in [&pinned, &moving] {
-        let status = sync.sync_one(set, later, SyncTrigger::Schedule).unwrap();
-        assert!(status.problems.is_empty(), "{status:?}");
+        sync.sync_one(set, now()).unwrap();
     }
 
     let commit = |prefix: &str| sync.store().current(prefix).unwrap().unwrap().commit;
@@ -162,10 +145,7 @@ fn a_tag_ref_stays_at_its_commit_while_a_branch_ref_moves() {
 #[test]
 fn a_url_beyond_the_policy_is_refused_before_git_runs() {
     let root = TempRoot::new();
-    let fetchers = [
-        GitSetFetcher::new(set_git(root.path())),
-        GitSetFetcher::with_owner_access(Prompts::Never),
-    ];
+    let fetcher = GitSetFetcher::with_owner_access(Prompts::Never);
     for url in [
         "http://bot:s3cr3t@git.example.com/team/catalog.git",
         "file:///srv/team/catalog.git",
@@ -175,33 +155,36 @@ fn a_url_beyond_the_policy_is_refused_before_git_runs() {
         let target = root.path().join("target");
         fs::create_dir_all(&target).unwrap();
 
-        for fetcher in &fetchers {
-            let error = fetcher.fetch(url, None, None, &target).unwrap_err();
+        let error = fetcher.fetch(url, None, &target).unwrap_err();
 
-            assert!(matches!(error, FetchError::Refused(_)), "{url}: {error:?}");
-            assert!(!error.to_string().contains("s3cr3t"), "{error}");
-            assert_eq!(fs::read_dir(&target).unwrap().count(), 0, "{url}: git ran");
-        }
+        assert!(matches!(error, FetchError::Refused(_)), "{url}: {error:?}");
+        assert!(!error.to_string().contains("s3cr3t"), "{error}");
+        assert_eq!(fs::read_dir(&target).unwrap().count(), 0, "{url}: git ran");
     }
 }
 
 #[test]
 fn a_url_on_this_machine_or_its_network_reaches_git() {
-    // Port 1 refuses at once: git runs and fails, it is not refused before.
-    let root = TempRoot::new();
-    let fetcher = GitSetFetcher::new(set_git(root.path()));
-    for url in [
-        "https://127.0.0.1:1/team/catalog.git",
-        "ssh://git@127.0.0.1:1/team/catalog.git",
-    ] {
-        let target = root.path().join(format!("target-{}", url.len()));
-        fs::create_dir_all(&target).unwrap();
+    as_owner(
+        "a_url_on_this_machine_or_its_network_reaches_git",
+        |_| (String::new(), Vec::new()),
+        |root| {
+            // Port 1 refuses at once: git runs and fails, it is not refused before.
+            let fetcher = GitSetFetcher::with_owner_access(Prompts::Never);
+            for url in [
+                "https://127.0.0.1:1/team/catalog.git",
+                "ssh://git@127.0.0.1:1/team/catalog.git",
+            ] {
+                let target = root.join(format!("target-{}", url.len()));
+                fs::create_dir_all(&target).unwrap();
 
-        let error = fetcher.fetch(url, None, None, &target).unwrap_err();
+                let error = fetcher.fetch(url, None, &target).unwrap_err();
 
-        assert!(matches!(error, FetchError::Failed(_)), "{url}: {error:?}");
-        assert!(target.join(".git").exists(), "{url}: git did not run");
-    }
+                assert!(matches!(error, FetchError::Failed(_)), "{url}: {error:?}");
+                assert!(target.join(".git").exists(), "{url}: git did not run");
+            }
+        },
+    );
 }
 
 #[test]
@@ -214,16 +197,11 @@ fn a_set_larger_than_the_old_size_limit_is_fetched_whole() {
     git(&work, &["commit", "--quiet", "-m", "large"]);
     git(&work, &["push", "--quiet", bare.to_str().unwrap(), "main"]);
     let head = git(&work, &["rev-parse", "HEAD"]);
-    let sync = local_sync(
-        root.path(),
-        GitSetFetcher::for_local_tests(set_git(root.path())),
-    );
+    let sync = local_sync(root.path(), GitSetFetcher::for_local_tests());
 
-    let status = sync
-        .sync_one(&registered("team", &bare, None), now(), SyncTrigger::Start)
+    sync.sync_one(&registered("team", &bare, None), now())
         .unwrap();
 
-    assert!(status.problems.is_empty(), "{status:?}");
     assert_eq!(sync.store().current("team").unwrap().unwrap().commit, head);
     let leftovers = fs::read_dir(sync.store().fetch_dir())
         .map(|entries| entries.count())
@@ -327,14 +305,13 @@ fn a_background_fetch_uses_the_ssh_command_of_the_owner_in_batch_mode() {
         },
         |root| {
             let mut set = registered("team", &origin_url(root), Some("v1"));
-            // The secret of the server's fetch: a client neither has nor needs it.
+            // The name of a secret changes nothing: the access is the owner's.
             set.secret = Some("team-git".into());
 
-            let status = owner_sync(root, Prompts::Never)
-                .sync_one(&set, now(), SyncTrigger::Request)
+            owner_sync(root, Prompts::Never)
+                .sync_one(&set, now())
                 .unwrap();
 
-            assert!(status.problems.is_empty(), "{status:?}");
             let sync = owner_sync(root, Prompts::Never);
             let copy = sync.store().current("team").unwrap().unwrap();
             assert_eq!(
@@ -377,11 +354,10 @@ fn a_program_path_in_git_ssh_is_quoted_and_a_simple_one_gets_no_option() {
                     fs::write(root.join("home/.gitconfig"), config).unwrap();
                 }
 
-                let status = owner_sync(root, Prompts::Never)
-                    .sync_one(&set, now(), SyncTrigger::Request)
+                owner_sync(root, Prompts::Never)
+                    .sync_one(&set, now())
                     .unwrap();
 
-                assert!(status.problems.is_empty(), "{status:?}");
                 let calls = fs::read_to_string(root.join("ssh.log")).unwrap();
                 let fetch = calls.lines().last().unwrap();
                 assert_eq!(fetch.contains("BatchMode"), with_option, "{calls}");
@@ -419,19 +395,15 @@ fn a_repository_that_needs_a_password_ends_with_the_reason_and_no_prompt() {
             (config, variables)
         },
         |root| {
-            let status = owner_sync(root, Prompts::Never)
-                .sync_one(
-                    &registered("team", &origin_url(root), None),
-                    now(),
-                    SyncTrigger::Schedule,
-                )
-                .unwrap();
+            let problems = owner_sync(root, Prompts::Never)
+                .sync_one(&registered("team", &origin_url(root), None), now())
+                .unwrap_err();
             // The same for https, without a server: git asks for a password
             // through `credential fill`.
             let https = OwnerGit::read(root, Prompts::Never).unwrap();
             let asked = credential_fill(https.command(&["credential", "fill"]));
 
-            let problem = status.problems.join("\n");
+            let problem = problems.join("\n");
             assert!(problem.contains("does not ask"), "{problem}");
             assert!(problem.contains("Permission denied"), "{problem}");
             assert!(needed_an_answer(&asked), "{asked}");
@@ -503,15 +475,10 @@ fn no_hook_filter_or_other_program_of_the_configuration_runs_in_a_fetch() {
             (config, Vec::new())
         },
         |root| {
-            let status = owner_sync(root, Prompts::Never)
-                .sync_one(
-                    &registered("team", &origin_url(root), None),
-                    now(),
-                    SyncTrigger::Request,
-                )
+            owner_sync(root, Prompts::Never)
+                .sync_one(&registered("team", &origin_url(root), None), now())
                 .unwrap();
 
-            assert!(status.problems.is_empty(), "{status:?}");
             assert_eq!(fs::read_to_string(root.join("ran")).ok(), None);
         },
     );
@@ -542,7 +509,6 @@ fn a_rewrite_of_the_owner_reaches_ssh_and_no_other_transport_and_no_redirect() {
                 fs::create_dir_all(&target).unwrap();
                 GitSetFetcher::with_owner_access(Prompts::Never).fetch(
                     &format!("https://{host}.example.com/origin.git"),
-                    None,
                     None,
                     &target,
                 )

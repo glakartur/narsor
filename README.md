@@ -98,7 +98,9 @@ from source, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ```bash
 narsor-cli validate tests/fixtures/cli/greet.yaml   # check a definition
-mkdir -p ~/.config/narsor/workflows && cp tests/fixtures/cli/greet.yaml ~/.config/narsor/workflows/
+mkdir -p ~/.narsor/catalog/workflows                # your catalogue folder (client.catalog)
+cp tests/fixtures/cli/greet.yaml ~/.narsor/catalog/workflows/
+narsor-cli catalog approve                          # the server uses only what you approve
 narsor-cli run greet \
     --input "greeting=Good morning" \
     --input "script_path=$PWD/tests/fixtures/cli/announce.sh"
@@ -106,8 +108,8 @@ narsor-cli list                                     # then: narsor-cli show <EXE
 narsor                                              # or open the full-screen interface
 ```
 
-The example files are in this repository; `narsor-cli run template --input
-example_text="Hello"` runs the built-in workflow from anywhere. An example
+The example files are in this repository; after an approval, `narsor-cli run
+template --input example_text="Hello"` runs the built-in workflow. An example
 catalogue of automations and queues (a review label on pull and merge
 requests, new Jira issues as tasks) is in [`examples/catalog/`](examples/catalog/);
 see [automations and queues](docs/user/automations.md).

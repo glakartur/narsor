@@ -55,9 +55,8 @@ Configuring:
   on-disk layout.
 - [The catalogue](user/catalogue.md) — profiles, runtimes, secrets,
   shared catalog sets from git; what the server and the controller read.
-- [The runtime images](user/task-image.md) — check the images of the tasks
-  and of the automation scripts for updates, build them and publish them to
-  your instance.
+- [The runtime images](user/task-image.md) — the images of the tasks and of
+  the automation scripts: when an approval builds them and where they go.
 - [Local tasks in Docker](user/local-docker.md) — the Docker work mode: the
   runtime definitions, tokens, limits.
 - [Your instance on Kubernetes](user/kubernetes.md) — what you configure in

@@ -42,10 +42,10 @@ server:
   resources:
     requests: {cpu: 50m, memory: 128Mi}
     limits: {memory: 1Gi}
-  # The init container that copies the catalogue. It ends before the server
-  # starts, so it adds nothing to the Pod's quota use while its values are
+  # The init container that copies the secrets of the automations. It ends
+  # before the server starts, so it adds nothing to the Pod's quota use while its values are
   # not above those of the server.
-  catalogInit:
+  secretsInit:
     resources:
       requests: {cpu: 50m, memory: 64Mi}
       limits: {cpu: 250m, memory: 128Mi}
@@ -82,23 +82,17 @@ backend:
   # Optional name of the read-only Claude profile Secret.
   profileSecret: ""
   # The Secret the task credentials come from: each key is a secret name
-  # that the published task image or a profile declares. The chart does not
+  # that the approved task image or a profile declares. The chart does not
   # create it.
   taskSecret: narsor-task-secrets
-
-# Extra keys of the seeded catalogue ConfigMap (key scheme in
-# files/catalog-init.sh).
-catalog:
-  files: {}
 
 # Render the server and the controller with 0 replicas. narsor-admin
 # installs a new instance held and releases the hold only after
 # `narsor-admin doctor`'s verdict.
 held: false
 
-# Render the objects the user owns (narsor-catalog,
-# narsor-controller-config) when they do not exist yet. They are never
-# overwritten and are kept on uninstall.
+# Render the object the user owns (narsor-controller-config) when it does
+# not exist yet. It is never overwritten and is kept on uninstall.
 seed: true
 
 owner:

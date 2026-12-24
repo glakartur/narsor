@@ -1,27 +1,61 @@
 //! A launch resolver for service tests that create no task through it.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
-use crate::catalogue::{CatalogueHandle, CatalogueSnapshot, LiveCatalogue};
+use chrono::DateTime;
+use narsor_protocol::controller::{
+    CatalogueContent, CatalogueManifest, RuntimeKind, TaskImageRecord, CATALOGUE_MANIFEST_FORMAT,
+};
+
+use crate::catalogue::CatalogueSnapshot;
 use crate::domain::TaskLaunchSpec;
 use crate::environment::{LaunchError, LaunchIntent, LaunchResolver};
-use crate::workflows::WorkflowResolver;
 
-/// Resolves no launch, and serves the catalogue under `catalog`, if any.
-#[derive(Default)]
+/// Launches nothing, and serves the files under `catalog` as they are now, as
+/// the approved version with the image records of `images`.
+#[derive(Clone)]
 pub(crate) struct NoLaunches {
-    pub(crate) catalog: Option<PathBuf>,
+    catalog: PathBuf,
+    images: Arc<Mutex<BTreeMap<RuntimeKind, TaskImageRecord>>>,
+}
+
+impl NoLaunches {
+    pub(crate) fn over(catalog: PathBuf) -> Self {
+        Self {
+            catalog,
+            images: Arc::default(),
+        }
+    }
+
+    /// A version without files.
+    pub(crate) fn empty() -> Self {
+        Self::over(PathBuf::from("/nonexistent/narsor-test-catalogue"))
+    }
+
+    /// Makes `record` the image of `kind` in the active version.
+    pub(crate) fn set_image(&self, kind: RuntimeKind, record: TaskImageRecord) {
+        self.images.lock().unwrap().insert(kind, record);
+    }
 }
 
 impl LaunchResolver for NoLaunches {
     fn catalogue(&self) -> Arc<CatalogueSnapshot> {
-        let directory = self
-            .catalog
-            .clone()
-            .unwrap_or_else(|| PathBuf::from("/nonexistent/narsor-test-catalogue"));
-        let workflows = WorkflowResolver::with_user_dir(&directory, None);
-        LiveCatalogue::new(directory, workflows).snapshot()
+        let manifest = CatalogueManifest {
+            format: CATALOGUE_MANIFEST_FORMAT,
+            number: 1,
+            base: None,
+            activated_at: DateTime::UNIX_EPOCH,
+            content: CatalogueContent {
+                images: self.images.lock().unwrap().clone(),
+                ..CatalogueContent::default()
+            },
+        };
+        Arc::new(CatalogueSnapshot::of_version(
+            self.catalog.clone(),
+            manifest,
+        ))
     }
 
     fn resolve(

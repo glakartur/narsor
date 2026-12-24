@@ -14,9 +14,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use environment_support::{
-    active, digest, kubernetes_environment, local_environment, pinned as pinned_spec, publish,
-    published_record, resolver, seed_catalog, seed_task_image, task_image_base, workflow_yaml,
-    KUBERNETES_CAPABILITY, TASK_SECRET,
+    active, active_files, digest, kubernetes_environment, local_environment, pinned as pinned_spec,
+    publish, published_record, register_set, resolver, seed_catalog, seed_task_image,
+    task_image_base, workflow_yaml, KUBERNETES_CAPABILITY, TASK_SECRET,
 };
 use narsor_controller_runtime::environment::{
     assemble, task_resources, ControllerKind, EnvironmentProblem,
@@ -852,17 +852,21 @@ fn a_chosen_commit_must_be_a_full_commit_id() {
         "the clone credential is delivered for git only"
     );
 
-    root.write_workflow(
-        "on-nowhere",
-        &repository_workflow("")
+    // An approval refuses such a workflow, so it is damaged in the version.
+    let resolver = resolver(root.path());
+    fs::write(
+        active_files(root.path()).join("workflows/on-app.yaml"),
+        repository_workflow("")
             .replace("    app:\n", "    nowhere:\n")
             .replace("repository: app", "repository: nowhere"),
-    );
-    let unknown = root
-        .resolve(&LaunchIntent {
-            workspaces: commit_for("nowhere", COMMIT),
-            ..intent("on-nowhere")
-        })
+    )
+    .unwrap();
+    let nowhere = LaunchIntent {
+        workspaces: commit_for("nowhere", COMMIT),
+        ..intent("on-app")
+    };
+    let unknown = resolver
+        .resolve(&resolver.catalogue(), &nowhere)
         .unwrap_err();
     assert_eq!(unknown.code(), "unknown_repository");
 }
@@ -1677,6 +1681,9 @@ fn a_set_repository_checks_out_under_its_workspace_name_and_keeps_its_qualified_
         "sets:\n  - prefix: team\n    url: https://example.com/team/catalog.git\n    \
          file: narsor-set.yaml\n    credentials: [missing-token]\n",
     );
+    let meta = "{\"name\": \"Team\", \"url\": \"https://example.com/team/catalog.git\", \
+                \"commit\": \"0123456789ab\", \"fetched_at\": \"2026-12-24T00:00:00Z\"}";
+    write_catalog_file(&root, "sets/team/set.json", meta);
     root.write_workflow(
         "on-api",
         &repository_workflow("").replace("repository: app", "repository: team/api"),
@@ -1706,7 +1713,18 @@ fn a_set_repository_checks_out_under_its_workspace_name_and_keeps_its_qualified_
 #[test]
 fn a_set_workflow_is_sealed_with_the_set_queue_its_gate_watches() {
     let root = TempRoot::new();
-    write_catalog_file(&root, "sets/team/queues/review.yaml", "automations: []\n");
+    write_catalog_file(
+        &root,
+        "sets/team/automations/ci-green/automation.yaml",
+        "description: CI is green\n",
+    );
+    write_catalog_file(&root, "sets/team/automations/ci-green/check.sh", "exit 0\n");
+    write_catalog_file(
+        &root,
+        "sets/team/queues/review.yaml",
+        "automations: [ci-green]\nmode: on_episodes\nschedule: {interval_secs: 600}\n",
+    );
+    register_set(root.path(), "team");
     write_catalog_file(
         &root,
         "sets/team/workflows/review.yaml",

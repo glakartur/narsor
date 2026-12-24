@@ -14,14 +14,11 @@
 //! 1. **a file that exists** at that exact path, relative or absolute — the
 //!    behaviour the CLI has always had, and the one that must keep winning so
 //!    that `narsor run ./draft.yaml` never resolves to something else;
-//! 2. `{root}/workflows/<name>.yaml` (then `.yml`) — the checkout's own copies,
-//!    and a directory `workflow eject --to` can target;
-//! 3. the user directory — `$XDG_CONFIG_HOME/narsor/workflows/<name>.yaml`,
-//!    or `$HOME/.config/narsor/workflows/<name>.yaml` when
-//!    `XDG_CONFIG_HOME` is unset;
-//! 4. the **built-in** of that name.
+//! 2. `{root}/workflows/<name>.yaml` (then `.yml`) — the workflows of the
+//!    catalogue;
+//! 3. the **built-in** of that name.
 //!
-//! A local copy therefore overrides a built-in, which is the point: eject the
+//! A copy in the catalogue therefore overrides a built-in, which is the point: eject the
 //! built-in, edit it, and every later `run` picks up the edited one. The name
 //! may be written with or without a `.yaml`/`.yml` suffix.
 //!
@@ -29,20 +26,11 @@
 //!
 //! A qualified name `<prefix>/<name>` is looked up only in the local copy of
 //! the set, `{root}/sets/<prefix>/workflows/<name>.yaml` (then `.yml`), and
-//! never in the user directory or the built-ins. A local name cannot hold
+//! never in the built-ins. A local name cannot hold
 //! `/`, so a set workflow never shadows a local one, and a local one never
 //! shadows a set workflow. When a definition is loaded, its `watch.queue`
 //! and repository ids are resolved by the lookup rule of catalog sets
 //! ([`ResolvedWorkflow::load`]).
-//!
-//! # Nothing here reads the environment twice
-//!
-//! The user directory is resolved from the environment **once**, when the
-//! resolver is built ([`WorkflowResolver::new`]), and can be set explicitly
-//! ([`WorkflowResolver::with_user_dir`]). That is what lets the tests point the
-//! user directory at a temporary directory without mutating the process
-//! environment — and what guarantees no test can write into a developer's real
-//! `~/.config`.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -59,9 +47,6 @@ use crate::sets::{has_file_item, set_prefixes};
 use crate::workflow::{load_from_str, validate_source, LoadError};
 
 pub use crate::persistence::paths::WORKFLOWS_DIR;
-
-/// Directory of this application inside the user's config directory.
-pub const USER_CONFIG_DIR: &str = "narsor";
 
 /// The file extensions a workflow definition may use, in lookup order.
 pub const EXTENSIONS: [&str; 2] = ["yaml", "yml"];
@@ -117,8 +102,6 @@ pub enum WorkflowOrigin {
     File(PathBuf),
     /// `{root}/workflows/<name>.yaml`.
     Root(PathBuf),
-    /// The user's own directory.
-    User(PathBuf),
     /// Compiled into the binary.
     BuiltIn,
     /// `{root}/sets/<prefix>/workflows/<name>.yaml`: the local copy of a
@@ -137,7 +120,6 @@ impl WorkflowOrigin {
         match self {
             WorkflowOrigin::File(_) => "file",
             WorkflowOrigin::Root(_) => "root",
-            WorkflowOrigin::User(_) => "user",
             WorkflowOrigin::BuiltIn => "built-in",
             WorkflowOrigin::Set { .. } => "set",
         }
@@ -156,7 +138,6 @@ impl WorkflowOrigin {
         match self {
             WorkflowOrigin::File(path)
             | WorkflowOrigin::Root(path)
-            | WorkflowOrigin::User(path)
             | WorkflowOrigin::Set { path, .. } => Some(path),
             WorkflowOrigin::BuiltIn => None,
         }
@@ -288,35 +269,16 @@ pub enum ResolveError {
     },
 }
 
-/// A directory that is searched, and the origin a hit in it carries.
-type SearchDir = (PathBuf, fn(PathBuf) -> WorkflowOrigin);
-
 /// Resolves a workflow reference against the search path.
 #[derive(Debug, Clone)]
 pub struct WorkflowResolver {
     root: PathBuf,
-    user_dir: Option<PathBuf>,
 }
 
 impl WorkflowResolver {
-    /// A resolver for one data directory, with the user directory taken from
-    /// the environment.
+    /// A resolver for the catalogue in `root`.
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self {
-            root: root.into(),
-            user_dir: user_workflows_dir(),
-        }
-    }
-
-    /// The same, with the user directory named explicitly.
-    ///
-    /// `None` disables that step entirely, which is how a test guarantees it
-    /// never reads — or writes — the developer's own `~/.config`.
-    pub fn with_user_dir(root: impl Into<PathBuf>, user_dir: Option<PathBuf>) -> Self {
-        Self {
-            root: root.into(),
-            user_dir,
-        }
+        Self { root: root.into() }
     }
 
     /// `{root}/workflows`.
@@ -324,16 +286,11 @@ impl WorkflowResolver {
         self.root.join(WORKFLOWS_DIR)
     }
 
-    /// The user's own workflow directory, when there is one.
-    pub fn user_dir(&self) -> Option<&Path> {
-        self.user_dir.as_deref()
-    }
-
-    /// Resolves a workflow *name*: the search directories and then the
-    /// built-ins. `foo`, `foo.yaml` and `foo.yml` are one name.
+    /// Resolves a workflow *name*: the workflows of the catalogue and then
+    /// the built-ins. `foo`, `foo.yaml` and `foo.yml` are one name.
     ///
     /// A reference is never opened as a path: a workflow file outside the
-    /// search directories cannot be reached, whoever sends the reference.
+    /// catalogue cannot be reached, whoever sends the reference.
     pub fn resolve_name(&self, reference: &str) -> Result<ResolvedWorkflow, ResolveError> {
         let name = workflow_name(reference).to_string();
         let mut searched = Vec::new();
@@ -348,23 +305,22 @@ impl WorkflowResolver {
             return Err(self.not_found(reference, searched));
         }
 
-        for (directory, origin) in self.search_dirs() {
-            for extension in EXTENSIONS {
-                let file_name = format!("{name}.{extension}");
-                searched.push(format!("'{}'", directory.join(&file_name).display()));
-                if let Some(path) = definition_file_in(&directory, &file_name) {
-                    let source =
-                        std::fs::read_to_string(&path).map_err(|source| ResolveError::Read {
-                            path: path.clone(),
-                            source,
-                        })?;
-                    return Ok(ResolvedWorkflow {
-                        name,
-                        origin: origin(path),
+        let directory = self.root_dir();
+        for extension in EXTENSIONS {
+            let file_name = format!("{name}.{extension}");
+            searched.push(format!("'{}'", directory.join(&file_name).display()));
+            if let Some(path) = definition_file_in(&directory, &file_name) {
+                let source =
+                    std::fs::read_to_string(&path).map_err(|source| ResolveError::Read {
+                        path: path.clone(),
                         source,
-                        catalog: Some(self.root.clone()),
-                    });
-                }
+                    })?;
+                return Ok(ResolvedWorkflow {
+                    name,
+                    origin: WorkflowOrigin::Root(path),
+                    source,
+                    catalog: Some(self.root.clone()),
+                });
             }
         }
 
@@ -383,7 +339,7 @@ impl WorkflowResolver {
 
     /// The workflow name `written` stands for by the lookup rule of catalog
     /// sets ([`resolve_reference`], KTD12), as `lookup` says where it is
-    /// written: a plain name is a local workflow (the search directories and
+    /// written: a plain name is a local workflow (the catalogue's own and
     /// the built-ins) or a workflow of a set. A name that is not found is
     /// returned as written, for [`Self::resolve_name`] to report.
     pub fn resolve_reference(&self, written: &str, lookup: Lookup<'_>) -> Result<String, String> {
@@ -413,9 +369,7 @@ impl WorkflowResolver {
             .into_iter()
             .map(ToString::to_string)
             .collect();
-        for (directory, _) in self.search_dirs() {
-            names.extend(definition_names_in(&directory));
-        }
+        names.extend(definition_names_in(&self.root_dir()));
         names.sort();
         names.dedup();
 
@@ -441,8 +395,7 @@ impl WorkflowResolver {
         entries
     }
 
-    /// A qualified name: only the set's own copy, never the user directory
-    /// or the built-ins.
+    /// A qualified name: only the set's own copy, never the built-ins.
     fn resolve_set_name(
         &self,
         reference: &str,
@@ -513,26 +466,16 @@ impl WorkflowResolver {
         if !is_plain_name(name) {
             return origins;
         }
-        for (directory, origin) in self.search_dirs() {
-            for extension in EXTENSIONS {
-                if let Some(path) = definition_file_in(&directory, &format!("{name}.{extension}")) {
-                    origins.push(origin(path));
-                }
+        let directory = self.root_dir();
+        for extension in EXTENSIONS {
+            if let Some(path) = definition_file_in(&directory, &format!("{name}.{extension}")) {
+                origins.push(WorkflowOrigin::Root(path));
             }
         }
         if builtin(name).is_some() {
             origins.push(WorkflowOrigin::BuiltIn);
         }
         origins
-    }
-
-    /// The directories searched, in precedence order.
-    fn search_dirs(&self) -> Vec<SearchDir> {
-        let mut dirs: Vec<SearchDir> = vec![(self.root_dir(), WorkflowOrigin::Root)];
-        if let Some(user) = &self.user_dir {
-            dirs.push((user.clone(), WorkflowOrigin::User));
-        }
-        dirs
     }
 
     /// The "nothing matched" error, with the places it looked.
@@ -546,25 +489,6 @@ impl WorkflowResolver {
                 .collect(),
         }
     }
-}
-
-/// `$XDG_CONFIG_HOME/narsor`, or `$HOME/.config/narsor`.
-///
-/// `None` when neither variable is set, which is a normal state in a
-/// container: the step that would have used it is skipped rather than guessed
-/// at (R9). An empty `XDG_CONFIG_HOME` counts as unset, because that is how
-/// an unset key of a ConfigMap renders.
-pub fn user_config_dir() -> Option<PathBuf> {
-    let base = match std::env::var_os("XDG_CONFIG_HOME") {
-        Some(value) if !value.is_empty() => PathBuf::from(value),
-        _ => PathBuf::from(std::env::var_os("HOME")?).join(".config"),
-    };
-    Some(base.join(USER_CONFIG_DIR))
-}
-
-/// `$XDG_CONFIG_HOME/narsor/workflows`, or `$HOME/.config/…`.
-pub fn user_workflows_dir() -> Option<PathBuf> {
-    Some(user_config_dir()?.join(WORKFLOWS_DIR))
 }
 
 /// Whether a reference can be looked up as a bare name in a directory.

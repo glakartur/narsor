@@ -1,23 +1,56 @@
 //! Test doubles shared by the HTTP tests of the protocol routes.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
-use narsor_engine::catalogue::{CatalogueHandle, CatalogueSnapshot, LiveCatalogue};
+use chrono::DateTime;
+use narsor_protocol::controller::{
+    CatalogueContent, CatalogueManifest, RuntimeKind, TaskImageRecord, CATALOGUE_MANIFEST_FORMAT,
+};
+
+use narsor_engine::catalogue::CatalogueSnapshot;
 use narsor_engine::domain::TaskLaunchSpec;
 use narsor_engine::environment::{LaunchError, LaunchIntent, LaunchResolver};
-use narsor_engine::workflows::WorkflowResolver;
 
-/// Launches nothing, and serves the catalogue under `catalog`: these routes
-/// are tested on their gates and refusals.
+/// Launches nothing, and serves the files under `catalog` as they are now, as
+/// the approved version with the image records of `images`.
+#[derive(Clone)]
 pub(crate) struct NoLaunches {
-    pub(crate) catalog: PathBuf,
+    catalog: PathBuf,
+    images: Arc<Mutex<BTreeMap<RuntimeKind, TaskImageRecord>>>,
+}
+
+impl NoLaunches {
+    pub(crate) fn over(catalog: PathBuf) -> Self {
+        Self {
+            catalog,
+            images: Arc::default(),
+        }
+    }
+
+    /// Makes `record` the image of `kind` in the active version.
+    pub(crate) fn set_image(&self, kind: RuntimeKind, record: TaskImageRecord) {
+        self.images.lock().unwrap().insert(kind, record);
+    }
 }
 
 impl LaunchResolver for NoLaunches {
     fn catalogue(&self) -> Arc<CatalogueSnapshot> {
-        let workflows = WorkflowResolver::with_user_dir(&self.catalog, None);
-        LiveCatalogue::new(&self.catalog, workflows).snapshot()
+        let manifest = CatalogueManifest {
+            format: CATALOGUE_MANIFEST_FORMAT,
+            number: 1,
+            base: None,
+            activated_at: DateTime::UNIX_EPOCH,
+            content: CatalogueContent {
+                images: self.images.lock().unwrap().clone(),
+                ..CatalogueContent::default()
+            },
+        };
+        Arc::new(CatalogueSnapshot::of_version(
+            self.catalog.clone(),
+            manifest,
+        ))
     }
 
     fn resolve(

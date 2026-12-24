@@ -3,10 +3,14 @@
 //!
 //! The tests seed the environment catalogue and the state on the same root
 //! (`environment_support::seeded_resolver`), as an installation that sets
-//! nothing does, so the files here sit next to the runtime state.
+//! nothing does, so the files here sit next to the runtime state. An
+//! automation and a queue are approved at once when a server is over the root;
+//! after [`write`] the test approves by itself.
 
 use std::fs;
 use std::path::Path;
+
+use crate::environment_support::approve_served;
 
 /// The `check` script of the helpers: prints an empty state, exits 0.
 pub const CHECK_SCRIPT: &str = "echo '{\"state\": {}}'\n";
@@ -34,6 +38,7 @@ pub fn automation(root: &Path, name: &str, check: &str, secrets: &[(&str, &str)]
         &definition,
     );
     write(root, &format!("automations/{name}/check.sh"), check);
+    approve_served(root);
 }
 
 /// The `on_episodes` queue `queue` served by `automations`, on `schedule`
@@ -47,6 +52,7 @@ pub fn on_episodes_queue(root: &Path, queue: &str, automations: &[&str], schedul
             automations.join(", ")
         ),
     );
+    approve_served(root);
 }
 
 /// The `always` queue `queue` served by `automation`, on `schedule`.
@@ -56,6 +62,7 @@ pub fn always_queue(root: &Path, queue: &str, automation: &str, schedule: &str) 
         &format!("queues/{queue}.yaml"),
         &format!("automations: [{automation}]\nmode: always\nschedule: {schedule}\n"),
     );
+    approve_served(root);
 }
 
 /// `mr-review` (every 300 s, `on_episodes`) served by `gitlab-mr-label`,

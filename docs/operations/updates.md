@@ -4,6 +4,91 @@ This page tells you what to do before and after an update that changes the
 protocol between the processes or the stored data. Updates that are not
 listed here need no special order.
 
+## Update to the approved catalogue only
+
+The server reads catalogue files only from the versions that you approve, and
+every route that changed a single item is gone. **Until the first approval the
+instance refuses new tasks, and tasks that wait stay in the queue.** Nothing is
+converted.
+
+### What changes
+
+| Area | Before | After |
+|---|---|---|
+| `server.catalog` | The folder that the server read, by default the root | **Breaking:** not read; a warning at start. Move the value to `client.catalog`. |
+| `client.catalog` not set | The folder of `server.catalog` | `catalog` below `global.root` |
+| `~/.config/narsor/workflows/` | A second place for workflows | **Breaking:** not read. Move the files to `workflows/` of your catalogue folder. |
+| A task without an approved catalogue | Used `server.catalog` | A new task is refused with ``no catalogue is approved on this instance yet: approve one with `narsor-cli catalog approve` ``. A task that exists waits with `waiting for an approved catalogue (narsor-cli catalog approve)`. |
+| Catalog sets | The server fetched them every day with the `secret` of the registration | Your computer fetches them with your own git access. `secret` is not used for a fetch. |
+| `/control/v1/catalog-sets` and its routes, `PUT` of `/control/v1/task-image` and `/control/v1/automation-image`, `POST` and `DELETE` of `/control/v1/repositories` | Changed one item | **Breaking:** unknown routes (`404` or `405`) |
+| `narsor-controller local image check`, `build` | Checked and built an image | **Breaking:** gone. `narsor-cli catalog check` and `catalog approve` |
+| Images with only the label `io.narsor.controller` | Removed by the controller when nothing used them | Never removed by Narsor |
+| Instance chart: `narsor-catalog` | Seeded, and copied at each start of the server | Not rendered and not read. An existing one stays in the cluster. |
+| Instance chart: `server.catalogInit` | Resources of the init container `catalog` | `server.secretsInit`, of the init container `observer-secrets`. The old value is ignored. |
+| Instance chart: `catalog.files` | Extra keys of `narsor-catalog` | Ignored |
+
+### Before the update
+
+1. Save the catalogue of the instance. On your own computer or a server, it is
+   the folder of `server.catalog`. On Kubernetes, copy it from the volume of the
+   server, where it has the layout of a catalogue folder, also with the
+   repositories of `repo add`:
+
+   ```bash
+   mkdir -p ~/.narsor/catalog
+   kubectl -n narsor-u-alice exec deploy/narsor-server -c server -- \
+     tar -C /var/lib/narsor/catalog --exclude=./sets -cf - . | tar -C ~/.narsor/catalog -xf -
+   ```
+
+2. Copy your runtime files (`runtime/`) from your computer into the same folder.
+3. Delete a `sets/` folder from it. A folder of an owner has only the
+   registration, `catalog-sets.yaml`.
+
+### Update order
+
+1. Update the server, the controllers and the clients together: the versions
+   cannot be mixed.
+2. In the configuration of your computer, set `client.catalog` to your folder and
+   delete `server.catalog`. When neither was set, the catalogue was the root
+   itself: move `workflows/`, `profiles/`, `repositories/`, `automations/`,
+   `queues/`, `runtime/` and `catalog-sets.yaml` to `catalog/` below it.
+3. For values of your own in the instance chart, rename `server.catalogInit` to
+   `server.secretsInit` and delete `catalog.files`.
+4. Make the first approval:
+
+   ```console
+   $ narsor-cli catalog check           # asks for your consent to fetch the sets
+   $ narsor-cli catalog approve --sets
+   ```
+
+   The approval refuses a file that cannot be used, and names it. Correct it,
+   then approve again. It also builds the images: the instance does not take over
+   the images that were published before.
+
+The waiting tasks and the queues go on by themselves.
+
+### After the update
+
+Delete what nothing reads any more, after the first approval:
+
+| Where | What |
+|---|---|
+| Computer of the server, `{state}/narsor-server/` | `task-image.json`, `automation-image.json`, `catalog-sets/` |
+| Your computer, `{state}/` | `narsor-image/` |
+| Kubernetes | `kubectl -n narsor-u-alice delete configmap narsor-catalog`; `catalog/` on the volume of the server |
+| The Docker daemon of a local controller | Old images, when no task uses them: `docker image ls --filter label=io.narsor.controller` lists them |
+
+A container of a task that exists can still need an old image. Refresh the
+environment of such a task before you delete its image
+(`narsor-cli task refresh-env <task>`).
+
+### Rollback
+
+Before you delete anything of the table above, install the older version and
+restore `server.catalog`. The older version reads its folder and its published
+images again, and ignores the approved versions. A task that was created or
+refreshed after the update keeps the image of its environment.
+
 ## Update to the approval in the terminal
 
 `narsor-cli` compares your catalogue folder with the approved catalogue,
@@ -104,7 +189,7 @@ hand.
 | `task_image.secrets` | Secrets for every task | A component with only a secret |
 | `tools` in `runtime.yaml` and in a profile | Tool images | **Breaking:** refused. Use a component, or a base image that has the tool. |
 | Script of a catalog set | `install: { set: team/glab/install.sh }` | The name `team/glab` in `components`. The set must supply a `component.yaml`. |
-| New secret of a set component | Not possible | Needs your consent in a manual check (see [Changes of catalog sets](../user/task-image.md#changes-of-catalog-sets)) |
+| New secret of a set component | Not possible | Needs your consent in a manual check (see [Consent](../user/cli.md#consent)) |
 | Image of automation scripts | The task image | The image of `runtime-automation` |
 | `narsor-cli` for scripts in the Docker mode | The component `narsor-cli` of the task image | Narsor supplies it. **Breaking:** the component is refused. The install role `server` installs `narsor-cli`. |
 | `narsor-cli image build`, `publish`, `skip` | No runtime | **Breaking:** `--runtime runner` or `--runtime automation` is required. |
@@ -361,7 +446,7 @@ tasks while Docker does not answer, and those starts fail as before.
 
 The task image is no longer read from the catalogue of the instance. The
 owner builds it on their own computer and publishes it through the server
-(see [The runtime images: check, build and publish](../user/task-image.md)).
+(see [The runtime images](../user/task-image.md)).
 The definition and the `image` commands below have another form after the
 [update to separate runtimes](#update-to-separate-runtimes-for-tasks-and-automations).
 The runtime bundle of Kubernetes task Pods comes from the Narsor release.
@@ -1324,8 +1409,7 @@ runs.
 ### The catalogue in a ConfigMap
 
 The `runtime.yaml` key of a catalogue ConfigMap now maps to
-`runtime/runtime.yaml` (see
-[The catalogue in a ConfigMap](../user/catalogue.md#the-catalogue-in-a-configmap)).
+`runtime/runtime.yaml`.
 If you keep your own copy of the init script, change that mapping. Also make
 the script delete `{catalog}/runtime.yaml` before the copy, as it already
 empties `automations/` and `queues/`. Otherwise, on a catalogue that

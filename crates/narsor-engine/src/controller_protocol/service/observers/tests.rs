@@ -32,8 +32,8 @@ use crate::orchestration::{
 use crate::persistence::ServerStatePaths;
 use narsor_protocol::controller::{
     AutomationWorkerReport, HeartbeatRequest, ImageCapability, ImageUser, ObserverClaimRequest,
-    ObserverWorkerCredentialRequest, PublishTaskImageRequest, ReportedGate, RuntimeKind,
-    TaskImageBase, TaskImageRecord, TaskImageReference, TASK_IMAGE_RECORD_VERSION,
+    ObserverWorkerCredentialRequest, ReportedGate, RuntimeKind, TaskImageBase, TaskImageRecord,
+    TaskImageReference, TASK_IMAGE_RECORD_VERSION,
 };
 
 /// A clock the test moves by hand.
@@ -54,6 +54,7 @@ pub(in crate::controller_protocol::service) struct Fixture {
     pub(in crate::controller_protocol::service) root: PathBuf,
     pub(in crate::controller_protocol::service) clock: Arc<ManualClock>,
     pub(in crate::controller_protocol::service) service: ProtocolService,
+    launches: NoLaunches,
 }
 
 impl Drop for Fixture {
@@ -78,16 +79,12 @@ impl Fixture {
         )));
         let control =
             ControlPlane::with_clock(ServerStatePaths::new(root.join("state")), clock.clone());
-        let service = ProtocolService::with_config(
-            control,
-            Arc::new(NoLaunches {
-                catalog: Some(root.join("catalog")),
-            }),
-            config,
-        );
+        let launches = NoLaunches::over(root.join("catalog"));
+        let service = ProtocolService::with_config(control, Arc::new(launches.clone()), config);
         Self {
             root,
             clock,
+            launches,
             service,
         }
     }
@@ -139,8 +136,7 @@ impl Fixture {
         controller
     }
 
-    /// Publishes `kind` with `components` for the first time; returns its
-    /// image.
+    /// Approves an image of `kind` with `components`; returns it.
     fn publish_runtime(
         &self,
         kind: RuntimeKind,
@@ -150,30 +146,25 @@ impl Fixture {
         let image = TaskImageReference::Registry {
             reference: format!("registry.test/task@{digest}"),
         };
-        self.service
-            .publish_task_image(
-                kind,
-                PublishTaskImageRequest {
-                    expected_generation: None,
-                    record: TaskImageRecord {
-                        version: TASK_IMAGE_RECORD_VERSION,
-                        image: image.clone(),
-                        user: ImageUser {
-                            uid: 1000,
-                            gid: 1000,
-                        },
-                        base: TaskImageBase {
-                            reference: "debian:trixie-slim".into(),
-                            digest: None,
-                        },
-                        tools: Default::default(),
-                        secrets: Vec::new(),
-                        components: serde_json::from_value(components).unwrap(),
-                        definition_hash: "b".repeat(64),
-                    },
+        self.launches.set_image(
+            kind,
+            TaskImageRecord {
+                version: TASK_IMAGE_RECORD_VERSION,
+                image: image.clone(),
+                user: ImageUser {
+                    uid: 1000,
+                    gid: 1000,
                 },
-            )
-            .unwrap();
+                base: TaskImageBase {
+                    reference: "debian:trixie-slim".into(),
+                    digest: None,
+                },
+                tools: Default::default(),
+                secrets: Vec::new(),
+                components: serde_json::from_value(components).unwrap(),
+                definition_hash: "b".repeat(64),
+            },
+        );
         image
     }
 
@@ -756,13 +747,7 @@ fn the_worker_runs_where_the_controller_and_the_setting_put_it() {
             case.controller_worker,
             "{name}"
         );
-        let credential = fx.service.issue_controller_observer_worker_credential(
-            &controller,
-            ObserverWorkerCredentialRequest {
-                incarnation: "worker-1".into(),
-                definition: None,
-            },
-        );
+        let credential = worker_credential(&fx, &controller, "worker-1");
         assert_eq!(credential.is_ok(), case.controller_worker, "{name}");
         let shown = fx.service.observer_queues_of(&owner()).unwrap().queues[0]
             .problem
@@ -800,6 +785,14 @@ fn the_reason_a_controllers_worker_does_not_run_is_shown_on_its_queues() {
     assert_eq!(fx.service.observer_pass().due.len(), 1, "runs still wait");
 }
 
+/// What a controller says its worker was created from when it follows the
+/// active version.
+fn active_definition(fx: &Fixture) -> Option<String> {
+    let catalogue = fx.service.catalogue();
+    let definition = catalogue.automation_worker_definition().unwrap();
+    definition.map(str::to_string)
+}
+
 fn worker_credential(
     fx: &Fixture,
     controller: &ControllerIdentity,
@@ -810,7 +803,7 @@ fn worker_credential(
             controller,
             ObserverWorkerCredentialRequest {
                 incarnation: incarnation.into(),
-                definition: None,
+                definition: active_definition(fx),
             },
         )
         .map(|issued| issued.credential)

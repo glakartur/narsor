@@ -136,31 +136,26 @@ processes, see `components.md`.
   transition/event it belongs to, and having takeover warn on a mismatch, is
   deferred to the next iteration.
 
-## Task image publication
+## Task image of a task
 
-How the image of `runtime-runner` reaches a task (D102, D104). The image of
-`runtime-automation` takes the same way through `/control/v1/automation-image`,
-but the heartbeat answer hands it to the controller, which runs the automation
-worker on it:
+How the image of `runtime-runner` reaches a task. The image of
+`runtime-automation` takes the same way to the server, but the heartbeat answer
+hands it to the controller, which runs the automation worker on it:
 
 ```mermaid
 sequenceDiagram
-    participant C as narsor-web
-    participant O as narsor-controller local image (one-shot)
+    participant C as narsor-cli, TUI or narsor-web
     participant S as narsor-server
     participant K as controller of the instance
     K->>S: heartbeat with ImageCapability
-    C->>S: GET /control/v1/task-image (record, capability)
-    C->>O: check (baseline.json = the record)
-    O-->>C: findings in state.json
-    Note over C: the user chooses Build
-    C->>O: build (target user, push prefix)
-    O-->>C: the record to publish, waiting in state.json
-    C->>S: PUT /control/v1/task-image (expected_generation)
-    S->>S: store the record, re-run admission
+    C->>S: status (active version, capability)
+    Note over C: the owner approves
+    C->>C: build and push the images that change
+    C->>S: commit one version: files + image records
+    S->>S: activate the version, re-run admission
     K->>S: GET /controller/v1/runtime at every working start
     S-->>K: profile, record and component manifests of one version
-    K->>K: check the record, pin the published image (first start)
+    K->>K: check the record, pin the image (first start)
 ```
 
 ## Conductor chat mode

@@ -23,6 +23,7 @@ use std::path::{Path, PathBuf};
 use clap::Subcommand;
 use futures::StreamExt as _;
 use narsor_catalog_client::{NewRepository, OwnerFolder};
+use narsor_shared::catalog_paths::WORKFLOWS_DIR;
 use serde_json::{Map, Value};
 
 use super::task_text::{
@@ -62,7 +63,7 @@ use super::commands::{conversation_entry_lines, permission_decision, CliError, R
 use super::control_text::usage_lines;
 use super::task_registry::{
     add_repository, capabilities, list_repositories, remove_repository, show_repository, validate,
-    workflows, RepoCommand,
+    workflows, RepoCommand, APPROVAL_NEEDED,
 };
 use super::WorkflowCommand;
 
@@ -87,6 +88,7 @@ pub struct ServerSources {
 pub(super) async fn workflow(
     command: WorkflowCommand,
     target: &ServerTarget,
+    config: &Resolved,
     state: &Path,
     flags: &Flags,
 ) -> Result<()> {
@@ -179,12 +181,9 @@ pub(super) async fn workflow(
                     names
                 )));
             }
-            let directory = match to {
-                Some(path) => path,
-                None => crate::config::client_paths::user_workflows_dir().ok_or_else(|| {
-                    CliError::usage("No user configuration directory; specify --to.")
-                })?,
-            };
+            let folder_workflows = config.client_catalog().join(WORKFLOWS_DIR);
+            let in_folder = to.as_ref().is_none_or(|to| *to == folder_workflows);
+            let directory = to.unwrap_or(folder_workflows);
             let content = client
                 .control_workflow_source(canonical, true)
                 .await
@@ -211,20 +210,8 @@ pub(super) async fn workflow(
                 CliError::failure(format!("Could not write '{}': {error}", path.display()))
             })?;
             println!("Wrote {}", path.display());
-            let refreshed = client
-                .control_workflows()
-                .await
-                .map_err(|error| failure("Could not check the workflow search order", error))?;
-            if let Some(selected) = refreshed
-                .workflows
-                .iter()
-                .find(|item| item.name == canonical)
-            {
-                if selected.source == narsor_protocol::controller::WorkflowSource::User {
-                    println!("'{canonical}' now resolves to this copy instead of the built-in.");
-                } else {
-                    println!("Note: '{canonical}' still resolves to {} — that copy has precedence over this one.", selected.origin_label);
-                }
+            if in_folder {
+                print!("{APPROVAL_NEEDED}");
             }
             Ok(())
         }

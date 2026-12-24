@@ -81,21 +81,20 @@ use super::dto::{
 use crate::controller_protocol::ConductorReadResponse;
 use narsor_protocol::controller::{
     CapabilitiesView, ConcurrencyLimitView, ConductorReadQuery, ControllerListResponse,
-    ControllerView, ConversationPageQuery, CreateEnrollmentRequest, CreateRepositoryRequest,
-    CreateTaskRequest, EnrollmentResponse, ExecutionDetailsResponse, ExecutionEventsQuery,
-    ExecutionEventsResponse, ExecutionStateResponse, HarnessUsageResponse, ObserverClaimRequest,
-    ObserverClaimResponse, ObserverDecideRequest, ObserverEffectResponse, ObserverRunReport,
-    ObserverRunResultResponse, ObserverWorkerRun, OwnerCommandRequest, RepositoryBranchesResponse,
-    RepositoryListResponse, RepositoryView, SetConcurrencyLimitRequest, SubmitInputRequest,
-    SubmitOperatorCommandRequest, ValidateWorkflowRequest, ValidateWorkflowResponse,
-    WorkflowListResponse, WorkflowSourceRequest, WorkflowSourceResponse,
+    ControllerView, ConversationPageQuery, CreateEnrollmentRequest, CreateTaskRequest,
+    EnrollmentResponse, ExecutionDetailsResponse, ExecutionEventsQuery, ExecutionEventsResponse,
+    ExecutionStateResponse, HarnessUsageResponse, ObserverClaimRequest, ObserverClaimResponse,
+    ObserverDecideRequest, ObserverEffectResponse, ObserverRunReport, ObserverRunResultResponse,
+    ObserverWorkerRun, OwnerCommandRequest, RepositoryBranchesResponse, RepositoryListResponse,
+    SetConcurrencyLimitRequest, SubmitInputRequest, SubmitOperatorCommandRequest,
+    ValidateWorkflowRequest, ValidateWorkflowResponse, WorkflowListResponse, WorkflowSourceRequest,
+    WorkflowSourceResponse,
 };
 use narsor_protocol::controller::{
-    CatalogSetForgetHostKeyRequest, CatalogSetForgetHostKeyResponse, CatalogSetListResponse,
-    CatalogSetUpdateRequest, CatalogueCommitRequest, CatalogueCommitResponse, CatalogueRefusal,
-    CatalogueRestoreRequest, CatalogueStatusResponse, CatalogueVersionId, CatalogueVersionResponse,
-    ObserverQueueListResponse, ObserverQueueView, PublishTaskImageRequest, PublishedTaskImage,
-    RuntimeKind, TaskImageStatus, MAX_CATALOGUE_COMMIT_BODY,
+    CatalogueCommitRequest, CatalogueCommitResponse, CatalogueRefusal, CatalogueRestoreRequest,
+    CatalogueStatusResponse, CatalogueVersionId, CatalogueVersionResponse,
+    ObserverQueueListResponse, ObserverQueueView, RuntimeKind, TaskImageStatus,
+    MAX_CATALOGUE_COMMIT_BODY,
 };
 
 use super::token::{TokenCell, TokenSource};
@@ -706,22 +705,6 @@ impl ApiClient {
         .await
     }
 
-    /// Registers a repository.
-    pub async fn control_add_repository(
-        &self,
-        request: &CreateRepositoryRequest,
-    ) -> Result<RepositoryView, ClientError> {
-        let url = format!("{}/control/v1/repositories", self.base_url);
-        self.post_json(&url, request).await
-    }
-
-    /// Removes a repository; [`ClientError::NotFound`] for an unknown id.
-    pub async fn control_remove_repository(&self, id: &str) -> Result<RepositoryView, ClientError> {
-        let id = path_segment("repository", id)?;
-        let url = format!("{}/control/v1/repositories/{id}", self.base_url);
-        self.delete_json(&url).await
-    }
-
     /// One remote task's normalized summary.
     pub async fn control_task(&self, task_id: &str) -> Result<TaskSummary, ClientError> {
         let url = format!("{}/control/v1/tasks/{task_id}", self.base_url);
@@ -1126,53 +1109,6 @@ impl ApiClient {
     }
 
     // -----------------------------------------------------------------
-    // Shared catalog sets
-    // -----------------------------------------------------------------
-
-    /// The shared catalog sets with their copy, updates and problems —
-    /// `GET /control/v1/catalog-sets`.
-    pub async fn catalog_sets(&self) -> Result<CatalogSetListResponse, ClientError> {
-        let url = format!("{}/control/v1/catalog-sets", self.base_url);
-        self.get_json(&url).await
-    }
-
-    /// Asks the server to update one set (`prefix`) or every registered set
-    /// — `POST /control/v1/catalog-sets/update`. The answer does not wait
-    /// for the update: it is the list, with `requested` and `updating`.
-    pub async fn update_catalog_sets(
-        &self,
-        prefix: Option<&str>,
-    ) -> Result<CatalogSetListResponse, ClientError> {
-        let url = format!("{}/control/v1/catalog-sets/update", self.base_url);
-        let request = CatalogSetUpdateRequest {
-            prefix: prefix.map(str::to_string),
-        };
-        self.post_json(&url, &request).await
-    }
-
-    /// Asks the server for a local check of `catalog-sets.yaml` now —
-    /// `POST /control/v1/catalog-sets/check`. It asks for no git update; the
-    /// answer is the list at once.
-    pub async fn check_catalog_sets(&self) -> Result<CatalogSetListResponse, ClientError> {
-        let url = format!("{}/control/v1/catalog-sets/check", self.base_url);
-        self.post_empty(&url).await
-    }
-
-    /// Asks the server to forget the SSH host key it recorded for `host`
-    /// (`host` or `[host]:port`) — `POST
-    /// /control/v1/catalog-sets/forget-host-key`.
-    pub async fn forget_catalog_set_host_key(
-        &self,
-        host: &str,
-    ) -> Result<CatalogSetForgetHostKeyResponse, ClientError> {
-        let url = format!("{}/control/v1/catalog-sets/forget-host-key", self.base_url);
-        let request = CatalogSetForgetHostKeyRequest {
-            host: host.to_string(),
-        };
-        self.post_json(&url, &request).await
-    }
-
-    // -----------------------------------------------------------------
     // The approved catalogue
     // -----------------------------------------------------------------
 
@@ -1263,29 +1199,15 @@ impl ApiClient {
     }
 
     // -----------------------------------------------------------------
-    // The published task image
+    // The task image
     // -----------------------------------------------------------------
 
-    /// The published task image record (none before the first
-    /// publication) and the capability of the instance's controller, which
+    /// The task image record of the active catalogue (none before the first
+    /// approval) and the capability of the instance's controller, which
     /// says where a new build must go — `GET` of [`RuntimeKind::control_route`].
     pub async fn task_image(&self, kind: RuntimeKind) -> Result<TaskImageStatus, ClientError> {
         let url = format!("{}{}", self.base_url, kind.control_route());
         self.get_json(&url).await
-    }
-
-    /// Publishes a record of the runtime `kind` — `PUT` of
-    /// [`RuntimeKind::control_route`]. The server refuses a record whose `expected_generation` is not the
-    /// stored one with the code `task_image_generation_conflict`, and an
-    /// invalid record with `task_image_invalid`. The answer is the stored
-    /// record with its new generation.
-    pub async fn publish_task_image(
-        &self,
-        kind: RuntimeKind,
-        request: &PublishTaskImageRequest,
-    ) -> Result<PublishedTaskImage, ClientError> {
-        let url = format!("{}{}", self.base_url, kind.control_route());
-        self.put_json(&url, request).await
     }
 
     // -----------------------------------------------------------------

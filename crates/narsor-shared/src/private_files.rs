@@ -189,3 +189,29 @@ fn temp_path_for(path: &Path) -> PathBuf {
     ));
     path.with_file_name(name)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::{symlink, PermissionsExt as _};
+
+    use super::*;
+
+    #[test]
+    fn a_file_is_private_and_a_symbolic_link_is_never_followed() {
+        let root = std::env::temp_dir().join(format!("narsor-private-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir(&root).unwrap();
+        let file = root.join("state.json");
+        write(&file, b"{}").unwrap();
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+
+        let (elsewhere, link) = (root.join("elsewhere"), root.join("link.json"));
+        symlink(&elsewhere, &link).unwrap();
+        for error in [read(&link).unwrap_err(), write(&link, b"{}").unwrap_err()] {
+            assert!(matches!(error, PrivateFileError::Symlink(_)), "{error}");
+        }
+        assert!(!elsewhere.exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+}

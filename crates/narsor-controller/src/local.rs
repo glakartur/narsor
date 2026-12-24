@@ -81,7 +81,6 @@ use crate::controller::{
 pub mod backend;
 pub mod container;
 pub mod docker_check;
-mod image_command;
 pub mod paths;
 mod process;
 #[cfg(test)]
@@ -91,7 +90,6 @@ use crate::ssh_host_keys::SshHostKeys;
 use backend::{LocalBackend, LocalBackendConfig};
 use container::docker::{DockerCli, DockerTransport};
 use container::{image, secrets, ContainerMode};
-pub use image_command::{ImageBuildArgs, ImageCheckArgs};
 use narsor_controller_client::controller_runtime::load_or_enroll_with_options;
 use narsor_controller_client::{ClientOptions, ControllerClient};
 use narsor_controller_runtime::environment::{ControllerKind, EnvironmentConfig, SecretLocator};
@@ -99,7 +97,7 @@ use narsor_controller_runtime::{Controller, ControllerConfig};
 use narsor_protocol::controller::{ImageUser, RuntimeKind};
 use narsor_shared::automation_secrets::AutomationSecretsDir;
 use narsor_shared::config::local_controller::{self, ContainerEngine, LocalMode};
-use narsor_shared::config::{Flags, HarnessHome, HomeMode, Resolved, SettingKey};
+use narsor_shared::config::{Flags, HarnessHome, HomeMode, Resolved, Scope, Section, SettingKey};
 use paths::{ControllerStatePaths, ControllerWorkPaths};
 
 /// Bound of the lease release on the way out: well inside the daemon's
@@ -205,13 +203,6 @@ pub enum LocalCommand {
         #[command(subcommand)]
         command: SecretCommand,
     },
-    /// Checks and builds the task image on this computer.
-    #[command(hide = true)]
-    Image {
-        /// What to do with the images.
-        #[command(subcommand)]
-        command: ImageCommand,
-    },
     /// Checks the Docker daemon the docker work mode would use.
     #[command(hide = true)]
     Docker {
@@ -267,21 +258,6 @@ pub struct DockerCheckArgs {
     pub engine: Option<ContainerEngine>,
 }
 
-/// What `narsor-controller local image` can do.
-#[derive(Debug, Clone, clap::Subcommand)]
-pub enum ImageCommand {
-    /// Compares the definition of a runtime with its published record and
-    /// writes the findings to the state of its image; does nothing while the
-    /// last check is younger than the interval, unless forced. Prints
-    /// `{"checked": bool, "proposal": bool}`.
-    Check(ImageCheckArgs),
-    /// Builds the image of a runtime (pushes it with `--push`) and stores
-    /// the record waiting for publication in the state of its image. Keeps
-    /// the published image when nothing in it changes. Prints
-    /// `{"image": "...", "pushed": bool}`.
-    Build(ImageBuildArgs),
-}
-
 /// What `narsor-controller local secret` can do.
 #[derive(Debug, Clone, clap::Subcommand)]
 pub enum SecretCommand {
@@ -333,18 +309,12 @@ pub fn run_local_helper(
         LocalCommand::Secret {
             command: SecretCommand::Set(args),
         } => secret_set(&args, input),
-        LocalCommand::Image {
-            command: ImageCommand::Check(args),
-        } => image_command::image_check(&args),
-        LocalCommand::Image {
-            command: ImageCommand::Build(args),
-        } => image_command::image_build(&args),
         LocalCommand::Docker {
             command: DockerCommand::Check(args),
         } => {
             let engine = match args.engine {
                 Some(engine) => engine,
-                None => image_command::configured_engine()?,
+                None => configured_engine()?,
             };
             docker_check(&DockerCli::new(engine))
         }
@@ -413,6 +383,18 @@ fn owned_ssh_host_keys(
             local_forget_command(given_state_root),
         )
     })
+}
+
+/// The container engine that the configuration names, from the usual search.
+fn configured_engine() -> Result<ContainerEngine, ControllerError> {
+    let environment = narsor_shared::config::resolve::environment_from_process();
+    let scope = Scope::new(&[Section::Global, Section::Controller], &[]);
+    let resolved = narsor_shared::config::resolve(&Flags::default(), &environment, scope);
+    if !resolved.is_ok() {
+        let errors: Vec<String> = resolved.errors().iter().map(ToString::to_string).collect();
+        return Err(ControllerError::usage(errors.join("\n")));
+    }
+    Ok(resolved.local_engine())
 }
 
 /// `local docker check`: the availability check the backend makes before
@@ -746,7 +728,7 @@ fn container_mode(
     automation_secrets: Option<PathBuf>,
 ) -> ContainerMode {
     ContainerMode {
-        images: image::TaskImages::new(docker, state, Some(&state_root)),
+        images: image::TaskImages::new(docker, state),
         secrets: secrets::SecretStore::of(state),
         state_root,
         user: current_user().into(),
