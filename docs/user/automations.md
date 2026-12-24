@@ -215,7 +215,9 @@ the gate starts to wait ─▶ in (each automation that has one) ─▶ the step
 - **Exit.** Every exit of the gate waits until `out` of each automation
   that has one has ended: an answer of `check`, a choice of a person, an
   operator's transition or chosen step, and a restart of the step. The
-  first exit of an episode wins; a second one is refused. When every `out`
+  first exit of an episode wins; a second one is refused while the task
+  runs. At a stopped task, a new choice of a person replaces the exit that
+  waits, and every `out` runs for the new one. When every `out`
   has ended, the held exit goes to the task at the runner's next poll, and
   the next step starts. A queue whose automations have no `out` lets the
   exit through at once.
@@ -238,6 +240,13 @@ the gate starts to wait ─▶ in (each automation that has one) ─▶ the step
   step again in a new episode: `out` of the old episode runs, then `in` of
   the new one. A runner of an older version refuses the restart of a
   waiting gate, and the refusal is shown.
+- **Stop and pause.** *Stop* ends the script of the gate that runs now, at
+  once and without a failed attempt, and cancels an exit that the task has
+  not taken. No script of the gate runs until a person continues the task.
+  Then a script that has not succeeded runs again, and the next exit runs
+  every `out` again, also one that ended before the stop: write `out` so
+  that it can run twice. *Pause* keeps the exit and lets the scripts go on.
+  See [Pause and Stop](tasks.md#pause-and-stop).
 - **The task ends at the gate.** When a task is cancelled, archived or
   deleted while it waits at the gate, `out` runs once in the background.
   (The owner archives a task only at a terminal state of its workflow, not
@@ -491,8 +500,8 @@ printf '%s' '{"choice": "revise_plan", "reason": "…", "variables": {"note": "�
   the gate, when a variable that the choice requires has no value, or when
   a variable is not declared by the gate. The command then exits with `1`.
 - **The first answer wins.** The first exit of an episode, from a person,
-  a script or an operator, wins. A later answer for the same episode is
-  refused. A retry of the same answer in the same run gets the input that
+  a script or an operator, wins. A later answer of a script for the same
+  episode is refused. A retry of the same answer in the same run gets the input that
   the first call queued.
 - **Held for `out`.** When the queue has `out` scripts, the answer waits
   until they ended (section 4).

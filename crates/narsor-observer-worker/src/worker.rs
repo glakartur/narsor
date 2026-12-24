@@ -18,6 +18,7 @@
 //!              run dir (0700, removed afterwards)
 //!              sh script.sh, stdin = the input, env = the list below only
 //!              stdout/stderr read with limits, time limit, process group
+//!              meanwhile: ended by the server?    → script killed, no result
 //!              result (secrets and token masked)  → claim again at once
 //! ```
 //!
@@ -182,6 +183,13 @@ pub trait WorkerApi: Send + Sync {
         run_id: &'a str,
         report: &'a ObserverRunReport,
     ) -> BoxFuture<'a, Result<ObserverRunResultResponse, ClientError>>;
+
+    /// Whether the control plane ended the claimed run without its result.
+    /// Held until it did or a limit passed (`false`). By default no run ever
+    /// ends so.
+    fn ended<'a>(&'a self, _run_id: &'a str) -> BoxFuture<'a, Result<bool, ClientError>> {
+        Box::pin(std::future::pending())
+    }
 }
 
 impl WorkerApi for ApiClient {
@@ -199,6 +207,10 @@ impl WorkerApi for ApiClient {
     ) -> BoxFuture<'a, Result<ObserverRunResultResponse, ClientError>> {
         Box::pin(self.report_observer_run(run_id, report))
     }
+
+    fn ended<'a>(&'a self, run_id: &'a str) -> BoxFuture<'a, Result<bool, ClientError>> {
+        Box::pin(self.observer_run_ended(run_id))
+    }
 }
 
 impl<T: WorkerApi + ?Sized> WorkerApi for Arc<T> {
@@ -215,6 +227,10 @@ impl<T: WorkerApi + ?Sized> WorkerApi for Arc<T> {
         report: &'a ObserverRunReport,
     ) -> BoxFuture<'a, Result<ObserverRunResultResponse, ClientError>> {
         (**self).report(run_id, report)
+    }
+
+    fn ended<'a>(&'a self, run_id: &'a str) -> BoxFuture<'a, Result<bool, ClientError>> {
+        (**self).ended(run_id)
     }
 }
 
@@ -488,7 +504,9 @@ impl<A: WorkerApi, R: ScriptRunner> Worker<A, R> {
         }
     }
 
-    /// Claims one run and handles it. `Ok(None)` when none was due.
+    /// Claims one run and handles it. `Ok(None)` when none was due, or when
+    /// the control plane ended the run meanwhile: its script is killed and
+    /// no result is sent.
     ///
     /// With a script user, claims nothing while a process of that user
     /// runs (one that escaped an earlier run, say) and cannot be killed:
@@ -509,13 +527,39 @@ impl<A: WorkerApi, R: ScriptRunner> Worker<A, R> {
             return Ok(None);
         };
         tracing::info!(run = %run.run_id, phase = %run.phase, script = %run.script_digest, "observer worker: claimed a run");
-        let report = self.execute_with(&run, &deliveries).await;
+        let report = tokio::select! {
+            biased;
+            report = self.execute_with(&run, &deliveries) => report,
+            // Dropping the run kills its process group.
+            () = self.run_ended(&run.run_id) => {
+                tracing::info!(run = %run.run_id, "observer worker: the control plane ended the run; its script is killed");
+                return Ok(None);
+            }
+        };
         let accepted = self.send_report(&run.run_id, &report).await;
         Ok(Some(HandledRun {
             run_id: run.run_id,
             report,
             accepted,
         }))
+    }
+
+    /// Resolves once the control plane ended the run `run_id`; never for a
+    /// server without that route. Any other failure only asks again: a
+    /// server that cannot be reached ends no script.
+    async fn run_ended(&self, run_id: &str) {
+        loop {
+            let asked = tokio::time::Instant::now();
+            match self.api.ended(run_id).await {
+                Ok(true) => return,
+                Ok(false) => {}
+                Err(ClientError::NotFound) => std::future::pending().await,
+                Err(error) => {
+                    tracing::debug!(run = %run_id, %error, "observer worker: cannot ask whether the run ended; trying again");
+                }
+            }
+            tokio::time::sleep(CLAIM_PAUSE.saturating_sub(asked.elapsed())).await;
+        }
     }
 
     /// Claims and handles runs until `shutdown` resolves: a due run is

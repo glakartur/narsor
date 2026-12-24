@@ -94,7 +94,9 @@ impl ProtocolService {
     }
 
     /// Resumes the task for the work of `work_key` when its runner is in one
-    /// of `states`.
+    /// of `states`: only while that work still waits, and only when nobody
+    /// moved the task since it was read (the owner's stop cancels the work
+    /// and must not be undone by it).
     fn resume_from(
         &self,
         record: &TaskRecord,
@@ -105,12 +107,16 @@ impl ProtocolService {
         if !states.contains(&current.runner_state) {
             return Ok(());
         }
+        let resume_key = crate::orchestration::work_resume_key(work_key);
+        if work_is_settled(&current, work_key) || current.receipt(&resume_key).is_some() {
+            return Ok(());
+        }
         let outcome = self.control.command_with_capacity_from(
             &current.task_id,
             CommandRequest {
                 command: crate::orchestration::OwnerCommand::Resume,
-                idempotency_key: crate::orchestration::work_resume_key(work_key),
-                expected_generation: None,
+                idempotency_key: resume_key,
+                expected_generation: Some(current.generation),
                 actor: CommandActor::Owner,
             },
             || self.scheduling_policy(),
@@ -120,6 +126,8 @@ impl ProtocolService {
                 if !outcome.replayed {
                     self.notify(&current.task_id);
                     self.reschedule();
+                    // The scripts a stop held back may run again.
+                    self.wake_observer_claims();
                 }
                 Ok(())
             }
@@ -132,6 +140,22 @@ impl ProtocolService {
             Err(error) => Err(error.into()),
         }
     }
+}
+
+/// Whether the answer or the operator command keyed `work_key` no longer
+/// waits for the runner. A comment is neither, so it never reads as settled.
+fn work_is_settled(record: &TaskRecord, work_key: &str) -> bool {
+    let input = record
+        .inputs
+        .iter()
+        .find(|input| input.idempotency_key == work_key)
+        .map(|input| input.status.is_settled());
+    let command = record
+        .operator_commands
+        .iter()
+        .find(|command| command.idempotency_key == work_key)
+        .map(|command| command.status.is_settled());
+    input.or(command).unwrap_or(false)
 }
 
 fn engine_delivery(delivery: narsor_protocol::api::HumanInputDeliveryDto) -> HumanInputDelivery {

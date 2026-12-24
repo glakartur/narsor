@@ -97,6 +97,9 @@ pub fn lines(gate: &TaskGateAutomationView, styles: &Styles) -> Vec<Line<'static
     if let Some(exit) = &gate.exit {
         let choice = exit.choice.as_deref().map(one_line).unwrap_or_default();
         head.push_str(&format!(" · exit {choice} ({})", author_word(&exit.author)));
+        if exit.waits_for_resume {
+            head.push_str(" waits for the resume of the task");
+        }
     }
     let mut lines = vec![Line::styled(head, styles.of(role))];
     if let Some(problem) = &gate.problem {

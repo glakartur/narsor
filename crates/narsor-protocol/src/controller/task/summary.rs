@@ -142,6 +142,11 @@ pub struct TaskSummary {
     /// client then shows the runner status unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gate_automation: Option<TaskGateAutomationView>,
+    /// The exit of the watched gate that was ordered and that the runner has
+    /// not taken; a stop by the owner cancels it. `None` without one, and
+    /// from a server before the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ordered_exit: Option<GateExitView>,
     /// What an archived task's run used and when it ended, worked out from the
     /// timeline the task shows (the same one its header adds up). `None` for a
     /// task that is not archived and from a server before the field: a client
@@ -323,6 +328,10 @@ pub struct GateExitView {
     /// Who chose it: `person`, `automation`, `operator`, `task_end`,
     /// `runner`.
     pub author: String,
+    /// Whether the task is stopped and the exit waits for its resume: no
+    /// runner is there to take it. `false` from a server before the field.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub waits_for_resume: bool,
 }
 
 /// `GET /control/v1/tasks` response.

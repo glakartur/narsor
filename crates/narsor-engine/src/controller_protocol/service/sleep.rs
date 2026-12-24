@@ -92,7 +92,12 @@ fn task_activity(task: &TaskRecord, now: DateTime<Utc>, hooks: bool) -> Activity
         .as_ref()
         .filter(|_| task.reader_lease_stale(now))
         .map(|lease| lease.until);
-    let gates = task.watched_gate.iter().chain(&task.exiting_gates);
+    // The scripts of a gate the owner stopped wait for the owner.
+    let watched = task
+        .watched_gate
+        .iter()
+        .filter(|gate| !task.gate_stopped(&gate.episode));
+    let gates = watched.chain(&task.exiting_gates);
     let gate_hooks = gates
         .filter(|_| hooks)
         .filter_map(|gate| gate.automation.as_ref())

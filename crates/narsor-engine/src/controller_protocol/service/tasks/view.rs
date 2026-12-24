@@ -64,7 +64,19 @@ pub(super) fn gate_automation(record: &TaskRecord) -> Option<TaskGateAutomationV
         exit: automation.exit.as_ref().map(|exit| GateExitView {
             choice: exit.choice.clone(),
             author: exit.author.as_str().to_string(),
+            waits_for_resume: ordered_exit(record).is_some_and(|exit| exit.waits_for_resume),
         }),
+    })
+}
+
+/// The ordered exit of the watched gate that no runner took yet
+/// ([`TaskRecord::ordered_exit`]).
+pub(super) fn ordered_exit(record: &TaskRecord) -> Option<GateExitView> {
+    let (choice, author) = record.ordered_exit()?;
+    Some(GateExitView {
+        choice,
+        author: author.as_str().to_string(),
+        waits_for_resume: record.runner_state == RunnerState::Stopped,
     })
 }
 

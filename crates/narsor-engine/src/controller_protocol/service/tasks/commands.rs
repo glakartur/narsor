@@ -116,6 +116,13 @@ impl ProtocolService {
         self.notify(task_id);
         // An archive can release a slot for queued work.
         self.reschedule();
+        if matches!(
+            command,
+            crate::orchestration::OwnerCommand::Start | crate::orchestration::OwnerCommand::Resume
+        ) {
+            // The scripts a stop held back may run again.
+            self.wake_observer_claims();
+        }
         Ok(CommandOutcome {
             task: self.control.task(task_id)?,
             ..outcome

@@ -27,18 +27,20 @@ use narsor_engine::controller_protocol::{
 use narsor_engine::domain::TaskId;
 use narsor_engine::observers::{queue_entry_id, ScriptExit};
 use narsor_engine::orchestration::{
-    Clock, CommandRequest, ControlPlane, GateAutomationPhase, OperatorCommand,
-    OperatorCommandRequest, OwnerCommand, OwnerRef, TaskEventKind,
+    BackendLease, Clock, CommandRequest, ControlPlane, GateAutomationPhase, InputStatus,
+    Observation, OperatorCommand, OperatorCommandRequest, OperatorCommandStatus, OwnerCommand,
+    OwnerRef, RunnerState, SchedulingPolicy, TaskEventKind, TaskRecord,
 };
 use narsor_engine::persistence::ServerStatePaths;
 use narsor_protocol::api::HumanInputDeliveryDto;
-use narsor_protocol::controller::ObserverDecideRequest;
+use narsor_protocol::controller::{ObserverDecideRequest, TaskActionId};
 use serde_json::{json, Value};
 
 use crate::automation_support::{always_queue, automation, on_episodes_queue, write, CHECK_SCRIPT};
 use crate::environment_support::active_files;
 use crate::gate_support::{
-    past_gates, queued_task, review_gate, runner_problem, running, wait_at, FIRST_RUNNER,
+    observe, past_gates, queued_task, review_gate, runner_problem, running, snapshot, wait_at,
+    FIRST_RUNNER,
 };
 
 const QUEUE: &str = "mr-review";
@@ -197,12 +199,17 @@ impl Fixture {
     /// The task's first runner polls: the answers and the operator commands
     /// it gets, by their choice and target.
     fn runner_gets(&self, task: &TaskId) -> Vec<String> {
+        self.polled(task, FIRST_RUNNER, 1)
+    }
+
+    /// What the runner `incarnation` of `launch` gets by a poll at the gate.
+    fn polled(&self, task: &TaskId, incarnation: &str, launch: u64) -> Vec<String> {
         let control = self.service.control_plane();
         let (inputs, _) = control
-            .deliver_inputs(task, FIRST_RUNNER, 1, Some(EPISODE))
+            .deliver_inputs(task, incarnation, launch, Some(EPISODE))
             .unwrap();
         let (commands, _) = control
-            .deliver_operator_commands(task, FIRST_RUNNER, 1)
+            .deliver_operator_commands(task, incarnation, launch)
             .unwrap();
         inputs
             .into_iter()
@@ -1251,5 +1258,447 @@ fn trigger_setup(trigger: Trigger) -> (Fixture, Fire) {
                 }),
             )
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The owner's stop and pause at a watched gate (issue #256)
+// ---------------------------------------------------------------------------
+
+/// The owner stops the task through their route, with the key `key`.
+fn try_stop(fx: &Fixture, task: &TaskId, key: &str) -> Result<(), ProtocolError> {
+    fx.service
+        .submit_operator_command(
+            &owner(),
+            task.as_str(),
+            SubmitOperatorCommandRequest {
+                command: OperatorCommand::StopStep,
+                idempotency_key: key.into(),
+                expected_generation: None,
+            },
+        )
+        .map(|_| ())
+}
+
+fn stop(fx: &Fixture, task: &TaskId) {
+    try_stop(fx, task, "stop-1").expect("the stop is taken");
+}
+
+/// The owner's command of `kind`, keyed `key`.
+fn command(fx: &Fixture, task: &TaskId, kind: OwnerCommand, key: &str) {
+    fx.service
+        .apply_command(task, CommandRequest::new(kind, key))
+        .unwrap();
+}
+
+fn record(fx: &Fixture, task: &TaskId) -> TaskRecord {
+    fx.service.control_plane().task(task).unwrap()
+}
+
+fn lease(fx: &Fixture) -> BackendLease {
+    fx.service
+        .control_plane()
+        .acquire_lease("controller-a", Duration::days(1))
+        .unwrap()
+}
+
+/// The pausing runner reports its safe point at the gate and its compute
+/// is removed.
+fn reaches_safe_point(fx: &Fixture, task: &TaskId) -> TaskRecord {
+    let gate = review_gate(QUEUE);
+    let mut at_safe_point = snapshot(
+        &fx.service,
+        task,
+        FIRST_RUNNER,
+        true,
+        Some((EPISODE, Some(&gate))),
+    );
+    at_safe_point.safe_point = true;
+    at_safe_point.execution_cursor.current_state = Some(gate.step.clone());
+    fx.service
+        .record_runner_snapshot(task, FIRST_RUNNER, 1, at_safe_point, Duration::hours(1))
+        .unwrap();
+    observe(
+        &fx.service,
+        task,
+        &lease(fx),
+        Observation::PausedAtSafePoint,
+    )
+}
+
+/// The runner of the task's next start polls: what [`Fixture::runner_gets`]
+/// gives for the first one.
+fn next_runner_gets(fx: &Fixture, task: &TaskId) -> Vec<String> {
+    let launch = record(fx, task)
+        .awaited_launch_generation()
+        .expect("a start is ordered");
+    if record(fx, task).runner_state == RunnerState::Provisioning {
+        observe(&fx.service, task, &lease(fx), Observation::RunnerReady);
+    }
+    fx.polled(task, "pod-2", launch)
+}
+
+/// The three ways a person leaves the gate.
+#[derive(Debug, Clone, Copy)]
+enum Exit {
+    Answer,
+    Transition,
+    Restart,
+}
+
+impl Exit {
+    const ALL: [Exit; 3] = [Exit::Answer, Exit::Transition, Exit::Restart];
+
+    /// Orders the exit; returns what the runner gets of it.
+    fn order(self, fx: &Fixture, task: &TaskId) -> &'static str {
+        match self {
+            Exit::Answer => {
+                fx.person_answers(task, "check_feedback", json!({}))
+                    .unwrap();
+                "check_feedback"
+            }
+            Exit::Transition => {
+                fx.operator_transition(task, "check_work_feedback");
+                "check_work_feedback"
+            }
+            Exit::Restart => {
+                fx.operator_restart(task).unwrap();
+                "restart"
+            }
+        }
+    }
+}
+
+#[test]
+fn a_stop_cancels_the_ordered_exit_and_the_next_choice_reaches_the_runner() {
+    // Covers issue #256, R1, R5, AE1: `out` runs, or ended just before the
+    // stop; the exit was an answer, a transition or a restart.
+    for exit in Exit::ALL {
+        for out_ended in [false, true] {
+            let name = format!("{exit:?}, out ended: {out_ended}");
+            let fx = Fixture::new(&[(LABEL, IN_OUT)]);
+            let task = ready_gate(&fx);
+            exit.order(&fx, &task);
+            let out = fx.claim_hook(HookPhase::Out, LABEL, EPISODE);
+            if out_ended {
+                fx.finish(&out, 0);
+            }
+
+            stop(&fx, &task);
+            let stopped = reaches_safe_point(&fx, &task);
+
+            assert_eq!(stopped.runner_state, RunnerState::Stopped, "{name}");
+            assert!(!stopped.owner_work_pending(), "{name}: nothing waits");
+            assert_eq!(fx.phase(&task), Some(GateAutomationPhase::Ready), "{name}");
+            fx.person_answers(&task, "revise_plan", json!({"note": "smaller"}))
+                .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+            let again = fx.claim_hook(HookPhase::Out, LABEL, EPISODE);
+            assert_eq!(
+                again.input.exit.as_ref().unwrap().choice.as_deref(),
+                Some("revise_plan"),
+                "{name}: out runs for the new choice"
+            );
+            fx.finish(&again, 0);
+            assert_eq!(next_runner_gets(&fx, &task), vec!["revise_plan"], "{name}");
+        }
+    }
+}
+
+#[test]
+fn an_exit_the_runner_already_has_is_cancelled_only_when_the_runner_did_not_take_it() {
+    // R2: the answer was delivered before the stop. The runner's verdict
+    // still counts; without one the exit ends with the runner, also when
+    // the runner is lost while it stops.
+    #[derive(Debug, PartialEq)]
+    enum Then {
+        TakesIt,
+        ReachesSafePoint,
+        IsLost,
+    }
+    for then in [Then::TakesIt, Then::ReachesSafePoint, Then::IsLost] {
+        let fx = Fixture::new(&[(LABEL, IN_OUT)]);
+        let task = ready_gate(&fx);
+        fx.person_answers(&task, "check_feedback", json!({}))
+            .unwrap();
+        let out = fx.claim_hook(HookPhase::Out, LABEL, EPISODE);
+        fx.finish(&out, 0);
+        assert_eq!(fx.runner_gets(&task), vec!["check_feedback"]);
+
+        stop(&fx, &task);
+        assert!(
+            fx.runner_gets(&task).is_empty(),
+            "{then:?}: not handed out again"
+        );
+        match then {
+            Then::TakesIt => {
+                fx.service
+                    .control_plane()
+                    .settle_input(&task, FIRST_RUNNER, 1, "input-1", true, None)
+                    .expect("the verdict counts");
+            }
+            Then::ReachesSafePoint => {
+                reaches_safe_point(&fx, &task);
+            }
+            Then::IsLost => {
+                observe(
+                    &fx.service,
+                    &task,
+                    &lease(&fx),
+                    Observation::WorkloadLost { state_known: true },
+                );
+                command(&fx, &task, OwnerCommand::Resume, "resume-1");
+                assert!(next_runner_gets(&fx, &task).is_empty());
+            }
+        }
+
+        let status = record(&fx, &task).input("input-1").unwrap().status;
+        if then == Then::TakesIt {
+            assert_eq!(status, InputStatus::Consumed);
+        } else {
+            assert_eq!(status, InputStatus::Obsolete, "{then:?}");
+            assert_eq!(fx.phase(&task), Some(GateAutomationPhase::Ready));
+        }
+    }
+}
+
+#[test]
+fn nothing_but_a_person_continues_a_stopped_task() {
+    // R3: a repeated stop request, an answer of a `check` run that started
+    // before the stop; then the owner resumes and `check` runs again.
+    let fx = Fixture::new(&[(LABEL, IN_OUT)]);
+    let task = ready_gate(&fx);
+    let check = fx.next_tick_run().expect("a check run");
+    // The runner reported meanwhile: a stop needs a live one.
+    wait_at(&fx.service, &task, EPISODE, &review_gate(QUEUE));
+    stop(&fx, &task);
+    let answer = |choice: &str| {
+        fx.service.observer_decide(
+            &check.run_id,
+            ObserverDecideRequest {
+                task_id: task.to_string(),
+                episode: EPISODE.into(),
+                choice: choice.into(),
+                reason: None,
+                variables: serde_json::Map::new(),
+            },
+        )
+    };
+    assert!(answer("check_feedback").is_err(), "while the task stops");
+    reaches_safe_point(&fx, &task);
+
+    try_stop(&fx, &task, "stop-1").expect("the retry repeats the answer");
+    assert!(answer("check_feedback").is_err(), "once it is stopped");
+
+    let stopped = record(&fx, &task);
+    assert_eq!(stopped.runner_state, RunnerState::Stopped);
+    assert!(stopped.inputs.is_empty());
+    command(&fx, &task, OwnerCommand::Resume, "resume-1");
+    let next = fx.next_tick_run().expect("check runs again");
+    assert_eq!(next.phase, HookPhase::Check);
+}
+
+#[test]
+fn a_stop_takes_over_the_pause_of_a_lowered_limit() {
+    // R3: neither the stop command that waits nor the accepted limit stop
+    // sets the task going again.
+    for accepted in [false, true] {
+        let fx = Fixture::new(&[(LABEL, IN_OUT)]);
+        let task = ready_gate(&fx);
+        let control = fx.service.control_plane();
+        let none_may_run = || SchedulingPolicy {
+            max_concurrent_tasks: Some(0),
+            ..SchedulingPolicy::default()
+        };
+        control
+            .request_limit_stop(&task, record(&fx, &task).generation)
+            .unwrap();
+        if accepted {
+            control.decide_limit_stop(&task, none_may_run).unwrap();
+        }
+
+        stop(&fx, &task);
+        control.decide_limit_stop(&task, none_may_run).unwrap();
+        let stopped = reaches_safe_point(&fx, &task);
+
+        assert_eq!(
+            stopped.runner_state,
+            RunnerState::Stopped,
+            "limit stop accepted: {accepted}"
+        );
+    }
+}
+
+#[test]
+fn a_pause_keeps_the_ordered_exit_for_the_next_runner() {
+    // Covers AE4, R8: `out` ends while the task is paused; the resume
+    // gives the exit to the new runner, also when the pausing one was lost.
+    for exit in Exit::ALL {
+        for lost in [false, true] {
+            let name = format!("{exit:?}, runner lost: {lost}");
+            let fx = Fixture::new(&[(LABEL, IN_OUT)]);
+            let task = ready_gate(&fx);
+            let expected = exit.order(&fx, &task);
+            let out = fx.claim_hook(HookPhase::Out, LABEL, EPISODE);
+            command(&fx, &task, OwnerCommand::Pause, "pause-1");
+            assert!(fx.runner_gets(&task).is_empty(), "{name}: out runs");
+            if lost {
+                observe(
+                    &fx.service,
+                    &task,
+                    &lease(&fx),
+                    Observation::WorkloadLost { state_known: true },
+                );
+            } else {
+                reaches_safe_point(&fx, &task);
+            }
+            fx.finish(&out, 0);
+            assert!(record(&fx, &task).owner_work_pending(), "{name}: kept");
+
+            command(&fx, &task, OwnerCommand::Resume, "resume-1");
+
+            assert_eq!(next_runner_gets(&fx, &task), vec![expected], "{name}");
+        }
+    }
+}
+
+#[test]
+fn a_person_replaces_the_exit_of_a_paused_task_and_an_automation_cannot() {
+    // Covers R9, R12: `out` ended for the first choice, so the record is
+    // the one issue #256 left behind; the new choice runs `out` again.
+    let fx = Fixture::new(&[(LABEL, IN_OUT)]);
+    let task = ready_gate(&fx);
+    let check = fx.next_tick_run().expect("a check run");
+    fx.operator_transition(&task, "check_work_feedback");
+    let out = fx.claim_hook(HookPhase::Out, LABEL, EPISODE);
+    fx.finish(&out, 0);
+    command(&fx, &task, OwnerCommand::Pause, "pause-1");
+    reaches_safe_point(&fx, &task);
+
+    let decided = fx.service.observer_decide(
+        &check.run_id,
+        ObserverDecideRequest {
+            task_id: task.to_string(),
+            episode: EPISODE.into(),
+            choice: "check_feedback".into(),
+            reason: None,
+            variables: serde_json::Map::new(),
+        },
+    );
+    assert!(decided.is_err(), "the person's exit stays");
+    assert_eq!(record(&fx, &task).runner_state, RunnerState::Stopped);
+
+    fx.person_answers(&task, "check_feedback", json!({}))
+        .unwrap();
+    let replaced = record(&fx, &task).operator_commands[0].clone();
+    assert_eq!(replaced.status, OperatorCommandStatus::Rejected);
+    let again = fx.claim_hook(HookPhase::Out, LABEL, EPISODE);
+    fx.finish(&again, 0);
+    assert_eq!(next_runner_gets(&fx, &task), vec!["check_feedback"]);
+}
+
+#[test]
+fn a_stop_ends_the_running_script_of_its_gate_and_holds_the_others_until_the_resume() {
+    // Covers AE2, R3, R4: no attempt is used, no error is kept, and the
+    // result of the old run counts for nothing.
+    for hook in [HookPhase::In, HookPhase::Check, HookPhase::Out] {
+        let fx = Fixture::new(&[(LABEL, IN_OUT)]);
+        let task = if hook == HookPhase::In {
+            fx.waiting_task()
+        } else {
+            ready_gate(&fx)
+        };
+        let run = match hook {
+            HookPhase::In => fx.claim_entry_script(LABEL),
+            HookPhase::Check => fx.next_tick_run().expect("a check run"),
+            HookPhase::Out => {
+                Exit::Answer.order(&fx, &task);
+                fx.claim_hook(HookPhase::Out, LABEL, EPISODE)
+            }
+        };
+        wait_at(&fx.service, &task, EPISODE, &review_gate(QUEUE));
+
+        stop(&fx, &task);
+
+        let late = fx.service.finish_observer_run(
+            &run.run_id,
+            RunReport {
+                outcome: RunOutcome::Exited { exit_code: 1 },
+                stdout: String::new(),
+                stderr: String::new(),
+            },
+        );
+        assert_eq!(
+            refusal_code(late.unwrap_err()),
+            "observer_run_ended",
+            "{hook}"
+        );
+        let failures = fx.service.observers().list_failures(&run.run_id.key);
+        assert!(failures.unwrap().is_empty(), "{hook}: no error is kept");
+        assert!(fx.next_tick_run().is_none(), "{hook}: while it stops");
+        reaches_safe_point(&fx, &task);
+        assert!(fx.next_tick_run().is_none(), "{hook}: once stopped");
+        assert!(fx.has_entry(&task, EPISODE), "{hook}: it still waits");
+
+        command(&fx, &task, OwnerCommand::Resume, "resume-1");
+
+        let next = fx.next_tick_run().expect("the gate goes on");
+        let expected = if hook == HookPhase::In {
+            HookPhase::In
+        } else {
+            HookPhase::Check
+        };
+        assert_eq!(next.phase, expected);
+        let failed = fx.hook_attempts(&task, hook.as_str());
+        assert!(failed.iter().all(|(_, failed, _, _)| !failed), "{hook}");
+    }
+}
+
+#[test]
+fn what_a_stopped_gate_offers_is_accepted_when_sent() {
+    // Covers AE5, R6, R9: after *Stop* the task goes on by a new choice, and
+    // only a pause leaves an exit for *Continue*.
+    let offers = |fx: &Fixture, task: &TaskId| -> Vec<TaskActionId> {
+        let view = fx.service.task(&owner(), task.as_str()).unwrap();
+        let offers = view.actions.expect("an offer").into_iter();
+        offers.map(|offer| offer.id).collect()
+    };
+    for stopped_by_owner in [true, false] {
+        let fx = Fixture::new(&[(LABEL, IN_OUT)]);
+        let task = ready_gate(&fx);
+        Exit::Answer.order(&fx, &task);
+        if stopped_by_owner {
+            stop(&fx, &task);
+        } else {
+            command(&fx, &task, OwnerCommand::Pause, "pause-1");
+        }
+        reaches_safe_point(&fx, &task);
+
+        let offered = offers(&fx, &task);
+
+        for id in [
+            TaskActionId::Transition,
+            TaskActionId::SelectStep,
+            TaskActionId::Restart,
+        ] {
+            assert!(
+                offered.contains(&id),
+                "{id:?} after stop {stopped_by_owner}"
+            );
+        }
+        assert_eq!(offered.contains(&TaskActionId::Resume), !stopped_by_owner);
+        let restart = SubmitOperatorCommandRequest {
+            command: OperatorCommand::RestartStep {
+                note: None,
+                failure_key: None,
+            },
+            idempotency_key: "restart-1".into(),
+            expected_generation: None,
+        };
+        fx.service
+            .submit_operator_command(&owner(), task.as_str(), restart)
+            .expect("an offered restart is accepted");
+        let out = fx.claim_hook(HookPhase::Out, LABEL, EPISODE);
+        fx.finish(&out, 0);
+        assert_eq!(next_runner_gets(&fx, &task), ["restart"]);
     }
 }

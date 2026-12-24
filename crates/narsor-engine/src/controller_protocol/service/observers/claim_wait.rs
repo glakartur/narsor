@@ -16,10 +16,16 @@
 //!           an entry or exit script attempt → the task's next one may be due
 //!           ended
 //!           a run's result was recorded     → its pair is free again
+//!           the owner stopped a task        → the runs of its gate ended
+//!           a stopped task was continued    → its gate's scripts may be due
 //!           the periodic pass ended         → ticks it flagged, runs it lost,
 //!                                             retry times and deadlines
 //!                                             that came meanwhile
 //! ```
+//!
+//! A worker with a run in progress waits on the same wake for the run's end
+//! ([`ProtocolService::observer_run_ended_waiting`]): it then kills the
+//! script instead of letting it run to its time limit.
 //!
 //! The wake is a `watch` channel, not a `Notify`: a claim subscribes before
 //! its first look, so a wake that lands while it looks is never lost, and
@@ -39,6 +45,7 @@ use narsor_protocol::controller::ObserverClaimRequest;
 use super::schedule::ClaimedObserverRun;
 use crate::controller_protocol::error::{ProtocolError, ProtocolResult};
 use crate::controller_protocol::service::ProtocolService;
+use crate::observers::RunId;
 
 impl ProtocolService {
     /// Claims the next due run like [`ProtocolService::claim_observer_run`],
@@ -51,29 +58,62 @@ impl ProtocolService {
     /// while it lacks something the claim waits its time and gets nothing,
     /// and the next claim says anew.
     ///
-    /// Each look runs off the async workers: it reads files under locks.
-    ///
     /// [`ProtocolConfig::observer_claim_wait`]: crate::controller_protocol::service::ProtocolConfig::observer_claim_wait
     pub async fn claim_observer_run_waiting(
         self: Arc<Self>,
         bearer: String,
         body: Option<ObserverClaimRequest>,
     ) -> ProtocolResult<Option<ClaimedObserverRun>> {
+        self.wait_on_claims(move |service| service.claim_observer_run_as(&bearer, body.as_ref()))
+            .await
+    }
+
+    /// Whether the run `run_id` ended without its worker's result (the
+    /// owner stopped its task, it was lost), waiting for that up to
+    /// [`ProtocolConfig::observer_claim_wait`]; at once for a run not in
+    /// progress. `false` when it goes on, or when the server stops: a worker
+    /// never ends a script for that.
+    ///
+    /// [`ProtocolConfig::observer_claim_wait`]: crate::controller_protocol::service::ProtocolConfig::observer_claim_wait
+    pub async fn observer_run_ended_waiting(
+        self: Arc<Self>,
+        run_id: RunId,
+    ) -> ProtocolResult<bool> {
+        let ended = self
+            .wait_on_claims(move |service| {
+                let record = service.observers.load(&run_id.key)?;
+                let running =
+                    record.is_some_and(|record| record.run_in_progress(run_id.sequence).is_some());
+                Ok((!running).then_some(()))
+            })
+            .await?;
+        Ok(ended.is_some())
+    }
+
+    /// Repeats `look` at every wake of the claims until it finds something;
+    /// `None` at [`ProtocolConfig::observer_claim_wait`], and as soon as the
+    /// waiting claims are released. Each look runs off the async workers: it
+    /// reads files under locks.
+    ///
+    /// [`ProtocolConfig::observer_claim_wait`]: crate::controller_protocol::service::ProtocolConfig::observer_claim_wait
+    async fn wait_on_claims<T: Send + 'static>(
+        self: Arc<Self>,
+        look: impl Fn(&Self) -> ProtocolResult<Option<T>> + Send + Sync + 'static,
+    ) -> ProtocolResult<Option<T>> {
         // Before the first look: a wake during a look is seen after it.
         let mut wakes = self.observer_claims.subscribe();
         let deadline = tokio::time::Instant::now() + self.config.observer_claim_wait;
+        let look = Arc::new(look);
         loop {
             if *wakes.borrow_and_update() {
                 return Ok(None);
             }
-            let (service, bearer, body) = (Arc::clone(&self), bearer.clone(), body.clone());
-            let claimed = tokio::task::spawn_blocking(move || {
-                service.claim_observer_run_as(&bearer, body.as_ref())
-            })
-            .await
-            .map_err(|error| ProtocolError::Internal(error.to_string()))??;
-            if claimed.is_some() || tokio::time::Instant::now() >= deadline {
-                return Ok(claimed);
+            let (service, look) = (Arc::clone(&self), Arc::clone(&look));
+            let found = tokio::task::spawn_blocking(move || look(&service))
+                .await
+                .map_err(|error| ProtocolError::Internal(error.to_string()))??;
+            if found.is_some() || tokio::time::Instant::now() >= deadline {
+                return Ok(found);
             }
             tokio::select! {
                 changed = wakes.changed() => {

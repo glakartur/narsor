@@ -150,6 +150,12 @@ test('a script waiting for a broken catalogue file says which file', () => {
   assert.equal(lines[1].role, 'attention');
 });
 
+test('the exit of a stopped task waits for the resume, not for its scripts', () => {
+  const exit = { choice: 'merge', author: 'person', waits_for_resume: true };
+  const [head] = gateLines({ step: 'review', queue: 'mr', episode: 'ep', phase: 'released', hooks: [], exit });
+  assert.equal(head.text, 'queue mr · exit scripts finished · exit merge (person) waits for the resume of the task');
+});
+
 test('R20: without the overlay, or after a successful retry, the runner status stays', () => {
   assert.deepEqual(gateOverlay(gatePositions(), undefined), gatePositions());
   const ready = { step: 'review', queue: 'mr', episode: 'ep', phase: 'ready', hooks: [] };

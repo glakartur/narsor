@@ -67,8 +67,8 @@ use narsor_engine::controller_protocol::service::{
 };
 use narsor_engine::controller_protocol::wire::{
     CreateTaskRequest, ObserverClaimRequest, ObserverClaimResponse, ObserverDecideRequest,
-    ObserverEffectResponse, ObserverQueueListResponse, ObserverQueueView, ObserverRunReport,
-    ObserverRunResultResponse,
+    ObserverEffectResponse, ObserverQueueListResponse, ObserverQueueView, ObserverRunEndedResponse,
+    ObserverRunReport, ObserverRunResultResponse,
 };
 use narsor_engine::observers::{RunId, MAX_SCRIPT_OUTPUT_BYTES};
 use narsor_engine::orchestration::OwnerRef;
@@ -104,6 +104,7 @@ where
     Router::new()
         .route("/observer/v1/worker/claim", post(post_claim))
         .route("/observer/v1/worker/runs/{run}/result", post(post_result))
+        .route("/observer/v1/worker/runs/{run}/ended", get(get_ended))
         .layer(DefaultBodyLimit::max(MAX_RESULT_BODY))
         // Only the matched routes: a path no route serves (a removed
         // observer management route, say) stays a plain `404`.
@@ -233,6 +234,21 @@ async fn post_claim(
     Ok(Json(ObserverClaimResponse {
         run: claimed.map(|claimed| claimed.into_wire()),
     }))
+}
+
+/// A long-poll: answers as soon as the run ended without its result, or
+/// "not ended" at the service's limit or the server's shutdown.
+async fn get_ended(
+    State(service): State<Service>,
+    Extension(principal): Extension<Principal>,
+    Path(run): Path<String>,
+) -> ProtocolResult<Json<ObserverRunEndedResponse>> {
+    require_worker(&principal)?;
+    let run_id = RunId::parse(&run).map_err(|_| HttpProtocolError(ProtocolError::NotFound))?;
+    let ended = Arc::clone(&service)
+        .observer_run_ended_waiting(run_id)
+        .await?;
+    Ok(Json(ObserverRunEndedResponse { ended }))
 }
 
 async fn post_result(
@@ -757,6 +773,12 @@ mod tests {
             )
             .await;
         assert_eq!(json_body(empty).await["run"], Value::Null);
+        let ended_uri = format!("/observer/v1/worker/runs/{run_id}/ended");
+        let run_token = run["token"].as_str().unwrap();
+        let refused = fx.send("GET", &ended_uri, run_token, Value::Null).await;
+        assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+        let running = fx.send("GET", &ended_uri, &credential, Value::Null).await;
+        assert_eq!(json_body(running).await, json!({"ended": false}));
 
         let result = fx
             .send(
@@ -783,6 +805,8 @@ mod tests {
             )
             .await;
         assert_eq!(again.status(), StatusCode::CONFLICT);
+        let ended = fx.send("GET", &ended_uri, &credential, Value::Null).await;
+        assert_eq!(json_body(ended).await, json!({"ended": true}));
     }
 
     #[tokio::test]

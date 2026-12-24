@@ -4,6 +4,34 @@ This page tells you what to do before and after an update that changes the
 protocol between the processes or the stored data. Updates that are not
 listed here need no special order.
 
+## Update to a stop that cancels the exit of a gate
+
+*Stop* at a gate that watches a queue now cancels an exit that the task has not
+taken, and ends the gate's scripts at once. *Pause* keeps the exit, as before.
+Nothing is converted.
+
+### What changes
+
+| Area | Before | After |
+|---|---|---|
+| *Stop* at a watched gate with a chosen exit | The exit stayed, a new choice was refused, and the task could not continue | The exit is cancelled, and you choose again |
+| A script of the gate that runs at the stop | Ran to its end | Killed by the automation worker, without a failed attempt |
+| A task that is blocked now | Refused every new choice | A new choice at the stopped task replaces the old exit. No other step is necessary. |
+| `out` scripts | Ran once for each exit | Can run again for the same episode, after a stop |
+
+### Update order
+
+1. Update the server.
+2. Update the controllers, the automation worker and the clients in any order.
+   An older worker lets a script of a stopped gate run to its end; the server
+   refuses its result. A newer worker with an older server works as before.
+
+### Rollback
+
+Install the previous version. It ignores the new field of the task record
+(`owner_stop`): the scripts of a gate that was stopped can then run again before
+you continue the task.
+
 ## Update to the approved catalogue only
 
 The server reads catalogue files only from the versions that you approve, and

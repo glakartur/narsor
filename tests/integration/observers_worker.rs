@@ -22,13 +22,13 @@ use futures::future::BoxFuture;
 use narsor::api::ClientError;
 use narsor_engine::controller_protocol::error::ProtocolError;
 use narsor_engine::controller_protocol::service::MAX_STORED_LOG_BYTES;
-use narsor_engine::controller_protocol::ProtocolService;
+use narsor_engine::controller_protocol::{ProtocolService, SubmitOperatorCommandRequest};
 use narsor_engine::domain::TaskId;
 use narsor_engine::observers::{
     queue_entry_id, AutomationKey, AutomationRecord, AutomationState, RunId, RunStatus,
     MAX_SCRIPT_OUTPUT_BYTES,
 };
-use narsor_engine::orchestration::{Clock, ControlPlane, OwnerRef};
+use narsor_engine::orchestration::{Clock, ControlPlane, OperatorCommand, OwnerRef};
 use narsor_engine::persistence::ServerStatePaths;
 use narsor_observer_worker::worker::{
     check_secrets_dir, current_uid, inheritable_environment, kill_all_processes_of, processes_of,
@@ -42,7 +42,7 @@ use narsor_protocol::controller::{
 use serde_json::json;
 
 use crate::automation_support::{always_queue, automation, on_episodes_queue};
-use crate::gate_support::{queued_task, review_gate, wait_at};
+use crate::gate_support::{queued_task, review_gate, running, wait_at};
 
 const SENTINEL: &str = "s3cr3t-SENTINEL-4f1c9a";
 
@@ -252,6 +252,17 @@ impl WorkerApi for ServiceApi {
             })
             .map_err(client_error);
         Box::pin(async move { result })
+    }
+
+    fn ended<'a>(&'a self, run_id: &'a str) -> BoxFuture<'a, Result<bool, ClientError>> {
+        let service = Arc::clone(&self.service);
+        let run_id = RunId::parse(run_id).unwrap();
+        Box::pin(async move {
+            service
+                .observer_run_ended_waiting(run_id)
+                .await
+                .map_err(client_error)
+        })
     }
 }
 
@@ -1625,4 +1636,51 @@ fn a_non_root_worker_with_cap_kill_ends_only_the_script_users_processes() {
         leftover_ended,
         "the script user's process {leftover_pid} survived"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_script_of_a_task_its_owner_stops_is_killed_at_once() {
+    // Covers AE2, R4: the script would run for minutes; the worker ends it
+    // when the owner stops the task, and sends no result.
+    let fx = Fixture::new();
+    let pid_file = fx.root.join("pid");
+    let script = format!("echo $$ > {}\nsleep 300\n", pid_file.display());
+    let (pair, task) = fx.queue_observer(&script);
+    running(&fx.service, &task);
+    let worker = Worker::new(fx.api(), ProcessRunner, fx.options());
+    let handled = tokio::spawn(async move { worker.run_once().await });
+    let pid = wait_for_pid(&pid_file).await;
+
+    fx.service
+        .submit_operator_command(
+            &owner(),
+            task.as_str(),
+            SubmitOperatorCommandRequest {
+                command: OperatorCommand::StopStep,
+                idempotency_key: "stop-1".into(),
+                expected_generation: None,
+            },
+        )
+        .unwrap();
+
+    let handled = tokio::time::timeout(StdDuration::from_secs(20), handled)
+        .await
+        .expect("the worker does not wait for the script")
+        .unwrap()
+        .unwrap();
+    assert_eq!(handled, None, "no result is sent");
+    assert!(fx.record(&pair).active_run.is_none());
+    assert!(wait_until_gone(pid), "the script still runs");
+}
+
+/// The pid the script wrote to `path`, once it did.
+async fn wait_for_pid(path: &Path) -> i32 {
+    for _ in 0..500 {
+        let written = fs::read_to_string(path).unwrap_or_default();
+        if let Ok(pid) = written.trim().parse() {
+            return pid;
+        }
+        tokio::time::sleep(StdDuration::from_millis(20)).await;
+    }
+    panic!("the script did not start");
 }

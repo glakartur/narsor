@@ -752,12 +752,15 @@ gate. One episode has at most one entry.
 *   **Every exit from the gate ends the entry**: an answer of a script, an answer of the person, an
     operator's transition or chosen step, or a restart of the step. When the queue has `out`
     scripts, the control plane holds the exit until they ended and then gives it to the runner;
-    the first exit of the episode wins. When the queue has none, the exit goes through at once.
+    the first exit of the episode wins, except at a stopped task, where a new choice of a person
+    replaces an exit that the runner has not taken. When the queue has none, the exit goes through at once.
     The control plane removes the entry when the episode left the gate and its `out` scripts
     ended. When the same snapshot shows a new watched gate, the `in` scripts of the new episode
     wait for the `out` scripts of the old one.
 *   A pause, an `Interrupted` task, an automatic resume and a runner restart do not end the episode.
     The entry stays, and no `in` or `out` script runs again.
+*   The owner's *Stop* does not end the episode either. It cancels an exit that the runner has not
+    taken and ends the gate's running scripts; every `out` script runs again for the next exit.
 *   Before a script runs for an entry, the control plane checks that the task still waits in that
     episode. When it does not, the control plane removes the entry and does not run the script.
 *   A task that is finished, archived or deleted loses its entry. When it ended at the gate, the

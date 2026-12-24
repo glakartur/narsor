@@ -454,7 +454,10 @@ fn entry_gates(task: &TaskRecord) -> impl Iterator<Item = &WatchedGate> {
 
 /// Whether `entry`'s task `task` still waits in the entry's episode (R18).
 pub(super) fn entry_wait_of(task: &TaskRecord, entry: &QueueEntry) -> EntryWait {
-    if exit_scripts_run(task, entry) {
+    if task.gate_stopped(&entry.episode) {
+        tracing::debug!(task = %entry.task_id, episode = %entry.episode, "automations: the owner stopped the task of a queue entry; the entry is kept, not checked");
+        EntryWait::Unknown
+    } else if exit_scripts_run(task, entry) {
         tracing::debug!(task = %entry.task_id, episode = %entry.episode, "automations: the exit scripts of a queue entry's episode run; the entry is kept, not checked");
         EntryWait::Unknown
     } else if !waits_in(task, &entry.owner, &entry.episode) || !on_gate_queue(task, entry) {

@@ -17,12 +17,13 @@ use narsor_protocol::api::{
     PendingHumanInputView, PermissionDecisionDto, PermissionDecisionKindDto,
 };
 use narsor_protocol::controller::{
-    placeholder, AttentionKind, Freshness, OperatorCommand, PauseReason, RunnerState, StepKind,
-    SubmitCommentRequest, SubmitCommentResponse, SubmitInputRequest, TaskActionField,
+    placeholder, AttentionKind, Freshness, GateExitView, OperatorCommand, PauseReason, RunnerState,
+    StepKind, SubmitCommentRequest, SubmitCommentResponse, SubmitInputRequest, TaskActionField,
     TaskActionFieldKind, TaskActionId, TaskActionKind, TaskActionOffer, TaskActionOption,
     TaskActionSend, TaskActionSurface, TaskState, TaskSummary, TransitionOffer,
 };
 use narsor_protocol::display::{loss_state, LossState};
+use serde::Deserialize as _;
 
 use super::view::at_workflow_terminal_state;
 use crate::controller_protocol::error::{ProtocolError, ProtocolResult};
@@ -30,7 +31,7 @@ use crate::controller_protocol::service::ProtocolService;
 use crate::orchestration::{environment_refresh_refusal, lifecycle, OwnerCommand, TaskRecord};
 
 /// Every action of the offer, in the order a client lists them.
-const OFFERED: [TaskActionId; 15] = [
+const OFFERED: [TaskActionId; 16] = [
     TaskActionId::Comment,
     TaskActionId::Answer,
     TaskActionId::Approve,
@@ -39,6 +40,7 @@ const OFFERED: [TaskActionId; 15] = [
     TaskActionId::DenyPermission,
     TaskActionId::Pause,
     TaskActionId::Stop,
+    TaskActionId::Resume,
     TaskActionId::ReleaseSlot,
     TaskActionId::Transition,
     TaskActionId::SelectStep,
@@ -57,6 +59,9 @@ pub(super) fn offer(task: &TaskSummary) -> Vec<TaskActionOffer> {
         .enumerate()
         .filter(|(_, id)| match id {
             TaskActionId::Transition => exit_choice_reason(task).is_none(),
+            // A stopped task is continued by an exit, a step or a comment;
+            // a plain resume has something to do only where an exit waits.
+            TaskActionId::Resume => exit_waiting_for_resume(task).is_some(),
             _ => unavailable_reason(task, *id).is_none(),
         })
         .map(|(position, id)| {
@@ -89,6 +94,16 @@ fn describe(task: &TaskSummary, id: TaskActionId) -> TaskActionOffer {
         offer
     };
     match id {
+        TaskActionId::Resume => leaf(
+            "Continue",
+            format!(
+                "Resumes the task. Its gate is left by {}, which was ordered before the pause. \
+                 To leave the gate another way, choose another exit instead.",
+                exit_waiting_for_resume(task)
+                    .map_or_else(|| "the ordered exit".to_string(), exit_name)
+            ),
+            TaskActionSend::owner(OwnerCommand::Resume),
+        ),
         TaskActionId::Pause => leaf(
             "Pause",
             "Waits until the running work finishes its step. Then the task stops at a safe point \
@@ -115,6 +130,17 @@ fn describe(task: &TaskSummary, id: TaskActionId) -> TaskActionOffer {
         ),
         TaskActionId::Transition => transition_menu(task),
         TaskActionId::SelectStep => step_menu(task),
+        TaskActionId::Restart if stopped_at_gate(task) => leaf(
+            "Start again",
+            "Resumes the stopped task and starts its gate step again from the beginning. The gate \
+             asks again. When the queue watches the gate, the exit scripts run first, then the \
+             entry scripts."
+                .to_string(),
+            TaskActionSend::operator(&OperatorCommand::RestartStep {
+                note: None,
+                failure_key: None,
+            }),
+        ),
         // A stopped task starts its script step again through the runner; an
         // interrupted one starts anew through the owner's command.
         TaskActionId::Restart if task.runner_state == RunnerState::Stopped => leaf(
@@ -194,7 +220,7 @@ fn describe(task: &TaskSummary, id: TaskActionId) -> TaskActionOffer {
         TaskActionId::DenyPermission => {
             conversation("Deny", "Refuses the agent the permission it asks for.")
         }
-        TaskActionId::Resume | TaskActionId::Interrupt | TaskActionId::Unrecognized => {
+        TaskActionId::Interrupt | TaskActionId::Unrecognized => {
             conversation("Action", "An action that is not in the offer.")
         }
     }
@@ -212,11 +238,37 @@ fn stop_description(task: &TaskSummary) -> String {
         Some(step) => format!("Cuts the work in step \"{step}\" at once."),
         None => "Cuts the running work at once.".to_string(),
     };
+    let exit = task
+        .ordered_exit
+        .as_ref()
+        .map(|exit| {
+            format!(
+                " Cancels {}, unless the runner already took it: the gate stays open, and you \
+                 choose again.",
+                exit_name(exit)
+            )
+        })
+        .unwrap_or_default();
     format!(
-        "{first} The task stops at a safe point and gives back its compute resources. The agent \
+        "{first}{exit} The task stops at a safe point and gives back its compute resources. The agent \
          session stays. A script starts from the beginning of the step. The command goes to the \
          runner, and the result shows in the status bar."
     )
+}
+
+/// The ordered `exit` of the watched gate, in words.
+fn exit_name(exit: &GateExitView) -> String {
+    match &exit.choice {
+        Some(choice) => format!("the exit \"{}\"", one_line(choice)),
+        None => "the restart of its step".to_string(),
+    }
+}
+
+/// The ordered exit that a resume of the stopped `task` carries out.
+fn exit_waiting_for_resume(task: &TaskSummary) -> Option<&GateExitView> {
+    task.ordered_exit
+        .as_ref()
+        .filter(|exit| exit.waits_for_resume)
 }
 
 /// The label and the description of one exit, as the submenu and the form of
@@ -393,9 +445,9 @@ pub(super) fn unavailable_reason(task: &TaskSummary, id: TaskActionId) -> Option
         }
         TaskActionId::Restart => match task.runner_state {
             RunnerState::Interrupted | RunnerState::Unknown => None,
-            RunnerState::Stopped if stopped_in_script_step(task) => None,
+            RunnerState::Stopped if stopped_in_script_step(task) || stopped_at_gate(task) => None,
             RunnerState::Stopped => Some(format!(
-                "{} — the step is not a script; write a comment or choose a step",
+                "{} — the step is not a script or a gate; write a comment or choose a step",
                 state_phrase(task)
             )),
             _ if provisioning_failed(task) => None,
@@ -465,6 +517,15 @@ fn stopped_in_script_step(task: &TaskSummary) -> bool {
             .map(|step| step.kind == StepKind::Script)
     });
     by_steps.unwrap_or(cursor.current_action_type.as_deref() == Some("script"))
+}
+
+/// Whether the task is stopped at a gate that waits for its answer, also
+/// when an ordered exit took the wait off the attention list.
+fn stopped_at_gate(task: &TaskSummary) -> bool {
+    task.runner_state == RunnerState::Stopped
+        && !matches!(task.state, TaskState::Finished | TaskState::Archived)
+        && pending_form(task)
+            .is_some_and(|form| form.continuation == InputContinuationView::CompleteStep)
 }
 
 /// The kind of a step in words for the owner.
@@ -538,7 +599,13 @@ pub(super) fn waiting(task: &TaskSummary) -> Option<PendingHumanInputView> {
     if !waits {
         return None;
     }
-    serde_json::from_value(pending.form.clone()).ok()
+    pending_form(task)
+}
+
+/// The form of the runner's pending input, whether or not it still waits.
+fn pending_form(task: &TaskSummary) -> Option<PendingHumanInputView> {
+    let pending = task.runner.as_ref()?.pending_input.as_ref()?;
+    PendingHumanInputView::deserialize(&pending.form).ok()
 }
 
 /// Whether the live runner of `task` waits at a gate (a form or a decision
@@ -1215,7 +1282,7 @@ mod tests {
     }
 
     #[test]
-    fn resume_and_interrupt_are_not_in_the_offer_but_keep_their_rule() {
+    fn resume_without_a_waiting_exit_and_interrupt_are_not_in_the_offer_but_keep_their_rule() {
         let task = summary("stopped", "paused", false);
         let ids: Vec<_> = offer(&task).into_iter().map(|offer| offer.id).collect();
         assert!(!ids.contains(&TaskActionId::Resume));
@@ -1490,6 +1557,48 @@ mod tests {
 
         let question = waiting_on("resume_agent");
         assert!(offered(&question, TaskActionId::Restart).is_none());
+    }
+
+    #[test]
+    fn an_ordered_exit_is_named_by_the_stop_that_cancels_it_and_the_resume_that_takes_it() {
+        // Covers R6, R9: *Continue* only where a resume has an exit to take.
+        let exit = |waits_for_resume| {
+            Some(GateExitView {
+                choice: Some("check_feedback".to_string()),
+                author: "person".to_string(),
+                waits_for_resume,
+            })
+        };
+        let mut running = waiting_on("complete_step");
+        let stop = offered(&running, TaskActionId::Stop).expect("offered");
+        assert!(!stop.description.as_deref().unwrap().contains("Cancels"));
+        running.ordered_exit = exit(false);
+        let stop = offered(&running, TaskActionId::Stop).expect("offered");
+        assert!(stop
+            .description
+            .as_deref()
+            .unwrap()
+            .contains("Cancels the exit \"check_feedback\""));
+        assert!(offered(&running, TaskActionId::Resume).is_none());
+
+        let mut stopped = waiting_on("complete_step");
+        stopped.runner_state = RunnerState::Stopped;
+        stopped.state = TaskState::Paused;
+        assert!(offered(&stopped, TaskActionId::Restart).is_some());
+        assert!(offered(&stopped, TaskActionId::Resume).is_none());
+        stopped.ordered_exit = exit(true);
+        let resume = offered(&stopped, TaskActionId::Resume).expect("offered");
+        assert!(resume
+            .description
+            .as_deref()
+            .unwrap()
+            .contains("\"check_feedback\""));
+        assert_eq!(
+            resume.send.unwrap().resolve(&[]),
+            Ok(narsor_protocol::controller::ResolvedActionSend::Owner(
+                OwnerCommand::Resume
+            ))
+        );
     }
 
     #[test]

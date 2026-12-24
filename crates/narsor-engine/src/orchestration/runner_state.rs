@@ -14,6 +14,7 @@
 
 use super::control_plane::{refresh_slot_release_due, ControlPlane, Mutation};
 use super::error::{OrchestrationError, Result};
+use super::gate_exit::{exit_command_open, replace_open_exits};
 use super::history::PreparedTimeline;
 use super::model::{
     GateAutomation, GateAutomationPhase, GateChange, GateExit, GateExitAuthor, GateHookAttemptLog,
@@ -285,8 +286,9 @@ impl ControlPlane {
     /// the task cannot take input in its runner state, when the last runner
     /// snapshot waits on another request (or none), or when another answer
     /// to the same request is already queued or was taken by the runner
-    /// (the first answer of an episode wins). A retry with the same key and
-    /// answer returns the original input.
+    /// (the first answer of an episode wins). At a watched gate a person's
+    /// answer to a `Stopped` task replaces the exit that still waits. A retry
+    /// with the same key and answer returns the original input.
     pub fn queue_input(&self, task_id: &TaskId, request: InputRequest) -> Result<InputOutcome> {
         self.queue_input_from(task_id, request, None)
     }
@@ -304,7 +306,7 @@ impl ControlPlane {
         // engine refuses it too should it ever land on a newer request.
         let mut delivery = request.delivery.clone();
         delivery.episode = Some(request.pending_input_id.clone());
-        let (_, (input, replayed)) = self.mutate(task_id, |record, now| {
+        let (_, (input, replayed, replaced)) = self.mutate(task_id, |record, now| {
             if let Some(existing) = record
                 .inputs
                 .iter()
@@ -321,7 +323,7 @@ impl ControlPlane {
                         key: request.idempotency_key.clone(),
                     });
                 }
-                return Ok(Mutation::Unchanged((existing.clone(), true)));
+                return Ok(Mutation::Unchanged((existing.clone(), true, None)));
             }
             // A paused task, or one resumed and waiting for a slot, keeps the
             // answer for the runner of its next start (R13, R14); the
@@ -348,6 +350,26 @@ impl ControlPlane {
                     pending,
                 });
             }
+            let author = if observer.is_some() {
+                GateExitAuthor::Automation
+            } else {
+                GateExitAuthor::Person
+            };
+            let at_watched_gate = record
+                .watched_gate
+                .as_ref()
+                .is_some_and(|gate| gate.episode == request.pending_input_id);
+            let mut replaced = None;
+            if at_watched_gate {
+                if let Some(reason) = gate_answer_refusal(record, author) {
+                    return Err(OrchestrationError::GateExitHeld {
+                        task_id: record.task_id.clone(),
+                        episode: request.pending_input_id.clone(),
+                        reason: reason.to_string(),
+                    });
+                }
+                replaced = replace_open_exits(record, author, now);
+            }
             // An answer the runner took already ended the episode; its next
             // snapshot says so (R16).
             if let Some(open) = record.inputs.iter().find(|input| {
@@ -369,11 +391,7 @@ impl ControlPlane {
                 Some(&request.pending_input_id),
                 GateExit {
                     choice: delivery.chosen_label.clone(),
-                    author: if observer.is_some() {
-                        GateExitAuthor::Automation
-                    } else {
-                        GateExitAuthor::Person
-                    },
+                    author,
                     run_id: observer.as_ref().map(|observer| observer.run_id.clone()),
                     held: Some(HeldExitItem::Input {
                         input_id: input_id.clone(),
@@ -404,9 +422,10 @@ impl ControlPlane {
                     pending_input_id: input.pending_input_id.clone(),
                     observer: observer.clone(),
                 },
-                (input, false),
+                (input, false, replaced),
             ))
         })?;
+        self.note_cancelled_exit(task_id, replaced.as_ref());
         Ok(InputOutcome { input, replayed })
     }
 
@@ -519,9 +538,13 @@ impl ControlPlane {
             } else {
                 reopen_unused_exit(record)
             };
+            // After the owner's stop no answer of the gate leaves for the
+            // runner, not even one it was given before.
+            let stopped = pending_input_id.is_some_and(|episode| record.gate_stopped(episode));
             let mut deliverable = Vec::new();
             for input in record.inputs.iter_mut() {
                 if Some(input.pending_input_id.as_str()) != pending_input_id
+                    || stopped
                     || held.as_deref() == Some(input.input_id.as_str())
                 {
                     continue;
@@ -652,8 +675,14 @@ impl ControlPlane {
              gate is back to {} and its exit scripts run again at the next exit",
             phase.as_str()
         );
-        if let Err(error) = self.record_gate_queue_warning(task_id, gate, &reason) {
-            tracing::warn!(task = %task_id, episode = %gate.episode, %error, "automations: cannot record that a held exit did not happen");
+        self.note_gate(task_id, gate, &reason);
+    }
+
+    /// Writes `reason` about `gate` to the task's history. It only explains
+    /// a change saved already, so a failure is logged.
+    pub(super) fn note_gate(&self, task_id: &TaskId, gate: &WatchedGate, reason: &str) {
+        if let Err(error) = self.record_gate_queue_warning(task_id, gate, reason) {
+            tracing::warn!(task = %task_id, episode = %gate.episode, %error, "automations: cannot record that an exit of a gate did not happen");
         }
     }
 
@@ -902,7 +931,8 @@ fn hook_script_name(hook: HookPhase) -> &'static str {
 /// for `in`, the watched gate while `entering`; for `out`, an episode the
 /// task left with exit scripts, or the watched gate while `exiting`. A
 /// task that ended at the gate with exit scripts not run yet starts its
-/// exit here (author `task_end`, R18).
+/// exit here (author `task_end`, R18). The owner's stop ends the scripts of
+/// the watched gate, so an attempt of theirs no longer counts.
 fn gate_of_hook<'a>(
     record: &'a mut TaskRecord,
     episode: &str,
@@ -910,6 +940,7 @@ fn gate_of_hook<'a>(
     now: DateTime<Utc>,
 ) -> Option<&'a mut WatchedGate> {
     let ended = record.has_ended();
+    let owner_stop = record.owner_stop;
     if hook == HookPhase::Out {
         if let Some(index) = record
             .exiting_gates
@@ -922,7 +953,7 @@ fn gate_of_hook<'a>(
     let gate = record
         .watched_gate
         .as_mut()
-        .filter(|gate| gate.episode == episode)?;
+        .filter(|gate| gate.episode == episode && (ended || !owner_stop))?;
     let state = gate.automation.as_mut()?;
     let current = match (hook, state.phase) {
         (HookPhase::In, GateAutomationPhase::Entering)
@@ -931,6 +962,23 @@ fn gate_of_hook<'a>(
         _ => false,
     };
     current.then_some(gate)
+}
+
+/// Why the watched gate takes no answer of `author` now, whatever its
+/// choice: after the owner's stop only a person answers it, and only once
+/// the task stopped; an automation never answers next to an exit command
+/// that waits.
+fn gate_answer_refusal(record: &TaskRecord, author: GateExitAuthor) -> Option<&'static str> {
+    let automation = author == GateExitAuthor::Automation;
+    if record.owner_stop && automation {
+        Some("the owner stopped the task; a person decides how it goes on")
+    } else if record.owner_stop && record.runner_state == RunnerState::PauseRequested {
+        Some("the task is stopping; choose again once it is stopped")
+    } else if automation && exit_command_open(record) {
+        Some("the gate is already left by a command of the operator")
+    } else {
+        None
+    }
 }
 
 /// Holds `exit` of the watched gate (of `episode`, when given) while its
@@ -954,6 +1002,10 @@ pub(super) fn hold_gate_exit(
     else {
         return Ok(());
     };
+    let exiting = gate
+        .automation
+        .as_ref()
+        .is_some_and(|state| state.phase == GateAutomationPhase::Exiting);
     if let Some(earlier) = gate
         .automation
         .as_ref()
@@ -965,10 +1017,14 @@ pub(super) fn hold_gate_exit(
             None => "an exit".to_string(),
         };
         return Err(format!(
-            "gate episode {} is already left by {by} of the {}; its exit scripts run, and the \
-             first exit wins",
+            "gate episode {} is already left by {by} of the {}{}; the first exit wins",
             gate.episode,
-            earlier.author.as_str()
+            earlier.author.as_str(),
+            if exiting {
+                ", and its exit scripts run"
+            } else {
+                ""
+            }
         ));
     }
     let Some(state) = record

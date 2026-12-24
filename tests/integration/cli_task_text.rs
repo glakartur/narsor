@@ -1114,3 +1114,25 @@ fn an_archived_task_without_a_timeline_says_its_storage_was_deleted() {
         .iter()
         .any(|line| line.contains("not reported yet") && line.starts_with("Timeline")));
 }
+
+#[test]
+fn a_stopped_task_says_its_exit_waits_for_the_resume_not_for_scripts() {
+    let exit = json!({"choice": "check_feedback", "author": "person", "waits_for_resume": true});
+    let mut subject = task("t-1", "stopped", 1);
+    subject.ordered_exit = serde_json::from_value(exit.clone()).unwrap();
+    subject.gate_automation = serde_json::from_value(json!({
+        "step": "review_work", "queue": "mr-review", "episode": "input-1",
+        "phase": "released", "hooks": [], "exit": exit,
+    }))
+    .unwrap();
+
+    let text: Vec<String> = detail_lines(&subject, None, None)
+        .into_iter()
+        .map(|line| line.text)
+        .collect();
+
+    let expected = "  exit: check_feedback by person, waits for the resume of the task";
+    assert!(text.iter().any(|line| line == expected), "{text:#?}");
+    let hint = state_hint(&subject).expect("a hint").text;
+    assert!(hint.contains("the exit check_feedback waits"), "{hint}");
+}

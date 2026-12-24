@@ -11,6 +11,8 @@
 //! * [`store`] — the file layout and its crash-safe commit protocol;
 //! * [`control_plane`] — the API owners and controllers mutate tasks through;
 //! * `runner_state` — runner snapshots and owner input on the same record;
+//! * `gate_exit` — what becomes of an ordered exit of a watched gate when the
+//!   owner stops or pauses the task;
 //! * [`resume`] — counting workload losses for the automatic resume;
 //! * `position` — the sparse keys that order the server's one queue, and the
 //!   planner of a move;
@@ -24,6 +26,7 @@
 mod archive_headers;
 pub mod control_plane;
 pub mod error;
+mod gate_exit;
 pub(crate) mod history;
 pub(crate) mod lifecycle;
 pub mod model;
@@ -38,12 +41,13 @@ pub use control_plane::{Clock, ControlPlane, OrchestrationRecovery, SystemClock}
 pub use error::{OrchestrationError, Result};
 pub use history::StoredHistory;
 pub use model::*;
+pub use operator_commands::STOPPED_BEFORE_THE_CUT;
 pub use resume::{
     auto_resume_key, exhaustion_loss, limit_requeue_key, limit_stop_key, loss_state,
-    observer_decide_key, slot_release_key, usage_resume_key, work_resume_key, LossState,
-    ResumePolicy, AUTO_RESUME_KEY_PREFIX, EXHAUSTION_REASON_PREFIX, LIMIT_STOP_KEY_PREFIX,
-    OBSERVER_KEY_PREFIX, RESERVED_KEY_PREFIXES, SLOT_RELEASE_KEY_PREFIX, UNSPECIFIED_LOSS,
-    USAGE_RESUME_KEY_PREFIX, WORK_RESUME_KEY_PREFIX,
+    observer_decide_key, slot_release_key, stop_pause_key, usage_resume_key, work_resume_key,
+    LossState, ResumePolicy, AUTO_RESUME_KEY_PREFIX, EXHAUSTION_REASON_PREFIX,
+    LIMIT_STOP_KEY_PREFIX, OBSERVER_KEY_PREFIX, RESERVED_KEY_PREFIXES, SLOT_RELEASE_KEY_PREFIX,
+    STOP_PAUSE_KEY_PREFIX, UNSPECIFIED_LOSS, USAGE_RESUME_KEY_PREFIX, WORK_RESUME_KEY_PREFIX,
 };
 pub use runner_state::EntryScripts;
 pub use store::OrchestrationStore;

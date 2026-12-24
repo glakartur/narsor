@@ -3196,7 +3196,7 @@ fn a_stop_is_refused_for_a_task_whose_runner_is_gone() {
 }
 
 #[test]
-fn a_stop_that_waits_is_rejected_when_the_task_stops_before_the_runner_took_it() {
+fn a_stop_that_waits_is_settled_as_applied_when_the_task_reaches_its_safe_point() {
     use narsor_engine::orchestration::OperatorCommand;
     let fx = Fixture::new();
     let lease = fx.lease("controller-a");
@@ -3218,17 +3218,17 @@ fn a_stop_that_waits_is_rejected_when_the_task_stops_before_the_runner_took_it()
         .expect("the runner polls");
 
     assert!(delivered.is_empty());
-    assert!(changed);
+    assert!(!changed, "nothing is left to settle");
     let record = fx.control.task(&task("task-1")).unwrap();
     let command = record.operator_command(&queued.command.command_id).unwrap();
     assert_eq!(
         command.status,
-        narsor_engine::orchestration::OperatorCommandStatus::Rejected
+        narsor_engine::orchestration::OperatorCommandStatus::Applied
     );
     assert!(command
         .detail
         .as_deref()
-        .is_some_and(|d| d.contains("stopped running")));
+        .is_some_and(|d| d.contains("before the cut")));
 }
 
 #[test]

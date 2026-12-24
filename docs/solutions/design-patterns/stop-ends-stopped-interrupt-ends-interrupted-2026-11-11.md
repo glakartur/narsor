@@ -6,7 +6,7 @@ module: orchestration / runner / tui
 problem_type: design_pattern
 component: backend
 severity: medium
-last_updated: 2026-11-11
+last_updated: 2026-12-24
 applies_when:
   - "A new operator action must cut running work and leave the task waiting for the owner"
   - "Someone proposes to reuse OperatorCommand::Interrupt as a user-facing stop"
@@ -28,7 +28,9 @@ states they lead to are different, and the rest of the system depends on that.
   (`submit_operator_command`). The runner cuts the pass and the loop closes the
   session at the safe point. The result is `Stopped` + `TaskState::Paused`.
   `StopStep` is accepted in `Running` and in `PauseRequested` (and only there).
-  Having no pass to cut is a success, not an error.
+  Having no pass to cut is a success, not an error. At a watched gate the stop
+  also marks the task (`TaskRecord::owner_stop`): it cancels an exit the runner
+  has not taken and ends the gate's scripts. A pause does neither.
 - **Interrupt** (`OperatorCommand::Interrupt`) stays for old clients. It leaves
   the runner in `Interrupted` where auto-resume, loss counting
   and `not_running` apply. It also fails when no pass is active. Do not use it

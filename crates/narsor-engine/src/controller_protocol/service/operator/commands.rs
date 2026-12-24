@@ -53,16 +53,15 @@ impl ProtocolService {
         // A stop is a pause first, then the cut: in this order, so that a
         // runner lost while cutting counts as lost from `PauseRequested`
         // (nothing resumes it by itself), not as a lost task.
+        let is_stop = matches!(request.command, OperatorCommand::StopStep);
         let mut expected_generation = request.expected_generation;
         let mut paused_for_stop = false;
-        if matches!(request.command, OperatorCommand::StopStep)
-            && record.runner_state == RunnerState::Running
-        {
+        if is_stop && record.runner_state == RunnerState::Running {
             self.control.command_with_capacity_from(
                 &record.task_id,
                 CommandRequest {
                     command: crate::orchestration::OwnerCommand::Pause,
-                    idempotency_key: format!("stop-pause:{}", request.idempotency_key),
+                    idempotency_key: crate::orchestration::stop_pause_key(&request.idempotency_key),
                     expected_generation,
                     actor: CommandActor::Owner,
                 },
@@ -82,6 +81,11 @@ impl ProtocolService {
                 requested_by: owner.clone(),
             },
         );
+        if is_stop {
+            // Whatever became of the cut, the stop holds the gate: its
+            // scripts end now, and the worker waits for their end.
+            self.end_runs_of_stopped_task(&record.task_id);
+        }
         let outcome = match queued {
             Ok(outcome) => outcome,
             // The runner reached its safe point between the two writes: the
@@ -98,10 +102,7 @@ impl ProtocolService {
                         status: narsor_protocol::controller::OperatorCommandStatus::Applied,
                         submitted_at: now,
                         updated_at: now,
-                        detail: Some(
-                            "the task reached its safe point before the cut; it is stopped"
-                                .to_string(),
-                        ),
+                        detail: Some(crate::orchestration::STOPPED_BEFORE_THE_CUT.to_string()),
                     },
                     replayed: false,
                 });
@@ -110,11 +111,14 @@ impl ProtocolService {
         };
         if !outcome.replayed {
             self.notify(&record.task_id);
-            // A command that leaves a gate with exit scripts holds its
-            // exit: they are due now.
-            self.wake_observer_claims();
+            if !is_stop {
+                // A command that leaves a gate with exit scripts holds its
+                // exit: they are due now.
+                self.wake_observer_claims();
+            }
         }
-        if !outcome.command.status.is_settled() {
+        // A stop never sets the task going, however often it is sent.
+        if !is_stop && !outcome.command.status.is_settled() {
             self.resume_for_work(&record, &outcome.command.idempotency_key)?;
         }
         Ok(SubmitOperatorCommandResponse {
