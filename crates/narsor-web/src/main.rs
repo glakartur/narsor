@@ -4,26 +4,27 @@
 //! `narsor-server`: the local daemon (`web.upstream: local`, discovered or
 //! launched like the CLI and the TUI do) or a server at a URL. The settings
 //! and their rules are in [`narsor_web::settings`], the proxy and its guards
-//! in [`narsor_web::gateway`], the task image check in
-//! [`narsor_web::task_image`].
+//! in [`narsor_web::gateway`], the approval of the catalogue in
+//! [`narsor_web::catalog`].
 
+use std::future::IntoFuture as _;
 use std::io::Write as _;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use clap::Parser;
 use narsor_api_client::api::login;
 use narsor_api_client::api::token::TokenSource;
 use narsor_api_client::api::{ensure_daemon_running, ApiClient, DiscoveryError};
-use narsor_api_client::task_image::{TaskImageFlow, TaskImageSettings};
-use narsor_protocol::controller::RuntimeKind;
+use narsor_catalog_client::{CatalogueClient, ClientOptions, StopSignals};
 use narsor_shared::config::{self, CheckReport, Flags};
+use narsor_web::catalog::CatalogueService;
 use narsor_web::gateway::{Gateway, Reconnect, Upstream};
 use narsor_web::launch;
 use narsor_web::paths::WebStatePaths;
 use narsor_web::settings::{configure, TokenMode, Upstream as UpstreamSetting, WebSettings};
-use narsor_web::task_image::{self, TaskImageService};
 use tokio::net::TcpListener;
 
 /// The browser interface of Narsor.
@@ -137,33 +138,59 @@ async fn run(cli: Cli) -> Result<(), String> {
         session,
         address.port(),
     );
-    let own_token = token_source(&cli).is_some();
-    if task_image::checks_run(settings.image_check, settings.token, own_token) {
-        let settings = TaskImageSettings::from_config(&resolved);
-        match TaskImageFlow::local(RuntimeKind::Runner, upstream, &state, settings) {
-            Ok(flow) => {
-                for runtime in RuntimeKind::ALL {
-                    let service = TaskImageService::new(flow.for_runtime(runtime));
-                    service.spawn_checks();
-                    gateway = gateway.with_task_image(service);
-                }
-            }
-            Err(error) => tracing::warn!("narsor-web: no task image check: {error}"),
+    // From here on a signal does not end the process by itself: `serve` does.
+    let signals = StopSignals::listen().map_err(|error| error.to_string())?;
+    // Git and scripts of the owner run only on the owner's own computer.
+    let catalogue = (settings.token == TokenMode::Server).then(|| {
+        let server_url = match &settings.upstream {
+            UpstreamSetting::Local => None,
+            UpstreamSetting::Url(url) => Some(url.as_str()),
+        };
+        CatalogueService::new(CatalogueClient::new(ClientOptions::of(
+            &resolved, server_url, upstream,
+        )))
+    });
+    if let Some(service) = &catalogue {
+        gateway = gateway.with_catalogue(service.clone());
+        let interval = resolved.image_check_interval().map(Duration::from_secs);
+        if let Some(interval) = interval.filter(|_| settings.image_check) {
+            service.spawn_checks(interval);
         }
-    } else if settings.image_check {
-        tracing::info!(
-            "narsor-web: no task image check: in the passthrough mode it needs a token of its \
-             own to read the published task image (--token-file, --token-command or \
-             NARSOR_TOKEN); or set web.image_check: false"
-        );
     }
-    let app = gateway.router();
-    axum::serve(listener, app)
+    serve(listener, gateway.router(), signals, catalogue).await
+}
+
+/// How long the requests that run may take to end after a signal. An open
+/// event stream has no end of its own.
+const END_GRACE: Duration = Duration::from_secs(1);
+
+/// Serves until a signal, and then stops what the approval started: its
+/// builds and scripts lead process groups of their own, which would go on.
+async fn serve(
+    listener: TcpListener,
+    app: axum::Router,
+    mut signals: StopSignals,
+    catalogue: Option<CatalogueService>,
+) -> Result<(), String> {
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let server = axum::serve(listener, app)
         .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
+            let _ = stopped.await;
         })
-        .await
-        .map_err(|error| error.to_string())
+        .into_future();
+    tokio::pin!(server);
+    tokio::select! {
+        ended = &mut server => return ended.map_err(|error| error.to_string()),
+        _ = signals.next() => {}
+    }
+    drop(stop);
+    let stop_catalogue = async {
+        if let Some(service) = &catalogue {
+            service.shutdown().await;
+        }
+    };
+    let _ = tokio::join!(tokio::time::timeout(END_GRACE, server), stop_catalogue);
+    Ok(())
 }
 
 fn describe(settings: &WebSettings) -> String {

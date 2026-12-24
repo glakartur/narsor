@@ -52,7 +52,7 @@ section belongs to one program:
 | Section | Read by |
 |---|---|
 | `global` | every program |
-| `server` | `narsor-server` (the daemon); `server.state` and `server.catalog` also by `narsor-cli`, `narsor` and `narsor-web`; `server.observer.secrets_dir` (`secret set`) also by `narsor-cli` |
+| `server` | `narsor-server` (the daemon); `server.state` and `server.catalog` also by `narsor-cli`, `narsor` and `narsor-web`; `server.observer.secrets_dir` also by `narsor-cli` and `narsor-web` |
 | `controller` | `narsor-controller local` |
 | `runner` | `narsor-runner` |
 | `tui` | `narsor` and `narsor-cli` (which hosts the `tui` command) |
@@ -62,9 +62,9 @@ section belongs to one program:
 
 **Section ownership.** A program reads `global` and its own sections, and
 nothing else, with named exceptions: the clients (`narsor-cli`, `narsor`,
-`narsor-web`) read the `client` section, `server.state` (to find the local daemon in `state/run/`) and `server.catalog` (the default of `client.catalog`), `narsor-cli`
-reads `server.observer.secrets_dir`
-(for `secret set --runtime automation`), and `narsor-cli` reads the whole `tui` section. A program checks only what it reads, so an
+`narsor-web`) read the `client` section, `server.state` (to find the local daemon in `state/run/`) and `server.catalog` (the default of `client.catalog`), `narsor-cli` and `narsor-web`
+read `server.observer.secrets_dir`
+(to store a secret with `secret set --runtime automation`, and to see which secrets have no value), and `narsor-cli` reads the whole `tui` section. A program checks only what it reads, so an
 error in the `web` section does not stop the server or a runner, and an error
 in `global` stops every program. Each setting has exactly one place in the
 tree: there is no inheritance between sections. A group of settings that
@@ -130,7 +130,7 @@ web:
   bind: 127.0.0.1:8484         # loopback only
   upstream: local              # `local` (the local daemon) or the server's URL
   token: server                # `server` (its own token) or `passthrough` (the browser's)
-  image_check: true            # narsor-web checks the runtime images for updates; false next to a server
+  image_check: true            # narsor-web looks for new versions of sets and images in the background
 client:
   catalog: catalog             # your catalogue folder on this computer; not set: the folder of server.catalog
   image:
@@ -212,7 +212,7 @@ its new one; the program still starts on the values it found.
 | `web.bind` | `NARSOR_WEB__BIND` | `127.0.0.1:8484` |
 | `web.upstream` | `NARSOR_WEB__UPSTREAM` | `local`; when not set, `client.server` when that is set. |
 | `web.token` | `NARSOR_WEB__TOKEN` | `server` |
-| `web.image_check` | `NARSOR_WEB__IMAGE_CHECK` (`false` or `true`) | `true`: `narsor-web` checks the image of each runtime for updates on its own and offers the build. |
+| `web.image_check` | `NARSOR_WEB__IMAGE_CHECK` (`false` or `true`) | `true`: `narsor-web` looks for new versions of the catalog sets and the runtime images in the background. Without effect with `web.token: passthrough` (see [The Catalogue page](web.md#the-catalogue-page)). |
 | `client.server` | `NARSOR_CLIENT__SERVER` | empty (the local daemon). The server `narsor` and `narsor-cli` use when there is no `--server` or `NARSOR_SERVER`, and `narsor-web` when `web.upstream` is not set. `https://` (plain `http://` only for a loopback host). `narsor-cli auth login --server` saves it; see [Save the server](connecting.md#save-the-server). |
 | `client.catalog` | `NARSOR_CLIENT__CATALOG` | not set: the folder of `server.catalog`. Your catalogue folder on this computer, relative to `global.root` or absolute. `narsor`, `narsor-cli` and `narsor-web` compare it with the approved catalogue of the instance. One folder belongs to one instance. |
 | `client.image.check_interval` | `NARSOR_CLIENT__IMAGE__CHECK_INTERVAL` | `24h`. How often `narsor`, `narsor-cli` and `narsor-web` check each runtime image for updates at most; `off` turns the automatic check off. |

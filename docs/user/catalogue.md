@@ -554,7 +554,8 @@ already uses a set workflow keeps the definition it sealed at creation.
 | --- | --- |
 | [`narsor-cli catalog status`](cli.md#catalog) | What of the sets waits for an approval, and the problems of the last check on your computer. |
 | [`narsor-cli catalog check`](cli.md#catalog) | Fetch the sets to your computer now, with your own git access. |
-| The **Catalog sets** page of the [browser interface](web.md#catalog-sets) | The same list, with **Update now** and **Check now**. |
+| The **Catalog sets** page of the [browser interface](web.md#catalog-sets) | The sets of the approved catalogue, each with its commit. |
+| The [**Catalogue** page](web.md#the-catalogue-page) of the browser interface | What waits for an approval, and **Check for new versions**. |
 
 ### Secrets and credentials
 
@@ -601,13 +602,13 @@ components:
 | The folder must have a `component.yaml`. Without it, the check and the build stop with an error that names the set. | The set says how the component is installed and which secrets it needs. |
 | A new secret, or a new variable or file for it, needs your consent. | A set may not ask for a value without your knowledge. |
 
-In the terminal, `narsor-cli catalog approve` shows the new secret and the
-changed scripts, and asks (see [Consent](cli.md#consent)). In the TUI and the
-web, only **Check now** gives the consent; an automatic check only warns (see
+`narsor-cli catalog approve` and the [Catalogue page](web.md#the-catalogue-page)
+show the new secret and the changed scripts, and ask (see
+[Consent](cli.md#consent)). In the TUI, only **Check now** gives the consent; an automatic check only warns (see
 [Changes of catalog sets](task-image.md#changes-of-catalog-sets)).
 
-`narsor-cli` fetches the set to your computer itself. The TUI and the web read
+`narsor-cli` and `narsor-web` fetch the set to your computer themselves. The TUI reads
 the component from `{catalog}/sets/team/components/glab/` of the catalogue on
 your computer (`server.catalog`). Only a local server writes copies of the
-sets there: on a computer without a local server that fetches the set, they
-do not find the component.
+sets there: on a computer without a local server that fetches the set, it
+does not find the component.

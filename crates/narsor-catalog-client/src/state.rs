@@ -78,6 +78,11 @@ impl CatalogueStatePaths {
     pub(crate) fn status_dir(&self) -> PathBuf {
         self.dir.join("status")
     }
+
+    /// The files of a git that has none of the owner's access.
+    pub(crate) fn pinned_git_dir(&self) -> PathBuf {
+        self.dir.join("git")
+    }
 }
 
 /// `state.json`.

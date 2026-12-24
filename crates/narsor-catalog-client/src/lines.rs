@@ -1,6 +1,7 @@
 //! The comparison of two texts line by line, for a client that shows text.
 
-use serde::Serialize;
+use serde::ser::SerializeStruct as _;
+use serde::{Serialize, Serializer};
 
 use crate::differences::FileDifference;
 use crate::shown::Shown;
@@ -31,6 +32,20 @@ impl FileDifference {
     pub fn lines(&self) -> Vec<ShownLine> {
         let text = |side: &Option<Shown>| side.clone().unwrap_or_default();
         compare_lines(&text(&self.before), &text(&self.after))
+    }
+}
+
+/// With the comparison, so that a browser shows the same one as the other
+/// clients.
+impl Serialize for FileDifference {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut json = serializer.serialize_struct("FileDifference", 5)?;
+        json.serialize_field("path", &self.path)?;
+        json.serialize_field("change", &self.change)?;
+        json.serialize_field("is_script", &self.is_script)?;
+        json.serialize_field("becomes_executable", &self.becomes_executable)?;
+        json.serialize_field("lines", &self.lines())?;
+        json.end()
     }
 }
 

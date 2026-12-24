@@ -3,7 +3,7 @@
 An instance has two **runtimes**. Each is a base image and a list of
 components, and has its own image, secrets and publication:
 
-| Runtime | `--runtime` | Definition on your computer | Who uses the published image | Name in the TUI and the web |
+| Runtime | `--runtime` | Definition on your computer | Who uses the published image | Name in the TUI |
 | --- | --- | --- | --- | --- |
 | `runtime-runner` | `runner` | `{catalog}/runtime/runtime-runner.yaml` | Every task that runs in an image (the local Docker mode, Kubernetes). It is the **task image**. | *Runner image* |
 | `runtime-automation` | `automation` | `{catalog}/runtime/runtime-automation.yaml` | The scripts of the [automations](automations.md), in the same work modes. | *Automation image* |
@@ -16,9 +16,10 @@ and builds and publishes it only after you confirm.
 | Client | How |
 | --- | --- |
 | `narsor-cli` | [`catalog approve`](cli.md#catalog) builds the images that changed and activates them together with the catalogue. It runs no `narsor-controller`. |
-| The TUI, `narsor-web` | The check and the proposal that the rest of this page describes |
+| `narsor-web` | The [Catalogue page](web.md#the-catalogue-page) does the same as `catalog approve`. |
+| The TUI | The check and the proposal that the rest of this page describes |
 
-In the TUI and the web the runtimes are independent. A check, a build, a skip or a publication of
+In the TUI the runtimes are independent. A check, a build, a skip or a publication of
 one does not change the other. An instance without automations does not need
 `runtime-automation`: without the file and without a published image, the
 clients show nothing to do for it.
@@ -34,7 +35,7 @@ The flow is the same for each runtime:
 flowchart LR
     def["runtime-runner.yaml or<br/>runtime-automation.yaml,<br/>components/<br/>on your computer"] --> check["narsor-controller<br/>local image check"]
     check --> state["state file of the runtime<br/>{state}/narsor-image/"]
-    state --> ui["TUI, narsor-web:<br/>the proposal"]
+    state --> ui["TUI:<br/>the proposal"]
     ui -- "Build" --> build["narsor-controller<br/>local image build<br/>(build, push)"]
     build --> ui2["the client publishes"]
     ui2 --> server["server: one published<br/>record for each runtime"]
@@ -51,11 +52,11 @@ flowchart LR
 | Part | What it does |
 | --- | --- |
 | `narsor-controller local image check` and `build`, on your computer | Run the `version` scripts, read the digest of the base, build the image and push it. They write the result to the state file and exit. |
-| The TUI, `narsor-web` | Start the one-shot controller, show its result, and publish a build through the server. |
+| The TUI | Starts the one-shot controller, shows its result, and publishes a build through the server. |
 | The server | Stores one published record for each runtime. Holds new tasks while no image of `runtime-runner` is published, and automation scripts while none of `runtime-automation` is. |
 | The controller of the instance | Runs new tasks and the automation worker on the published images. It never builds an image and never runs a component script. |
 
-They start `narsor-controller` from the directory of their own
+The TUI starts `narsor-controller` from the directory of its own
 binary. The roles `local`, `frontend` and `server` install it (see
 [Choose a role](../install/linux.md#2-choose-a-role)). Without it the TUI
 shows nothing about the images.
@@ -75,9 +76,9 @@ target is the same for both runtimes:
 | Local, Docker mode, and its Docker does not answer | none | An image build is refused with `Docker on the controller does not answer; start Docker there and try again.` (see [When Docker does not answer](local-docker.md#when-docker-does-not-answer)). A change that [needs no image build](#changes-without-an-image-build) is published. |
 | Not connected yet | unknown | Nothing. Start the controller, wait until it connects, and try again. |
 
-For a registry target of the TUI and the web, the registry prefix is that of
+For a registry target of the TUI, the registry prefix is that of
 the last pushed build of this runtime, else the setting
-`client.image.registry`. `narsor-cli` uses the setting first. The image is
+`client.image.registry`. `narsor-cli` and `narsor-web` use the setting first. The image is
 `<PREFIX>/narsor-task-image` for both runtimes, pushed with your own
 `docker login`. A prefix with credentials (`user:password@`) is refused.
 When the admission policy of your cluster allows images only from some
@@ -102,15 +103,16 @@ that the base was not checked.
 | Client | When it checks |
 | --- | --- |
 | `narsor` (TUI) | At start, in the background, each runtime. |
-| `narsor-web` | At start and then periodically, in the background, each runtime, when `web.image_check` is `true` (see [The runtime images in the browser](web.md#the-runtime-images)). |
+| `narsor-web` | At start and then periodically, in the background, both runtimes (see [The Catalogue page](web.md#the-catalogue-page)). |
 | `narsor-cli catalog check` | When you run it: both runtimes. |
 
 An automatic check runs at most once per `client.image.check_interval`
 (default `24h`; `off` turns the automatic check off), and at once when
 another image was published since the last check. A manual check runs
-always: **Check now**. The TUI and the web share one state file for each runtime, with a lock:
-when the TUI checked two hours ago, `narsor-web` shows that result and does
-not check again. A second check of the same runtime waits for the first one.
+always: **Check now** in the TUI. `narsor-web` and `narsor-cli` share the
+result of their last check: when one of them checked two hours ago,
+`narsor-web` shows that result and does not check again. The TUI has a state
+file of its own for each runtime.
 
 ## What the check finds
 
@@ -149,8 +151,8 @@ these changes of a [catalog set](catalogue.md#catalog-sets):
 | A `version` script | Does not run it, and warns. | Runs it and accepts its text. |
 | A new secret, or another variable or file for it | Shows it, and does not accept it. A build is refused until you accept. | Shows it and **accepts** it. |
 
-A manual check is **Check now** in the TUI and the web. In the terminal,
-`narsor-cli` asks for each [consent](cli.md#consent). Read what it shows before you build.
+A manual check is **Check now** in the TUI. `narsor-cli` and `narsor-web`
+ask for each [consent](cli.md#consent). Read what it shows before you build.
 A build accepts no new secret. It runs changed `version` scripts.
 
 ## The proposal
@@ -158,7 +160,7 @@ A build accepts no new secret. It runs changed `version` scripts.
 Nothing is built or published without your confirmation, the first image
 included. Every proposal, build and problem names its runtime.
 
-| Choice (TUI, web) | What it does |
+| Choice (TUI) | What it does |
 | --- | --- |
 | **Build** | Builds the image, pushes it when the target is a registry, and publishes it. |
 | **Publish new version** | Shown when [no image build is necessary](#changes-without-an-image-build), or when no component has an install script (a ready image). Publishes the change. For a ready image it resolves the digest of `base`. |
@@ -176,12 +178,12 @@ included. Every proposal, build and problem names its runtime.
 
 - A running task keeps its image and its secrets. A stopped task keeps them
   until you refresh its environment: `narsor-cli task refresh-env <task>`.
-  The TUI and the web offer **Refresh environment** for the stopped tasks
+  The TUI offers **Refresh environment** after a publication for the stopped tasks
   that have an older image, or other component secrets than the published
   ones (see
   [Refresh the environment of a task](local-docker.md#refresh-the-environment-of-a-task)).
 - A build that was not published (the server did not answer, the TUI was
-  closed) waits in the state file. The next start of the TUI or `narsor-web`
+  closed) waits in the state file. The next start of the TUI
   publishes it.
 - A publication is refused when another image of the same runtime was
   published after the build started, for example from your other computer.
@@ -227,7 +229,7 @@ The problems of `runtime-automation` show in the queue views: see
 
 ## The state file
 
-The check state of the TUI and the web is on your computer, not in the catalogue. Each runtime has
+The check state of the TUI is on your computer, not in the catalogue. Each runtime has
 its own:
 
 ```text

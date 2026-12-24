@@ -10,8 +10,9 @@
 import { html, useEffect, useRef, useState } from '../lib.js';
 import { newTaskId } from '../api.js';
 import {
-  buildLaunch, cloneDraftFor, cloneNotices, cloneVersionNote, formFields, repositoryField,
+  branchReader, buildLaunch, cloneDraftFor, cloneNotices, cloneVersionNote, formFields, repositoryField,
 } from '../newtask.js';
+import { catalogueOf, folderNoteText } from '../catalogue.js';
 import { Field } from './fields.js';
 
 const remembered = { workflow: null, texts: {}, clone: null };
@@ -45,18 +46,22 @@ function useCatalogue(api) {
   return state;
 }
 
-function BranchField({ api, id, field, repository, value, problem, onInput }) {
+function BranchField({ api, id, field, repository, reader, value, problem, onInput }) {
   const [branches, setBranches] = useState({ list: [], note: null });
   useEffect(() => {
     if (!repository) return undefined;
+    if (!reader) {
+      setBranches({ list: [], note: 'type the branch: this narsor-web cannot list the branches of a catalog set' });
+      return undefined;
+    }
     let live = true;
     setBranches({ list: [], note: 'loading branches…' });
-    api.branches(repository).then(
+    api[reader](repository).then(
       (answer) => live && setBranches({ list: answer.branches ?? [], note: null }),
       (error) => live && setBranches({ list: [], note: `branches unavailable: ${error.message}` }),
     );
     return () => { live = false; };
-  }, [repository]);
+  }, [repository, reader]);
   return html`<div class="field">
     <label for=${id}>${field.label}</label>
     <input id=${id} type="text" list=${`${id}-list`} value=${value} autocomplete="off" onInput=${(event) => onInput(event.currentTarget.value)} />
@@ -81,6 +86,16 @@ export function NewTask({ store, clone = null, onClose, onCreated }) {
   const ref = useRef(null);
   useEffect(() => { ref.current?.focus(); }, []);
   useEffect(() => { Object.assign(remembered, { workflow: chosen, texts }); }, [chosen, texts]);
+
+  // Without the approval there is no folder and no git on this side.
+  const isRemote = catalogueOf(store.state).off;
+  const [note, setNote] = useState(null);
+  useEffect(() => {
+    if (isRemote) return undefined;
+    let live = true;
+    api.folderNote().then((answer) => live && setNote(folderNoteText(answer)), () => {});
+    return () => { live = false; };
+  }, [api, isRemote]);
 
   const workflows = catalogue.workflows ?? [];
   const repositories = catalogue.repositories ?? [];
@@ -130,6 +145,11 @@ export function NewTask({ store, clone = null, onClose, onCreated }) {
     }
   };
 
+  const repositoryOf = ({ workspace }) => {
+    const name = repositoryField(workspace);
+    return (texts[name] ?? fields.find((field) => field.name === name).initial).trim();
+  };
+
   let form;
   if (workflow && !workflow.valid) {
     form = html`<p class="role-problem">This workflow cannot be chosen:</p>
@@ -143,7 +163,7 @@ export function NewTask({ store, clone = null, onClose, onCreated }) {
       </div>`}
       ${fields.map((field, i) => (field.role === 'branch'
         ? html`<${BranchField} api=${api} id=${`nt-${i}`} field=${field}
-            repository=${(texts[repositoryField(field.workspace)] ?? fields.find((f) => f.name === repositoryField(field.workspace)).initial).trim()}
+            repository=${repositoryOf(field)} reader=${branchReader(repositoryOf(field), repositories, !isRemote)}
             value=${texts[field.name] ?? field.initial} problem=${problems[field.name]} onInput=${(text) => setText(field.name, text)} />`
         : html`<${Field} id=${`nt-${i}`} name=${field.label} kind=${{ type: field.type, options: field.options ?? [] }}
             required=${field.required} description=${field.description} problem=${problems[field.name]}
@@ -159,6 +179,7 @@ export function NewTask({ store, clone = null, onClose, onCreated }) {
           <h2 id="nt-title">New task <span class="muted small-text">goes to the end of the queue</span></h2>
           <button class="icon" onClick=${onClose} aria-label="Close">✕</button>
         </div>
+        ${note && html`<p class="role-attention small-text" role="note">${note} <a href="#/catalogue" onClick=${onClose}>Open the Catalogue page</a></p>`}
         ${catalogue.loading && html`<p class="muted">loading workflows…</p>`}
         ${catalogue.error && html`<p class="role-problem">${catalogue.error}</p>`}
         ${!catalogue.loading && !catalogue.error && html`

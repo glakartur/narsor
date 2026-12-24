@@ -367,16 +367,6 @@ button.chip:hover { outline: 1px solid var(--accent); }
   animation: rise 0.15s ease-out;
 }
 .toast-error { border-color: var(--problem); }
-.task-image-banners {
-  position: fixed; right: 16px; bottom: 72px; z-index: 19;
-  width: min(460px, calc(100% - 32px)); max-height: 60vh; overflow-y: auto; display: grid; gap: 8px;
-}
-.task-image-banner {
-  background: var(--surface); border: 1px solid var(--attention); border-radius: var(--radius);
-  padding: 10px 12px; box-shadow: var(--shadow); display: grid; gap: 6px;
-}
-.task-image-banner p, .task-image-result p, .task-image-section p { margin: 0; }
-.task-image-proposal, .task-image-result, .task-image-section { display: grid; gap: 6px; }
 .toast-warning { border-color: var(--attention); }
 @keyframes rise { from { transform: translateY(8px); opacity: 0; } }
 .overlay { position: fixed; inset: 0; background: rgb(0 0 0 / 0.4); display: grid; place-items: center; padding: 16px; z-index: 30; }
@@ -399,6 +389,14 @@ button.small.active { background: var(--accent-soft); border-color: var(--accent
 .entry-observers { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; font-size: 12.5px; }
 .script-text { width: 100%; margin: 0; font-family: var(--mono); font-size: 12.5px; white-space: pre; overflow: auto; tab-size: 4; }
 pre.script-text { max-height: 50vh; background: var(--surface-2); padding: 8px 10px; border-radius: 8px; }
+.catalogue p { margin: 0; }
+.catalogue .card > .script-text, .catalogue details { min-width: 0; }
+.catalogue-item { display: grid; gap: 4px; min-width: 0; padding-top: 6px; border-top: 1px solid var(--border); }
+.catalogue summary { cursor: pointer; }
+.sides { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.line-added { color: var(--live); }
+.line-removed { color: var(--problem); }
+.pre-line { white-space: pre-line; }
 .queue-mark { cursor: default; }
 button.queue-mark { cursor: pointer; text-decoration: none; padding: 0 2px; }
 
@@ -466,6 +464,7 @@ th[aria-sort='ascending'] .sort-button, th[aria-sort='descending'] .sort-button 
   .usage-row { display: none; }
   .conn-name { display: none; }
   .view-page { padding: 8px; }
+  .sides { grid-template-columns: 1fr; }
 }
 
 @media (prefers-reduced-motion: reduce) {

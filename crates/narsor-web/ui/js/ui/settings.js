@@ -1,12 +1,11 @@
-// Repositories, the default harness, the task limit and the task image.
-// Repositories is a page (a view of the header menu); the harness, the limit
-// and the task image are dialogs over the shell. History is its own page
-// (`history.js`).
+// Repositories, the default harness and the task limit. Repositories is a
+// page (a view of the header menu); the harness and the limit are dialogs
+// over the shell. History is its own page (`history.js`).
 
 import { html, useEffect, useRef, useState } from '../lib.js';
 import { Field } from './fields.js';
 import { useLoad } from './read.js';
-import { TaskImageSection, readTaskImages, shownImages } from './task_image.js';
+import { catalogueOf, change } from '../catalogue.js';
 
 export function Dialog({ title, onClose, children, wide = false }) {
   const ref = useRef(null);
@@ -42,8 +41,13 @@ const REPO_FIELDS = [
   ['description', false, null],
 ];
 
-export function Repositories({ store }) {
+/**
+ * The approved repositories. Adding and removing one edits the owner's folder
+ * on this computer, so without a folder here both are not offered.
+ */
+export function Repositories({ store, state }) {
   const api = store.api;
+  const hasFolder = catalogueOf(state).overview?.has_folder === true;
   const [list, reload] = useLoad(() => api.repositories());
   const [adding, setAdding] = useState(false);
   const [texts, setTexts] = useState({});
@@ -57,21 +61,24 @@ export function Repositories({ store }) {
     setProblems(found);
     if (Object.keys(found).length) return;
     const body = Object.fromEntries(REPO_FIELDS.map(([name]) => [name, (texts[name] ?? '').trim() || null]));
-    try {
-      const result = await store.mutate((client) => client.addRepository(body), { success: `repository ${body.id} added`, failure: 'not added' });
-      if (result !== undefined) { setAdding(false); setTexts({}); reload(); }
-    } catch { /* shown */ }
+    const added = await change(store, (client) => client.addRepository(body), {
+      success: `repository ${body.id} added to your folder: approve the change on the Catalogue page`, failure: 'not added',
+    });
+    if (added !== undefined) { setAdding(false); setTexts({}); reload(); }
   };
 
   const remove = async (id) => {
-    try {
-      const result = await store.mutate((client) => client.removeRepository(id), { success: `repository ${id} removed`, failure: 'not removed' });
-      if (result !== undefined) { setRemoving(null); reload(); }
-    } catch { /* shown */ }
+    const removed = await change(store, (client) => client.removeRepository(id), {
+      success: `repository ${id} removed from your folder: approve the change on the Catalogue page`, failure: 'not removed',
+    });
+    if (removed !== undefined) { setRemoving(null); reload(); }
   };
 
   const repos = list.data?.repositories ?? [];
   return html`<${Page} title="Repositories">
+    <p class="muted small-text">The repositories of the approved catalogue. ${hasFolder
+      ? html`Adding or removing one changes your folder; the instance uses the change after an approval on the <a href="#/catalogue">Catalogue</a> page.`
+      : 'They change with an approval from the computer that has the catalogue folder.'}</p>
     ${list.loading && html`<p class="muted">loading…</p>`}
     ${list.error && html`<p class="role-problem">${list.error}</p>`}
     ${!list.loading && !repos.length && html`<p class="muted">no registered repositories</p>`}
@@ -81,20 +88,20 @@ export function Repositories({ store }) {
           <span class="muted small-text"> · ${repo.provider ?? ''}${repo.default_branch ? ` · ${repo.default_branch}` : ''}</span></div>
         <code class="small-text">${repo.remote}</code>
         ${repo.description && html`<span class="muted small-text">${repo.description}</span>`}
-        <div class="buttons">${removing === repo.id
+        ${hasFolder && !repo.id.includes('/') && html`<div class="buttons">${removing === repo.id
           ? html`<span class="role-problem small-text">Remove ${repo.id}?</span><button class="danger small" onClick=${() => remove(repo.id)}>Remove</button><button class="small" onClick=${() => setRemoving(null)}>Cancel</button>`
-          : html`<button class="small" onClick=${() => setRemoving(repo.id)}>Remove…</button>`}</div>
+          : html`<button class="small" onClick=${() => setRemoving(repo.id)}>Remove…</button>`}</div>`}
       </li>`)}
     </ul>
     ${(list.data?.unreadable ?? []).map((line) => html`<p class="role-attention small-text">unreadable: ${line}</p>`)}
-    ${adding
+    ${hasFolder && (adding
       ? html`<form class="answer-form" onSubmit=${add}>
           ${REPO_FIELDS.map(([name, required, hint], i) => html`<${Field} id=${`repo-${i}`} name=${name} kind=${{ type: 'text', options: [] }}
             required=${required} description=${hint} problem=${problems[name]} value=${texts[name] ?? ''}
             onInput=${(text) => setTexts((old) => ({ ...old, [name]: text }))} />`)}
           <div class="buttons"><button type="submit" class="primary">Add</button><button type="button" onClick=${() => setAdding(false)}>Cancel</button></div>
         </form>`
-      : html`<div class="buttons"><button class="primary" onClick=${() => setAdding(true)}>+ Add repository</button></div>`}
+      : html`<div class="buttons"><button class="primary" onClick=${() => setAdding(true)}>+ Add repository</button></div>`)}
   </${Page}>`;
 }
 
@@ -151,15 +158,5 @@ export function Limit({ store, onClose }) {
         <button onClick=${() => change((data.limit ?? data.slots_held) + 1)}>+ 1</button>
       </div>
       <p class="muted small-text">The change lasts until the server restarts. After that, <code>max_concurrent_tasks</code> from the configuration applies.</p>`}
-  </${Dialog}>`;
-}
-
-// ---------------------------------------------------------------------------
-
-/** The image checks of this narsor-web, one section per runtime, with **Check now**. */
-export function TaskImage({ store, state, onClose }) {
-  useEffect(() => { readTaskImages(store); }, []);
-  return html`<${Dialog} title="Runtime images" onClose=${onClose} wide>
-    ${shownImages(state).map((runtime) => html`<${TaskImageSection} key=${runtime.id} store=${store} runtime=${runtime} image=${state.taskImages[runtime.id]} />`)}
   </${Dialog}>`;
 }

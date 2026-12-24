@@ -32,11 +32,11 @@
 //! site. `Cache-Control: no-cache` makes a browser revalidate after an
 //! upgrade of the binary.
 
+pub mod catalog;
 pub mod gateway;
 pub mod launch;
 pub mod paths;
 pub mod settings;
-pub mod task_image;
 
 use axum::extract::Path;
 use axum::http::{header, HeaderName, HeaderValue, StatusCode};

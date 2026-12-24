@@ -140,7 +140,7 @@ fn guard<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// Runs `work` where it may block.
-async fn blocking<T: Send + 'static>(
+pub(crate) async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, Error> + Send + 'static,
 ) -> Result<T, Error> {
     match tokio::task::spawn_blocking(work).await {
@@ -253,6 +253,11 @@ impl CatalogueClient {
         OwnerFolder::new(&self.inner.options.folder)
     }
 
+    /// Everything a decision needs, as it is now.
+    pub(crate) async fn present(&self) -> Result<Situation, Error> {
+        self.situation(self.status().await?).await
+    }
+
     fn store(&self, instance: &InstanceId) -> StateStore {
         StateStore::new(&self.inner.options.state_root, instance)
     }
@@ -344,7 +349,7 @@ impl CatalogueClient {
             .try_job_lock()?
             .ok_or(Error::Busy)?;
         // The status again: the holder before could have changed it.
-        let situation = self.situation(self.status().await?).await?;
+        let situation = self.present().await?;
         Ok((lock, situation))
     }
 
@@ -356,7 +361,7 @@ impl CatalogueClient {
     /// [waiting](crate::Proposal::waiting) with this `selection`. Something
     /// that is not waiting now is refused: its content changed.
     pub async fn agree(&self, selection: &Selection, ids: &[ConsentId]) -> Result<(), Error> {
-        let situation = self.situation(self.status().await?).await?;
+        let situation = self.present().await?;
         let (ids, selection) = (ids.to_vec(), selection.clone());
         blocking(move || {
             let draft = draft(&situation, require_folder(&situation)?, &selection)?;
@@ -376,7 +381,7 @@ impl CatalogueClient {
 
     /// Hides the present upstream versions of `runtime` until others come.
     pub async fn skip_upstream(&self, runtime: RuntimeKind) -> Result<(), Error> {
-        let situation = self.situation(self.status().await?).await?;
+        let situation = self.present().await?;
         situation.store.update(|state| {
             if let Some(found) = state.upstream.get(&runtime) {
                 let key = upstream_key(&found.changes);
@@ -700,7 +705,7 @@ impl CatalogueClient {
 
     /// What [`Self::restore`] would change.
     pub async fn restore_preview(&self) -> Result<RestorePreview, Error> {
-        let situation = self.situation(self.status().await?).await?;
+        let situation = self.present().await?;
         let (expected, record, previous) = self.previous(&situation).await?;
         blocking(move || {
             let active = situation

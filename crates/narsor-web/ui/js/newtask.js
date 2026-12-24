@@ -163,3 +163,14 @@ export function buildLaunch(workflow, fields, texts) {
   if (value(TITLE_FIELD)) launch.title = value(TITLE_FIELD);
   return { launch };
 }
+
+/**
+ * The call that lists the branches of `repository`: the server's for one of
+ * the owner, and that of a local narsor-web for one of a catalog set, which
+ * the server cannot reach. `null`: nothing here can list them.
+ */
+export function branchReader(repository, repositories, isLocal) {
+  const isFromSet = repository.includes('/') && repositories.some((entry) => entry.id === repository);
+  if (!isFromSet) return 'branches';
+  return isLocal ? 'setBranches' : null;
+}

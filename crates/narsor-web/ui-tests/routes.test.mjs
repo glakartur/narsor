@@ -15,6 +15,7 @@ test('every view address round-trips through the route', () => {
     ['#/automations', { page: 'automations', queue: null }],
     ['#/automations/mr%20review', { page: 'automations', queue: 'mr review' }],
     ['#/repositories', { page: 'repositories' }],
+    ['#/catalogue', { page: 'catalogue' }],
   ];
   for (const [hash, state] of views) {
     const route = routeOf(hash);

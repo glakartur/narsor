@@ -74,8 +74,9 @@ pub struct ItemDifference {
     pub warnings: Vec<Shown>,
 }
 
-/// One file that changes.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// One file that changes. Its JSON has the [`lines`](Self::lines) in place of
+/// the two texts.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileDifference {
     pub path: Shown,
     pub change: Change,
@@ -85,7 +86,6 @@ pub struct FileDifference {
     pub before: Option<Shown>,
     pub after: Option<Shown>,
     /// Whether the file may be executed, when that changes.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub becomes_executable: Option<bool>,
 }
 

@@ -1,6 +1,6 @@
 // The shell: the header with the view menu, the current view (tasks,
-// history, automations, repositories or catalog sets, each a page with its
-// own address),
+// history, automations, repositories, catalogue or catalog sets, each a page
+// with its own address),
 // the notification and the dialogs. Keyboard shortcuts (`keys.js`) follow
 // the TUI where they make sense in a browser; they do nothing while the
 // focus is in a text field.
@@ -12,8 +12,9 @@ import { hasUnsentDraft } from './answer.js';
 import { Details, TABS } from './details.js';
 import { Header } from './header.js';
 import { NewTask, hasTypedNewTask } from './newtask.js';
-import { Harness, Limit, Repositories, TaskImage } from './settings.js';
-import { TaskImageBanners, readTaskImages } from './task_image.js';
+import { Harness, Limit, Repositories } from './settings.js';
+import { Catalogue } from './catalogue.js';
+import { readCatalogue } from '../catalogue.js';
 import { History, focusHistoryRow } from './history.js';
 import { Help } from './help.js';
 import { useNow, useStore } from './hooks.js';
@@ -115,8 +116,8 @@ export function App({ store, onSignOut }) {
     setDetailsOpen(true);
   };
 
-  // The task image check of a local narsor-web: read once, then polled.
-  useEffect(() => { readTaskImages(store); }, [store]);
+  // The approval of a local narsor-web: read once, then polled.
+  useEffect(() => { readCatalogue(store); }, [store]);
 
   // Ask before the tab closes while a form has text that was not sent.
   useEffect(() => {
@@ -199,7 +200,8 @@ export function App({ store, onSignOut }) {
     history: () => html`<${History} store=${store} state=${state} shownRef=${historyShownRef} filterRef=${historySearchRef}
       onOpen=${() => setHistoryDetailsOpen(true)} onBack=${closeHistoryDetails} onClone=${openClone} />`,
     automations: () => html`<${Queues} store=${store} state=${state} onOpenTask=${openTask} />`,
-    repositories: () => html`<${Repositories} store=${store} />`,
+    repositories: () => html`<${Repositories} store=${store} state=${state} />`,
+    catalogue: () => html`<${Catalogue} store=${store} state=${state} />`,
     sets: () => html`<${CatalogSets} store=${store} />`,
   };
 
@@ -207,14 +209,12 @@ export function App({ store, onSignOut }) {
     <div class=${`shell${(state.page === 'history' ? historyDetailsOpen : detailsOpen) ? ' details-open' : ''}`}>
       <${Header} state=${state} now=${now} onHelp=${() => setHelp(true)} onSignOut=${onSignOut} onDialog=${(kind) => setDialog({ kind })} />
       ${pages[state.page]()}
-      <${TaskImageBanners} store=${store} state=${state} />
       <${Toast} notification=${state.notification} />
       ${help && html`<${Help} onClose=${() => setHelp(false)} />`}
       ${newOpen && html`<${NewTask} store=${store} clone=${cloneDraft} onClose=${closeNew}
         onCreated=${(id) => { closeNew(); store.select(id); }} />`}
       ${dialog?.kind === 'harness' && html`<${Harness} store=${store} onClose=${() => setDialog(null)} />`}
       ${dialog?.kind === 'limit' && html`<${Limit} store=${store} onClose=${() => setDialog(null)} />`}
-      ${dialog?.kind === 'task-image' && html`<${TaskImage} store=${store} state=${state} onClose=${() => setDialog(null)} />`}
       ${actionsOpen && selected && html`<${ActionPanel} store=${store} task=${selected} onClose=${() => setActionsOpen(false)} onClone=${openClone}
         onAnswer=${() => document.querySelector('.answer-panel input, .answer-panel textarea')?.focus()} />`}
     </div>`;

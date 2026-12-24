@@ -449,6 +449,11 @@ impl Computer {
         }
     }
 
+    /// Whether a build goes on until its approval is cancelled.
+    pub fn hold_builds(&self, are_held: bool) {
+        *self.engine.waits_for_cancel.lock().unwrap() = are_held;
+    }
+
     pub fn builds(&self) -> usize {
         self.engine.builds.lock().unwrap().len()
     }

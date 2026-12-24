@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use narsor_catalog::domain::catalog_set::{set_prefix_problem, split_qualified};
 use narsor_catalog::registry::{RegistryError, RepositoryEntry, RepositoryRegistry};
 use narsor_shared::git::repository_address;
+use serde::{Deserialize, Serialize};
 
 use crate::error::Error;
 use crate::folder;
@@ -24,7 +25,8 @@ pub struct OwnerFolder {
 }
 
 /// A repository to register.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct NewRepository {
     /// What a workflow writes in `globals.workspaces.<name>.repository`.
     pub id: String,
@@ -39,7 +41,7 @@ pub struct NewRepository {
 }
 
 /// What an edit of a repository changed.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RepositoryChange {
     pub id: Shown,
     /// Without a user name or a password.
