@@ -53,14 +53,15 @@ impl ProtocolService {
     }
 
     /// An answer accepted while the slot-release policy's pause was pending
-    /// (the owner asked for no pause; an owner's own pause stands) is stored on a task that now is `Stopped`: nothing
-    /// else would resume it, so it is resumed here as `submit_input` would
+    /// (the owner asked for no pause; an owner's own pause or stop stands) is
+    /// stored on a task that now is `Stopped`: nothing else would resume it, so it is resumed here as `submit_input` would
     /// have, under a key of the work's own (a retry resumes once). A failure
     /// is logged only: the report is applied, and a retry of the work
     /// repairs the resume.
     fn resume_for_stranded_work(&self, task: &TaskRecord, observation: Observation) {
         if observation != Observation::PausedAtSafePoint
             || task.runner_state != RunnerState::Stopped
+            || task.owner_stop
         {
             return;
         }

@@ -77,7 +77,8 @@
 //! survives a restart. The script's input is built at the claim and handed
 //! to the worker only; it is never stored (D15).
 //!
-//! Every end of a run (result, failure at the claim, lost run) moves
+//! Every end of a run (result, failure at the claim, lost run,
+//! the owner's stop of its task) moves
 //! `run_due_since` to the end when the round goes on: the round's next
 //! entry waits for a claim counted from then.
 //!
@@ -296,7 +297,7 @@ fn tick_while_busy(record: &AutomationRecord, now: DateTime<Utc>) -> bool {
 /// Moves a tick that passed by `now` to the schedule's next tick after it
 /// (KTD-3); a tick still to come stays. Without a schedule (the queue left
 /// the catalogue) nothing moves.
-fn skip_passed_tick(
+pub(super) fn skip_passed_tick(
     record: &mut AutomationRecord,
     schedule: Option<&ScheduleConfig>,
     now: DateTime<Utc>,
@@ -585,6 +586,7 @@ impl ProtocolService {
                 tracing::warn!(pair = %key, %error, "automations: pass failed");
             }
         }
+        self.end_runs_of_stopped_gates(records.values());
         // Ticks flagged, runs lost, retry times come: a waiting claim looks.
         self.wake_observer_claims();
         pass
@@ -951,7 +953,7 @@ impl ProtocolService {
 
     /// The schedule of the catalogue's queue `queue` now, `None` when the
     /// catalogue has no such queue any more.
-    fn queue_schedule(&self, queue: &str) -> Option<ScheduleConfig> {
+    pub(super) fn queue_schedule(&self, queue: &str) -> Option<ScheduleConfig> {
         self.automation_catalog(&self.catalogue())
             .queues
             .remove(queue)
@@ -1236,9 +1238,8 @@ impl ProtocolService {
         };
         match self.start_run(catalogue, &mut record, queue, automation, plan, now) {
             Ok((active, claimed)) => {
-                record.active_run = Some(active);
-                self.observers.save(&lock, &mut record, now)?;
-                Ok(Some(claimed))
+                let starts = self.save_claimed_run(&lock, &mut record, active, now)?;
+                Ok(starts.then_some(claimed))
             }
             Err(failure) => {
                 self.fail_unreadable_script(&lock, &mut record, queue, automation, failure, now)?;

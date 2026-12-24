@@ -12,7 +12,8 @@
 //! A command is meant for one runner launch. When the task stops being
 //! `Running`, or a newer launch takes over, the commands nobody settled are
 //! rejected by the next poll instead of reaching a runner they were never
-//! meant for.
+//! meant for. An exit of the watched gate is the exception: a pause keeps
+//! it for the runner of the next start (see [`super::gate_exit`]).
 //!
 //! A task without a runner (paused, or resumed and waiting for a slot or its
 //! runner) keeps the work sent to it for the launch that comes next (R13,
@@ -23,6 +24,7 @@
 
 use super::control_plane::{ControlPlane, Mutation};
 use super::error::{OrchestrationError, Result};
+use super::gate_exit::{hold_for_owner_stop, leaves_watched_gate, replace_open_exits};
 use super::model::{
     GateExit, GateExitAuthor, HeldExitItem, OperatorCommand, OperatorCommandOutcome,
     OperatorCommandRequest, OperatorCommandStatus, QueuedOperatorCommand, RunnerState,
@@ -31,6 +33,7 @@ use super::model::{
 use super::runner_state::{fence_runner, hold_gate_exit, reopen_unused_exit};
 use crate::domain::display::bounded_detail;
 use crate::domain::TaskId;
+use chrono::{DateTime, Utc};
 
 /// Settled commands a record keeps, newest last; older ones are forgotten.
 /// Open commands are never forgotten.
@@ -39,6 +42,11 @@ const SETTLED_COMMANDS_KEPT: usize = 20;
 /// Commands that may wait for a verdict at once; a new one is refused
 /// beyond it, so a silent runner cannot make the record grow.
 const MAX_OPEN_COMMANDS: usize = 20;
+
+/// What a stop says whose task reached its safe point before the runner cut
+/// anything.
+pub const STOPPED_BEFORE_THE_CUT: &str =
+    "the task reached its safe point before the cut; it is stopped";
 
 /// Keys of forgotten commands a record remembers.
 const RETIRED_KEYS_KEPT: usize = 256;
@@ -65,7 +73,7 @@ impl ControlPlane {
         task_id: &TaskId,
         request: OperatorCommandRequest,
     ) -> Result<OperatorCommandOutcome> {
-        let (_, outcome) = self.mutate(task_id, |record, now| {
+        let (_, (outcome, cancelled)) = self.mutate(task_id, |record, now| {
             if let Some(existing) = record
                 .operator_commands
                 .iter()
@@ -77,10 +85,13 @@ impl ControlPlane {
                         key: request.idempotency_key.clone(),
                     });
                 }
-                return Ok(Mutation::Unchanged(OperatorCommandOutcome {
-                    command: existing.clone(),
-                    replayed: true,
-                }));
+                return Ok(Mutation::Unchanged((
+                    OperatorCommandOutcome {
+                        command: existing.clone(),
+                        replayed: true,
+                    },
+                    None,
+                )));
             }
             if record
                 .retired_command_keys
@@ -125,7 +136,10 @@ impl ControlPlane {
             // A transition, a step chosen or a restart at a watched gate
             // leaves its episode: with exit scripts it waits for them like
             // an answer (R10, R16).
+            // At a stopped task it replaces the exit that still waits.
+            let mut cancelled = None;
             if let Some(choice) = gate_exit_choice(&request.command) {
+                cancelled = replace_open_exits(record, GateExitAuthor::Operator, now);
                 hold_gate_exit(
                     record,
                     None,
@@ -143,6 +157,11 @@ impl ControlPlane {
                     task_id: record.task_id.clone(),
                     reason,
                 })?;
+            }
+            // Also a stop sent while the task already pauses, whoever asked
+            // for the pause.
+            if matches!(request.command, OperatorCommand::StopStep) {
+                cancelled = hold_for_owner_stop(record, now);
             }
             let queued = QueuedOperatorCommand {
                 command_id,
@@ -165,12 +184,16 @@ impl ControlPlane {
                     command: queued.command.clone(),
                     requested_by: queued.requested_by.clone(),
                 },
-                OperatorCommandOutcome {
-                    command: queued,
-                    replayed: false,
-                },
+                (
+                    OperatorCommandOutcome {
+                        command: queued,
+                        replayed: false,
+                    },
+                    cancelled,
+                ),
             ))
         })?;
+        self.note_cancelled_exit(task_id, cancelled.as_ref());
         Ok(outcome)
     }
 
@@ -192,7 +215,7 @@ impl ControlPlane {
         fence_runner(&record, incarnation, launch_generation)?;
         if !record.operator_commands.iter().any(|command| {
             !command.status.is_settled()
-                && obsolete_reason(command, record.runner_state, launch_generation).is_some()
+                && obsolete_reason(&record, command, launch_generation).is_some()
         }) {
             return Ok((commands_for(&record, launch_generation), false));
         }
@@ -200,14 +223,19 @@ impl ControlPlane {
         loop {
             let (record, (rejected, reopened)) = self.mutate(task_id, |record, now| {
                 fence_runner(record, incarnation, launch_generation)?;
-                let runner_state = record.runner_state;
-                let Some(command) = record.operator_commands.iter_mut().find(|command| {
-                    !command.status.is_settled()
-                        && obsolete_reason(command, runner_state, launch_generation).is_some()
-                }) else {
+                let obsolete = record
+                    .operator_commands
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, command)| !command.status.is_settled())
+                    .find_map(|(index, command)| {
+                        Some((index, obsolete_reason(record, command, launch_generation)?))
+                    });
+                let Some((index, reason)) = obsolete else {
                     return Ok(Mutation::Unchanged((false, None)));
                 };
-                let detail = obsolete_reason(command, runner_state, launch_generation);
+                let detail = Some(reason);
+                let command = &mut record.operator_commands[index];
                 command.status = OperatorCommandStatus::Rejected;
                 command.updated_at = now;
                 command.detail = detail.clone();
@@ -295,6 +323,18 @@ impl ControlPlane {
     }
 }
 
+/// Settles the stop that still waits when the task reached its safe point:
+/// it is stopped, which is what the owner asked for.
+pub(super) fn settle_open_stop(record: &mut TaskRecord, now: DateTime<Utc>) {
+    for command in record.operator_commands.iter_mut().filter(|command| {
+        !command.status.is_settled() && matches!(command.command, OperatorCommand::StopStep)
+    }) {
+        command.status = OperatorCommandStatus::Applied;
+        command.updated_at = now;
+        command.detail = Some(STOPPED_BEFORE_THE_CUT.to_string());
+    }
+}
+
 /// Whether `existing` is what a retry offering `requested` repeats. The text
 /// of a settled conductor message is gone, so only where it went is compared.
 fn same_request(existing: &QueuedOperatorCommand, requested: &OperatorCommand) -> bool {
@@ -378,14 +418,20 @@ fn open_commands(record: &TaskRecord) -> Vec<QueuedOperatorCommand> {
 
 /// The open commands meant for the runner of `launch_generation`: one
 /// accepted for a later launch (a paused task's work) waits for it, and one
-/// a watched gate holds waits for its exit scripts (R10).
+/// a watched gate holds waits for its exit scripts (R10). An exit kept over
+/// a pause is not for the runner that pauses.
 fn commands_for(record: &TaskRecord, launch_generation: u64) -> Vec<QueuedOperatorCommand> {
     let held = record.held_command_id();
+    let runs = matches!(
+        record.runner_state,
+        RunnerState::Running | RunnerState::Provisioning
+    );
     open_commands(record)
         .into_iter()
         .filter(|command| {
             command.launch_generation == launch_generation
                 && held != Some(command.command_id.as_str())
+                && (runs || !leaves_watched_gate(record, command))
         })
         .collect()
 }
@@ -393,7 +439,7 @@ fn commands_for(record: &TaskRecord, launch_generation: u64) -> Vec<QueuedOperat
 /// How `command` leaves a gate episode, when it is a command that leaves
 /// one: a transition or a chosen step for its state or step, a restart of
 /// the gate step (a new episode of the same gate, R16) for none.
-fn gate_exit_choice(command: &OperatorCommand) -> Option<Option<&str>> {
+pub(super) fn gate_exit_choice(command: &OperatorCommand) -> Option<Option<&str>> {
     match command {
         OperatorCommand::Transition { target, .. } | OperatorCommand::SelectStep { target, .. } => {
             Some(Some(target))
@@ -405,13 +451,25 @@ fn gate_exit_choice(command: &OperatorCommand) -> Option<Option<&str>> {
 
 /// Why an unsettled command can no longer be carried out by the runner of
 /// `launch_generation`, if it cannot. A command for a later launch is not
-/// obsolete: it waits for that launch's runner.
+/// obsolete: it waits for that launch's runner. Nor is an exit of the
+/// watched gate while the task pauses or is stopped, unless the owner's stop
+/// ended it: the next start takes it.
 fn obsolete_reason(
+    record: &TaskRecord,
     command: &QueuedOperatorCommand,
-    runner_state: RunnerState,
     launch_generation: u64,
 ) -> Option<String> {
+    let runner_state = record.runner_state;
     if command.launch_generation > launch_generation {
+        return None;
+    }
+    if !record.owner_stop
+        && matches!(
+            runner_state,
+            RunnerState::PauseRequested | RunnerState::Stopped
+        )
+        && leaves_watched_gate(record, command)
+    {
         return None;
     }
     // A runner polls from its start, while the task is still provisioning.

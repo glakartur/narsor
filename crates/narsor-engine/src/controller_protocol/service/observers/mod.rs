@@ -17,7 +17,8 @@
 //! adds and removes them ([`entries`]), the entry scripts of each pair run
 //! when an episode enters ([`hooks`]), and the schedule hands the entries
 //! to the pairs of their `on_episodes` queue once those succeeded. The
-//! worker's claim waits for a run to become due ([`claim_wait`]).
+//! worker's claim waits for a run to become due ([`claim_wait`]). The owner's
+//! stop ends the runs of the task's gate ([`stop`]).
 
 mod claim_wait;
 mod effects;
@@ -25,6 +26,7 @@ mod entries;
 mod hooks;
 mod queues;
 mod schedule;
+mod stop;
 #[cfg(test)]
 pub(in crate::controller_protocol::service) mod tests;
 

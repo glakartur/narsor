@@ -453,6 +453,7 @@ export function gateLines(gate) {
   const phase = GATE_PHASE[gate.phase] ?? { text: 'script state unknown', role: 'done' };
   let head = `queue ${gate.queue} · ${phase.text}`;
   if (gate.exit) head += ` · exit ${gate.exit.choice ?? ''} (${EXIT_AUTHOR[gate.exit.author] ?? 'unknown author'})`;
+  if (gate.exit?.waits_for_resume) head += ' waits for the resume of the task';
   const lines = [{ text: head, role: phase.role }];
   for (const hook of gate.hooks ?? []) {
     const word = hook.hook === 'out' ? 'exit' : 'entry';

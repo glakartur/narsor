@@ -92,7 +92,12 @@ fn task_activity(task: &TaskRecord, now: DateTime<Utc>, hooks: bool) -> Activity
         .as_ref()
         .filter(|_| task.reader_lease_stale(now))
         .map(|lease| lease.until);
-    let gates = task.watched_gate.iter().chain(&task.exiting_gates);
+    // The scripts of a gate the owner stopped wait for the owner.
+    let watched = task
+        .watched_gate
+        .iter()
+        .filter(|gate| !task.gate_stopped(&gate.episode));
+    let gates = watched.chain(&task.exiting_gates);
     let gate_hooks = gates
         .filter(|_| hooks)
         .filter_map(|gate| gate.automation.as_ref())
@@ -235,7 +240,10 @@ mod tests {
     use crate::controller_protocol::service::observers::tests::Fixture;
     use crate::controller_protocol::service::tests::record_of;
     use crate::observers::ActiveRun;
-    use crate::orchestration::{CapacityReservation, QueuedInput, ReaderLease, TaskUsageWait};
+    use crate::orchestration::{
+        CapacityReservation, GateAutomation, GateScripts, QueuedInput, ReaderLease, TaskUsageWait,
+        WatchedGate,
+    };
     use narsor_protocol::controller::InputStatus;
 
     fn now() -> DateTime<Utc> {
@@ -266,6 +274,18 @@ mod tests {
             updated_at: now,
             detail: None,
             observer: None,
+        };
+        let gate: WatchedGate = serde_json::from_value(serde_json::json!({
+            "episode": "input-1",
+            "watch": { "step": "review", "queue": "mr-review" },
+        }))
+        .unwrap();
+        let gate = WatchedGate {
+            automation: Some(GateAutomation::entering(GateScripts {
+                entry: vec!["label".into()],
+                exit: Vec::new(),
+            })),
+            ..gate
         };
         let cases: Vec<(&str, TaskRecord, Option<Activity>)> = vec![
             ("running", task(RunnerState::Running, |_| {}), None),
@@ -328,6 +348,29 @@ mod tests {
                     })
                 }),
                 Some(Activity::Due(Some(in_(-1)))),
+            ),
+            (
+                "paused at a gate with a script to run",
+                task(RunnerState::Stopped, |t| {
+                    t.watched_gate = Some(gate.clone())
+                }),
+                Some(Activity::Due(Some(now))),
+            ),
+            (
+                "stopped by the owner at that gate",
+                task(RunnerState::Stopped, |t| {
+                    t.watched_gate = Some(gate.clone());
+                    t.owner_stop = true;
+                }),
+                Some(Activity::Due(None)),
+            ),
+            (
+                "stopped by the owner, a left gate still has a script to run",
+                task(RunnerState::Stopped, |t| {
+                    t.exiting_gates.push(gate.clone());
+                    t.owner_stop = true;
+                }),
+                Some(Activity::Due(Some(now))),
             ),
             (
                 "archived with every timer set",

@@ -85,11 +85,11 @@ use narsor_protocol::controller::{
     ControllerView, ConversationPageQuery, CreateEnrollmentRequest, CreateTaskRequest,
     EnrollmentResponse, ExecutionDetailsResponse, ExecutionEventsQuery, ExecutionEventsResponse,
     ExecutionStateResponse, HarnessUsageResponse, ObserverClaimRequest, ObserverClaimResponse,
-    ObserverDecideRequest, ObserverEffectResponse, ObserverRunReport, ObserverRunResultResponse,
-    ObserverWorkerRun, OwnerCommandRequest, RepositoryBranchesResponse, RepositoryListResponse,
-    SetConcurrencyLimitRequest, SubmitInputRequest, SubmitOperatorCommandRequest,
-    ValidateWorkflowRequest, ValidateWorkflowResponse, WorkflowListResponse, WorkflowSourceRequest,
-    WorkflowSourceResponse,
+    ObserverDecideRequest, ObserverEffectResponse, ObserverRunEndedResponse, ObserverRunReport,
+    ObserverRunResultResponse, ObserverWorkerRun, OwnerCommandRequest, RepositoryBranchesResponse,
+    RepositoryListResponse, SetConcurrencyLimitRequest, SubmitInputRequest,
+    SubmitOperatorCommandRequest, ValidateWorkflowRequest, ValidateWorkflowResponse,
+    WorkflowListResponse, WorkflowSourceRequest, WorkflowSourceResponse,
 };
 use narsor_protocol::controller::{
     CatalogueCommitRequest, CatalogueCommitResponse, CatalogueRefusal, CatalogueRestoreRequest,
@@ -1095,6 +1095,27 @@ impl ApiClient {
             })
             .await?;
         Ok(response.run)
+    }
+
+    /// Whether the control plane ended the claimed run without its result —
+    /// `GET /observer/v1/worker/runs/{run}/ended`, held by the control plane
+    /// until it did or its limit passed.
+    pub async fn observer_run_ended(&self, run_id: &str) -> Result<bool, ClientError> {
+        let run_id = run_segment(run_id)?;
+        let url = format!("{}/observer/v1/worker/runs/{run_id}/ended", self.base_url);
+        let response: ObserverRunEndedResponse = self
+            .observed("GET", &url, async {
+                let response = self
+                    .send(&self.stream_http, |http, token| {
+                        http.get(url.as_str())
+                            .bearer_auth(token)
+                            .timeout(OBSERVER_CLAIM_TIMEOUT)
+                    })
+                    .await?;
+                Ok(handle_json_response(response).await?)
+            })
+            .await?;
+        Ok(response.ended)
     }
 
     /// Reports the result of a claimed observer run —

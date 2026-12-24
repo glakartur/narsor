@@ -588,8 +588,25 @@ pub fn state_hint(task: &TaskSummary) -> Option<ToneLine> {
 /// hold the gate of a task that still waits there (running, or waiting
 /// for an answer, not interrupted): an entry script failed for good, or an
 /// exit is held. A task that ended, paused or lost its workload gets the
-/// hint of its state.
+/// hint of its state, unless an ordered exit waits for its resume.
 fn gate_hint(task: &TaskSummary) -> Option<ToneLine> {
+    if let Some(exit) = task
+        .ordered_exit
+        .as_ref()
+        .filter(|exit| exit.waits_for_resume)
+    {
+        let exit = match exit.choice.as_deref() {
+            Some(choice) => format!("the exit {}", without_unsafe_chars(choice)),
+            None => "the restart of the step".to_string(),
+        };
+        return Some(ToneLine::new(
+            format!(
+                "stopped at the gate: {exit} waits — resume (u) carries it out, another exit \
+                 replaces it"
+            ),
+            Tone::Normal,
+        ));
+    }
     let waits = matches!(task.state, TaskState::Running | TaskState::HumanNeeded)
         && task.runner_state != RunnerState::Interrupted;
     if !waits {
@@ -650,8 +667,13 @@ pub fn gate_lines(task: &TaskSummary) -> Vec<ToneLine> {
         } else {
             "exit"
         };
+        let waits = if exit.waits_for_resume {
+            ", waits for the resume of the task"
+        } else {
+            ""
+        };
         lines.push(ToneLine::new(
-            format!("  {held}: {choice} by {}", exit.author),
+            format!("  {held}: {choice} by {}{waits}", exit.author),
             Tone::Normal,
         ));
     }

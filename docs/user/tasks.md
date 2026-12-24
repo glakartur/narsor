@@ -188,9 +188,9 @@ prints it (see [Task commands](cli.md#task-commands)).
   command, a message to the conductor) sent to a stopped task is stored and
   resumes the task (idempotency key `work-resume:<key of the command>`), so
   the owner does not resume it first. It runs through the queue like any
-  resume, and never without a slot. The keys `slot-release:` and
-  `work-resume:` (like `auto-resume:`) are reserved: an owner key that starts
-  with one is refused with `400 reserved_idempotency_key`.
+  resume, and never without a slot. The keys `slot-release:`,
+  `work-resume:` and `stop-pause:` (like `auto-resume:`) are reserved: an owner
+  key that starts with one is refused with `400 reserved_idempotency_key`.
 * Reading the details of a stopped task does not need a slot: a read-only
   runner reads it (see [Lifecycle](#lifecycle), D63) on every controller. Freed slots do not
   change that.
@@ -255,11 +255,16 @@ checks the same rule again when the command arrives.
 | The agent session | Stays. | Stays. |
 | A script step | Ends normally. | Starts again from the beginning at the next start. |
 | The slot | Freed. | Freed. |
+| An exit you chose at a gate that watches a queue, not yet taken | Stays. The task takes it when it continues. | Cancelled. The gate stays open. |
+| The entry, exit and check scripts of that gate | Go on. | End at once. They run again after the task continues. |
 | Can be undone | Yes. | No (`! irreversible`). |
 
 After either, the task is stopped. It does not resume by itself. It
 continues when you write to the agent, choose *Start again*, *Choose exit*
-or *Change step*. If no slot is free, it waits in the queue first. *Stop*
+or *Change step*. If no slot is free, the task waits in the queue first.
+When an exit waits after *Pause*, *Continue* also resumes
+the task and takes that exit. A new choice at the stopped task replaces the
+exit that waits. An answer that the task already took cannot be cancelled. *Stop*
 never sets the task to `Interrupted`: only the system sets that state, when a
 workload is lost. For a task that waits for a usage limit, *Pause* cancels
 the planned resume (see [A wait for a harness usage

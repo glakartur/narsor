@@ -18,6 +18,9 @@
 
 use super::archive_headers::{self, ArchiveHeader, ARCHIVE_HEADER_VERSION};
 use super::error::{OrchestrationError, Result};
+use super::gate_exit::{
+    hold_for_owner_stop, rebind_exit_commands, settle_after_owner_stop, CancelledExit,
+};
 use super::lifecycle::{command_effect, observation_effect, CommandEffect, ObservationEffect};
 use super::model::{
     archived_timeline, slot_release_extension_threshold, ArchiveTombstone, ArchivedRun,
@@ -27,6 +30,7 @@ use super::model::{
     SlotReleaseReason, TaskAssignment, TaskEvent, TaskEventKind, TaskOutcome, TaskRecord,
     TaskUsageWait, WorkloadLoss, BACKEND_LEASE_VERSION, TASK_RECORD_VERSION,
 };
+use super::operator_commands::settle_open_stop;
 use super::position::{key_after, key_at};
 use super::resume::{
     auto_resume_key, count_loss, loss_from_history, owner_slot_release_key, slot_release_key,
@@ -240,6 +244,7 @@ impl ControlPlane {
             environment_refresh_requested: None,
             watched_gate: None,
             exiting_gates: Vec::new(),
+            owner_stop: false,
             provenance: request.provenance,
             archived_run: None,
             outcome: None,
@@ -319,7 +324,8 @@ impl ControlPlane {
         request: CommandRequest,
         queue_resume: bool,
     ) -> Result<CommandOutcome> {
-        let (task, (receipt, replayed)) = self.mutate(task_id, |record, now| {
+        let (task, (receipt, replayed, cancelled)) = self.mutate(task_id, |record, now| {
+            let mut cancelled = None;
             if let Some(receipt) = record.receipt(&request.idempotency_key) {
                 if receipt.command != request.command
                     || receipt.expected_generation != request.expected_generation
@@ -331,7 +337,7 @@ impl ControlPlane {
                         requested: request.command,
                     });
                 }
-                return Ok(Mutation::Unchanged((receipt.clone(), true)));
+                return Ok(Mutation::Unchanged((receipt.clone(), true, None)));
             }
             if let Some(expected) = request.expected_generation {
                 record.check_generation(expected)?;
@@ -475,6 +481,28 @@ impl ControlPlane {
                     if request.command == OwnerCommand::Resume || owner_pause {
                         record.usage_wait = None;
                     }
+                    if owner_pause
+                        && request
+                            .idempotency_key
+                            .starts_with(super::resume::STOP_PAUSE_KEY_PREFIX)
+                    {
+                        cancelled = hold_for_owner_stop(record, now);
+                    }
+                    // A person continues (or archives) the task: the stop's
+                    // hold ends. A runner lost while it stopped took the
+                    // exits it had with it.
+                    if matches!(
+                        request.command,
+                        OwnerCommand::Start | OwnerCommand::Resume | OwnerCommand::Archive
+                    ) {
+                        if matches!(previous, RunnerState::Interrupted | RunnerState::Unknown) {
+                            cancelled = settle_after_owner_stop(record, now);
+                        }
+                        record.owner_stop = false;
+                    }
+                    if matches!(request.command, OwnerCommand::Start | OwnerCommand::Resume) {
+                        rebind_exit_commands(record);
+                    }
                     // Nothing else may read the storage the task's own
                     // runner is about to take (R15): the reader's lease
                     // ends in the very mutation that resumes or archives.
@@ -512,8 +540,9 @@ impl ControlPlane {
                 actor: request.actor,
             };
             record.commands.push(receipt.clone());
-            Ok(Mutation::Changed(event, (receipt, false)))
+            Ok(Mutation::Changed(event, (receipt, false, cancelled)))
         })?;
+        self.note_cancelled_exit(task_id, cancelled.as_ref());
         Ok(CommandOutcome {
             receipt,
             task,
@@ -791,6 +820,7 @@ impl ControlPlane {
                     RunnerState::Running | RunnerState::PauseRequested
                 )
                 || record.paused_by_owner()
+                || record.owner_stop
             {
                 return Ok(Mutation::Unchanged(false));
             }
@@ -1025,7 +1055,7 @@ impl ControlPlane {
     /// attempt or gives up, but never replaces the workload itself. `Unknown`
     /// is counted only once a controller confirms the loss.
     pub fn report(&self, report: ControllerReport) -> Result<ReportOutcome> {
-        let (task, applied) = self.mutate(&report.task_id, |record, now| {
+        let (task, (applied, cancelled)) = self.mutate(&report.task_id, |record, now| {
             self.valid_lease(&report.lease)?;
             if let Some(last) = record.last_report_epoch {
                 if report.lease.epoch < last {
@@ -1039,6 +1069,7 @@ impl ControlPlane {
             record.check_generation(report.desired_generation)?;
             check_resource_order(record, &report)?;
 
+            let mut cancelled: Option<CancelledExit> = None;
             let effect = observation_effect(record.runner_state, report.observation);
             let observed = ObservedState {
                 observation: report.observation,
@@ -1058,7 +1089,7 @@ impl ControlPlane {
                     })
                 }
                 ObservationEffect::Unchanged if is_redelivery(record, &observed) => {
-                    return Ok(Mutation::Unchanged(false))
+                    return Ok(Mutation::Unchanged((false, None)))
                 }
                 ObservationEffect::Unchanged => {}
                 ObservationEffect::Transition(next) => {
@@ -1113,6 +1144,10 @@ impl ControlPlane {
                     if next != RunnerState::PauseRequested {
                         record.limit_stop_accepted = false;
                     }
+                    if next == RunnerState::Stopped {
+                        settle_open_stop(record, now);
+                        cancelled = settle_after_owner_stop(record, now);
+                    }
                     match report.observation {
                         Observation::StartAccepted => record.resources_may_exist = true,
                         Observation::RunnerReady => record.running_since = Some(now),
@@ -1154,9 +1189,10 @@ impl ControlPlane {
                     observation: report.observation,
                     lease_epoch: report.lease.epoch,
                 },
-                true,
+                (true, cancelled),
             ))
         })?;
+        self.note_cancelled_exit(&task.task_id, cancelled.as_ref());
         Ok(ReportOutcome { task, applied })
     }
 

@@ -469,6 +469,13 @@ pub struct TaskRecord {
     /// it, as the index the hook claim walks.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exiting_gates: Vec<WatchedGate>,
+    /// Whether the owner's *Stop* holds the task: set by the stop, cleared
+    /// by the next start, resume or archive. While it is set, no script of
+    /// the watched gate runs, no automation answers it, and nothing but a
+    /// person continues the task. A plain pause and a policy's pause leave
+    /// it `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub owner_stop: bool,
     /// The observer and run that created the task (R19);
     /// `None` for a task its owner created.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -617,7 +624,8 @@ impl TaskRecord {
 
     /// The idempotency key of the first piece of owner work that waits for
     /// the runner (an unsettled answer, else a queued operator command): the
-    /// key the work's resume derives from, so a retry resumes once.
+    /// key the work's resume derives from, so a retry resumes once. A stop
+    /// is never work that resumes the task.
     pub fn pending_work_key(&self) -> Option<&str> {
         self.inputs
             .iter()
@@ -626,7 +634,10 @@ impl TaskRecord {
             .or_else(|| {
                 self.operator_commands
                     .iter()
-                    .find(|command| command.status == OperatorCommandStatus::Queued)
+                    .find(|command| {
+                        command.status == OperatorCommandStatus::Queued
+                            && !matches!(command.command, OperatorCommand::StopStep)
+                    })
                     .map(|command| command.idempotency_key.as_str())
             })
     }
@@ -664,9 +675,11 @@ impl TaskRecord {
     }
 
     /// Whether the pause the task now waits to complete is the slot-release
-    /// policy's, not the owner's.
+    /// policy's, not the owner's. The owner's *Stop* takes such a pause over
+    /// ([`Self::owner_stop`]).
     pub fn pause_requested_by_policy(&self) -> bool {
         self.runner_state == RunnerState::PauseRequested
+            && !self.owner_stop
             && self.commands.iter().rev().any(|receipt| {
                 receipt.command == OwnerCommand::Pause
                     && receipt.generation_after == self.generation
@@ -675,9 +688,10 @@ impl TaskRecord {
     }
 
     /// Whether the pause the task now waits to complete is the one a lowered
-    /// limit of concurrent tasks asked for.
+    /// limit of concurrent tasks asked for, and no *Stop* took over.
     pub fn pause_requested_by_limit(&self) -> bool {
         self.runner_state == RunnerState::PauseRequested
+            && !self.owner_stop
             && self.commands.iter().rev().any(|receipt| {
                 receipt.command == OwnerCommand::Pause
                     && receipt.generation_after == self.generation
@@ -885,6 +899,18 @@ impl TaskRecord {
         let exiting = automation.phase == GateAutomationPhase::Exiting
             || (self.has_ended() && automation.exit_due());
         exiting.then_some(gate)
+    }
+
+    /// Whether the owner's stop holds the gate of `episode`: the watched gate
+    /// of a task a person stopped and nobody continued. Its scripts do not
+    /// run. An episode the task left, and a task that ended, are not held.
+    pub fn gate_stopped(&self, episode: &str) -> bool {
+        self.owner_stop
+            && !self.has_ended()
+            && self
+                .watched_gate
+                .as_ref()
+                .is_some_and(|gate| gate.episode == episode)
     }
 
     /// The item (an answer or an operator command) the watched gate holds

@@ -3,7 +3,7 @@
 use chrono::{DateTime, Utc};
 
 use super::view::{
-    gate_automation, manual_transitions, task_attention, task_title, task_workspaces,
+    gate_automation, manual_transitions, ordered_exit, task_attention, task_title, task_workspaces,
     workflow_steps,
 };
 use crate::controller_protocol::credentials::CredentialStore;
@@ -234,6 +234,7 @@ fn stored_summary(
         pause_reason: pause_reason(record),
         queue_entry: None,
         gate_automation: gate_automation(record),
+        ordered_exit: ordered_exit(record),
         archived_run: super::history::archived_run_totals(record),
         as_of: record.last_event.at,
     })

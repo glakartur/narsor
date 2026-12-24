@@ -21,6 +21,9 @@
 //!                                         the file is fixed or removed; one
 //!                                         gate warning per file
 //!           its `in` script cannot be read → a failed attempt
+//!           the owner stopped the task  → waits until a person continues it;
+//!                                         a run in progress ends at once
+//!                                         (see `stop.rs`)
 //! result    exit 0                      → succeeded
 //!           anything else               → failed attempt: error file,
 //!                                         retry after 10 s, then 30 s;
@@ -185,6 +188,9 @@ impl ProtocolService {
                 return None;
             }
         };
+        if task.gate_stopped(&entry.episode) {
+            return None;
+        }
         let (gate, hook) = if exit_scripts_run(&task, &entry) {
             (task.exiting_gate(&entry.episode)?, HookPhase::Out)
         } else if waits_in(&task, &entry.owner, &entry.episode) && task.exiting_gates.is_empty() {
@@ -284,8 +290,9 @@ impl ProtocolService {
         match self.start_run(catalogue, &mut record, queue, automation, plan, now) {
             Ok((mut active, claimed)) => {
                 active.exit_generation = exit_generation;
-                record.active_hook = Some(active);
-                self.observers.save(&lock, &mut record, now)?;
+                if !self.save_claimed_run(&lock, &mut record, active, now)? {
+                    return Ok(None);
+                }
                 tracing::info!(run = %claimed.run_id, task = %entry.task_id, episode = %entry.episode, %hook, "automations: an entry or exit script run starts");
                 Ok(Some(claimed))
             }

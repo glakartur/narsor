@@ -79,6 +79,17 @@ pub fn limit_requeue_key(generation: u64) -> String {
     format!("{LIMIT_STOP_KEY_PREFIX}requeue:{generation}")
 }
 
+/// The prefix of the idempotency keys of the pause the owner's *Stop*
+/// begins with (`stop-pause:<key of the stop>`), reserved like
+/// [`AUTO_RESUME_KEY_PREFIX`]: it tells a stop from a pause
+/// ([`TaskRecord::owner_stop`]).
+pub const STOP_PAUSE_KEY_PREFIX: &str = "stop-pause:";
+
+/// The idempotency key of the pause of the stop with `stop_key`.
+pub fn stop_pause_key(stop_key: &str) -> String {
+    format!("{STOP_PAUSE_KEY_PREFIX}{stop_key}")
+}
+
 /// The prefix of the idempotency keys of the resume that work sent to a
 /// paused task causes (`work-resume:<key of the work>`), reserved like
 /// [`AUTO_RESUME_KEY_PREFIX`]: a retry of the work resumes the task once.
@@ -101,7 +112,7 @@ pub fn observer_decide_key(run_id: &str, episode: &str) -> String {
 /// The idempotency key prefixes only a policy may use, each with what it is
 /// reserved for: an owner's command, answer or operator command may not
 /// carry one.
-pub const RESERVED_KEY_PREFIXES: [(&str, &str); 6] = [
+pub const RESERVED_KEY_PREFIXES: [(&str, &str); 7] = [
     (AUTO_RESUME_KEY_PREFIX, "the resume policy"),
     (
         USAGE_RESUME_KEY_PREFIX,
@@ -113,6 +124,7 @@ pub const RESERVED_KEY_PREFIXES: [(&str, &str); 6] = [
         WORK_RESUME_KEY_PREFIX,
         "the resume that work sent to a paused task causes",
     ),
+    (STOP_PAUSE_KEY_PREFIX, "the pause of a stop"),
     (OBSERVER_KEY_PREFIX, "observers"),
 ];
 

@@ -334,7 +334,12 @@ create`, as the owner does; the tasks belong to the installation owner.
 - Every exit from the gate is held on the task record until every `out`
   ended; then the exit reaches the runner, and the entry is removed. `in` of
   the next episode of the task waits for `out` of the previous one.
-- Pause, `Interrupted`, auto-resume and a runner restart keep it.
+- Pause, `Interrupted`, auto-resume and a runner restart keep it, and keep an
+  exit the runner has not taken.
+- The owner's *Stop* (`owner_stop` on the task record) holds the gate: its
+  runs end at once, an exit not taken is cancelled, and no script runs for the
+  entry until a person starts, resumes or answers. The entry stays.
+- At a `Stopped` task, a new choice of a person replaces the exit not taken.
 - A finished, archived or deleted task loses it; when it ended at the gate,
   `out` runs once in the background.
 - A `check` script answers the gate with `task decide`

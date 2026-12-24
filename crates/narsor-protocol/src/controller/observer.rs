@@ -256,6 +256,14 @@ pub struct ObserverRunReport {
     pub stderr: String,
 }
 
+/// The answer of `GET /observer/v1/worker/runs/{run}/ended`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ObserverRunEndedResponse {
+    /// Whether the server ended the run without its result: nobody waits
+    /// for the script, and the worker kills it.
+    pub ended: bool,
+}
+
 /// The answer of `POST /observer/v1/worker/runs/{run}/result`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ObserverRunResultResponse {
