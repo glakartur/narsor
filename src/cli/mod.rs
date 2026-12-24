@@ -344,19 +344,6 @@ pub enum Command {
         command: SecretCommand,
     },
 
-    /// Lists, approves and withdraws the repository addresses a local
-    /// controller serving a server on another machine may clone (its
-    /// `approve` mode, `controller.local.remote_repositories`).
-    RepositoryAddress {
-        /// The state root of that controller. Default: that of a controller
-        /// started by hand (`$XDG_STATE_HOME/narsor`).
-        #[arg(long, value_name = "DIRECTORY")]
-        state_root: Option<PathBuf>,
-        /// What to do with the approvals.
-        #[command(subcommand)]
-        command: RepositoryAddressCommand,
-    },
-
     /// Forgets an SSH host key the local controller recorded for the
     /// repository hosts of its tasks (after a host changed its key).
     SshHostKey {
@@ -442,28 +429,6 @@ pub enum ImageCommand {
 
 /// The values of `--runtime`, as the help and a usage error name them.
 const RUNTIMES: &str = "runner|automation";
-
-/// What `repository-address` can do.
-#[derive(Debug, Subcommand)]
-pub enum RepositoryAddressCommand {
-    /// Lists the approved addresses and those tasks wait for, each with the
-    /// host and port it leads to.
-    List,
-    /// Approves ADDRESS exactly as written: a task waiting for it starts.
-    /// Any other text (a trailing `/`, another case) is another address.
-    Approve {
-        /// The repository address, as the controller printed it.
-        #[arg(value_name = "ADDRESS")]
-        address: String,
-    },
-    /// Withdraws the approval of ADDRESS: the next launch that clones it
-    /// waits again.
-    Withdraw {
-        /// The repository address, as `list` shows it.
-        #[arg(value_name = "ADDRESS")]
-        address: String,
-    },
-}
 
 /// What `ssh-host-key` can do.
 #[derive(Debug, Subcommand)]
@@ -625,8 +590,6 @@ impl Command {
             Command::HarnessProfile { .. } => true,
             // It reads no Narsor configuration: the controller's state root
             // comes from its flag or the controller's own default.
-            Command::RepositoryAddress { .. } => true,
-            // The same for the recorded SSH host keys.
             Command::SshHostKey { .. } => true,
             Command::Validate { .. }
             | Command::Run { .. }
@@ -792,21 +755,6 @@ pub async fn run(cli: Cli, config: Resolved) -> i32 {
         Command::Secret {
             command: SecretCommand::Set { name, runtime },
         } => commands::secret_set(&state, config.secrets_dir().as_deref(), runtime, &name),
-        Command::RepositoryAddress {
-            state_root,
-            command,
-        } => {
-            let action = match command {
-                RepositoryAddressCommand::List => commands::RepositoryAddressAction::List,
-                RepositoryAddressCommand::Approve { address } => {
-                    commands::RepositoryAddressAction::Approve(address)
-                }
-                RepositoryAddressCommand::Withdraw { address } => {
-                    commands::RepositoryAddressAction::Withdraw(address)
-                }
-            };
-            commands::repository_address(&action, state_root.as_deref())
-        }
         Command::SshHostKey {
             state_root,
             command: SshHostKeyCommand::Forget { host },

@@ -22,7 +22,6 @@ mod config;
 mod daemon_access;
 mod image;
 mod open_matters;
-mod repository_address;
 mod secret;
 mod ssh_host_key;
 mod task_control;
@@ -32,7 +31,6 @@ mod workflow;
 
 pub use config::*;
 pub use image::*;
-pub use repository_address::*;
 pub use secret::*;
 pub use ssh_host_key::*;
 pub use task_control::*;

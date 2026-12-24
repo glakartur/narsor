@@ -45,8 +45,8 @@
 //! # A control plane beyond this machine
 //!
 //! Refused at start, before the first request, in every work mode: tasks of a
-//! server on another computer run on Kubernetes, not here. The rules for such
-//! a server in [`untrusted`] and [`address_approvals`] therefore never apply.
+//! server on another computer run on Kubernetes, not here
+//! ([`check_control_plane`]).
 //!
 //! # Started by the daemon
 //!
@@ -77,9 +77,7 @@ use clap::Args;
 use crate::controller::{
     enrollment_error, exit_code, shutdown_signal, ConnectionArgs, ControllerError,
 };
-use untrusted::{AddressMode, UntrustedServer};
 
-pub mod address_approvals;
 pub mod backend;
 pub mod container;
 pub mod docker_check;
@@ -88,24 +86,20 @@ pub mod paths;
 mod process;
 #[cfg(test)]
 mod test_support;
-mod untrusted;
 mod workload;
 use crate::ssh_host_keys::SshHostKeys;
-use backend::{LaunchCheck, LocalBackend, LocalBackendConfig};
+use backend::{LocalBackend, LocalBackendConfig};
 use container::docker::{DockerCli, DockerTransport};
 use container::{image, secrets, ContainerMode};
 pub use image_command::{ImageBuildArgs, ImageCheckArgs};
 use narsor_controller_client::controller_runtime::load_or_enroll_with_options;
 use narsor_controller_client::{ClientOptions, ControllerClient};
-use narsor_controller_runtime::backend::ExecutionBackend;
 use narsor_controller_runtime::environment::{ControllerKind, EnvironmentConfig, SecretLocator};
 use narsor_controller_runtime::{Controller, ControllerConfig};
 use narsor_protocol::controller::{ImageUser, RuntimeKind};
 use narsor_shared::automation_secrets::AutomationSecretsDir;
-use narsor_shared::config::local_controller::{
-    self, ContainerEngine, LocalMode, RemoteRepositories,
-};
-use narsor_shared::config::{Flags, HarnessHome, HomeMode, Resolved, SettingKey, Source};
+use narsor_shared::config::local_controller::{self, ContainerEngine, LocalMode};
+use narsor_shared::config::{Flags, HarnessHome, HomeMode, Resolved, SettingKey};
 use paths::{ControllerStatePaths, ControllerWorkPaths};
 
 /// Bound of the lease release on the way out: well inside the daemon's
@@ -181,25 +175,6 @@ pub struct LocalArgs {
     #[arg(long, value_name = "FILE")]
     pub config: Option<PathBuf>,
 
-    /// With a control plane beyond this machine: let tasks use your own
-    /// HOME (`--home host`, or `controller.local.home: host` in the configuration),
-    /// with your SSH keys, tokens and harness logins.
-    #[arg(long)]
-    pub accept_host_home: bool,
-
-    /// With a control plane beyond this machine: `approve` (the default)
-    /// makes a task wait until each repository address it clones is
-    /// approved on this computer (`narsor-cli repository-address approve`);
-    /// `trust` clones every address that server sends. Overrides
-    /// `controller.local.remote_repositories`.
-    #[arg(long, value_enum, value_name = "MODE")]
-    pub remote_repositories: Option<RemoteRepositories>,
-
-    /// With a control plane beyond this machine: also allow a secret to be
-    /// delivered as environment variable NAME (repeatable).
-    #[arg(long = "allow-env", value_name = "NAME")]
-    pub allow_env: Vec<String>,
-
     /// Started by a network server: tasks run in Docker by default; the
     /// process mode needs `controller.local.insecure_process_mode`.
     #[arg(long, hide = true)]
@@ -244,14 +219,6 @@ pub enum LocalCommand {
         #[command(subcommand)]
         command: DockerCommand,
     },
-    /// Lists, approves and withdraws the repository addresses a control
-    /// plane beyond this machine may have cloned.
-    #[command(hide = true)]
-    RepositoryAddress {
-        /// What to do with the approvals.
-        #[command(subcommand)]
-        command: RepositoryAddressCommand,
-    },
     /// Forgets an SSH host key the controller recorded for its tasks.
     #[command(hide = true)]
     SshHostKey {
@@ -280,40 +247,6 @@ pub struct SshHostKeyForgetArgs {
     /// started by hand.
     #[arg(long, value_name = "DIRECTORY")]
     pub state_root: Option<PathBuf>,
-}
-
-/// What `narsor-controller local repository-address` can do.
-#[derive(Debug, Clone, clap::Subcommand)]
-pub enum RepositoryAddressCommand {
-    /// Lists the approved addresses and those waiting for an approval.
-    List(RepositoryAddressRoot),
-    /// Approves ADDRESS, exactly as written: a task that clones it no
-    /// longer waits.
-    Approve(RepositoryAddressArgs),
-    /// Withdraws the approval of ADDRESS: the next launch that clones it
-    /// waits again.
-    Withdraw(RepositoryAddressArgs),
-}
-
-/// The controller whose approvals `repository-address` reads or changes.
-#[derive(Debug, Clone, Args)]
-pub struct RepositoryAddressRoot {
-    /// The state root of the controller. Defaults to that of a controller
-    /// started by hand.
-    #[arg(long, value_name = "DIRECTORY")]
-    pub state_root: Option<PathBuf>,
-}
-
-/// Arguments of `repository-address approve` and `withdraw`.
-#[derive(Debug, Clone, Args)]
-pub struct RepositoryAddressArgs {
-    /// The repository address, exactly as the task's remote writes it.
-    #[arg(value_name = "ADDRESS")]
-    pub address: String,
-
-    /// The controller whose approvals these are.
-    #[command(flatten)]
-    pub root: RepositoryAddressRoot,
 }
 
 /// What `narsor-controller local docker` can do.
@@ -415,9 +348,6 @@ pub fn run_local_helper(
             };
             docker_check(&DockerCli::new(engine))
         }
-        LocalCommand::RepositoryAddress { command } => {
-            repository_address(command, &mut std::io::stdout().lock())
-        }
         LocalCommand::SshHostKey {
             command: SshHostKeyCommand::Forget(args),
         } => {
@@ -458,98 +388,31 @@ fn local_forget_command(given_state_root: Option<&Path>) -> String {
     match given_state_root {
         Some(root) if Some(root.to_path_buf()) != default_state_root() => format!(
             "{base} --state-root {} forget",
-            address_approvals::shell_quoted(&root.display().to_string())
+            shell_quoted(&root.display().to_string())
         ),
         _ => format!("{base} forget"),
     }
 }
 
-/// `local repository-address`: the approvals of the controller whose
-/// state root the command names, listed on `out` or changed.
-fn repository_address(
-    command: RepositoryAddressCommand,
-    out: &mut impl std::io::Write,
-) -> Result<(), ControllerError> {
-    let root = match &command {
-        RepositoryAddressCommand::List(root) => root,
-        RepositoryAddressCommand::Approve(args) | RepositoryAddressCommand::Withdraw(args) => {
-            &args.root
-        }
-    };
-    let approvals = address_approvals::AddressApprovals::of(&ControllerStatePaths::new(
-        state_root(root.state_root.as_deref(), None)?,
-    ));
-    let written = |error: std::io::Error| ControllerError::failure(error.to_string());
-    match command {
-        RepositoryAddressCommand::List(_) => {
-            let record = approvals.list().map_err(ControllerError::failure)?;
-            if record.approved.is_empty() && record.pending.is_empty() {
-                writeln!(out, "No repository address is approved or waiting.").map_err(written)?;
-                return Ok(());
-            }
-            writeln!(out, "Approved:").map_err(written)?;
-            if record.approved.is_empty() {
-                writeln!(out, "  (none)").map_err(written)?;
-            }
-            for entry in &record.approved {
-                writeln!(
-                    out,
-                    "  {}  ({}; approved {})",
-                    address_approvals::shell_quoted(&entry.address),
-                    address_approvals::describe(&entry.address),
-                    entry.approved_at.format("%Y-%m-%d %H:%M UTC")
-                )
-                .map_err(written)?;
-            }
-            writeln!(out, "Waiting for approval:").map_err(written)?;
-            if record.pending.is_empty() {
-                writeln!(out, "  (none)").map_err(written)?;
-            }
-            for entry in &record.pending {
-                writeln!(
-                    out,
-                    "  {}  ({}; first seen {})",
-                    address_approvals::shell_quoted(&entry.address),
-                    address_approvals::describe(&entry.address),
-                    entry.first_seen.format("%Y-%m-%d %H:%M UTC")
-                )
-                .map_err(written)?;
-            }
-        }
-        RepositoryAddressCommand::Approve(args) => {
-            let added = approvals
-                .approve(&args.address)
-                .map_err(ControllerError::usage)?;
-            eprintln!(
-                "narsor-controller: repository address {} ({}) {}",
-                address_approvals::shell_quoted(&args.address),
-                address_approvals::describe(&args.address),
-                if added {
-                    "is approved; a task waiting for it starts within seconds"
-                } else {
-                    "was approved already"
-                }
-            );
-        }
-        RepositoryAddressCommand::Withdraw(args) => {
-            let withdrawn = approvals
-                .withdraw(&args.address)
-                .map_err(ControllerError::failure)?;
-            if !withdrawn {
-                return Err(ControllerError::usage(format!(
-                    "repository address {} is not approved; `narsor-cli repository-address list` \
-                     shows the approved ones",
-                    address_approvals::shell_quoted(&args.address)
-                )));
-            }
-            eprintln!(
-                "narsor-controller: the approval of repository address {} is withdrawn; the next \
-                 launch that clones it waits again",
-                address_approvals::shell_quoted(&args.address)
-            );
-        }
-    }
-    Ok(())
+/// `text` quoted for a POSIX shell.
+fn shell_quoted(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
+}
+
+/// The SSH host keys Narsor owns: those of the clones in containers. A
+/// process-mode task has none here, so that the user's own SSH setup checks
+/// the host keys.
+fn owned_ssh_host_keys(
+    mode: LocalMode,
+    state: &ControllerStatePaths,
+    given_state_root: Option<&Path>,
+) -> Option<SshHostKeys> {
+    (mode == LocalMode::Docker).then(|| {
+        SshHostKeys::new(
+            state.ssh_known_hosts_file(),
+            local_forget_command(given_state_root),
+        )
+    })
 }
 
 /// `local docker check`: the availability check the backend makes before
@@ -641,17 +504,10 @@ pub struct LocalSetup {
 }
 
 /// The controller's configuration step: the work mode and the HOME
-/// settings, with the rules between them and the control plane.
-///
-/// Docker mode needs the trusted local control plane (KTD13): a sealed
-/// task image from a server beyond this machine could otherwise run
-/// scripts on this host. A container always gets a private HOME (KTD5):
-/// a `host` HOME somebody set is refused, the built-in one is replaced.
-fn configure(
-    args: &LocalArgs,
-    place: ControlPlanePlace,
-    config: &Resolved,
-) -> Result<LocalSetup, ControllerError> {
+/// settings, with the rules between them. A container always gets a private
+/// HOME (KTD5): a `host` HOME somebody set is refused, the built-in one is
+/// replaced.
+fn configure(args: &LocalArgs, config: &Resolved) -> Result<LocalSetup, ControllerError> {
     // Checked again here: a restart after the file changed cannot skip
     // the consent.
     let mode = if args.network_server {
@@ -660,27 +516,17 @@ fn configure(
     } else {
         local_controller::work_mode(config, LocalMode::Process)
     };
-    if mode == LocalMode::Docker {
-        if place == ControlPlanePlace::Remote {
-            return Err(ControllerError::usage(format!(
-                "{} is 'docker', which needs the local daemon as the control plane: a control \
-                 plane beyond this machine could have this computer build and run any image. \
-                 Use mode 'process' with it",
-                SettingKey::LocalMode
-            )));
-        }
-        if args.home == Some(HomeMode::Host) {
-            return Err(ControllerError::usage(format!(
-                "--home host with {} 'docker': a container always runs with a private HOME on \
-                 task storage. Leave --home out or use --home private",
-                SettingKey::LocalMode
-            )));
-        }
+    if mode == LocalMode::Docker && args.home == Some(HomeMode::Host) {
+        return Err(ControllerError::usage(format!(
+            "--home host with {} 'docker': a container always runs with a private HOME on \
+             task storage. Leave --home out or use --home private",
+            SettingKey::LocalMode
+        )));
     }
     if let Some(problem) = local_controller::problems(config, mode).into_iter().next() {
         return Err(ControllerError::usage(problem.to_string()));
     }
-    let mut home = resolve_home(args, place, config)?;
+    let mut home = resolve_home(args, config);
     if mode == LocalMode::Docker {
         home.mode = HomeMode::Private;
     }
@@ -691,57 +537,13 @@ fn configure(
     })
 }
 
-/// The HOME settings runners are started with (R17, R18; KTD15): each from
-/// its flag, else from `config` — its `NARSOR_CONTROLLER__LOCAL__*` variable, else the
-/// configuration file. With a control plane beyond this machine the mode is
-/// `private` unless something set it, and `host` needs `--accept-host-home`;
-/// so do the harness directories — the user's own logins — which the
-/// configuration file then does not give either.
-fn resolve_home(
-    args: &LocalArgs,
-    place: ControlPlanePlace,
-    config: &Resolved,
-) -> Result<HarnessHome, ControllerError> {
+/// The HOME settings runners are started with (R17, R18): each from its flag,
+/// else from `config` — its `NARSOR_CONTROLLER__LOCAL__*` variable, else the
+/// configuration file.
+fn resolve_home(args: &LocalArgs, config: &Resolved) -> HarnessHome {
     let configured = config.local_harness_home();
-    // `controller.local.home` has a built-in value (`host`); only one somebody set
-    // counts for a server that is not trusted.
-    let mode_set = !matches!(config.source(SettingKey::LocalHome), Source::BuiltIn);
-    let mode = match (args.home, place) {
-        (Some(mode), _) => mode,
-        (None, ControlPlanePlace::Remote) if !mode_set => HomeMode::Private,
-        (None, _) => configured.mode,
-    };
-    if place == ControlPlanePlace::Remote && mode == HomeMode::Host && !args.accept_host_home {
-        return Err(ControllerError::usage(format!(
-            "HOME mode 'host' (from {}) with a control plane beyond this machine would give \
-             every task it sends your own HOME: your SSH keys, tokens and harness logins. Use \
-             --home private, or accept this with --accept-host-home",
-            if args.home.is_some() {
-                "--home"
-            } else {
-                "the configuration"
-            }
-        )));
-    }
-    let untrusted = place == ControlPlanePlace::Remote && !args.accept_host_home;
-    if untrusted {
-        if let Some(flag) = harness_directory_flag(args) {
-            return Err(ControllerError::usage(format!(
-                "{flag} with a control plane beyond this machine would give every task it sends \
-                 your own harness login. Leave it out, or accept this with --accept-host-home"
-            )));
-        }
-    }
-    let configured = if untrusted {
-        HarnessHome {
-            mode: configured.mode,
-            ..HarnessHome::default()
-        }
-    } else {
-        configured
-    };
-    Ok(HarnessHome {
-        mode,
+    HarnessHome {
+        mode: args.home.unwrap_or(configured.mode),
         codex_home: args.codex_home.clone().or(configured.codex_home),
         claude_config_dir: args
             .claude_config_dir
@@ -751,18 +553,7 @@ fn resolve_home(
             .claude_profile_source
             .clone()
             .or(configured.claude_profile_source),
-    })
-}
-
-/// The first harness directory flag given, by name.
-fn harness_directory_flag(args: &LocalArgs) -> Option<&'static str> {
-    [
-        ("--codex-home", &args.codex_home),
-        ("--claude-config-dir", &args.claude_config_dir),
-        ("--claude-profile-source", &args.claude_profile_source),
-    ]
-    .into_iter()
-    .find_map(|(flag, dir)| dir.is_some().then_some(flag))
+    }
 }
 
 /// The controller's section of the Narsor configuration: from `--config`,
@@ -801,40 +592,6 @@ pub fn check_command(file: Option<&Path>) -> ! {
     }
     narsor_shared::config::CheckReport::build("narsor-controller", &resolved, &problems)
         .print_and_exit()
-}
-
-/// Tells the user, before anything else happens, what serving a control
-/// plane beyond this machine means.
-fn warn_untrusted(control_plane: &str, home: &HarnessHome, addresses: RemoteRepositories) {
-    eprintln!(
-        "narsor-controller: this computer is a backend of the control plane at {control_plane}."
-    );
-    eprintln!(
-        "WARNING: that server can run any program on this computer as your user, without a \
-         container; whoever takes the server over can read every file you can read. Tasks run \
-         with HOME mode '{}'.",
-        home.mode.as_str()
-    );
-    if home.mode == HomeMode::Host {
-        eprintln!(
-            "WARNING: --accept-host-home: tasks use your own HOME, with your SSH keys, tokens \
-             and harness logins."
-        );
-    }
-    for (name, dir) in home.variables() {
-        eprintln!("WARNING: --accept-host-home: tasks use {name}={dir}, with its harness login.");
-    }
-    match addresses {
-        RemoteRepositories::Approve => eprintln!(
-            "narsor-controller: repository addresses: approve. A task waits until each \
-             repository address it clones is approved on this computer \
-             (narsor-cli repository-address list | approve <address>)."
-        ),
-        RemoteRepositories::Trust => eprintln!(
-            "WARNING: repository addresses: trust. Tasks clone every repository address that \
-             server sends, over https:// or SSH, from any host this computer can reach."
-        ),
-    }
 }
 
 /// Runs `narsor-controller local` until `SIGTERM`, Ctrl-C or the loss of
@@ -884,20 +641,16 @@ async fn run(args: LocalArgs) -> Result<(), ControllerError> {
         work,
     } = args.directories()?;
     let connection = args.connection.resolve(Some(state.credential_file()))?;
-    let place = local_control_plane("--control-plane", &connection.control_plane)?;
-    local_control_plane("--runner-control-plane", &connection.runner_control_plane)?;
+    check_control_plane("--control-plane", &connection.control_plane)?;
+    check_control_plane("--runner-control-plane", &connection.runner_control_plane)?;
     let config = read_config(&args)?;
     // R26: an un-migrated configuration runs on built-in values; say so.
     let environment = narsor_shared::config::resolve::environment_from_process();
     if let Some(warning) = narsor_shared::config::legacy::warning(&config, &environment) {
         eprintln!("narsor-controller: warning: {warning}");
     }
-    let setup = configure(&args, place, &config)?;
+    let setup = configure(&args, &config)?;
     let home = setup.home;
-    let addresses = local_controller::remote_repositories(&config, args.remote_repositories);
-    if place == ControlPlanePlace::Remote {
-        warn_untrusted(&connection.control_plane, &home, addresses);
-    }
     let timeout = Duration::from_secs(args.lock_timeout_secs);
     let lock_path = state.credential_lock_file();
     let _lock = tokio::task::spawn_blocking(move || ControllerLock::acquire(&lock_path, timeout))
@@ -919,9 +672,6 @@ async fn run(args: LocalArgs) -> Result<(), ControllerError> {
         },
         secret_locator: SecretLocator::ByName,
     };
-    if place == ControlPlanePlace::Remote {
-        apply_remote_rules(&mut backend_config, &args, &home, addresses)?;
-    }
     // Containers are observed and removed in either mode: a process-mode
     // controller still removes what a Docker-mode one left (KTD1).
     let engine = config.local_engine();
@@ -939,14 +689,8 @@ async fn run(args: LocalArgs) -> Result<(), ControllerError> {
             args.automation_secrets_dir.clone(),
         ));
     }
-    // Narsor owns the host keys of a clone it sets SSH up for: in a
-    // container, and for a control plane beyond this machine.
-    if setup.mode == LocalMode::Docker || place == ControlPlanePlace::Remote {
-        backend_config.ssh_host_keys = Some(SshHostKeys::new(
-            state.ssh_known_hosts_file(),
-            local_forget_command(args.state_root.as_deref()),
-        ));
-    }
+    backend_config.ssh_host_keys =
+        owned_ssh_host_keys(setup.mode, &state, args.state_root.as_deref());
     let backend = LocalBackend::new(backend_config);
     if setup.mode == LocalMode::Docker {
         let checked = backend.clone();
@@ -968,22 +712,11 @@ async fn run(args: LocalArgs) -> Result<(), ControllerError> {
         "controller: connecting to the control plane"
     );
     let client = load_or_enroll(&connection, &options).await?;
-    if place == ControlPlanePlace::Remote {
-        let report = ExecutionBackend::heartbeat_report(&backend);
-        match client.heartbeat_reporting(&report).await {
-            Ok(heartbeat) => eprintln!(
-                "narsor-controller: serving the control plane as controller {}.",
-                heartbeat.controller_id
-            ),
-            Err(error) => tracing::warn!(%error, "controller: the first heartbeat failed"),
-        }
-    }
     let mut config = ControllerConfig::new(connection.runner_control_plane);
     config.lease_ttl = connection.lease_ttl;
     tracing::info!(
         state = %state.dir().display(),
         work = %work.dir().display(),
-        remote = place == ControlPlanePlace::Remote,
         mode = setup.mode.as_str(),
         "controller: driving the local backend"
     );
@@ -1031,63 +764,6 @@ fn current_user() -> ImageUser {
     ImageUser { uid, gid }
 }
 
-/// What a control plane beyond this machine gets: only stored secrets and
-/// environments this controller assembled, the launch checks with the
-/// repository address rule in `addresses` mode, pinned git access, and with
-/// a private HOME none of the user's credential variables.
-///
-/// Pinned git access and the address rule depend on the control plane
-/// alone: `--accept-host-home` accepts the user's HOME and harness logins,
-/// not the server's repository addresses.
-fn apply_remote_rules(
-    config: &mut LocalBackendConfig,
-    args: &LocalArgs,
-    home: &HarnessHome,
-    addresses: RemoteRepositories,
-) -> Result<(), ControllerError> {
-    config.stored_secrets_only = Some(secrets::SecretStore::of(&config.state));
-    config.own_environments_only = true;
-    config.launch_check = Some(untrusted_check(
-        args,
-        &config.state,
-        &config.work,
-        addresses,
-    )?);
-    config
-        .runner_args
-        .push("--pinned-git-credential-only".into());
-    if home.mode == HomeMode::Private {
-        config.withhold_user_credentials = true;
-    }
-    Ok(())
-}
-
-/// The checks of every launch spec from a control plane beyond this
-/// machine, over the controller's work directory, with the repository
-/// addresses treated as `addresses` says (R17, R13).
-fn untrusted_check(
-    args: &LocalArgs,
-    state: &ControllerStatePaths,
-    work: &ControllerWorkPaths,
-    addresses: RemoteRepositories,
-) -> Result<LaunchCheck, ControllerError> {
-    create_private_dir(work.dir())?;
-    let mode = match addresses {
-        RemoteRepositories::Approve => {
-            AddressMode::Approve(address_approvals::AddressApprovals::of(state))
-        }
-        RemoteRepositories::Trust => AddressMode::Trust,
-    };
-    let checks = Arc::new(
-        UntrustedServer::new(work.dir(), &args.allow_env, mode).map_err(|error| {
-            ControllerError::failure(format!("cannot use {}: {error}", work.dir().display()))
-        })?,
-    );
-    let gate = Arc::clone(&checks);
-    Ok(LaunchCheck::new(move |spec| checks.check(spec))
-        .with_addresses(move |spec| gate.addresses(spec)))
-}
-
 fn create_private_dir(path: &Path) -> Result<(), ControllerError> {
     fs::DirBuilder::new()
         .recursive(true)
@@ -1112,29 +788,11 @@ async fn load_or_enroll(
     .map_err(enrollment_error)
 }
 
-/// Whether plain HTTP is accepted for a control plane beyond loopback: in a
-/// debug build only, for tests (R16).
-const PLAIN_HTTP_BEYOND_LOOPBACK: bool = cfg!(debug_assertions);
-
-/// Where a control plane is, as far as trusting it goes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ControlPlanePlace {
-    /// On this machine: the daemon of a trusted installation.
-    Loopback,
-    /// Anywhere else: its commands are not trusted (R17).
-    Remote,
-}
-
-/// Checks the transport to the control plane at `url`, given as `flag`
-/// (R16): beyond loopback only `https://` — with the certificate checked,
-/// there is no way to turn that off — unless `plain_http_beyond_loopback`.
-/// Loopback is a loopback IP address or exactly `localhost`, never a name
-/// looked up in DNS.
-pub fn check_transport(
-    flag: &str,
-    url: &str,
-    plain_http_beyond_loopback: bool,
-) -> Result<ControlPlanePlace, ControllerError> {
+/// Refuses the control plane at `url`, given as `flag`, unless it is on this
+/// computer (R29): its tasks would run here with the files of this user.
+/// That is a loopback IP address or exactly `localhost`, never a name looked
+/// up in DNS.
+fn check_control_plane(flag: &str, url: &str) -> Result<(), ControllerError> {
     let parsed = reqwest::Url::parse(url)
         .map_err(|error| ControllerError::usage(format!("{flag} '{url}' is not a URL: {error}")))?;
     if !parsed.username().is_empty() || parsed.password().is_some() {
@@ -1142,35 +800,20 @@ pub fn check_transport(
             "{flag} '{url}' must not carry user information"
         )));
     }
-    let place = if narsor_shared::config::is_loopback_host(&parsed) {
-        ControlPlanePlace::Loopback
-    } else {
-        ControlPlanePlace::Remote
-    };
-    match parsed.scheme() {
-        "https" => Ok(place),
-        "http" if place == ControlPlanePlace::Loopback || plain_http_beyond_loopback => Ok(place),
-        "http" => Err(ControllerError::usage(format!(
-            "{flag} '{url}' uses plain HTTP: a control plane beyond this machine must be reached \
-             over https://, so that nobody on the way can read or change what it sends"
-        ))),
-        other => Err(ControllerError::usage(format!(
-            "{flag} '{url}' uses the unsupported scheme '{other}'; use https://"
-        ))),
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(ControllerError::usage(format!(
+            "{flag} '{url}' uses the unsupported scheme '{}'; use http:// or https://",
+            parsed.scheme()
+        )));
     }
-}
-
-/// [`check_transport`], and a refusal of a control plane that is not on this
-/// computer (R29): its tasks would run here with the files of this user.
-fn local_control_plane(flag: &str, url: &str) -> Result<ControlPlanePlace, ControllerError> {
-    match check_transport(flag, url, PLAIN_HTTP_BEYOND_LOOPBACK)? {
-        ControlPlanePlace::Loopback => Ok(ControlPlanePlace::Loopback),
-        ControlPlanePlace::Remote => Err(ControllerError::usage(format!(
+    if !narsor_shared::config::is_loopback_host(&parsed) {
+        return Err(ControllerError::usage(format!(
             "{flag} '{url}' is not on this computer: a local controller runs tasks only for a \
              server on the same computer. Use a loopback address (http://127.0.0.1:<port>), or \
              run the tasks of that server on Kubernetes"
-        ))),
+        )));
     }
+    Ok(())
 }
 
 /// The state root of a controller started by hand: `$XDG_STATE_HOME/narsor`,
@@ -1301,9 +944,6 @@ mod tests {
             parent_pid: None,
             no_config: false,
             config: None,
-            accept_host_home: false,
-            remote_repositories: None,
-            allow_env: Vec::new(),
             network_server: false,
             default_workspace_roots: Vec::new(),
             automation_secrets_dir: None,
@@ -1363,8 +1003,6 @@ mod tests {
                     state_root: Some(state.clone()),
                     work_root: Some(root.join("work")),
                     config: Some(config.clone()),
-                    // The former consent does not help.
-                    accept_host_home: true,
                     ..args()
                 };
 
@@ -1381,111 +1019,9 @@ mod tests {
     }
 
     #[test]
-    fn a_remote_control_plane_gets_a_private_home_unless_the_configuration_set_one() {
-        let remote = ControlPlanePlace::Remote;
-        // KTD15: the built-in `host` does not count for a remote server.
-        let home = resolve_home(&args(), remote, &configuration(None, &[])).unwrap();
-        assert_eq!(home.mode, HomeMode::Private);
-
-        let home = resolve_home(
-            &args(),
-            remote,
-            &configuration(Some("    home: private\n"), &[]),
-        )
-        .unwrap();
-        assert_eq!(home.mode, HomeMode::Private);
-
-        // A `host` somebody set counts, so it needs the acceptance.
-        let set_host = configuration(
-            Some("    home: private\n"),
-            &[("NARSOR_CONTROLLER__LOCAL__HOME", "host")],
-        );
-        let refused = resolve_home(&args(), remote, &set_host).unwrap_err();
-        assert!(
-            refused.message.contains("the configuration"),
-            "{}",
-            refused.message
-        );
-        let accepted = LocalArgs {
-            accept_host_home: true,
-            ..args()
-        };
-        assert_eq!(
-            resolve_home(&accepted, remote, &set_host).unwrap().mode,
-            HomeMode::Host
-        );
-    }
-
-    /// Covers R13: the address mode is `approve` unless this computer says
-    /// otherwise (flag over variable over file), and accepting the host
-    /// HOME neither turns the approval gate off nor gives git the user's own
-    /// access.
-    #[tokio::test]
-    async fn a_remote_control_plane_with_the_host_home_accepted_still_needs_approved_addresses() {
-        let trust_env = configuration(
-            None,
-            &[("NARSOR_CONTROLLER__LOCAL__REMOTE_REPOSITORIES", "trust")],
-        );
-        let approve = configuration(None, &[]);
-        assert_eq!(
-            local_controller::remote_repositories(&approve, None),
-            RemoteRepositories::Approve
-        );
-        assert_eq!(
-            local_controller::remote_repositories(&trust_env, None),
-            RemoteRepositories::Trust
-        );
-        assert_eq!(
-            local_controller::remote_repositories(&trust_env, Some(RemoteRepositories::Approve)),
-            RemoteRepositories::Approve
-        );
-
-        let root = std::env::temp_dir().join(format!("narsor-remote-{}", uuid::Uuid::new_v4()));
-        let accepted = LocalArgs {
-            home: Some(HomeMode::Host),
-            accept_host_home: true,
-            ..args()
-        };
-        let home = resolve_home(&accepted, ControlPlanePlace::Remote, &approve).unwrap();
-        let mut config = LocalBackendConfig::with_program(
-            ControllerStatePaths::new(root.join("state")),
-            ControllerWorkPaths::new(root.join("work")),
-            "/bin/false",
-        );
-        apply_remote_rules(
-            &mut config,
-            &accepted,
-            &home,
-            local_controller::remote_repositories(&approve, accepted.remote_repositories),
-        )
-        .unwrap();
-
-        assert!(config
-            .runner_args
-            .contains(&"--pinned-git-credential-only".into()));
-        let backend = LocalBackend::new(config);
-        let task = narsor_model::domain::TaskId::parse("task-1").unwrap();
-        let decision = backend
-            .pre_launch(
-                &task,
-                &untrusted::tests::git_spec("https://git.example.com/a.git"),
-            )
-            .await;
-        let _ = fs::remove_dir_all(&root);
-        assert!(
-            matches!(
-                decision,
-                narsor_controller_runtime::backend::PreLaunch::Wait { .. }
-            ),
-            "{decision:?}"
-        );
-    }
-
-    #[test]
-    fn docker_mode_runs_with_a_private_home_on_the_local_daemon_only() {
-        let loopback = ControlPlanePlace::Loopback;
+    fn docker_mode_runs_with_a_private_home_and_refuses_the_hosts() {
         let docker = configuration(Some("    mode: docker\n"), &[]);
-        let setup = configure(&args(), loopback, &docker).unwrap();
+        let setup = configure(&args(), &docker).unwrap();
         assert_eq!(setup.mode, LocalMode::Docker);
         // KTD5: the built-in `host` gives way to a private HOME.
         assert_eq!(setup.home.mode, HomeMode::Private);
@@ -1495,30 +1031,21 @@ mod tests {
             home: Some(HomeMode::Host),
             ..args()
         };
-        for (case, args, place, config, expected) in [
+        for (case, args, config, expected) in [
             (
                 "home: host set in the file",
                 args(),
-                loopback,
                 &explicit_host,
-                vec!["controller.local.mode", "controller.local.home"],
+                ["controller.local.mode", "controller.local.home"],
             ),
             (
                 "--home host",
                 host_flag,
-                loopback,
                 &docker,
-                vec!["--home host", "controller.local.mode"],
-            ),
-            (
-                "a remote control plane",
-                args(),
-                ControlPlanePlace::Remote,
-                &docker,
-                vec!["controller.local.mode", "local daemon"],
+                ["--home host", "controller.local.mode"],
             ),
         ] {
-            let refused = configure(&args, place, config).unwrap_err();
+            let refused = configure(&args, config).unwrap_err();
             for needle in expected {
                 assert!(
                     refused.message.contains(needle),
@@ -1527,6 +1054,16 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Without the store a container's clone would check no host key that
+    /// the controller recorded.
+    #[test]
+    fn narsor_owns_the_ssh_host_keys_of_docker_tasks_only() {
+        let state = ControllerStatePaths::new("/state");
+        let keys = owned_ssh_host_keys(LocalMode::Docker, &state, None).expect("a store");
+        assert_eq!(keys.file(), state.ssh_known_hosts_file());
+        assert!(owned_ssh_host_keys(LocalMode::Process, &state, None).is_none());
     }
 
     #[test]
@@ -1543,13 +1080,7 @@ mod tests {
             <Command as clap::Parser>::try_parse_from(std::iter::once("local".into()).chain(given))
                 .unwrap()
                 .local;
-        let configure = |local: Option<&str>| {
-            configure(
-                &started,
-                ControlPlanePlace::Loopback,
-                &configuration(local, &[]),
-            )
-        };
+        let configure = |local: Option<&str>| configure(&started, &configuration(local, &[]));
 
         let setup = configure(None).unwrap();
         assert_eq!(setup.mode, LocalMode::Docker);

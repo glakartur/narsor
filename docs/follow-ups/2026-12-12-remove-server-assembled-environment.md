@@ -53,7 +53,6 @@ until the removal condition above is met.
 | `crates/narsor-server/src/runtime.rs` | `log_server_assembled_tasks` | The start-up count above (the trigger itself). |
 | `crates/narsor-controller-runtime/src/controller.rs` | `Controller::assemble_if_missing` | Uses an old spec as it is, without assembling. |
 | `crates/narsor-controller-runtime/src/backend.rs` | `WorkloadLaunch::environment_digest` | No `--environment-digest` for an old spec. |
-| `crates/narsor-controller/src/local/backend.rs` | `LocalBackend::check_pinned_environment` | With a remote control plane, accepts an old spec's stored environment (only the untrusted-server checks of every launch apply to it, as before Phase B), unless the controller already pinned an environment for the task. |
 | `crates/narsor-controller/src/local/container/mod.rs` | `ContainerRunners::run_request` | One digest only for an old spec's container. |
 | `crates/narsor-controller/src/kubernetes/manifest.rs` | `plan` (git credentials) | Keeps the stored `secret-name/key` of an old spec's git credential. |
 | `crates/narsor-controller/src/kubernetes/manifest.rs` | `plan` (resources) | Uses the resources the server resolved for an old spec. |

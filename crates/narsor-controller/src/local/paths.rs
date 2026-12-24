@@ -8,13 +8,10 @@
 //!     secrets/                        the token store (Docker mode)
 //!     images/                         task image cache entries (Docker mode)
 //!     tasks/{storage}.json            per-task records (KTD14)
-//!     environments/{task}.json        identities assembled per task (remote)
-//!     repository-addresses.json       approved and pending repository
-//!                                     addresses (remote, `approve` mode)
 //!     automation-worker/              the credential and the secrets copy of
 //!                                     the automation worker (Docker mode)
 //!     ssh/known_hosts                 the SSH host keys of the tasks'
-//!                                     repository hosts (Docker mode, remote)
+//!                                     repository hosts (Docker mode)
 //! {work}/narsor-controller-local/     ControllerWorkPaths
 //!     storage/{storage}/              task storage
 //!     workloads/{workload}/           one live workload per task
@@ -97,22 +94,10 @@ impl ControllerStatePaths {
         self.dir.join("tasks")
     }
 
-    /// `environments/`: per task, the identities of the environments this
-    /// controller assembled, kept for a control plane beyond this machine.
-    pub fn environments_dir(&self) -> PathBuf {
-        self.dir.join("environments")
-    }
-
     /// `automation-worker/`: what the automation worker's container mounts,
     /// and no task's does.
     pub fn automation_worker_dir(&self) -> PathBuf {
         self.dir.join("automation-worker")
-    }
-
-    /// `repository-addresses.json`: the repository addresses approved on
-    /// this computer and those waiting for an approval (R15).
-    pub fn repository_addresses_file(&self) -> PathBuf {
-        self.dir.join("repository-addresses.json")
     }
 }
 

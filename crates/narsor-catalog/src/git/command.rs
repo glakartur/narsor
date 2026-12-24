@@ -19,8 +19,8 @@ pub enum GitAccess {
     /// repositories simply clone.
     #[default]
     User,
-    /// None of it, for a clone a control plane beyond this machine asked
-    /// for (R17), or for the server's set fetch: HOME is `home`, git reads
+    /// None of it, for a runner told to use only the pinned credential, or
+    /// for the server's set fetch: HOME is `home`, git reads
     /// no global or system configuration, has no SSH agent, SSH config or
     /// askpass helper, speaks `https` and `ssh` only and follows no
     /// redirect. The pinned credential is the only one it has.

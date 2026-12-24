@@ -54,13 +54,11 @@
 //!   the secrets the task's environment names; see [`super::secrets`].
 //!
 //! * `--pinned-git-credential-only` — a Git workspace is cloned with none of
-//!   the user's own git configuration, SSH keys or agent, over `https`
-//!   only; the pinned credential is the only one (a local controller of a
-//!   control plane it does not trust sets it, R17).
+//!   the user's own git configuration, SSH keys or agent; the pinned
+//!   credential is the only one.
 //!
 //! * `--ssh-forget-command`, `--ssh-known-host` — the controller owns the
-//!   SSH host keys of the clone (Docker, Kubernetes, a control plane beyond
-//!   this machine): each `--ssh-known-host` is one known-hosts line it
+//!   SSH host keys of the clone (Docker, Kubernetes): each `--ssh-known-host` is one known-hosts line it
 //!   recorded for a host of the task's repositories, and `ssh` accepts no
 //!   other host key (`StrictHostKeyChecking=yes`). The forget command text
 //!   (followed by the host) goes into a host key problem. Without them the

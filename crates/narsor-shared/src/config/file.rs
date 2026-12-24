@@ -887,12 +887,6 @@ pub fn value_from_text(setting: SettingKey, text: &str) -> Result<SettingValue, 
         }
         SettingKey::ClientImageEngine => one_of(text, "container engine", &settings::LOCAL_ENGINES),
 
-        SettingKey::LocalRemoteRepositories => one_of(
-            text,
-            "remote repository mode",
-            &settings::REMOTE_REPOSITORY_MODES,
-        ),
-
         SettingKey::ObserverEnabled
         | SettingKey::ObserverInsecureSameUser
         | SettingKey::LocalInsecureProcessMode
