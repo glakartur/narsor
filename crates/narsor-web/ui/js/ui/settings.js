@@ -47,7 +47,8 @@ const REPO_FIELDS = [
  */
 export function Repositories({ store, state }) {
   const api = store.api;
-  const hasFolder = catalogueOf(state).overview?.has_folder === true;
+  const { overview, busy } = catalogueOf(state);
+  const hasFolder = overview?.has_folder === true;
   const [list, reload] = useLoad(() => api.repositories());
   const [adding, setAdding] = useState(false);
   const [texts, setTexts] = useState({});
@@ -89,7 +90,7 @@ export function Repositories({ store, state }) {
         <code class="small-text">${repo.remote}</code>
         ${repo.description && html`<span class="muted small-text">${repo.description}</span>`}
         ${hasFolder && !repo.id.includes('/') && html`<div class="buttons">${removing === repo.id
-          ? html`<span class="role-problem small-text">Remove ${repo.id}?</span><button class="danger small" onClick=${() => remove(repo.id)}>Remove</button><button class="small" onClick=${() => setRemoving(null)}>Cancel</button>`
+          ? html`<span class="role-problem small-text">Remove ${repo.id}?</span><button class="danger small" disabled=${busy} onClick=${() => remove(repo.id)}>Remove</button><button class="small" onClick=${() => setRemoving(null)}>Cancel</button>`
           : html`<button class="small" onClick=${() => setRemoving(repo.id)}>Remove…</button>`}</div>`}
       </li>`)}
     </ul>
@@ -99,7 +100,7 @@ export function Repositories({ store, state }) {
           ${REPO_FIELDS.map(([name, required, hint], i) => html`<${Field} id=${`repo-${i}`} name=${name} kind=${{ type: 'text', options: [] }}
             required=${required} description=${hint} problem=${problems[name]} value=${texts[name] ?? ''}
             onInput=${(text) => setTexts((old) => ({ ...old, [name]: text }))} />`)}
-          <div class="buttons"><button type="submit" class="primary">Add</button><button type="button" onClick=${() => setAdding(false)}>Cancel</button></div>
+          <div class="buttons"><button type="submit" class="primary" disabled=${busy}>Add</button><button type="button" onClick=${() => setAdding(false)}>Cancel</button></div>
         </form>`
       : html`<div class="buttons"><button class="primary" onClick=${() => setAdding(true)}>+ Add repository</button></div>`)}
   </${Page}>`;

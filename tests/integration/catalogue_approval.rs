@@ -1086,6 +1086,42 @@ async fn a_finished_version_is_sent_later_as_it_was_approved_and_a_cancelled_one
 }
 
 #[tokio::test]
+async fn a_finished_version_that_no_longer_fits_the_instance_is_not_sent() {
+    let root = TempDir::new();
+    let instance = Instance::start(root.0.join("server")).await;
+    let a = Computer::new(&root.0, "a", instance.clone());
+    a.write("runtime/runtime-runner.yaml", "base: debian:trixie-slim\n");
+    a.write("workflows/wf.yaml", &workflow("wf", 1));
+    *instance.next_write.lock().unwrap() = Write::IsNotReceived;
+    let failed = a.approve(&Selection::default()).await;
+    assert!(matches!(failed, JobResult::Failed { is_kept: true, .. }));
+    let is_refused = |reason: &'static str| {
+        let a = &a;
+        async move {
+            let unsent = a.overview().await.unsent.unwrap();
+            let shown = unsent.refusal.expect(reason);
+            assert!(shown.as_str().contains(reason), "{shown:?}");
+            let sent = refused(a.client.send_unsent(unsent.built_at).await);
+            assert!(sent.contains(reason), "{sent}");
+        }
+    };
+
+    let mut other_daemon = docker();
+    if let ImageCapability::Docker { daemon_id, .. } = &mut other_daemon {
+        *daemon_id = "other".to_string();
+    }
+    instance.set_target(Some(other_daemon));
+    is_refused("cannot run its images").await;
+    instance.set_target(Some(docker()));
+    assert!(a.overview().await.unsent.unwrap().refusal.is_none());
+
+    let b = Computer::new(&root.0, "b", instance.clone());
+    b.write("workflows/other.yaml", &workflow("other", 1));
+    assert_eq!(b.approve_all().await, 1);
+    is_refused("version 1 is active now").await;
+}
+
+#[tokio::test]
 async fn a_known_instance_with_a_new_address_is_not_used_before_the_owner_accepts_it() {
     let root = TempDir::new();
     let instance = Instance::start(root.0.join("server")).await;

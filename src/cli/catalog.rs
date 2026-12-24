@@ -146,7 +146,7 @@ pub async fn catalog(
     flags: &Flags,
 ) -> Result<()> {
     if needs_terminal(&command) {
-        require_terminal(&StdTerminal)?;
+        require_terminal(&command, &StdTerminal)?;
     }
     let api = super::remote::client(target, state, flags).await?;
     let client = catalogue_client(config, target.server.as_deref(), api);
@@ -188,14 +188,20 @@ fn needs_terminal(command: &CatalogCommand) -> bool {
     )
 }
 
-fn require_terminal(terminal: &dyn Terminal) -> Result<()> {
+fn require_terminal(command: &CatalogCommand, terminal: &dyn Terminal) -> Result<()> {
     if terminal.is_interactive() {
         return Ok(());
     }
-    Err(CliError::usage(
-        "This command shows the differences and asks, so it needs a terminal. Without one, \
-         `narsor-cli catalog diff` shows them.",
-    ))
+    Err(CliError::usage(match command {
+        CatalogCommand::Restore => {
+            "`catalog restore` shows what the previous version changes and asks, so it needs a \
+             terminal."
+        }
+        _ => {
+            "This command shows the differences and asks, so it needs a terminal. Without one, \
+             `narsor-cli catalog diff` shows them."
+        }
+    }))
 }
 
 fn cli_error(error: Error) -> CliError {
@@ -223,7 +229,7 @@ pub async fn operate(
     terminal: &dyn Terminal,
 ) -> Result<()> {
     if needs_terminal(&command) {
-        require_terminal(terminal)?;
+        require_terminal(&command, terminal)?;
     }
     let owner = Owner { client, terminal };
     match command {

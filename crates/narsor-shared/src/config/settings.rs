@@ -132,8 +132,8 @@ pub const OBSERVER_PLACEMENTS: [&str; 2] = ["server", PLACEMENT_TASK_IMAGE];
 /// published task image.
 pub const PLACEMENT_TASK_IMAGE: &str = "task_image";
 
-/// How often the task image is checked for updates when nothing says
-/// otherwise (`client.image.check_interval`): one day.
+/// How often a client looks for new versions of sets, tools and base images
+/// when nothing says otherwise (`client.image.check_interval`): one day.
 pub const DEFAULT_IMAGE_CHECK_INTERVAL_SECS: u64 = 24 * 60 * 60;
 
 /// How `client.image.check_interval` may also spell "no automatic check".

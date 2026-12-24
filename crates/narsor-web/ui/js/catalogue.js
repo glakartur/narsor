@@ -103,7 +103,10 @@ export function choose(store, choice, isTaken) {
 
 /** Runs one action at a time and reads the state again. `undefined`: it was refused, and the notice says why. */
 export async function change(store, run, texts) {
-  if (catalogueOf(store.state).busy) return undefined;
+  if (catalogueOf(store.state).busy) {
+    store.notify('warning', 'another catalogue action is still running: try again when it ends');
+    return undefined;
+  }
   patch(store, { busy: true });
   try {
     return await store.mutate(run, texts);

@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 
 import { Api, ApiError } from '../ui/js/api.js';
 import {
-  catalogueNotice, catalogueOf, choose, folderNoteText, readCatalogue, withContext,
+  catalogueNotice, catalogueOf, change, choose, folderNoteText, readCatalogue, withContext,
 } from '../ui/js/catalogue.js';
 import { Store } from '../ui/js/store.js';
 import { CatalogueView, VersionOnly } from '../ui/js/ui/catalogue.js';
@@ -200,6 +200,21 @@ test('an older answer never replaces the one for the present selection', async (
   const { overview: shown, shown: selection } = catalogueOf(store.state);
   assert.equal(shown.folder, 'team');
   assert.deepEqual(selection, ['team']);
+});
+
+test('an action that comes while another one runs is refused with a notice', async () => {
+  const store = liveStore({ catalogue: async () => overview() });
+  store.set({ connection: { state: 'live' } });
+  store.refresh = () => {};
+  let end;
+  const first = change(store, () => new Promise((done) => { end = done; }), {});
+  let ran = false;
+  assert.equal(await change(store, async () => { ran = true; }, {}), undefined);
+  assert.equal(ran, false);
+  assert.match(store.state.notification.text, /still running/);
+  end('done');
+  assert.equal(await first, 'done');
+  assert.equal(catalogueOf(store.state).busy, false);
 });
 
 test('a narsor-web without the approval turns it off for the tab', async () => {

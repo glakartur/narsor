@@ -801,6 +801,7 @@ The exit codes are a contract for CI:
 | `1` | A definition failed validation, an execution failed, an id is unknown, or the store could not be read. |
 | `2` | Incorrect usage: bad argument syntax, an unknown input, a missing required input. |
 | `3` | Only `catalog diff`: something waits for an approval. |
+| `129`, `130`, `143` | A `catalog` command that a signal ended (HUP, INT, TERM), after it stopped its builds and scripts. |
 
 The distinction is deliberate: **a failed workflow is code `1`** — the engine
 did exactly what it was asked, and the process ended in a terminal state that

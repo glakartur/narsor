@@ -429,7 +429,7 @@ fn a_refused_commit_leaves_the_active_version() {
         .is_err());
 
     type Change = fn(&mut CatalogueContent);
-    let changes: [(Change, &str); 5] = [
+    let changes: [(Change, &str); 6] = [
         (
             |content| {
                 content.files.get_mut(WORKFLOW).unwrap().sha256 = "0".repeat(64);
@@ -461,6 +461,14 @@ fn a_refused_commit_leaves_the_active_version() {
             },
             "no definition",
         ),
+        (
+            |content| {
+                let tool = format!("registry.test/gh@sha256:{:064}", 1);
+                let runner = content.images.get_mut(&RuntimeKind::Runner).unwrap();
+                runner.tools.insert("gh".into(), tool);
+            },
+            "the image record: tools",
+        ),
     ];
     for (change, reason) in changes {
         let mut content = content(3);
@@ -468,6 +476,24 @@ fn a_refused_commit_leaves_the_active_version() {
         let refused = staged(&store, 3).verify(content).unwrap_err().to_string();
         assert!(refused.contains(reason), "{reason}: {refused}");
     }
+    // The manifest fits the files, but a queue names an unknown automation.
+    let (queue, text) = (
+        "queues/lost.yaml",
+        "automations: [lost]\nmode: always\nschedule: {interval_secs: 600}\n",
+    );
+    let mut with_queue = content(3);
+    let listed = CatalogueFile {
+        sha256: sha256_hex(text.as_bytes()),
+        executable: false,
+    };
+    with_queue.files.insert(queue.to_string(), listed);
+    let invalid = staged(&store, 3);
+    invalid.add_file(queue, text.as_bytes(), false).unwrap();
+    let refused = invalid.verify(with_queue).unwrap_err().to_string();
+    assert!(
+        refused.contains("automation 'lost' is not in the catalogue"),
+        "{refused}"
+    );
     for path in ["../active.json", "sets/x/.git/config", WORKFLOW] {
         let refused = staged(&store, 3).add_file(path, b"", false);
         assert!(

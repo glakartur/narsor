@@ -154,6 +154,7 @@ narsor-cli show <execution-id>
 narsor-cli input <execution-id> --label finish --field comment="looks good"
 ```
 
-The run pauses at its human decision step. Choose `finish` or `cancel`; project-specific
-workflow definitions can live in the project's or user's workflow directory.
+The run pauses at its human decision step. Choose `finish` or `cancel`; your own workflow
+definitions go in `workflows/` of your catalogue folder. They run after you
+[approve](cli.md#catalog) the catalogue.
 [`workflows/README.md`](../../workflows/README.md) describes the example.

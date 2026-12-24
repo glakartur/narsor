@@ -135,7 +135,7 @@ web:
 client:
   catalog: catalog             # your catalogue folder on this computer
   image:
-    check_interval: 24h        # how often the clients check each runtime image at most; `off`: only a manual check
+    check_interval: 24h        # how often narsor and narsor-web look for new versions at most; `off`: only a manual check
     registry: ""               # the registry prefix the runtime images are pushed to, for example registry.example/team
 ```
 
@@ -215,7 +215,7 @@ its new one; the program still starts on the values it found.
 | `web.image_check` | `NARSOR_WEB__IMAGE_CHECK` (`false` or `true`) | `true`: `narsor-web` looks for new versions of the catalog sets and the runtime images in the background. Without effect with `web.token: passthrough` (see [The Catalogue page](web.md#the-catalogue-page)). |
 | `client.server` | `NARSOR_CLIENT__SERVER` | empty (the local daemon). The server `narsor` and `narsor-cli` use when there is no `--server` or `NARSOR_SERVER`, and `narsor-web` when `web.upstream` is not set. `https://` (plain `http://` only for a loopback host). `narsor-cli auth login --server` saves it; see [Save the server](connecting.md#save-the-server). |
 | `client.catalog` | `NARSOR_CLIENT__CATALOG` | `catalog` (below the root). Your catalogue folder on this computer, relative to `global.root` or absolute. `narsor`, `narsor-cli` and `narsor-web` compare it with the approved catalogue of the instance. One folder belongs to one instance. |
-| `client.image.check_interval` | `NARSOR_CLIENT__IMAGE__CHECK_INTERVAL` | `24h`. How often `narsor`, `narsor-cli` and `narsor-web` check each runtime image for updates at most; `off` turns the automatic check off. |
+| `client.image.check_interval` | `NARSOR_CLIENT__IMAGE__CHECK_INTERVAL` | `24h`. How often `narsor` and `narsor-web` look for new versions of the catalog sets, tools and base images at most; `off` turns the automatic check off. `narsor-cli` looks only with `catalog check`. |
 | `client.image.registry` | `NARSOR_CLIENT__IMAGE__REGISTRY` | empty. The registry prefix (for example `registry.example/team`) the runtime images are pushed to when the instance needs a registry image. No credentials: the push uses your own `docker login` or `podman login`. An approval of the catalogue without this setting uses the prefix of the last push to the same instance. |
 | `client.image.engine` | `NARSOR_CLIENT__IMAGE__ENGINE` (`docker` or `podman`) | empty: the engine that is ready on this computer, Docker first. The container engine that builds the images for a registry when you approve a catalogue. When the controller of the instance uses an engine of this computer, that engine builds and the setting has no effect. |
 

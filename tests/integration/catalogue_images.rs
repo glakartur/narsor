@@ -366,6 +366,34 @@ async fn an_image_for_another_computer_is_pushed_where_the_owner_says() {
 }
 
 #[tokio::test]
+async fn a_runtime_without_components_is_its_base_image_and_needs_no_build_or_registry() {
+    let root = TempDir::new();
+    let instance = Instance::start(root.0.join("server")).await;
+    let user = ImageUser {
+        uid: 1000,
+        gid: 1000,
+    };
+    instance.set_target(Some(ImageCapability::Registry { user }));
+    let docker_fake = Arc::new(FakeDocker::new());
+    let owner = Computer::with_docker(root.0.join("a"), instance.clone(), &docker_fake);
+    owner.write("runtime/runtime-runner.yaml", "base: debian:trixie-slim\n");
+
+    let why = owner.failure().await;
+    assert!(why.contains("its digest cannot be read"), "{why}");
+
+    let digest = format!("sha256:{}", "a".repeat(64));
+    docker_fake.set_registry_digest("debian:trixie-slim", Some(&digest));
+    owner.is_approved().await;
+    assert_eq!(docker_fake.builds(), []);
+    let images = instance.active().await.content.images;
+    let reference = format!("debian@{digest}");
+    assert_eq!(
+        images[&RuntimeKind::Runner].image,
+        TaskImageReference::Registry { reference }
+    );
+}
+
+#[tokio::test]
 async fn a_check_runs_only_scripts_the_owner_agreed_to_on_this_computer() {
     let root = TempDir::new();
     let instance = Instance::start(root.0.join("server")).await;
@@ -413,6 +441,35 @@ async fn a_check_runs_only_scripts_the_owner_agreed_to_on_this_computer() {
     let reason = "the version of the component 'tool' cannot be read: its script waits for your \
                   consent";
     assert_eq!(unread, [reason]);
+}
+
+#[tokio::test]
+async fn a_version_script_that_gives_no_version_is_named_and_proposes_no_change() {
+    let root = TempDir::new();
+    let instance = Instance::start(root.0.join("server")).await;
+    let docker_fake = Arc::new(FakeDocker::new());
+    let base = format!("sha256:{}", "a".repeat(64));
+    docker_fake.set_registry_digest("debian:trixie-slim", Some(&base));
+    let owner = Computer::with_docker(root.0.join("a"), instance, &docker_fake);
+    owner.fill();
+    owner.is_approved().await;
+
+    let is_unread = |reason: &'static str| {
+        let owner = &owner;
+        async move {
+            owner.client.check(Prompts::Never).await.unwrap();
+            let upstream = owner.overview().await.proposal.unwrap().upstream;
+            assert_eq!(upstream[0].changes, [], "{reason}");
+            let unread: Vec<_> = upstream[0].unread.iter().map(Shown::as_str).collect();
+            let line = format!("the version of the component 'tool' cannot be read: {reason}");
+            assert_eq!(unread, [line]);
+        }
+    };
+    owner.publish_upstream("2\n3");
+    is_unread("its version script printed more than one line").await;
+    // The script prints this file, so without it the script exits with 1.
+    fs::remove_file(owner.home.join("version")).unwrap();
+    is_unread("its version script failed (exit status: 1)").await;
 }
 
 #[tokio::test]

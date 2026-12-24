@@ -228,3 +228,43 @@ fn write_registrations(
         );
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use chrono::TimeDelta;
+
+    use super::*;
+
+    fn copy_of(commit: &str, fetched_at: DateTime<Utc>) -> Files {
+        let meta = SetMeta {
+            name: "Team tools".to_string(),
+            description: None,
+            url: "https://git.example.com/team.git".to_string(),
+            git_ref: None,
+            commit: commit.to_string(),
+            fetched_at,
+        };
+        let path = format!("{}/{SET_META_FILE}", set_dir("team"));
+        let file = FileEntry::new(serde_json::to_vec(&meta).unwrap(), false);
+        [(path, file)].into()
+    }
+
+    #[test]
+    fn the_copy_of_a_set_that_was_fetched_last_is_taken_unless_its_time_is_in_the_future() {
+        let now = Utc::now();
+        // The minutes from now to the fetch of each copy.
+        for (case, approved, fetched, takes_approved) in [
+            ("another computer fetched later", -1, -2, true),
+            ("this computer fetched later", -2, -1, false),
+            ("the other computer has a wrong clock", 1, -1, false),
+        ] {
+            let approved = copy_of("a", now + TimeDelta::minutes(approved));
+            let fetched = copy_of("b", now + TimeDelta::minutes(fetched));
+            let expected = if takes_approved { &approved } else { &fetched }.clone();
+
+            let taken = newest("team", Some(approved), Some(fetched), now);
+
+            assert!(taken == Some(expected), "{case}");
+        }
+    }
+}

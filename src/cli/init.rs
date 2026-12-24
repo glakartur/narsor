@@ -929,7 +929,7 @@ const OPTIONAL_SETTINGS: &[(SettingKey, &str, &str)] = &[
     (
         SettingKey::WebImageCheck,
         "true",
-        "true lets narsor-web check the task image for updates on its own and offer the build.",
+        "true lets narsor-web look for new versions of the catalog sets, tools and base images on its own.",
     ),
     (
         SettingKey::ClientServer,
@@ -939,7 +939,7 @@ const OPTIONAL_SETTINGS: &[(SettingKey, &str, &str)] = &[
     (
         SettingKey::ClientImageCheckInterval,
         "24h",
-        "How often narsor, narsor-cli and narsor-web check the task image for updates at most; off turns the automatic check off.",
+        "How often narsor and narsor-web look for new versions of the catalog sets, tools and base images at most; off turns the automatic check off.",
     ),
     (
         SettingKey::ClientImageRegistry,
