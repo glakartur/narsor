@@ -21,7 +21,7 @@ use narsor_shared::catalog_paths::{
     CatalogPaths, CATALOG_SETS_FILE, COMPONENTS_DIR, COMPONENT_FILE, REPOSITORIES_DIR, RUNTIME_DIR,
     SETS_DIR,
 };
-use narsor_shared::git::without_credentials;
+use narsor_shared::git::repository_address;
 
 use crate::automations::{set_secret_problem, AutomationCatalog};
 use crate::domain::catalog_set::{split_qualified, RegisteredSet, SetItemKind};
@@ -378,8 +378,8 @@ impl Check<'_> {
                 &file,
                 format!(
                     "the copy comes from '{}', but '{}' is registered; fetch the set again",
-                    without_credentials(&meta.url),
-                    without_credentials(&set.url)
+                    repository_address(&meta.url),
+                    repository_address(&set.url)
                 ),
             );
         } else if meta.git_ref != set.git_ref {

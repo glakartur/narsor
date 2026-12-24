@@ -10,7 +10,7 @@ use narsor_catalog::layout::{place_of, CatalogSource, ItemKind};
 use narsor_catalog::sets::store::SET_META_FILE;
 use narsor_catalog::sets::SetMeta;
 use narsor_model::domain::catalog_set::RegisteredSet;
-use narsor_shared::git::without_credentials;
+use narsor_shared::git::repository_address;
 use serde::Serialize;
 
 use crate::choice::{Choice, Selection};
@@ -227,9 +227,14 @@ fn sets_of(files: &Files) -> BTreeMap<String, RegisteredSet> {
         .collect()
 }
 
-/// A registration with every field that says something.
+/// A registration with every field that says something. The repository has
+/// its real host and complete path: the owner agrees to a connection to it.
 pub(crate) fn registration_text(set: &RegisteredSet) -> Shown {
-    let mut lines = vec![format!("repository: {}", without_credentials(&set.url))];
+    let address = repository_address(&set.url);
+    let mut lines = vec![format!("repository: {address}")];
+    if address != set.url {
+        lines.push("the address also has a user name or a password, not shown here".to_string());
+    }
     let git_ref = set.git_ref.as_deref().unwrap_or("(default branch)");
     lines.push(format!("ref: {git_ref}"));
     lines.push(format!("file: {}", set.file));
@@ -349,4 +354,26 @@ fn commit_change(before: &Files, after: &Files, source: &CatalogSource) -> Optio
         after: commit(after),
     };
     (change.before != change.after).then_some(change)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_registration_shows_the_host_that_git_connects_to_and_no_password() {
+        let shown = |url: &str| {
+            let set = serde_json::json!({
+                "prefix": "team", "url": url, "file": "narsor-set.yaml", "credentials": []
+            });
+            registration_text(&serde_json::from_value(set).unwrap()).to_string()
+        };
+        let text = shown("https://evil.example/x@github.com/a.git");
+        assert!(text.starts_with("repository: https://evil.example/x@github.com/a.git\n"));
+        assert!(!text.contains("password"), "{text}");
+
+        let text = shown("https://bot:s3cret@git.example/a.git");
+        assert!(text.starts_with("repository: https://git.example/a.git\n"));
+        assert!(text.contains("a password, not shown") && !text.contains("s3cret"));
+    }
 }
