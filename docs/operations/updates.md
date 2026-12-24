@@ -18,6 +18,9 @@ components from the server, in one answer, and reads no catalogue of its own.
 | Rights of the Kubernetes controller | None on ConfigMaps | `list`, `create` and `delete`; without them no task whose component has files starts |
 | A profile edit in `narsor-catalog` | Reached the controller without a restart | Restart `narsor-server` |
 | A local controller for a server on another machine | Ran with restrictions | **Breaking:** refused at start (see [An external local controller](server.md#an-external-local-controller)) |
+| `controller.local.remote_repositories` | Chose which repository addresses such a controller cloned | Not read |
+| `--remote-repositories`, `--accept-host-home` and `--allow-env` of `narsor-controller local` | Options of such a controller | **Breaking:** unknown options; the controller does not start. Delete them from your start command. |
+| `narsor-cli repository-address` | Approved the repository addresses of such a controller | **Breaking:** the command is gone. Delete `repository-addresses.json` and the folder `environments/` in `{state_root}/narsor-controller-local/`; nothing reads them. |
 
 Update the server, the controllers and the runtime image together: an older
 controller asks for a route that is gone, so its tasks do not start. On
@@ -256,8 +259,8 @@ Catalog sets and task clones accept `https://` and SSH remotes to any host,
 with a token, a user name and password, or an SSH key (see
 [Git access](../user/catalogue.md#git-access)). A local controller that
 serves a server on another machine makes a task wait for your approval of
-each repository address (see
-[Repository addresses](server.md#repository-addresses)). Nothing is
+each repository address (a later version refuses such a server: see
+[Update to component files from the server](#update-to-component-files-from-the-server)). Nothing is
 migrated: a token secret keeps working as it is.
 
 ### What changes
@@ -1634,6 +1637,10 @@ old installation is still alive. To recover by hand:
    the tasks (D58).
 
 ### Controllers started by hand
+
+> **Note:** a later version refuses a server on another machine (see
+> [Update to component files from the server](#update-to-component-files-from-the-server)).
+> The steps below are only for the version of this section.
 
 A controller started by hand (`narsor-controller local`) on another machine
 now takes `--state-root` (by default `$XDG_STATE_HOME/narsor`) and

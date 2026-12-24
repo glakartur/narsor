@@ -996,6 +996,91 @@ mod containers {
     /// AE2 and the refusals of KTD8 and KTD10: each a
     /// readable problem, with nothing created and no host runner. A
     /// daemon that does not answer is the one transient refusal.
+    /// A scanner that gives every host one key.
+    #[derive(Debug)]
+    struct OneKeyScanner;
+
+    impl crate::ssh_host_keys::HostKeyScanner for OneKeyScanner {
+        fn scan(
+            &self,
+            host: &str,
+            _port: u16,
+        ) -> Result<Vec<String>, crate::ssh_host_keys::ScanError> {
+            Ok(vec![format!("{host} ssh-ed25519 AAAAkey")])
+        }
+    }
+
+    /// A Docker task waits until the key of its SSH host is recorded, and its
+    /// container gets exactly the recorded lines. The forget command alone
+    /// makes the runner check strictly, so a host without a recorded key is
+    /// refused there and never trusted at the first connection.
+    #[tokio::test]
+    async fn a_docker_task_accepts_only_the_recorded_ssh_host_keys() {
+        use narsor_controller_runtime::backend::PreLaunch;
+        use narsor_model::domain::GitIdentity;
+
+        let mut fixture = Fixture::new();
+        fixture.store().set("claude-token", "t").unwrap();
+        fixture.scratch.backend = fixture.backend_with(|config| {
+            config.ssh_host_keys = Some(crate::ssh_host_keys::SshHostKeys::with_scanner(
+                config.state.ssh_known_hosts_file(),
+                "narsor-cli ssh-host-key forget",
+                Arc::new(OneKeyScanner),
+            ));
+        });
+        let launch = |key: &str| {
+            let mut launch = fixture.default_launch(key);
+            let mut spec: TaskLaunchSpec = serde_json::from_value(launch.launch_spec).unwrap();
+            spec.workspace = TaskWorkspace::single(TaskRepository::new(
+                "project",
+                TaskRepositorySource::Git(Box::new(GitIdentity {
+                    repository: None,
+                    remote_url: "git@git.example.com:team/a.git".into(),
+                    commit: String::new(),
+                    git_ref: None,
+                    ref_origin: None,
+                    credential: None,
+                })),
+            ));
+            launch.launch_spec = serde_json::to_value(&spec).unwrap();
+            (launch, spec)
+        };
+        let started = |key: &'static str| {
+            let (fixture, launch) = (&fixture, launch(key).0);
+            async move {
+                let task = fixture.task(key);
+                fixture
+                    .backend_ref()
+                    .provision(&task, &launch)
+                    .await
+                    .unwrap();
+                fixture.settled(&task).await;
+                fixture.docker.runs().pop().expect("a container ran")
+            }
+        };
+
+        let unknown = started("task-1").await;
+        assert_eq!(
+            arg_after(&unknown, "--ssh-forget-command"),
+            ["narsor-cli ssh-host-key forget"]
+        );
+        assert!(arg_after(&unknown, "--ssh-known-host").is_empty());
+
+        let (task, spec) = (fixture.task("task-2"), launch("task-2").1);
+        let first = fixture.backend_ref().pre_launch(&task.task_id, &spec).await;
+        assert!(matches!(first, PreLaunch::Wait { .. }), "{first:?}");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while fixture.backend_ref().pre_launch(&task.task_id, &spec).await != PreLaunch::Proceed {
+            assert!(Instant::now() < deadline, "the key was never recorded");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let recorded = started("task-2").await;
+        assert_eq!(
+            arg_after(&recorded, "--ssh-known-host"),
+            ["git.example.com ssh-ed25519 AAAAkey"]
+        );
+    }
+
     #[tokio::test]
     async fn the_docker_mode_refuses_what_it_cannot_run_without_a_host_fallback() {
         use narsor_controller_runtime::backend::BackendErrorKind::{Rejected, Transient};

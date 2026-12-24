@@ -680,27 +680,6 @@ are in [Tokens](local-docker.md#tokens).
 $ narsor-cli secret set gitlab-token --runtime automation < token.txt
 ```
 
-### `repository-address`
-
-Lists, approves and withdraws approved repository addresses. It has no effect
-on tasks now: a local controller refuses a server on another machine. Works only on the controller's computer; it runs the
-`narsor-controller` next to `narsor-cli`. See
-[Repository addresses](../operations/server.md#repository-addresses).
-
-| Command | What it does |
-| --- | --- |
-| `repository-address list` | The approved addresses and those tasks wait for, each with its host and port. |
-| `repository-address approve <ADDRESS>` | Approves `ADDRESS` exactly as written. A task that waits for it starts within seconds. |
-| `repository-address withdraw <ADDRESS>` | Withdraws the approval. The next launch that clones the address waits again. |
-
-`--state-root DIRECTORY` (before the command) names the controller's state
-root; the default is that of a controller started by hand
-(`$XDG_STATE_HOME/narsor`).
-
-```console
-$ narsor-cli repository-address approve 'git@git.example.com:team/api.git'
-```
-
 ### `ssh-host-key forget <HOST>`
 
 Makes the local controller on this computer forget the SSH host key it

@@ -51,9 +51,9 @@ The token then has no long-lived plain-text copy on disk.
   retry, or a permanent one with a clear message.
 - Whether a stored value and a command can both exist for one name, and
   which one wins.
-- Interaction with the remote control plane: Docker mode is refused there
-  today (KTD13), so the command never runs on behalf of an untrusted server.
-  Keep it that way.
+- Interaction with a server on another machine: a local controller refuses
+  one in every work mode, so the command never runs on behalf of an
+  untrusted server. Keep it that way.
 
 ## Related hardening (independent)
 

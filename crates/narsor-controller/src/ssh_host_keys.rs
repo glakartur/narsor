@@ -1,6 +1,5 @@
 //! The SSH host keys a controller records for its tasks' repositories, where
-//! Narsor owns them: Docker and Kubernetes tasks, and the process-mode tasks
-//! of a local controller that serves a control plane on another machine.
+//! Narsor owns them: Docker and Kubernetes tasks.
 //!
 //! | Controller | Store | Forget command |
 //! | --- | --- | --- |

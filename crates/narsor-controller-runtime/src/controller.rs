@@ -84,12 +84,11 @@
 //!
 //! Right after the launch spec of a working runner is fetched, the backend
 //! decides about the launch ([`ExecutionBackend::pre_launch`]). A launch it
-//! makes wait (a repository address not yet approved on the backend's
-//! computer) issues no runner credential and creates nothing; the task is
-//! not lost, its status detail says what it waits for, and the launch is
-//! tried again after [`ControllerConfig::approval_retry_interval`]. A
-//! backend that finds the same at creation ([`BackendErrorKind::Waiting`])
-//! is handled the same way.
+//! makes wait (the SSH host key of a repository not yet recorded) issues no
+//! runner credential and creates nothing; the task is not lost, its status
+//! detail says what it waits for, and the launch is tried again after
+//! [`ControllerConfig::launch_retry_interval`]. A backend that finds the same
+//! at creation ([`BackendErrorKind::Waiting`]) is handled the same way.
 //!
 //! # What a start is made from
 //!
@@ -304,8 +303,8 @@ pub struct ControllerConfig {
     pub full_read_interval: Duration,
     /// How long a launch the backend makes wait ([`PreLaunch::Wait`]) waits
     /// before it is tried again: ten seconds by default, slow enough that a
-    /// task waiting for an approval costs nearly nothing.
-    pub approval_retry_interval: Duration,
+    /// task waiting for a host that does not answer costs nearly nothing.
+    pub launch_retry_interval: Duration,
 }
 
 impl ControllerConfig {
@@ -321,7 +320,7 @@ impl ControllerConfig {
             observe_failures_before_unknown: 3,
             reader_restart_interval: Duration::from_secs(5),
             full_read_interval: Duration::from_secs(300),
-            approval_retry_interval: Duration::from_secs(10),
+            launch_retry_interval: Duration::from_secs(10),
         }
     }
 
@@ -341,8 +340,8 @@ pub enum StepOutcome {
     Idle,
     /// Something is in progress; look again soon.
     Settling,
-    /// Nothing is in progress, but a launch waits for the backend's
-    /// computer (see [`ControllerConfig::approval_retry_interval`]).
+    /// Nothing is in progress, but the backend makes a launch wait (see
+    /// [`ControllerConfig::launch_retry_interval`]).
     Waiting,
     /// Another controller holds the lease (or this identity cannot act);
     /// nothing was touched.
@@ -523,7 +522,7 @@ pub struct Controller<B, L> {
     /// [`ControllerConfig::reader_restart_interval`]).
     reader_retry_at: HashMap<TaskId, Instant>,
     /// When a task whose launch the backend made wait is tried again (see
-    /// [`ControllerConfig::approval_retry_interval`]).
+    /// [`ControllerConfig::launch_retry_interval`]).
     launch_retry_at: HashMap<TaskId, Instant>,
     /// The launch specs fetched and verified, shared with a backend that
     /// needs them after creation (KTD4). A verified spec of a generation
@@ -718,7 +717,7 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
                 });
                 let mut wait = self.config.poll_wait.min(until_renewal);
                 if outcome == StepOutcome::Waiting {
-                    wait = wait.min(self.config.approval_retry_interval);
+                    wait = wait.min(self.config.launch_retry_interval);
                 }
                 let wait_secs = wait.as_secs();
                 if wait_secs == 0 || !listening {
@@ -1344,7 +1343,7 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
     }
 
     /// A launch the backend makes wait: the status says what for, and the
-    /// launch is tried again after the approval retry interval.
+    /// launch is tried again after the launch retry interval.
     async fn launch_waits(
         &mut self,
         context: &TaskContext<'_>,
@@ -1354,7 +1353,7 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
         tracing::debug!(task = %context.command.task_id, %detail, "controller: the launch waits");
         self.launch_retry_at.insert(
             context.command.task_id.clone(),
-            Instant::now() + self.config.approval_retry_interval,
+            Instant::now() + self.config.launch_retry_interval,
         );
         self.report_status(context, observed, detail).await?;
         Ok(Progress::Waiting)
@@ -1841,9 +1840,7 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
     /// (the first start, or a refresh was asked for) gets one here: the
     /// backend assembles it from its own configuration, the control plane
     /// pins it, and only then is it kept with the spec. One that carries its
-    /// pinned environment is used as it is once the backend accepts it
-    /// ([`ExecutionBackend::check_pinned_environment`]); the backend checks
-    /// it again when it creates the workload.
+    /// pinned environment is used as it is.
     ///
     /// With [`Pin::ReaderOnly`] an environment assembled here is neither
     /// reported nor kept: it serves that one reader only.
@@ -1878,8 +1875,8 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
             if let Some(missing) = unrunnable(version) {
                 return Ok(Err(missing));
             }
-            // Asked again on every launch: an approval withdrawn since the
-            // spec was cached stops this one.
+            // Asked again on every launch: a host key forgotten since the
+            // spec was cached is recorded again before this one.
             if pin == Pin::Pin {
                 if let Ok(typed) = serde_json::from_value::<TaskLaunchSpec>(spec.clone()) {
                     if let Some(missing) = self.pre_launch(task_id, &typed).await {
@@ -1953,8 +1950,7 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
     /// it was assembled from. With
     /// [`Pin::Pin`] the control plane pins it first; with
     /// [`Pin::ReaderOnly`] it is not reported. A spec that carries its
-    /// environment (pinned, or assembled by the server) is returned as it
-    /// is once the backend accepts that environment.
+    /// environment (pinned, or assembled by the server) is returned as it is.
     async fn assemble_if_missing(
         &self,
         context: &TaskContext<'_>,
@@ -1964,18 +1960,9 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
         let command = context.command;
         let task_id = &command.task_id;
         // A spec that carries its environment — pinned, or assembled by the
-        // server before Phase B — is used once the backend accepts it: one
-        // that does not trust its control plane accepts only its own.
+        // server before Phase B — is used as it is.
         if spec.pinned_environment().is_some() {
-            return Ok(
-                match self.backend.check_pinned_environment(task_id, &spec) {
-                    Ok(()) => Ok((spec, true, None)),
-                    Err(problem) => {
-                        tracing::warn!(task = %task_id, %problem, "controller: refusing the task's pinned environment");
-                        Err(SpecMissing::Environment(problem))
-                    }
-                },
-            );
+            return Ok(Ok((spec, true, None)));
         }
         // R25: old-spec compatibility — remove when every task created before
         // Phase B is archived or refreshed; see
@@ -2011,12 +1998,6 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
         };
         if pin == Pin::ReaderOnly {
             return Ok(Ok((spec.with_environment(environment), false, None)));
-        }
-        if let Err(problem) = self
-            .backend
-            .environment_pinned(task_id, &environment.identity)
-        {
-            return Ok(Err(SpecMissing::Environment(problem)));
         }
         let report = match serde_json::to_value(&environment) {
             Ok(environment) => EnvironmentReport {
@@ -3887,9 +3868,8 @@ mod tests {
     #[tokio::test]
     async fn a_waiting_launch_issues_nothing_loses_nothing_and_launches_once_let_go() {
         let mut rig = controller_spec_rig();
-        rig.controller.config.approval_retry_interval = Duration::ZERO;
-        let detail =
-            "waiting for approval of 'https://git.example.com/a.git' on the controller's computer";
+        rig.controller.config.launch_retry_interval = Duration::ZERO;
+        let detail = "recording the SSH host key of git.example.com; the launch is tried again";
         rig.backend.state().pre_launch = Some(PreLaunch::Wait {
             detail: detail.into(),
         });
@@ -3934,7 +3914,7 @@ mod tests {
     async fn a_launch_the_backend_refuses_before_it_stops_the_task_and_issues_nothing() {
         let mut rig = controller_spec_rig();
         rig.backend.state().pre_launch = Some(PreLaunch::Refuse {
-            reason: "the remote carries user information".into(),
+            reason: "the controller has no ssh-keyscan".into(),
         });
 
         rig.controller.step().await;

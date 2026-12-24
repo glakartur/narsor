@@ -546,6 +546,24 @@ fn local_tasks_run_as_host_processes_unless_the_controller_section_says_docker()
     );
 }
 
+/// Like every removed key of the tree: an old file still loads, and the key
+/// is no setting any more. A key that never existed is refused.
+#[test]
+fn the_removed_repository_address_mode_is_ignored_and_no_setting_any_more() {
+    let root = TempRoot::new();
+    let key = "controller.local.remote_repositories";
+    assert_eq!(SettingKey::from_key(key), None);
+
+    root.user_config("controller:\n  local:\n    mode: docker\n    remote_repositories: trust\n");
+    let resolved = root.resolve(&Flags::default(), &[], Scope::CONTROLLER);
+    assert!(resolved.is_ok(), "{:?}", resolved.errors());
+
+    root.user_config("controller:\n  local:\n    remote_repository: trust\n");
+    let resolved = root.resolve(&Flags::default(), &[], Scope::CONTROLLER);
+    let keys: Vec<_> = resolved.errors().iter().filter_map(|e| e.key()).collect();
+    assert_eq!(keys, vec!["controller.local.remote_repository"]);
+}
+
 #[test]
 fn the_observer_worker_is_off_unless_the_observer_group_enables_it() {
     use narsor_engine::config::ObserverWorkerConfig;

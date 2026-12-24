@@ -115,7 +115,6 @@ controller:
     mode: process              # process (built-in: on the host) or docker (in a container; needs the local daemon, HOME is private); a network server's own controller: docker
     insecure_process_mode: false   # true lets a network server's own controller run tasks in the process mode
     workspace_roots: []        # not set: server.local_workspace_roots; a list set here counts, even an empty one
-    remote_repositories: approve   # approve or trust; without an effect: a local controller refuses a server on another machine
 runner:
   agent_args:                  # by harness (claude, codex, opencode, copilot); only the running harness's list is added to its command
     claude:                    # one list item is one argument, spaces included; win over Narsor's own values of the same flag
@@ -206,7 +205,6 @@ its new one; the program still starts on the values it found.
 | `controller.local.engine` | `NARSOR_CONTROLLER__LOCAL__ENGINE` (`docker` or `podman`) | `docker`: the container engine of the Docker work mode; see [Podman](local-docker.md#podman) |
 | `controller.local.insecure_process_mode` | `NARSOR_CONTROLLER__LOCAL__INSECURE_PROCESS_MODE` (`false` or `true`) | `false`. `true` lets the local controller of a network server run tasks in the `process` work mode: a task then runs as the server's account and can read the server's state, other tasks and the automation secrets. Without it such a server refuses to start. |
 | `controller.local.workspace_roots` | `NARSOR_CONTROLLER__LOCAL__WORKSPACE_ROOTS` | empty: a controller the server starts uses `server.local_workspace_roots`. The host directories a task of this controller may use as its workspace. |
-| `controller.local.remote_repositories` | `NARSOR_CONTROLLER__LOCAL__REMOTE_REPOSITORIES` (`approve` or `trust`; flag `--remote-repositories`) | `approve`. Without an effect: a local controller refuses a server on another machine. See [Repository addresses](../operations/server.md#repository-addresses). |
 | `runner.agent_args` | `NARSOR_RUNNER__AGENT_ARGS` (a mapping as YAML text; see below) | empty |
 | `runner.conductor.model` | `NARSOR_RUNNER__CONDUCTOR__MODEL` | empty |
 | `runner.conductor.effort` | `NARSOR_RUNNER__CONDUCTOR__EFFORT` | empty |
@@ -539,7 +537,6 @@ repository registry and the other catalogue files. With the built-in values
 │   │   ├── controller-id            # label of the Docker images it builds
 │   │   ├── secrets/                 # token store of the tasks (`secret set --runtime runner`), 0700
 │   │   ├── ssh/known_hosts          # SSH host keys of task clones (Docker mode)
-│   │   ├── repository-addresses.json  # approved repository addresses (without an effect now), 0600
 │   │   ├── images/                  # task image cache entries of tasks from older versions
 │   │   └── tasks/{task_id}.json     # last runner kind and image of a task
 │   ├── narsor-automation-secrets/   # secrets of the automations (`secret set --runtime automation`), 0700; server.observer.secrets_dir names another place

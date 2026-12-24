@@ -31,13 +31,6 @@ pub struct RemoteWording {
 }
 
 impl RemoteWording {
-    /// A control plane beyond this machine launching a task.
-    pub const UNTRUSTED_SERVER: Self = Self {
-        subject: "Git workspace",
-        rule: "a control plane beyond this machine may only have repositories cloned \
-               over https:// or SSH (ssh://host/path or user@host:path)",
-    };
-
     /// A repository a task's runner clones, on any controller.
     pub const TASK_REPOSITORY: Self = Self {
         subject: "remote",
@@ -50,14 +43,6 @@ impl RemoteWording {
         subject: "remote of a catalog set repository",
         rule: "a repository of a shared catalog set is cloned over https:// or SSH \
                (ssh://host/path or user@host:path) only",
-    };
-
-    /// An address approved on the computer of a local controller that
-    /// serves a control plane beyond this machine.
-    pub const APPROVED_ADDRESS: Self = Self {
-        subject: "repository address",
-        rule: "only an https:// or SSH (ssh://host/path or user@host:path) address can be \
-               approved",
     };
 
     /// The server fetching a registered shared catalog set.

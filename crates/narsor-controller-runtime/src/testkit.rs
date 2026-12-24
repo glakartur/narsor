@@ -355,18 +355,6 @@ impl<B: ExecutionBackend> ExecutionBackend for Probed<B> {
         self.inner.remove_automation_worker().await
     }
 
-    fn environment_pinned(&self, task_id: &TaskId, identity: &str) -> Result<(), String> {
-        self.inner.environment_pinned(task_id, identity)
-    }
-
-    fn check_pinned_environment(
-        &self,
-        task_id: &TaskId,
-        spec: &narsor_model::domain::TaskLaunchSpec,
-    ) -> Result<(), String> {
-        self.inner.check_pinned_environment(task_id, spec)
-    }
-
     fn launch_specs(&self) -> Option<crate::launch_specs::LaunchSpecs> {
         self.inner.launch_specs()
     }

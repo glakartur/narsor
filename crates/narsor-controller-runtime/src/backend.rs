@@ -419,8 +419,8 @@ pub enum BackendErrorKind {
     /// A relaunch found no task storage: the work it should continue is
     /// gone, and a fresh storage would silently restart it (R13).
     StorageMissing,
-    /// The launch waits for something only the backend's own computer can
-    /// give (an approval): nothing was created, the task is not lost, and
+    /// The launch waits for something the backend does not have yet (an image
+    /// that is still fetched): nothing was created, the task is not lost, and
     /// the launch is tried again later. The message says what it waits for.
     Waiting,
 }
@@ -677,36 +677,12 @@ pub trait ExecutionBackend: Send + Sync + 'static {
         async { Ok(Removal::AlreadyAbsent) }
     }
 
-    /// Called with the identity of an environment this controller assembled
-    /// for `task_id`, just before it reports it for pinning (never for one a
-    /// reader uses alone). A backend that accepts only its own environments
-    /// records it here; `Err` stops the task with the problem. `Ok` by
-    /// default.
-    fn environment_pinned(&self, _task_id: &TaskId, _identity: &str) -> Result<(), String> {
-        Ok(())
-    }
-
-    /// Whether the environment `spec`, a controller spec of `task_id`,
-    /// carries as pinned may be used. A backend whose control plane it does
-    /// not trust accepts only an environment it assembled itself; `Err`
-    /// names the problem for the owner, and the task stops with it before
-    /// anything is created. `Ok` by default: the control plane pins only
-    /// what a controller reported.
-    fn check_pinned_environment(
-        &self,
-        _task_id: &TaskId,
-        _spec: &TaskLaunchSpec,
-    ) -> Result<(), String> {
-        Ok(())
-    }
-
     /// Decides about the launch of `task_id`'s working runner from `spec`,
     /// the verified launch spec as fetched (before the controller assembles
     /// an environment for it). Called before a runner credential is issued
-    /// and before anything is created, on every launch. A backend whose
-    /// control plane it does not trust makes a launch wait here for what
-    /// only its own computer can give, and a backend that records the SSH
-    /// host keys of the task's repositories records the missing ones here.
+    /// and before anything is created, on every launch. A backend that records
+    /// the SSH host keys of the task's repositories records the missing ones
+    /// here, and makes the launch wait until it has them.
     /// [`PreLaunch::Proceed`] by default.
     fn pre_launch(
         &self,
