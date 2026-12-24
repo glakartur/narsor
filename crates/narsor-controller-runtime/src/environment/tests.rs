@@ -400,7 +400,7 @@ fn an_environment_that_cannot_be_assembled_names_what_is_missing() {
             none(),
             "dev",
             Some(local_record()),
-            &["local image", "--push"],
+            &["local image", "client.image.registry"],
         ),
         (
             "an image built for another user",
@@ -411,7 +411,7 @@ fn an_environment_that_cannot_be_assembled_names_what_is_missing() {
             &[
                 "501:20",
                 "runs tasks as 1000:1000",
-                "narsor-cli image build --runtime runner`",
+                "narsor-cli catalog approve`",
             ],
         ),
         (

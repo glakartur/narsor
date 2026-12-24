@@ -775,7 +775,7 @@ mod containers {
         let no_directory = without_directory.prepare_automation_worker(&present).await;
 
         for (refused, step) in [
-            (missing_image, "narsor-cli image build --runtime automation"),
+            (missing_image, "narsor-cli catalog approve"),
             (no_directory, "--automation-secrets-dir <directory>"),
         ] {
             let refused = refused.unwrap_err().to_string();
@@ -1136,7 +1136,7 @@ mod containers {
                     let gone = format!("sha256:{}", "9".repeat(64));
                     fixture.launch("task-1", fixture.pinning(&gone, &gone))
                 }),
-                "build and publish the task image again",
+                "approve the catalogue again, which builds it",
                 Rejected,
             ),
             (

@@ -47,8 +47,8 @@ With the role `admin` in your namespace you own:
   in the ConfigMap `narsor-catalog`;
 - the images of the two runtimes, one for tasks and one for automation
   scripts: you define them on your computer, build them with your own Docker,
-  push them to a registry the cluster can pull from, and publish them with
-  `narsor-cli image build --runtime runner` and `--runtime automation` (see
+  push them to a registry the cluster can pull from, and publish them, all with
+  `narsor-cli catalog approve` (see
   [The runtime images: check, build and publish](task-image.md)). No `kubectl`
   is needed for it;
 - the controller's settings (`backend.yaml`) in the ConfigMap

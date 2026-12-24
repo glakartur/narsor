@@ -582,8 +582,7 @@ other program finds its own directory:
 
 - `narsor-server` starts the local controller with `--state-root` and
   `--work-root`;
-- `narsor-cli secret set`, `narsor-cli image check` and `image build`, the
-  TUI and `narsor-web` run `narsor-controller` with `--state-root`;
+- `narsor-cli secret set`, the image checks and builds of the TUI and `narsor-web` run `narsor-controller` with `--state-root`;
 - `narsor-server` gives its local controller the automations' secrets
   directory with `--automation-secrets-dir`;
 - the controller gives each runner the paths of one task only (workload

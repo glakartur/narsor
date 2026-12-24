@@ -619,12 +619,11 @@ fn refuse_unaccepted_set_secrets(
         return Ok(());
     }
     Err(ControllerError::failure(format!(
-        "a catalog set asks for secrets of {} that you have not accepted yet:\n  {}\nRun \
-         `narsor-cli image check --runtime {} --force`, or use Check now in the TUI or the web \
-         UI, and read the changes: this accepts them. Then build again",
+        "a catalog set asks for secrets of {} that you have not accepted yet:\n  {}\nUse \
+         Check now in the TUI or the web UI, and read the changes: this accepts them. Then build \
+         again",
         definition.kind.definition_name(),
-        unaccepted.join("\n  "),
-        definition.kind
+        unaccepted.join("\n  ")
     )))
 }
 

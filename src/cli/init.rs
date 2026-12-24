@@ -9,7 +9,7 @@ use std::{
 };
 
 use clap::{Args, ValueEnum};
-use narsor_shared::catalog_paths::OLD_RUNTIME_FILES;
+use narsor_catalog_client::{ExampleReport, OwnerFolder};
 use serde_yaml::{Mapping, Value};
 
 use crate::{
@@ -46,63 +46,6 @@ type DockerCheck<'a> = &'a dyn Fn(ContainerEngine) -> std::result::Result<String
 
 /// The secret the example task image gives Claude Code its token from.
 const CLAUDE_TOKEN_SECRET: &str = "claude-token";
-
-/// The example catalogue's runtime files (docs/user/local-docker.md), by
-/// their name in the runtime directory.
-const EXAMPLE_RUNTIMES: [(&str, &str); 2] = [
-    (
-        RUNNER_FILE,
-        include_str!("../../examples/catalog/runtime/runtime-runner.yaml"),
-    ),
-    (
-        "runtime-automation.yaml",
-        include_str!("../../examples/catalog/runtime/runtime-automation.yaml"),
-    ),
-];
-
-/// The file of the runtime of tasks.
-const RUNNER_FILE: &str = "runtime-runner.yaml";
-
-/// The files of the example's components, by their path in the runtime
-/// directory.
-const EXAMPLE_COMPONENTS: &[(&str, &str)] = &[
-    (
-        "components/base-tools/component.yaml",
-        include_str!("../../examples/catalog/runtime/components/base-tools/component.yaml"),
-    ),
-    (
-        "components/base-tools/install.sh",
-        include_str!("../../examples/catalog/runtime/components/base-tools/install.sh"),
-    ),
-    (
-        "components/claude-code/component.yaml",
-        include_str!("../../examples/catalog/runtime/components/claude-code/component.yaml"),
-    ),
-    (
-        "components/claude-code/install.sh",
-        include_str!("../../examples/catalog/runtime/components/claude-code/install.sh"),
-    ),
-    (
-        "components/claude-code/version.sh",
-        include_str!("../../examples/catalog/runtime/components/claude-code/version.sh"),
-    ),
-    (
-        "components/glab/component.yaml",
-        include_str!("../../examples/catalog/runtime/components/glab/component.yaml"),
-    ),
-    (
-        "components/glab/install.sh",
-        include_str!("../../examples/catalog/runtime/components/glab/install.sh"),
-    ),
-    (
-        "components/glab/version.sh",
-        include_str!("../../examples/catalog/runtime/components/glab/version.sh"),
-    ),
-];
-
-/// The component `init` writes but does not list: it needs a token a new
-/// installation does not have, and a task refuses to start without it.
-const EXAMPLE_OPTIONAL_COMPONENT: &str = "  - glab\n";
 
 fn role_name(role: InitRole) -> &'static str {
     match role {
@@ -227,8 +170,8 @@ fn run_with(
     let mut config = Value::Mapping(Mapping::new());
     set_root_paths(&mut config, &data_dir)?;
     let parsed = validate_config(&target, &config)?.1;
-    // Docker mode needs its task image in the catalogue the file in force
-    // names: the existing one when it is kept.
+    // Docker mode needs its task image in the owner's folder that the file
+    // in force names: the existing one when it is kept.
     let docker_catalog = match local_mode {
         LocalWorkMode::Docker => {
             let mapping = config
@@ -236,10 +179,7 @@ fn run_with(
                 .expect("configuration mapping checked");
             insert_text(mapping, SettingKey::LocalMode, "docker");
             insert_text(mapping, SettingKey::LocalEngine, engine.as_str());
-            Some(resolved_directory(
-                existing.as_ref().unwrap_or(&parsed),
-                SettingKey::CatalogDir,
-            )?)
+            Some(owner_folder(existing.as_ref().unwrap_or(&parsed))?)
         }
         // Process mode only with the consent; its description is the risk comment.
         LocalWorkMode::Process if role == InitRole::Server => {
@@ -289,8 +229,8 @@ fn run_with(
              narsor-cli auth login --server <URL>"
         );
     }
-    if let Some((runtime, written)) = &task_image {
-        print_docker_steps(runtime, *written);
+    if let Some(example) = &task_image {
+        print_docker_steps(example);
     }
     Ok(())
 }
@@ -507,85 +447,40 @@ fn controller_docker_check(engine: ContainerEngine) -> std::result::Result<Strin
     }
 }
 
-/// The runtime file `init` writes from `example`: without the component
-/// that needs a token beyond Claude Code's.
-fn initial_runtime(example: &str) -> String {
-    example.replace(EXAMPLE_OPTIONAL_COMPONENT, "").replacen(
-        ": copy this directory, with components/, to\n# {catalog}/runtime/.",
-        ", written by `narsor-cli init` from the example\n# catalogue.",
-        1,
-    )
+/// Writes the example catalogue into `catalog` when it has no runtime file.
+fn write_runtimes(catalog: &Path) -> Result<ExampleReport> {
+    let report = OwnerFolder::new(catalog)
+        .create_example()
+        .map_err(|error| CliError::failure(error.to_string()))?;
+    for path in &report.kept {
+        println!("Left unchanged: {}/{path}", report.folder);
+    }
+    Ok(report)
 }
 
-/// The runtime directory of the catalogue. The client binaries do not
-/// link the store, so this repeats `CatalogPaths::runtime_dir` of
-/// `narsor-store` (a test keeps the two equal).
-fn runtime_dir(catalog: &Path) -> PathBuf {
-    catalog.join("runtime")
-}
-
-/// A runtime file `catalog` already has, also one of an older version.
-fn existing_runtime_file(catalog: &Path) -> Result<Option<PathBuf>> {
-    let names = OLD_RUNTIME_FILES
-        .into_iter()
-        .chain(EXAMPLE_RUNTIMES.iter().map(|(name, _)| *name));
-    for file in names.map(|name| runtime_dir(catalog).join(name)) {
-        if path_exists(&file)? {
-            return Ok(Some(file));
-        }
-    }
-    Ok(None)
-}
-
-/// Writes both runtime files and the example's components into
-/// `catalog/runtime/` when the catalogue has no runtime file. Returns the
-/// file of the tasks' runtime, or the existing file, and whether it was
-/// written now. An existing file is never replaced.
-fn write_runtimes(catalog: &Path) -> Result<(PathBuf, bool)> {
-    if let Some(existing) = existing_runtime_file(catalog)? {
-        return Ok((existing, false));
-    }
-    let runtime_dir = runtime_dir(catalog);
-    for (path, text) in EXAMPLE_COMPONENTS {
-        let target = runtime_dir.join(path);
-        if path_exists(&target)? {
-            println!("Left unchanged: {}", target.display());
-        } else {
-            write_new_atomic(&target, text.as_bytes(), 0o644)?;
-        }
-    }
-    for (name, example) in EXAMPLE_RUNTIMES {
-        write_new_atomic(
-            &runtime_dir.join(name),
-            initial_runtime(example).as_bytes(),
-            0o644,
-        )?;
-    }
-    Ok((runtime_dir.join(RUNNER_FILE), true))
-}
-
-fn print_docker_steps(runtime: &Path, runtime_written: bool) {
-    if runtime_written {
-        println!("Runtime of tasks: {}", runtime.display());
-    } else {
+fn print_docker_steps(example: &ExampleReport) {
+    if example.written.is_empty() {
         println!(
             "Existing runtime file left unchanged: {}",
-            runtime.display()
+            example.runtime_file
         );
+    } else {
+        println!("Runtime of tasks: {}", example.runtime_file);
     }
-    if OLD_RUNTIME_FILES.iter().any(|name| runtime.ends_with(name)) {
+    if example.has_old_format {
         println!(
             "It has the format of an older Narsor, which is not read any more: \
-             `narsor-cli image check` says how to move it."
+             `narsor-cli catalog diff` says how to move it."
         );
     }
     println!("\nNext steps for the docker work mode:");
     println!("  1. claude setup-token   (prints a long-lived token; save it to a file)");
     println!("  2. narsor-cli secret set {CLAUDE_TOKEN_SECRET} --runtime runner < token-file");
     println!(
-        "  3. Add the components your tasks need to {RUNNER_FILE}, and those of your automations \
-         to runtime-automation.yaml"
+        "  3. Add the components your tasks need to runtime-runner.yaml, and those of your \
+         automations to runtime-automation.yaml"
     );
+    println!("  4. narsor-cli catalog approve   (no task sees the catalogue before that)");
     println!("See docs/user/local-docker.md.");
 }
 
@@ -1485,6 +1380,16 @@ fn configure_server(
 
 /// A server directory as the server will use it: a relative value is joined
 /// to `global.root`, the way configuration resolution does it.
+/// The folder of `client.catalog`, which is that of `server.catalog` when
+/// the file does not set it.
+fn owner_folder(parsed: &config::FileValues) -> Result<PathBuf> {
+    let setting = match effective_setting(parsed, SettingKey::ClientCatalog)? {
+        Some(_) => SettingKey::ClientCatalog,
+        None => SettingKey::CatalogDir,
+    };
+    resolved_directory(parsed, setting)
+}
+
 fn resolved_directory(parsed: &config::FileValues, setting: SettingKey) -> Result<PathBuf> {
     let path_of = |setting: SettingKey| -> Result<PathBuf> {
         Ok(effective_setting(parsed, setting)?
@@ -2381,7 +2286,7 @@ mod tests {
                         .runtime_file(kind),
                 )
                 .unwrap();
-                assert!(text.contains("written by `narsor-cli init`"), "{text}");
+                assert!(text.contains("written by Narsor"), "{text}");
             }
             assert!(
                 catalog
@@ -2394,8 +2299,6 @@ mod tests {
 
     #[test]
     fn rerun_keeps_the_configuration_and_an_existing_task_image() {
-        let layout = narsor_engine::persistence::paths::CatalogPaths::new("/c");
-        assert_eq!(runtime_dir(Path::new("/c")), layout.runtime_dir());
         for existing in ["runtime/runtime-runner.yaml", "runtime/runtime.yml"] {
             let install = Installation::new("rerun");
             // The catalogue the existing file names, not the default one.

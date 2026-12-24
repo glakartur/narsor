@@ -28,7 +28,8 @@ use std::path::{Path, PathBuf};
 
 /// The controller's own directory below the state root and below the work
 /// root.
-pub const CONTROLLER_DIR: &str = "narsor-controller-local";
+pub use narsor_shared::task_secrets::LOCAL_CONTROLLER_DIR as CONTROLLER_DIR;
+use narsor_shared::task_secrets::TOKEN_STORE_DIR;
 
 /// `root` made absolute against the current directory, once: container
 /// mounts and workdirs need absolute host paths. An absolute root, or one
@@ -79,7 +80,7 @@ impl ControllerStatePaths {
 
     /// `secrets/`: the token store (KTD10).
     pub fn secrets_dir(&self) -> PathBuf {
-        self.dir.join("secrets")
+        self.dir.join(TOKEN_STORE_DIR)
     }
 
     /// `images/`: per sealed image definition hash, the cache entry an older

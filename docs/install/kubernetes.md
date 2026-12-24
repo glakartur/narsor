@@ -526,11 +526,10 @@ The user configures the instance as
 `kubectl` access to their namespace). The chart does not create the task
 Secret `narsor-task-secrets`: the user creates it with the secrets their
 tasks need (see [Secrets](../user/catalogue.md#secrets)). The instance has
-no task image: tasks wait until the user publishes one with
-`narsor-cli image build --runtime runner --push <registry-prefix>` (see
-[The runtime images](../user/task-image.md)). Automations need
-`--runtime automation` too. The user needs a registry that
-the cluster can pull from.
+no task image: tasks wait until the user approves a catalogue with
+[`narsor-cli catalog approve`](../user/cli.md#catalog), which builds the
+images of tasks and automations. The user needs a registry that
+the cluster can pull from, set as `client.image.registry`.
 
 The platform is installed. Day-to-day work (more users, `doctor`,
 upgrades, removal) is in the [`narsor-admin` reference](../operations/narsor-admin.md).

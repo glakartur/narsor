@@ -1,0 +1,636 @@
+//! The text `narsor-cli catalog …` prints: pure functions of what the
+//! catalogue client returns.
+//!
+//! Every text of a catalogue, of git or of a server arrives as a
+//! [`Shown`](narsor_catalog_client::Shown) and is printed as it is. A line of
+//! a file is always indented behind a sign, so that no file can look like a
+//! question of this program.
+
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
+
+use chrono::{DateTime, Utc};
+use narsor_catalog_client::{
+    BaseView, Change, Conflict, ConsentKind, ExampleReport, FileDifference, FolderNote,
+    ItemDifference, JobResult, LineKind, MergeReport, Overview, ProblemView, Proposal,
+    RestorePreview, SecretNeed, Shown, ShownLine, SourceDifferences, UnsentView, UpstreamView,
+    Waiting,
+};
+
+/// The equal lines that are shown around a changed one.
+const CONTEXT: usize = 3;
+
+fn time(at: DateTime<Utc>) -> String {
+    at.format("%Y-%m-%d %H:%M UTC").to_string()
+}
+
+/// The instance, the folder and its base: they stand above everything that
+/// the owner confirms.
+pub fn header(overview: &Overview) -> String {
+    let active = match &overview.active {
+        Some(version) => format!(
+            "version {} of {} ({})",
+            version.number,
+            time(version.activated_at),
+            version.digest
+        ),
+        None => "no approved catalogue yet".to_string(),
+    };
+    let folder = if overview.has_folder {
+        overview.folder.to_string()
+    } else {
+        format!("{} (does not exist)", overview.folder)
+    };
+    let base = if overview.new_address.is_some() {
+        "not read before you accept the new address".to_string()
+    } else {
+        match &overview.base {
+            BaseView::None => "none: this folder was not approved or downloaded here".to_string(),
+            BaseView::Current { number } => format!("version {number}, the active one"),
+            BaseView::Newer { number } => {
+                format!("version {number}; another computer approved a newer one")
+            }
+            BaseView::OtherHistory { number } => format!(
+                "version {number}, which the server does not know: it has an older or another \
+                 history"
+            ),
+        }
+    };
+    format!(
+        "Instance:      {}\nAddress:       {}\nActive:        {active}\nFolder:        {folder}\n\
+         Based on:      {base}\n",
+        overview.instance, overview.address
+    )
+}
+
+/// The two addresses of an instance that moved (S7).
+pub fn new_address(overview: &Overview) -> String {
+    match &overview.new_address {
+        Some(address) => format!(
+            "\nThis computer knows the instance under another address:\n  known: {}\n  now:   {}\n\
+             Accept the new address only when you know why it changed.\n",
+            address.known, address.now
+        ),
+        None => String::new(),
+    }
+}
+
+/// What a folder that does not exist, or is empty, needs.
+pub fn no_folder(overview: &Overview) -> String {
+    let download = if overview.active.is_some() {
+        " It also offers to download the approved one."
+    } else {
+        ""
+    };
+    format!(
+        "\nThere is no catalogue in the folder. `narsor-cli catalog approve` offers an \
+         example.{download}\n"
+    )
+}
+
+/// `catalog status`: what waits, without the texts of the files.
+pub fn status(overview: &Overview) -> String {
+    let mut out = String::new();
+    if let Some(unsent) = &overview.unsent {
+        out.push_str(&unsent_lines(unsent));
+        out.push_str("  `narsor-cli catalog approve` offers to send or to discard it.\n");
+    }
+    for conflict in &overview.conflicts {
+        let _ = writeln!(out, "\nConflict: {}", conflict.item);
+    }
+    if !overview.conflicts.is_empty() {
+        out.push_str("  `narsor-cli catalog diff` shows the texts of each side.\n");
+    }
+    if let Some(proposal) = &overview.proposal {
+        out.push_str("\nChanges without an approval:\n");
+        let mut is_empty = true;
+        for source in &proposal.sources {
+            for item in &source.items {
+                is_empty = false;
+                let _ = writeln!(
+                    out,
+                    "  {} {} ({})",
+                    sign(item.change),
+                    item.item,
+                    source.label
+                );
+            }
+        }
+        for image in proposal.images.iter() {
+            if let Some(reason) = &image.build {
+                is_empty = false;
+                let _ = writeln!(out, "  new image for {}: {reason}", image.runtime);
+            }
+        }
+        if is_empty {
+            out.push_str("  none\n");
+        }
+        out.push_str(&upstream(&proposal.upstream));
+        if !proposal.waiting.is_empty() {
+            out.push_str("\nWaits for your consent:\n");
+            for waiting in &proposal.waiting {
+                let _ = writeln!(out, "  {}", waiting_line(waiting));
+            }
+            out.push_str("  `narsor-cli catalog check` shows the complete texts and asks.\n");
+        }
+        out.push_str(&secrets(&proposal.secrets));
+        out.push_str(&unused(proposal));
+        out.push_str(&problems(&proposal.problems));
+    }
+    out.push_str(&last_check(overview));
+    out.push_str(&left_out(overview));
+    out
+}
+
+/// What an approval would do, with the complete texts. `with_consent`: the
+/// owner is asked about it next, so everything the consent covers is here.
+pub fn proposal(overview: &Overview, proposal: &Proposal, with_consent: bool) -> String {
+    let needed: Vec<&Waiting> = proposal
+        .waiting
+        .iter()
+        .filter(|waiting| waiting.blocks_approval)
+        .collect();
+    let shown_below: BTreeSet<&Shown> = needed
+        .iter()
+        .filter(|_| with_consent)
+        .map(|waiting| &waiting.item)
+        .collect();
+    let mut out = sources(&proposal.sources, &shown_below);
+    if !proposal.images.is_empty() {
+        out.push_str("\nImages:\n");
+        for image in &proposal.images {
+            let _ = match &image.build {
+                Some(reason) => writeln!(out, "  {}: a new image: {reason}", image.runtime),
+                None => writeln!(out, "  {}: the approved image stays", image.runtime),
+            };
+        }
+    }
+    out.push_str(&upstream(&proposal.upstream));
+    if with_consent {
+        for waiting in &needed {
+            out.push_str(&consent(waiting));
+        }
+    }
+    let others: Vec<&Waiting> = proposal
+        .waiting
+        .iter()
+        .filter(|waiting| !(with_consent && waiting.blocks_approval))
+        .collect();
+    if !others.is_empty() {
+        out.push_str("\nWaits for your consent:\n");
+        for waiting in others {
+            let _ = writeln!(out, "  {}", waiting_line(waiting));
+        }
+    }
+    out.push_str(&secrets(&proposal.secrets));
+    out.push_str(&unused(proposal));
+    out.push_str(&left_out(overview));
+    out.push_str(&problems(&proposal.problems));
+    out
+}
+
+/// The reasons against an approval.
+pub fn blockers(proposal: &Proposal) -> String {
+    let mut out = String::new();
+    if !proposal.blockers.is_empty() {
+        out.push_str("\nAn approval is not possible now:\n");
+        for blocker in &proposal.blockers {
+            let _ = writeln!(out, "  - {blocker}");
+        }
+    }
+    out
+}
+
+/// Everything that the consent to `waiting` covers.
+pub fn consent(waiting: &Waiting) -> String {
+    let mut out = match waiting.kind {
+        ConsentKind::RunScripts => format!(
+            "\nYour consent for {} ({}): its `version` script runs on this computer with your \
+             rights, and its `install` script runs in the image build. All its files:\n",
+            waiting.item, waiting.source
+        ),
+        ConsentKind::FetchRepository => format!(
+            "\nYour consent for {}: git connects to this repository with your own access:\n",
+            waiting.source
+        ),
+    };
+    for text in &waiting.texts {
+        let _ = writeln!(out, "  {}:", text.name);
+        out.push_str(&complete(&text.text));
+    }
+    out
+}
+
+fn waiting_line(waiting: &Waiting) -> String {
+    match waiting.kind {
+        ConsentKind::RunScripts => format!("the scripts of {} ({})", waiting.item, waiting.source),
+        ConsentKind::FetchRepository => format!("a fetch of {}", waiting.source),
+    }
+}
+
+/// A finished version that was not sent (S4).
+pub fn unsent(view: &UnsentView) -> String {
+    let mut out = unsent_lines(view);
+    if view.refusal.is_none() {
+        out.push_str(&sources(&view.sources, &BTreeSet::new()));
+    }
+    out
+}
+
+fn unsent_lines(view: &UnsentView) -> String {
+    let base = match view.base {
+        Some(number) => format!("version {number}"),
+        None => "no approved catalogue".to_string(),
+    };
+    let mut out = format!(
+        "\nAn approved version of {} was built and not sent. It was approved against {base}.\n",
+        time(view.built_at)
+    );
+    if let Some(refusal) = &view.refusal {
+        let _ = writeln!(out, "  It can only be discarded: {refusal}");
+    } else if view.folder_differs {
+        out.push_str(
+            "  Your folder changed after that. A send takes the version you approved, not the \
+             present files.\n",
+        );
+    }
+    out
+}
+
+/// The three texts of each file of the open conflicts (S2).
+pub fn conflicts(conflicts: &[Conflict]) -> String {
+    let mut out = String::new();
+    for conflict in conflicts {
+        let _ = writeln!(
+            out,
+            "\nConflict: {} changed here and on another computer",
+            conflict.item
+        );
+        for file in &conflict.files {
+            let _ = writeln!(out, "  {}", file.path);
+            for (side, text) in [
+                ("before both changes", &file.base),
+                ("your folder", &file.own),
+                ("the active version", &file.other),
+            ] {
+                match text {
+                    Some(text) => {
+                        let _ = writeln!(out, "  {side}:");
+                        out.push_str(&complete(text));
+                    }
+                    None => {
+                        let _ = writeln!(out, "  {side}: no file");
+                    }
+                }
+            }
+        }
+        let _ = writeln!(
+            out,
+            "  Edit your file until it is what you want, then: narsor-cli catalog resolve '{}'",
+            conflict.item
+        );
+    }
+    out
+}
+
+pub fn restore(preview: &RestorePreview) -> String {
+    let mut out = format!(
+        "\nThe content of version {} of {} becomes active again, as a new version, with its \
+         images. Your folder does not change.\n",
+        preview.previous.number,
+        time(preview.previous.activated_at)
+    );
+    out.push_str(&sources(&preview.sources, &BTreeSet::new()));
+    out
+}
+
+pub fn merged(report: &MergeReport) -> String {
+    let mut out = String::new();
+    for path in &report.written {
+        let _ = writeln!(out, "  written: {path}");
+    }
+    for path in &report.removed {
+        let _ = writeln!(out, "  removed: {path}");
+    }
+    if report.written.is_empty() && report.removed.is_empty() {
+        out.push_str("  no file changed\n");
+    }
+    for item in &report.conflicts {
+        let _ = writeln!(out, "  conflict, not changed: {item}");
+    }
+    out
+}
+
+pub fn example(report: &ExampleReport) -> String {
+    let mut out = String::new();
+    if report.written.is_empty() {
+        let _ = writeln!(
+            out,
+            "Nothing was written: the folder already has {}",
+            report.runtime_file
+        );
+    } else {
+        let _ = writeln!(out, "The example is in {}:", report.folder);
+        for path in &report.written {
+            let _ = writeln!(out, "  written: {path}");
+        }
+        for path in &report.kept {
+            let _ = writeln!(out, "  kept as it was: {path}");
+        }
+    }
+    out.push_str(
+        "Next: change it to what your tasks need, then approve it with `narsor-cli catalog \
+         approve`. The instance uses nothing of the folder before that.\n",
+    );
+    out
+}
+
+/// How an approval ended.
+pub fn job_result(result: &JobResult) -> String {
+    match result {
+        JobResult::Approved { version } => format!("Version {} is active.", version.number),
+        JobResult::Superseded { version, active } => format!(
+            "Version {} was active, and version {} is active now: another computer approved it.",
+            version.number, active.number
+        ),
+        JobResult::Cancelled => "The approval was cancelled. Nothing was sent.".to_string(),
+        JobResult::Failed {
+            message,
+            problems: found,
+            is_kept,
+        } => {
+            let mut out = format!("The approval failed: {message}\n");
+            out.push_str(&problems(found));
+            out.push_str("The previous version stays active.");
+            if *is_kept {
+                out.push_str(
+                    " The finished version is kept: `narsor-cli catalog approve` offers to send \
+                     it again.",
+                );
+            }
+            out
+        }
+    }
+}
+
+/// The note at the creation of a task (R23).
+pub fn folder_note(note: &FolderNote) -> String {
+    match note {
+        FolderNote::NotApproved => "Note: the instance has no approved catalogue, so this task \
+             uses nothing of your folder. Approve it with `narsor-cli catalog approve`."
+            .to_string(),
+        FolderNote::Changed { items } => {
+            let names: Vec<&str> = items.iter().take(3).map(Shown::as_str).collect();
+            let more = match items.len() - names.len() {
+                0 => String::new(),
+                more => format!(" and {more} more"),
+            };
+            format!(
+                "Note: your folder has changes without an approval ({}{more}). This task uses \
+                 the approved catalogue. See `narsor-cli catalog diff`.",
+                names.join(", ")
+            )
+        }
+    }
+}
+
+fn sign(change: Change) -> char {
+    match change {
+        Change::Added => '+',
+        Change::Changed => '~',
+        Change::Removed => '-',
+    }
+}
+
+fn change_word(change: Change) -> &'static str {
+    match change {
+        Change::Added => "new",
+        Change::Changed => "changed",
+        Change::Removed => "removed",
+    }
+}
+
+fn sources(sources: &[SourceDifferences], shown_below: &BTreeSet<&Shown>) -> String {
+    let mut out = String::new();
+    for source in sources {
+        let left_out = if source.is_selected {
+            ""
+        } else {
+            " (left out)"
+        };
+        let _ = writeln!(out, "\n== {}{left_out}", source.label);
+        if let Some(commit) = &source.commit {
+            let or_none = |commit: &Option<Shown>| match commit {
+                Some(commit) => commit.to_string(),
+                None => "none".to_string(),
+            };
+            let (before, after) = (or_none(&commit.before), or_none(&commit.after));
+            let _ = writeln!(out, "commit: {before} -> {after}");
+        }
+        if source.items.is_empty() {
+            out.push_str("no change\n");
+        }
+        for item in &source.items {
+            out.push_str(&item_text(item, shown_below.contains(&item.item)));
+        }
+    }
+    out
+}
+
+fn item_text(item: &ItemDifference, is_shown_below: bool) -> String {
+    let mut out = format!("{} {}\n", change_word(item.change), item.item);
+    for warning in &item.warnings {
+        let _ = writeln!(out, "  Warning: {warning}");
+    }
+    for secret in &item.secrets {
+        let or_no = |how: &Option<Shown>| match how {
+            Some(how) => how.to_string(),
+            None => "not given".to_string(),
+        };
+        let _ = writeln!(
+            out,
+            "  secret {}: {} -> {}",
+            secret.name,
+            or_no(&secret.before),
+            or_no(&secret.after)
+        );
+    }
+    for file in &item.files {
+        out.push_str(&file_text(file, is_shown_below));
+    }
+    out
+}
+
+fn file_text(file: &FileDifference, is_shown_below: bool) -> String {
+    let mut out = format!("  {} {}", change_word(file.change), file.path);
+    if file.is_script {
+        out.push_str(" (script)");
+    }
+    match file.becomes_executable {
+        Some(true) => out.push_str(" (becomes executable)"),
+        Some(false) => out.push_str(" (no longer executable)"),
+        None => {}
+    }
+    out.push('\n');
+    if is_shown_below && file.change == Change::Added {
+        out.push_str("    the complete text is below, with your consent\n");
+        return out;
+    }
+    out.push_str(&with_context(&file.lines()));
+    out
+}
+
+/// The changed lines with some equal ones around them. What is not shown is
+/// counted.
+fn with_context(lines: &[ShownLine]) -> String {
+    let mut shown = vec![false; lines.len()];
+    for (at, _) in lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.kind != LineKind::Same)
+    {
+        let end = (at + CONTEXT + 1).min(lines.len());
+        shown[at.saturating_sub(CONTEXT)..end].fill(true);
+    }
+    let mut out = String::new();
+    let mut equal = 0;
+    let skipped = |out: &mut String, equal: &mut usize| {
+        if *equal > 0 {
+            let _ = writeln!(out, "    … {equal} equal lines");
+            *equal = 0;
+        }
+    };
+    for (line, is_shown) in lines.iter().zip(shown) {
+        if !is_shown {
+            equal += 1;
+            continue;
+        }
+        skipped(&mut out, &mut equal);
+        let sign = match line.kind {
+            LineKind::Same => ' ',
+            LineKind::Removed => '-',
+            LineKind::Added => '+',
+        };
+        let _ = writeln!(out, "    {sign} {}", line.text);
+    }
+    skipped(&mut out, &mut equal);
+    out
+}
+
+/// Every line of `text`.
+fn complete(text: &Shown) -> String {
+    text.as_str().lines().fold(String::new(), |mut out, line| {
+        let _ = writeln!(out, "    | {line}");
+        out
+    })
+}
+
+fn upstream(views: &[UpstreamView]) -> String {
+    let mut out = String::new();
+    for view in views {
+        if view.changes.is_empty() && view.unread.is_empty() {
+            continue;
+        }
+        let state = if view.is_selected {
+            ""
+        } else if view.is_skipped {
+            " (skipped)"
+        } else {
+            " (left out)"
+        };
+        let _ = writeln!(out, "\nNew versions for {}{state}:", view.choice);
+        for change in &view.changes {
+            let _ = writeln!(out, "  {change}");
+        }
+        for unread in &view.unread {
+            let _ = writeln!(out, "  not read: {unread}");
+        }
+    }
+    out
+}
+
+/// Each secret that needs a value, and where to store it (R12).
+fn secrets(needs: &[SecretNeed]) -> String {
+    let mut out = String::new();
+    if needs.is_empty() {
+        return out;
+    }
+    out.push_str("\nSecrets that need a value from you:\n");
+    for need in needs {
+        let items: Vec<&str> = need.items.iter().map(Shown::as_str).collect();
+        let state = if need.is_missing {
+            "has no value"
+        } else {
+            "is new; this computer cannot see whether it has a value"
+        };
+        let _ = writeln!(
+            out,
+            "  {} for {} ({}) {state}\n    store it: {}",
+            need.name,
+            need.runtime,
+            items.join(", "),
+            need.store
+        );
+    }
+    out
+}
+
+fn unused(proposal: &Proposal) -> String {
+    let mut out = String::new();
+    if !proposal.unused_components.is_empty() {
+        out.push_str("\nComponents that no runtime names, without an effect:\n");
+        for name in &proposal.unused_components {
+            let _ = writeln!(out, "  {name}");
+        }
+    }
+    out
+}
+
+fn problems(problems: &[ProblemView]) -> String {
+    let mut out = String::new();
+    if !problems.is_empty() {
+        out.push_str("\nProblems of the catalogue:\n");
+    }
+    for problem in problems {
+        let item = match &problem.item {
+            Some(item) => format!(", {item}"),
+            None => String::new(),
+        };
+        let reason = problem.reason.as_str().replace('\n', "\n    ");
+        let _ = writeln!(
+            out,
+            "  {} ({}{item}): {reason}",
+            problem.file, problem.source
+        );
+    }
+    out
+}
+
+fn last_check(overview: &Overview) -> String {
+    let Some(check) = &overview.last_check else {
+        return "\nNever checked for new versions: `narsor-cli catalog check`.\n".to_string();
+    };
+    let mut out = format!("\nLast check for new versions: {}\n", time(check.at));
+    out.push_str(&check_problems(&check.problems));
+    out
+}
+
+/// What a check could not do.
+pub fn check_problems(problems: &[Shown]) -> String {
+    problems.iter().fold(String::new(), |mut out, problem| {
+        let problem = problem.as_str().replace('\n', "\n    ");
+        let _ = writeln!(out, "  problem: {problem}");
+        out
+    })
+}
+
+fn left_out(overview: &Overview) -> String {
+    let mut out = String::new();
+    if !overview.left_out.is_empty() {
+        out.push_str("\nNot a part of the catalogue:\n");
+        for entry in &overview.left_out {
+            let _ = writeln!(out, "  {}: {}", entry.path, entry.reason);
+        }
+    }
+    out
+}

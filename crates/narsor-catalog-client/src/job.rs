@@ -31,6 +31,9 @@ pub struct JobView {
     pub step: JobStep,
     /// The end of the output.
     pub output: VecDeque<Shown>,
+    /// How many lines the output has had, with those that `output` dropped:
+    /// a client that prints each line once finds the new ones with it.
+    pub output_lines: u64,
     pub can_cancel: bool,
     /// Set with [`JobStep::Finished`].
     pub result: Option<JobResult>,
@@ -71,6 +74,7 @@ impl Job {
             view: watch::Sender::new(JobView {
                 step: JobStep::Images,
                 output: VecDeque::new(),
+                output_lines: 0,
                 can_cancel: true,
                 result: None,
             }),
@@ -95,6 +99,7 @@ impl Job {
                 view.output.pop_front();
             }
             view.output.push_back(Shown::line(line));
+            view.output_lines += 1;
         });
     }
 

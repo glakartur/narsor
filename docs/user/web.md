@@ -223,8 +223,7 @@ Changes are blocked while the connection is not live, as in the TUI.
 ### Catalog sets
 
 The **Catalog sets** page (`#/catalog-sets`) lists the
-[catalog sets](catalogue.md#catalog-sets) of the instance, as
-`narsor-cli catalog-set list` does: each set with its commit, its last update
+[catalog sets](catalogue.md#catalog-sets) of the instance: each set with its commit, its last update
 and its problems, then the problems of `catalog-sets.yaml`. **Update now** at
 the top asks the server to update all sets; the button on a set updates only
 that set. The server does not wait for the fetch: the page shows the set as

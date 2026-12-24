@@ -55,6 +55,7 @@ strip = "symbols"
 narsor-protocol = { path = "crates/narsor-protocol" }
 narsor-shared = { path = "crates/narsor-shared" }
 narsor-api-client = { path = "crates/narsor-api-client" }
+narsor-catalog-client = { path = "crates/narsor-catalog-client" }
 
 tokio = { version = "1", features = ["full"] }
 
@@ -112,7 +113,6 @@ narsor-controller-runtime = { path = "crates/narsor-controller-runtime" }
 narsor-engine = { path = "crates/narsor-engine" }
 narsor-exec = { path = "crates/narsor-exec" }
 narsor-catalog = { path = "crates/narsor-catalog" }
-narsor-catalog-client = { path = "crates/narsor-catalog-client" }
 narsor-docker = { path = "crates/narsor-docker" }
 narsor-model = { path = "crates/narsor-model" }
 narsor-store = { path = "crates/narsor-store" }

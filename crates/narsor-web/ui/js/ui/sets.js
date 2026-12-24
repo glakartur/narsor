@@ -1,5 +1,5 @@
-// The catalog sets page: the shared catalog sets of the instance, as
-// `narsor-cli catalog-set list` shows them (the commit of each copy, its
+// The catalog sets page: the shared catalog sets of the instance (the commit
+// of each copy, its
 // last update and its problems), "Update now" for all sets or one set (a git
 // fetch), and "Check now" (the server reads `catalog-sets.yaml` at once
 // instead of at its next check, every 15 minutes).

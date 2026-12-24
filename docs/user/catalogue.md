@@ -373,7 +373,7 @@ why it changed; the next connection then records the new key.
 
 | Git runs on | Recorded in | Forget a key |
 | --- | --- | --- |
-| The server, for a set fetch and for the branch list of a set repository | `{state}/narsor-server/catalog-sets/known_hosts`; on Kubernetes on the server volume | `narsor-cli catalog-set forget-host-key <host>` (owner) |
+| The server, for a set fetch and for the branch list of a set repository | `{state}/narsor-server/catalog-sets/known_hosts`; on Kubernetes on the server volume | `ssh-keygen -R <host> -f <the file>` on the computer of the server |
 | A task of a local controller in the Docker work mode | `{state_root}/narsor-controller-local/ssh/known_hosts` on the controller's computer | `narsor-cli ssh-host-key forget <host>` on that computer |
 | A task of a Kubernetes controller | `/var/lib/narsor-controller/ssh/known_hosts` on the controller's state volume `narsor-controller-state` | `kubectl -n <namespace> exec deploy/narsor-controller -- narsor-controller kubernetes ssh-host-key forget <host>` |
 | A task of a local controller in the process work mode | your own SSH setup: `~/.ssh/known_hosts`, your SSH config and agent | your own `ssh-keygen -R <host>` |
@@ -485,7 +485,7 @@ another repository. Problems are:
 | A listed path | Missing, outside the repository, in `.git`, a file where a folder is expected (or the reverse), a symbolic link in a copied folder. |
 | A limit | More than 1000 files or 20 MiB copied, a fetch step over 10 min, another git command over 120 s. |
 | The fetch | The host refuses the URL or the secret, the ref does not exist, the secret file is missing, the secret does not fit the URL. |
-| The SSH host key | The host shows another key than the recorded one. The problem names the host and `narsor-cli catalog-set forget-host-key <host>` (see [SSH host keys](#ssh-host-keys)). |
+| The SSH host key | The host shows another key than the recorded one. The problem names the host and the command that forgets the key (see [SSH host keys](#ssh-host-keys)). |
 
 ### Names
 
@@ -526,9 +526,8 @@ A task keeps the workflow and the repositories that the server found when
 it created the task.
 
 A set repository checks out in the folder of its workspace name, as every
-repository: `--repository code=team/api` is in `workspace/code/`. Set repositories are read-only. A write of a
-set repository (for example `narsor-cli repo add team/api` or
-`repo remove team/api`) is refused with HTTP 409 `repository_in_set`. Change
+repository: `--repository code=team/api` is in `workspace/code/`. Set repositories are read-only:
+`narsor-cli repo add team/api` and `repo remove team/api` are refused. Change
 the repository entry in the set repository.
 
 ### Updates and status
@@ -553,9 +552,8 @@ already uses a set workflow keeps the definition it sealed at creation.
 
 | Where | What |
 | --- | --- |
-| [`narsor-cli catalog-set list`](cli.md#catalog-set) | Each set: commit, last and next attempt, problems. |
-| [`narsor-cli catalog-set update [<prefix>]`](cli.md#catalog-set) | Get one set or all sets from git now (owner). |
-| [`narsor-cli catalog-set check`](cli.md#catalog-set) | Do the local check of `catalog-sets.yaml` now (owner). |
+| [`narsor-cli catalog status`](cli.md#catalog) | What of the sets waits for an approval, and the problems of the last check on your computer. |
+| [`narsor-cli catalog check`](cli.md#catalog) | Fetch the sets to your computer now, with your own git access. |
 | The **Catalog sets** page of the [browser interface](web.md#catalog-sets) | The same list, with **Update now** and **Check now**. |
 
 ### Secrets and credentials
@@ -603,12 +601,13 @@ components:
 | The folder must have a `component.yaml`. Without it, the check and the build stop with an error that names the set. | The set says how the component is installed and which secrets it needs. |
 | A new secret, or a new variable or file for it, needs your consent. | A set may not ask for a value without your knowledge. |
 
-Only a manual check gives the consent, and accepts a changed `version` script:
-`narsor-cli image check --runtime <runtime> --force` or **Check now**. An
-automatic check only warns (see
+In the terminal, `narsor-cli catalog approve` shows the new secret and the
+changed scripts, and asks (see [Consent](cli.md#consent)). In the TUI and the
+web, only **Check now** gives the consent; an automatic check only warns (see
 [Changes of catalog sets](task-image.md#changes-of-catalog-sets)).
 
-The component is read from `{catalog}/sets/team/components/glab/` of the
-catalogue on your computer (`server.catalog`), when a client checks or builds the image. Only a local
-server writes copies of the sets there: on a computer without a local
-server that fetches the set, the component is not found.
+`narsor-cli` fetches the set to your computer itself. The TUI and the web read
+the component from `{catalog}/sets/team/components/glab/` of the catalogue on
+your computer (`server.catalog`). Only a local server writes copies of the
+sets there: on a computer without a local server that fetches the set, they
+do not find the component.

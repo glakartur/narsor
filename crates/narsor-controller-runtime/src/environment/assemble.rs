@@ -292,8 +292,8 @@ fn base_image(
     };
     let Some(record) = record else {
         return Err(EnvironmentProblem::new(
-            "no task image is published, and this controller runs tasks in an image: build and \
-             publish one with `narsor-cli image build --runtime runner`",
+            "no task image is published, and this controller runs tasks in an image: approve \
+             a catalogue with a task image (`narsor-cli catalog approve`)",
         ));
     };
     if let TaskImageReference::Local { daemon_id, .. } = &record.image {
@@ -305,9 +305,9 @@ fn base_image(
             return Err(EnvironmentProblem::new(format!(
                 "the published task image is a local image of the Docker daemon {daemon_id}, \
                  which this controller cannot run: only a local controller of that daemon \
-                 can, and a Kubernetes controller cannot pull it. Push it to a registry with \
-                 `narsor-cli image build --runtime runner --push <registry-prefix>` (or, on a local Docker \
-                 controller, build it on its computer) and publish it"
+                 can, and a Kubernetes controller cannot pull it. Set \
+                 client.image.registry to a registry it can pull from (or, for a local Docker \
+                 controller, work on its computer), and run `narsor-cli catalog approve`"
             )));
         }
     }
@@ -331,7 +331,7 @@ fn base_image(
 fn user_mismatch(built: ImageUser, expected: ImageUser) -> String {
     format!(
         "the published task image was built for the user {built}, but this controller runs \
-         tasks as {expected}: build and publish it again with `narsor-cli image build --runtime runner`, \
+         tasks as {expected}: run `narsor-cli catalog approve`, \
          which builds for the user this controller reports"
     )
 }

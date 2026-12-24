@@ -235,7 +235,7 @@ impl CatalogueServer for Instance {
 
 /// Notes the components whose scripts it was allowed to run.
 #[derive(Default)]
-struct Engine {
+pub(crate) struct Engine {
     /// One entry for each build: the runtimes, and what may run.
     builds: Mutex<Vec<(Vec<RuntimeKind>, BTreeSet<String>)>>,
     checked: Mutex<Vec<BTreeSet<String>>>,
@@ -293,13 +293,13 @@ impl ImageEngine for Engine {
 }
 
 /// The git repository of the set `team`, reached under [`SET_URL`].
-struct SetRepository {
+pub(crate) struct SetRepository {
     dir: PathBuf,
     fetches: Mutex<usize>,
 }
 
 impl SetRepository {
-    fn new(root: &Path) -> Arc<Self> {
+    pub fn new(root: &Path) -> Arc<Self> {
         let dir = root.join("set");
         write(
             &dir,
@@ -328,7 +328,7 @@ impl SetRepository {
         git(&self.dir, &["commit", "--quiet", "-m", "next"]);
     }
 
-    fn fetches(&self) -> usize {
+    pub fn fetches(&self) -> usize {
         *self.fetches.lock().unwrap()
     }
 }
@@ -376,18 +376,18 @@ impl SetFetcher for LocalFetcher {
 }
 
 /// One computer of the owner.
-struct Computer {
-    folder: PathBuf,
+pub(crate) struct Computer {
+    pub folder: PathBuf,
     engine: Arc<Engine>,
-    client: CatalogueClient,
+    pub client: CatalogueClient,
 }
 
 impl Computer {
-    fn new(root: &Path, name: &str, server: Arc<dyn CatalogueServer>) -> Self {
+    pub fn new(root: &Path, name: &str, server: Arc<dyn CatalogueServer>) -> Self {
         Self::at(root, name, "https://narsor.example.com", server, None)
     }
 
-    fn at(
+    pub fn at(
         root: &Path,
         name: &str,
         address: &str,
@@ -409,6 +409,7 @@ impl Computer {
                     git: GitSetFetcher::for_local_tests(SetGitFiles::under(&git_files)),
                 })
             }),
+            local_secrets: None,
         });
         Self {
             folder: home.join("catalog"),
@@ -417,7 +418,7 @@ impl Computer {
         }
     }
 
-    fn write(&self, path: &str, text: &str) {
+    pub fn write(&self, path: &str, text: &str) {
         write(&self.folder, path, text);
     }
 
@@ -448,7 +449,7 @@ impl Computer {
         }
     }
 
-    fn builds(&self) -> usize {
+    pub fn builds(&self) -> usize {
         self.engine.builds.lock().unwrap().len()
     }
 }
@@ -482,7 +483,7 @@ fn refused(result: Result<impl std::fmt::Debug, Error>) -> String {
 
 /// The folder of an owner with the set `team`, its component in the runtime
 /// of tasks, and one own component.
-fn fill_with_set(computer: &Computer) {
+pub(crate) fn fill_with_set(computer: &Computer) {
     computer.write("README.md", "mine\n");
     computer.write("workflows/build.yaml", &workflow("build", 1));
     computer.write(

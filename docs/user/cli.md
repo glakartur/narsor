@@ -285,7 +285,7 @@ narsor-cli usage [--json]                          # reported Claude/Copilot lim
 narsor-cli task workflows                          # the catalogue: source, description, inputs
 narsor-cli task validate <path>                    # check a workflow file: its text is sent, every violation listed
 narsor-cli task capabilities                       # what this server offers
-narsor-cli task repo list | add <id> --remote <url> | remove <id>   # the control plane's repository registry
+narsor-cli task repo list | add <id> --remote <url> | remove <id>   # the same as `narsor-cli repo`
 
 # create
 narsor-cli task create implement-feature --input ticket=NAR-1 \
@@ -465,10 +465,13 @@ a definition say `repository: acme-api` instead of embedding a URL that changes
 whenever the hosting does.
 
 The registry is a directory of YAML files, one per repository:
-`{catalog}/repositories/{id}.yaml` (`server.catalog` defaults to the root). A
-catalogue without that directory is an empty registry, not an error. The
-commands go through the control plane, so `--server` selects the registry
-they change.
+`{catalog}/repositories/{id}.yaml`. A
+catalogue without that directory is an empty registry, not an error.
+
+| Command | Works on |
+| --- | --- |
+| `repo list`, `repo show` | The approved catalogue of the instance (`--server` selects it) |
+| `repo add`, `repo remove` | Your catalogue folder on this computer (`client.catalog`). The instance gets the change with the next [approval](#catalog). Without the folder they are refused. |
 
 The registry also lists the repositories of the
 [catalog sets](catalogue.md#catalog-sets) by their qualified id, for example
@@ -482,7 +485,9 @@ Registers a repository. `--remote` is required; `--name` defaults to the id and
 lands in, so it has to be usable as one, and the remote is checked with the
 workspace provisioner's own rules — a value starting with `-` (which `git`
 reads as an option) or using the `ext::` transport (which makes `git` run an
-arbitrary command) is refused here rather than halfway through a run.
+arbitrary command) is refused here rather than halfway through a run. A URL
+with a password or a token is refused too, because the file is a part of the catalogue:
+use a [git secret](catalogue.md#git-secrets).
 
 ```console
 $ narsor-cli repo add acme-api \
@@ -491,15 +496,16 @@ $ narsor-cli repo add acme-api \
       --provider github \
       --default-branch main \
       --description "The public API service."
-Registered repository 'acme-api' -> https://github.com/acme/api.git
+Registered repository 'acme-api' (https://github.com/acme/api.git) in /home/me/narsor.
+The instance does not have this change before an approval: `narsor-cli catalog approve`.
 
 $ narsor-cli repo add acme-api --remote https://github.com/acme/other.git
-Could not register the repository: repository 'acme-api' is already registered in '…/repositories/acme-api.yaml'
+repository 'acme-api' is already registered in '…/repositories/acme-api.yaml'
 ```
 
 #### `repo list`
 
-Every registered repository, ordered by id. An empty registry is not an error.
+Every approved repository, ordered by id. An empty registry is not an error.
 
 ```console
 $ narsor-cli repo list
@@ -530,7 +536,8 @@ repository is gone while it is still there.
 
 ```console
 $ narsor-cli repo remove acme-web
-Removed repository 'acme-web'.
+Removed repository 'acme-web' (git@gitlab.com:acme/web.git) in /home/me/narsor.
+The instance does not have this change before an approval: `narsor-cli catalog approve`.
 ```
 
 #### Resolution precedence
@@ -552,6 +559,7 @@ is resolved in this order:
 
 ```console
 $ narsor-cli repo add acme-api --remote git@git.example.com:team/api.git --default-branch main
+$ narsor-cli catalog approve
 $ narsor-cli run pipeline --input repository=acme-api   # clones git@git.example.com:team/api.git
 $ narsor-cli run pipeline --input repository=https://git.example.com/team/other.git   # raw remote
 ```
@@ -643,24 +651,105 @@ Without `NARSOR_OBSERVER_RUN`, `task decide` is a usage error (exit code
 Text that came from a script or a source (answer reasons, stderr) is
 printed without control characters.
 
-### `catalog-set`
+### `catalog`
 
-Shows the [catalog sets](catalogue.md#catalog-sets) of the instance and asks
-the server to update or check them. Only the installation's owner can use these
-commands.
+Compares your catalogue folder (`client.catalog`) with the approved catalogue
+of the instance, and approves changes. The instance uses only the approved
+catalogue. Only the installation's owner can use these commands.
 
-| Command | What it does |
-|---|---|
-| `catalog-set list [--json]` | One block per set: prefix, name, description, URL and ref, commit (12 characters), last update, next attempt and problems. Then the problems of `catalog-sets.yaml`. A set that was never fetched shows "never updated". With `--json`, the server's whole answer. |
-| `catalog-set update [<PREFIX>] [--no-wait]` | Asks for an update of one set, or of all sets without a prefix. It waits until the update ends (at most 10 minutes) and prints the result. It exits with a non-zero code when a requested set has a problem from this update (an older problem does not count), and when the update has not ended after 10 minutes. `--no-wait` returns at once. An unknown prefix is refused with its name. |
-| `catalog-set check` | Asks the server to read `catalog-sets.yaml` now instead of at its next check (every 15 minutes). The server gets only a due set from git, for example a new set or a set whose registration changed. It does not wait for the check. |
-| `catalog-set forget-host-key <HOST>` | Makes the server forget the SSH host key it recorded for `HOST` (`host`, or `'[host]:port'` for a port other than 22), so the next update records the key the host has now. Use it only when you know why the key changed. See [SSH host keys](catalogue.md#ssh-host-keys). |
+```mermaid
+flowchart LR
+    folder["your folder"] --> diff["differences,<br/>validation"]
+    sets["catalog sets<br/>(check, approve --sets)"] --> diff
+    diff --> ask["one question"]
+    ask -- "yes" --> build["builds the images<br/>that changed"]
+    build --> active["the new version<br/>is active"]
+    class folder,sets ext
+    class diff,ask,build narsor
+    class active focal
+    classDef narsor fill:#c7d2fe,stroke:#3730a3,color:#111827
+    classDef focal fill:#fde68a,stroke:#ea580c,color:#111827
+    classDef ext fill:#e5e7eb,stroke:#6b7280,color:#111827
+```
+
+| Command | What it does | Terminal |
+| --- | --- | --- |
+| `catalog status` | Shows the instance, the folder, the version the folder is based on, and what waits: changes, conflicts, consents, secrets without a value, an approved version that was not sent. | no |
+| `catalog diff [--without PART]` | Shows the same differences as `approve`, with the texts of the files. Changes nothing. | no |
+| `catalog check` | Fetches the [catalog sets](catalogue.md#catalog-sets) with your own git access, and looks for new versions of tools and base images. In a terminal it asks for each [consent](#consent). | asks only in one |
+| `catalog approve [--sets] [--without PART]` | Shows the differences, asks once, builds the images that changed, and activates everything together. It fetches the catalog sets only with `--sets`. | necessary |
+| `catalog download` | Brings the approved catalogue into your folder, and creates the folder when it does not exist. Your own changes stay. | no |
+| `catalog resolve <ITEM>` | Closes a [conflict](#two-computers): your file, as it is now, is the one to approve. | no |
+| `catalog restore` | Shows what the previous version changes, asks, and activates it again as a new version. Your folder does not change. | necessary |
+
+There is no option that answers the question of `approve` or `restore`.
+
+`--without PART` leaves out one part, and can be given more than once:
+
+| `PART` | Left out |
+| --- | --- |
+| `own` | Your folder |
+| the prefix of a catalog set, such as `team` | That set with its registration |
+| `runtime-runner`, `runtime-automation` | New versions of tools and of the base for that image |
+
+A part that is left out stays as it is approved. At the question of
+`approve`, the answer `s` skips the new versions: they stay hidden until
+others come.
 
 ```console
-$ narsor-cli catalog-set list
-$ narsor-cli catalog-set update team
-$ narsor-cli catalog-set check
-$ narsor-cli catalog-set forget-host-key git.example.com
+$ narsor-cli catalog approve
+Instance:      d41fac05f55a46e790a9cf3c1d3c5ab2
+Address:       https://narsor.example.com
+Active:        version 4 of 2026-12-22 09:12 UTC (sha256:…)
+Folder:        /home/me/narsor
+Based on:      version 4, the active one
+
+== own folder
+changed workflow/build
+  changed workflows/build.yaml
+    - version: 1
+    + version: 2
+…
+Approve these changes? [y/N] y
+Version 5 is active.
+```
+
+What `approve` settles before that question:
+
+| Situation | What it offers |
+| --- | --- |
+| No catalogue in the folder | An example, or a download of the approved catalogue. Change the example, then approve it. |
+| An approved version that was built and not sent | Send, discard, or decide later. A send takes the version you approved, also when your folder changed after that. |
+| Another computer approved a newer version | A merge into your folder (see [Two computers](#two-computers)) |
+| The instance has another address than before | Shows both addresses. Accept the new one only when you know why it changed. |
+
+`narsor-cli run` and `task create` print a note when your folder has changes
+without an approval.
+
+#### Consent
+
+The scripts of a component run on your computer, and git connects to the
+repository of a catalog set with your access. Narsor asks before the first
+time, and again when the text changes:
+
+| Consent | Asked by |
+| --- | --- |
+| Git may fetch the repository of a set | `check`, `approve --sets`: one question for each set |
+| The scripts of a component may run | `check`: one question for each component. `approve`: a part of its one question, with the complete texts above it. |
+
+Without a terminal, `check` asks nothing: it leaves out what has no consent and names
+it.
+
+#### Two computers
+
+After another computer approved a version, `approve` offers a merge and
+`download` does it. A merge writes the items that only the other computer
+changed. An item that both changed is a conflict: no file changes, and no
+approval is possible. `catalog diff` shows the three texts. Edit your file,
+then close the conflict:
+
+```console
+$ narsor-cli catalog resolve workflow/build
 ```
 
 ### `secret set <NAME> --runtime <RUNTIME>`
@@ -688,28 +777,6 @@ so the next task start records the key the host has now. Use it only when
 you know why the key changed. See
 [SSH host keys](catalogue.md#ssh-host-keys).
 
-### `image`
-
-Checks, builds and publishes the images of the two runtimes, `runner` (the
-tasks) and `automation` (the automation scripts). Only the installation's
-owner can publish. See [The runtime images](task-image.md) for the check, the
-proposal and the publication.
-
-| Command | What it does | Exit code |
-| --- | --- | --- |
-| `image check [--force] [--runtime RUNTIME] [--definition FILE]` | Compares each runtime, or only `RUNTIME`, with its published image. Prints the changes, the warnings and the next step. Without `--force` it shows the last result when the last check is younger than `client.image.check_interval`. `--force` checks now and [accepts the changes of catalog sets](task-image.md#changes-of-catalog-sets). | `0` nothing to do, `3` a build or a publication waits, `1` a failure (also when the other runtime has a result) |
-| `image build --runtime RUNTIME [--push PREFIX] [--definition FILE]` | Builds the image for the controller of the instance, pushes it when the controller needs a registry image, and publishes it. For `runner`, then lists the stopped tasks that use the older runtime. `--push` pushes to `PREFIX` (also for a local target) and wins over the prefix of the last build and `client.image.registry`. | `0` built and published, `1` a failure (a build that was not published waits) |
-| `image publish --runtime RUNTIME` | Publishes a build that waits for publication. | `0` published or nothing waits, `1` a failure |
-| `image skip --runtime RUNTIME` | Hides the proposed versions until another value shows up. Works without a server. | `0` |
-
-`RUNTIME` is `runner` or `automation`. `--definition FILE` names another
-definition file, with its `components/` next to it (default
-`{catalog}/runtime/runtime-<RUNTIME>.yaml`); with `image check` it needs
-`--runtime`. `image check` and `image build` start
-`narsor-controller local image` from the directory of `narsor-cli`. An image
-build needs `docker`; a change that
-[needs no image build](task-image.md#changes-without-an-image-build) does not.
-
 ### `harness-profile edit --secret NAME [--namespace NS] [--context CTX] [--yes] [--trust-stored-profile]`
 
 Edits the Claude profile Secret `NAME` (`claude_profile_secret` of the
@@ -733,7 +800,7 @@ The exit codes are a contract for CI:
 | `0` | The command did what it was asked. |
 | `1` | A definition failed validation, an execution failed, an id is unknown, or the store could not be read. |
 | `2` | Incorrect usage: bad argument syntax, an unknown input, a missing required input. |
-| `3` | Only `image check`: a build or a publication of a runtime image waits. |
+| `3` | Only `catalog diff`: something waits for an approval. |
 
 The distinction is deliberate: **a failed workflow is code `1`** — the engine
 did exactly what it was asked, and the process ended in a terminal state that

@@ -49,8 +49,8 @@ use crate::domain::is_reference_name;
 
 /// Why scripts wait before the first publication of `runtime-automation`.
 pub(crate) const AUTOMATION_RUNTIME_MISSING: &str =
-    "runtime-automation is not published: automation scripts wait. Build and publish it with \
-     `narsor-cli image build --runtime automation`";
+    "runtime-automation is not published: automation scripts wait. Approve a \
+     catalogue with it: `narsor-cli catalog approve`";
 
 /// Why scripts wait for a worker that does not say what it has.
 const WORKER_TOO_OLD: &str = "the automation worker is older than this server and cannot get the \

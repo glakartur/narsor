@@ -62,7 +62,7 @@ The container gets the same options as on Docker (see
   runs by default. Without it SELinux on RHEL and Fedora denies the task
   storage mounts.
 
-The controller and `narsor-cli image build` must run as the same user:
+The controller and `narsor-cli` must run as the same user:
 rootless Podman keeps one image store per user. A `docker` command that is
 Podman's `podman-docker` shim is refused with `controller.local.engine:
 docker`; set `podman` instead.
@@ -100,15 +100,12 @@ The steps:
        mode: docker
    ```
 
-4. Build and publish the task image (see
-   [The runtime images: check, build and publish](task-image.md)):
+4. Approve the catalogue. This builds the images of the runtimes, also the one
+   of the [automations](automations.md) (see [`catalog`](cli.md#catalog)):
 
    ```console
-   $ narsor-cli image build --runtime runner
+   $ narsor-cli catalog approve
    ```
-
-   If you use [automations](automations.md), build and publish
-   `--runtime automation` too.
 
 5. Create a task as usual. Check the settings with
    `narsor-cli config show`.
@@ -203,12 +200,12 @@ secrets:
   - { name: db-password, env: DATABASE_PASSWORD }
 ```
 
-Add `test-database` to `runtime-runner.yaml`, store the value and publish.
+Add `test-database` to `runtime-runner.yaml`, store the value and approve.
 Such a change needs [no image build](task-image.md#changes-without-an-image-build):
 
 ```console
 $ narsor-cli secret set db-password --runtime runner     # paste it, then Ctrl-D
-$ narsor-cli image build --runtime runner
+$ narsor-cli catalog approve
 ```
 
 Every task that runs in an image then has the variable, in all workflows
@@ -318,8 +315,8 @@ image (for example, one created in the process mode) is refused by the
 Docker mode:
 
 ```text
-the docker work mode needs a task image, and this task has none: publish a
-task image (`narsor-cli image build --runtime runner`), then run
+the docker work mode needs a task image, and this task has none: approve a
+catalogue with a task image (`narsor-cli catalog approve`), then run
 `narsor-cli task refresh-env <task>`, or set controller.local.mode to 'process'
 ```
 

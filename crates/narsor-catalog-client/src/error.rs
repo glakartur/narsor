@@ -38,6 +38,16 @@ impl Error {
         Self::Refused(vec![Shown::line(reason)])
     }
 
+    /// The files that [`folder::apply`](crate::folder::apply) refused.
+    pub(crate) fn not_written(refused: Vec<(String, String)>) -> Self {
+        Self::Refused(
+            refused
+                .into_iter()
+                .map(|(path, reason)| Shown::line(format!("{path}: {reason}")))
+                .collect(),
+        )
+    }
+
     pub(crate) fn disk(error: impl ToString) -> Self {
         Self::Disk(Shown::line(error.to_string()))
     }

@@ -132,30 +132,33 @@ person without a code, see [The owner](../operations/server.md#the-owner).
 The server has no task image yet. A new task waits in the queue until you
 publish one. The controller on the VM runs tasks in its own Docker daemon,
 so an image that you build on your own computer goes through a registry
-that the VM's Docker can pull from. On your computer, with the frontend
-(the `frontend` role installs `narsor-controller` too), Docker and a
-`docker login` to that registry:
+that the VM's Docker can pull from. On your computer, with the frontend,
+Docker or Podman and a login to that registry, set the registry in the
+configuration file:
 
-```bash
-narsor-cli image build --runtime runner --push registry.example.com/team
+```yaml
+client:
+  image:
+    registry: registry.example.com/team
 ```
 
-`client.image.registry` saves the prefix for later builds. The definition,
-the check and the proposal are described in
+Then approve your catalogue. In an empty folder the command offers an example
+first:
+
+```bash
+narsor-cli catalog approve
+```
+
+The command is described in [`catalog`](../user/cli.md#catalog), the images in
 [The runtime images](../user/task-image.md).
 
 ## 5. Optional: run automations
 
 Automations of the catalogue need the observer worker, which is off by
 default. Turn it on as [The observer worker](../operations/observer-worker.md)
-describes. Then build and publish the image of their scripts, on your computer
-as in step 4:
-
-```bash
-narsor-cli image build --runtime automation --push registry.example.com/team
-```
-
-The scripts wait until this image is published and every secret of its
+describes. The scripts run in the image of `runtime-automation`: add that file to
+your catalogue and approve it as in step 4. The scripts wait until this image
+is published and every secret of its
 components has a value on the VM.
 
 ## 6. Connect your other computers

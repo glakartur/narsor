@@ -80,8 +80,13 @@ pub enum FetchError {
     #[error("the fetch was cancelled")]
     Cancelled,
     /// `ssh` refused the host key of the remote.
-    #[error("{}", host_key_text(.0))]
-    HostKey(HostKeyProblem),
+    #[error("{}", host_key_text(.problem, .known_hosts))]
+    HostKey {
+        /// What `ssh` reported.
+        problem: HostKeyProblem,
+        /// The file with the recorded keys.
+        known_hosts: PathBuf,
+    },
     /// The git host gave no access without a question, and a fetch in the
     /// background does not ask. The text is what git said.
     #[error(
@@ -95,24 +100,23 @@ pub enum FetchError {
     Failed(String),
 }
 
-/// The command that makes the server forget the recorded key of `host` and
-/// `port`, as a person types it.
-pub fn forget_host_key_command(host: &str, port: u16) -> String {
-    let pattern = host_pattern(host, port);
-    if pattern.starts_with('[') {
-        // A shell reads `[...]` as a file pattern.
-        format!("narsor-cli catalog-set forget-host-key '{pattern}'")
-    } else {
-        format!("narsor-cli catalog-set forget-host-key {pattern}")
-    }
+/// The command that removes the recorded key of `host` and `port` from
+/// `known_hosts`, as a person types it on the computer with that file.
+fn forget_host_key_command(host: &str, port: u16, known_hosts: &Path) -> String {
+    let quoted = |text: &str| format!("'{}'", text.replace('\'', r"'\''"));
+    format!(
+        "ssh-keygen -R {} -f {}",
+        quoted(&host_pattern(host, port)),
+        quoted(&known_hosts.to_string_lossy())
+    )
 }
 
-fn host_key_text(problem: &HostKeyProblem) -> String {
+fn host_key_text(problem: &HostKeyProblem, known_hosts: &Path) -> String {
     match problem {
         HostKeyProblem::Changed { host, port } => format!(
             "{problem}. If the key changed on purpose, forget the recorded key with `{}` and \
              update the set again",
-            forget_host_key_command(host, *port)
+            forget_host_key_command(host, *port, known_hosts)
         ),
         HostKeyProblem::Unknown { .. } => {
             format!("{problem}, and the server could not record it in its known-hosts file")
@@ -303,9 +307,13 @@ impl GitSetFetcher {
             &self.cancel,
         );
         let finished = ended_by_itself(ended, step, git.limit)?;
-        if !finished.success {
+        // The owner's own access has ssh's own messages and files.
+        if let (false, SetAccess::Pinned(files)) = (finished.success, &self.access) {
             if let Some(problem) = registered_host_key_problem(&finished.stderr, git.ssh_host) {
-                return Err(FetchError::HostKey(problem));
+                return Err(FetchError::HostKey {
+                    problem,
+                    known_hosts: files.known_hosts.clone(),
+                });
             }
         }
         output_of(finished, step, git.url)

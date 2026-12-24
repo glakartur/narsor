@@ -56,7 +56,7 @@ views show the reason:
 
 | Reason | What to do |
 | --- | --- |
-| `runtime-automation is not published: automation scripts wait. …` | [Build and publish it](../user/task-image.md): `narsor-cli image build --runtime automation`. |
+| `runtime-automation is not published: automation scripts wait. …` | Approve a catalogue with `runtime-automation`: [`narsor-cli catalog approve`](../user/cli.md#catalog). |
 | `automation scripts wait: the secret 'X' of runtime-automation has no value: …` | Store the value as the text says (see [Secrets](#secrets)). |
 | `runtime-automation cannot be prepared: …` | Correct the cause in the text. For a failed `start` script the text names the component and shows the end of its output: restore the previous version of the catalogue, or correct the script. The worker tries again every minute. |
 | `the automation worker is older than this server and cannot get the secrets of runtime-automation: …` | Update the controller to the version of the server. |

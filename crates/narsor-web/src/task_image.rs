@@ -1,7 +1,7 @@
 //! The check of the runtime images of a local `narsor-web` (R4–R6, R11–R16, KTD13): a
 //! periodic check in the background, and the routes the browser uses to see
 //! the proposal and act on it. Every step goes through the shared flow of
-//! [`narsor_api_client::task_image`], as `narsor-cli image …` and the TUI do.
+//! [`narsor_api_client::task_image`], as the TUI does.
 //! There is one [`TaskImageService`], with its own loop and routes, for each
 //! runtime.
 //!

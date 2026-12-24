@@ -324,7 +324,7 @@ impl ContainerRunners {
             return Ok(image.pinned.clone());
         }
         let refresh = format!(
-            "publish a task image (`narsor-cli image build --runtime runner`), then run \
+            "approve a catalogue with a task image (`narsor-cli catalog approve`), then run \
              `narsor-cli task refresh-env {task_id}`, or set controller.local.mode to 'process'"
         );
         let Some(sealed) = &environment.task_image else {

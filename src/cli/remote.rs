@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 
 use clap::Subcommand;
 use futures::StreamExt as _;
+use narsor_catalog_client::{NewRepository, OwnerFolder};
 use serde_json::{Map, Value};
 
 use super::task_text::{
@@ -56,9 +57,13 @@ use narsor_protocol::controller::{
 use narsor_protocol::harness::{display_name, CLAUDE_CODE};
 use narsor_protocol::identifier::TaskId;
 
+use super::catalog::note_unapproved_changes;
 use super::commands::{conversation_entry_lines, permission_decision, CliError, Result};
 use super::control_text::usage_lines;
-use super::task_registry::{capabilities, repo, validate, workflows, RepoCommand};
+use super::task_registry::{
+    add_repository, capabilities, list_repositories, remove_repository, show_repository, validate,
+    workflows, RepoCommand,
+};
 use super::WorkflowCommand;
 
 /// The environment variable holding a fixed token.
@@ -522,7 +527,8 @@ pub enum TaskCommand {
         #[command(subcommand)]
         action: MaterialsCommand,
     },
-    /// The control plane's registry of repositories: list, add, remove.
+    /// The repositories: lists those of the approved catalogue, adds and
+    /// removes one in your folder.
     Repo {
         /// What to do.
         #[command(subcommand)]
@@ -906,7 +912,11 @@ pub fn server_target(
     }
 }
 
-async fn client(target: &ServerTarget, state: &Path, flags: &Flags) -> Result<ApiClient> {
+pub(super) async fn client(
+    target: &ServerTarget,
+    state: &Path,
+    flags: &Flags,
+) -> Result<ApiClient> {
     crate::api::connect(target, state, flags)
         .await
         .map(with_wake_notice)
@@ -927,10 +937,11 @@ pub(crate) fn with_wake_notice(client: ApiClient) -> ApiClient {
     })
 }
 
-/// Runs the top-level repository commands through the configured control-plane API.
+/// Runs the top-level repository commands.
 pub async fn repo_admin(
     command: crate::cli::RepoCommand,
     target: &ServerTarget,
+    config: &Resolved,
     state: &Path,
     flags: &Flags,
 ) -> Result<()> {
@@ -954,8 +965,48 @@ pub async fn repo_admin(
         },
         crate::cli::RepoCommand::Remove { id } => RepoCommand::Remove { id },
     };
-    let client = client(target, state, flags).await?;
-    repo(&client, command).await
+    repo(command, target, config, state, flags).await
+}
+
+/// Lists and shows the repositories of the instance; adds and removes one in
+/// the owner's folder, which needs no server.
+async fn repo(
+    command: RepoCommand,
+    target: &ServerTarget,
+    config: &Resolved,
+    state: &Path,
+    flags: &Flags,
+) -> Result<()> {
+    let folder = OwnerFolder::new(config.client_catalog());
+    match command {
+        RepoCommand::List => list_repositories(&client(target, state, flags).await?).await,
+        RepoCommand::Show { id } => {
+            show_repository(&client(target, state, flags).await?, &id).await
+        }
+        RepoCommand::Add {
+            id,
+            remote,
+            name,
+            provider,
+            default_branch,
+            description,
+        } => {
+            let repository = NewRepository {
+                id,
+                remote,
+                name,
+                provider,
+                default_branch,
+                description,
+            };
+            print!("{}", add_repository(&folder, repository)?);
+            Ok(())
+        }
+        RepoCommand::Remove { id } => {
+            print!("{}", remove_repository(&folder, &id)?);
+            Ok(())
+        }
+    }
 }
 
 /// A [`ClientError`] as the operator reads it.
@@ -1188,6 +1239,7 @@ pub async fn task(
     command: TaskCommand,
     target: &ServerTarget,
     observer_run: Option<&str>,
+    config: &Resolved,
     state: &Path,
     flags: &Flags,
 ) -> Result<()> {
@@ -1204,6 +1256,10 @@ pub async fn task(
         );
         return Ok(());
     }
+    let command = match command {
+        TaskCommand::Repo { action } => return repo(action, target, config, state, flags).await,
+        command => command,
+    };
     // Parse everything local before connecting: a usage error never needs
     // the control plane.
     let create = create_request(&command, stdin.as_deref())?;
@@ -1274,6 +1330,7 @@ pub async fn task(
                 .await
                 .map_err(|error| failure("Could not create the task", error))?;
             print_created(&task);
+            note_unapproved_changes(config, target.server.as_deref(), &client).await;
             Ok(())
         }
         TaskCommand::List { archived, json } => {
@@ -1578,7 +1635,7 @@ pub async fn task(
         }
         TaskCommand::Conductor { action } => conductor(&client, action).await,
         TaskCommand::Materials { action } => materials(&client, action).await,
-        TaskCommand::Repo { action } => repo(&client, action).await,
+        TaskCommand::Repo { .. } => unreachable!("answered above, without a connection"),
         TaskCommand::Workflows => workflows(&client).await,
         TaskCommand::Validate { path } => validate(&client, &path).await,
         TaskCommand::Capabilities => capabilities(&client).await,

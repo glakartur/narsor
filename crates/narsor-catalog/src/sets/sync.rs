@@ -989,10 +989,13 @@ mod tests {
             .unwrap();
         fx.fetcher.fail_with(
             URL,
-            FetchError::HostKey(HostKeyProblem::Changed {
-                host: "git.example.com".to_string(),
-                port: 2222,
-            }),
+            FetchError::HostKey {
+                problem: HostKeyProblem::Changed {
+                    host: "git.example.com".to_string(),
+                    port: 2222,
+                },
+                known_hosts: "/state/known_hosts".into(),
+            },
         );
 
         let later = now() + Duration::hours(25);
@@ -1008,7 +1011,7 @@ mod tests {
         );
         let problem = status.problems.join("\n");
         assert!(
-            problem.contains("narsor-cli catalog-set forget-host-key '[git.example.com]:2222'"),
+            problem.contains("ssh-keygen -R '[git.example.com]:2222' -f '/state/known_hosts'"),
             "{problem}"
         );
         assert!(problem.contains("host key"), "{problem}");

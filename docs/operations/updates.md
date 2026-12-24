@@ -4,6 +4,24 @@ This page tells you what to do before and after an update that changes the
 protocol between the processes or the stored data. Updates that are not
 listed here need no special order.
 
+## Update to the approval in the terminal
+
+`narsor-cli` compares your catalogue folder with the approved catalogue,
+builds the images and activates both together. See
+[`catalog`](../user/cli.md#catalog).
+
+| Before | After |
+|---|---|
+| `narsor-cli image check` | **Breaking:** gone. `catalog check` looks for new versions, and `catalog diff` has the exit code `3` when something waits. |
+| `narsor-cli image build`, `image publish` | **Breaking:** gone. `catalog approve` builds and activates. It needs a terminal. The registry of `--push` is the setting `client.image.registry`. |
+| `narsor-cli image skip` | **Breaking:** gone. The answer `s` in `catalog approve` |
+| `narsor-cli catalog-set list`, `update`, `check` | **Breaking:** gone. `catalog status`, `catalog check`, `catalog approve --sets` |
+| `narsor-cli catalog-set forget-host-key` | **Breaking:** gone. The problem of the set names an `ssh-keygen -R` command. |
+| `narsor-cli repo add` and `repo remove` changed the instance | **Breaking:** they change your folder, and the change needs an approval. |
+
+A build that waits for publication from `image build` is not taken over:
+publish it before the update, or approve the catalogue after it.
+
 ## Update to component files from the server
 
 The controller gets the profile, the published image and the files of the

@@ -550,8 +550,7 @@ fn scripts_wait_for_their_own_runtime_whatever_is_published_for_the_runner() {
     assert!(fx.claim().is_none());
     let shown = queue_problem(&fx).expect("a reason");
     assert!(
-        shown.contains("runtime-automation")
-            && shown.contains("narsor-cli image build --runtime automation"),
+        shown.contains("runtime-automation") && shown.contains("narsor-cli catalog approve"),
         "{shown}"
     );
 

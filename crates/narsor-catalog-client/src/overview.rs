@@ -13,6 +13,7 @@ use crate::choice::Choice;
 use crate::consent::Waiting;
 use crate::differences::{source_label, SourceDifferences};
 use crate::job::JobView;
+use crate::secrets::SecretNeed;
 use crate::shown::Shown;
 
 /// The state of one instance as this computer sees it.
@@ -24,6 +25,9 @@ pub struct Overview {
     /// `false`: there is no folder. The owner creates one or downloads the
     /// approved catalogue.
     pub has_folder: bool,
+    /// Whether the folder has a file of a catalogue. `false` with a
+    /// [`new address`](Self::new_address): the folder was not read.
+    pub has_items: bool,
     /// What the folder holds beside the catalogue.
     pub left_out: Vec<LeftOut>,
     /// The instance is known under another address. Until the owner accepts
@@ -158,6 +162,8 @@ pub struct Proposal {
     pub images: Vec<ImageView>,
     /// New versions of tools and base images from the last check.
     pub upstream: Vec<UpstreamView>,
+    /// The secrets that need a value from the owner (R12).
+    pub secrets: Vec<SecretNeed>,
     /// The components that no runtime names: they have no effect.
     pub unused_components: Vec<Shown>,
     /// What this computer has no consent for.

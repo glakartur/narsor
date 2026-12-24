@@ -33,6 +33,10 @@
 //! | `consent` | what may run or be fetched on this computer |
 //! | `merge` | the three-way comparison with another computer's version |
 //! | `images` | when an image is needed, and the container engine that makes it |
+//! | `owner_folder`, `example` | the edits of the folder that a client offers, and the example |
+//! | `note` | whether the folder has changes without an approval |
+//! | `secrets` | which secrets need a value, and where it is stored |
+//! | `lines` | the comparison of two texts line by line |
 //! | `signals` | the signals that end a client |
 //! | `state` | what this computer remembers of an instance |
 //! | `client`, `job` | the actions and the running approval |
@@ -45,13 +49,18 @@ mod consent;
 mod differences;
 mod draft;
 mod error;
+mod example;
 mod facts;
 mod files;
 mod folder;
 pub mod images;
 mod job;
+mod lines;
 mod merge;
+mod note;
 mod overview;
+mod owner_folder;
+mod secrets;
 mod server;
 mod shown;
 mod signals;
@@ -64,13 +73,18 @@ pub use differences::{
     Change, CommitChange, FileDifference, ItemDifference, SecretDifference, SourceDifferences,
 };
 pub use error::Error;
+pub use example::ExampleReport;
 pub use job::{JobResult, JobStep, JobView};
+pub use lines::{LineKind, ShownLine};
 pub use narsor_catalog::git::owner::Prompts;
+pub use note::FolderNote;
 pub use overview::{
     BaseView, Conflict, ConflictFile, ImageView, LastCheckView, LeftOut, MergeReport, NewAddress,
     Overview, ProblemView, Proposal, ProposalId, RestorePreview, UnsentView, UpstreamView,
     VersionView,
 };
+pub use owner_folder::{NewRepository, OwnerFolder, RepositoryChange};
+pub use secrets::{LocalSecrets, SecretNeed};
 pub use server::CatalogueServer;
 pub use shown::Shown;
 pub use signals::{StopSignal, StopSignals};

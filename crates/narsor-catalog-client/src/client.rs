@@ -16,6 +16,7 @@ use narsor_protocol::controller::{
     CatalogueVersionId, CatalogueVersionRecord, InstanceId, RuntimeKind, CATALOGUE_INVALID_CODE,
     CATALOGUE_TOO_LARGE_CODE,
 };
+use narsor_shared::config::Resolved;
 use narsor_shared::private_files::PrivateFileLock;
 use narsor_shared::task_image_state::is_due;
 
@@ -29,14 +30,18 @@ use crate::facts::Facts;
 use crate::files::{FileEntry, Files, Version};
 use crate::folder::{self, Change, Collected};
 use crate::images::{
-    need, record_problem, CancelToken, EngineError, ImageEngine, ImageNeed, RuntimeWork, Work,
+    need, record_problem, CancelToken, EngineError, EngineSettings, ImageEngine, ImageNeed,
+    LocalEngine, RuntimeWork, Work,
 };
 use crate::job::{Job, JobResult, JobSlot, JobView};
 use crate::merge::{merged_base, own_items, plan};
+use crate::note::{folder_note, FolderNote};
 use crate::overview::{
     BaseView, Conflict, ConflictFile, LastCheckView, LeftOut, MergeReport, NewAddress, Overview,
     ProblemView, ProposalId, RestorePreview, UnsentView, VersionView,
 };
+use crate::owner_folder::OwnerFolder;
+use crate::secrets::LocalSecrets;
 use crate::server::CatalogueServer;
 use crate::shown::Shown;
 use crate::state::{Base, LastCheckState, Merging, StateStore, Unsent, UpstreamState};
@@ -60,6 +65,40 @@ pub struct ClientOptions {
     pub engine: Arc<dyn ImageEngine>,
     /// [`owner_fetcher`], except in a test.
     pub fetcher: FetcherFor,
+    /// Where the values of the secrets are when the instance runs on this
+    /// computer; `None`: a client cannot see which ones have a value.
+    pub local_secrets: Option<LocalSecrets>,
+}
+
+impl ClientOptions {
+    /// The options of a client that `config` configures. `server_url` is the
+    /// URL that the owner uses for the instance; `None`: the daemon of this
+    /// computer.
+    pub fn of(
+        config: &Resolved,
+        server_url: Option<&str>,
+        server: Arc<dyn CatalogueServer>,
+    ) -> Self {
+        let state_root = config.state_dir().to_path_buf();
+        Self {
+            // A daemon gets another port at each start, its state root stays.
+            address: match server_url {
+                Some(url) => url.trim().trim_end_matches('/').to_string(),
+                None => format!(
+                    "the server of this computer ({})",
+                    folder::canonical(&state_root).display()
+                ),
+            },
+            local_secrets: server_url
+                .is_none()
+                .then(|| LocalSecrets::of(&state_root, config.secrets_dir())),
+            state_root,
+            folder: config.client_catalog().to_path_buf(),
+            server,
+            engine: Arc::new(LocalEngine::new(EngineSettings::of(config))),
+            fetcher: owner_fetcher(),
+        }
+    }
 }
 
 /// Fetches catalog sets with the owner's own access.
@@ -138,6 +177,7 @@ impl CatalogueClient {
             address: Shown::line(&self.inner.options.address),
             folder: Shown::line(folder.to_string_lossy()),
             has_folder: folder::exists(folder),
+            has_items: false,
             left_out: Vec::new(),
             new_address: None,
             active: status.history.last().map(VersionView::from),
@@ -171,6 +211,7 @@ impl CatalogueClient {
             overview.last_check = situation.state.last_check.as_ref().map(last_check_view);
             overview.unsent = unsent_view(&situation)?;
             if let Some(folder) = &situation.folder {
+                overview.has_items = !(folder.files.is_empty() && folder.problems.is_empty());
                 overview.left_out = folder
                     .left_out
                     .iter()
@@ -185,6 +226,31 @@ impl CatalogueClient {
             Ok(overview)
         })
         .await
+    }
+
+    /// What the owner must know about the folder before a task is created
+    /// (R23); `None`: nothing. It is cheap: one request for the status of the
+    /// catalogue, and the files of the folder.
+    pub async fn folder_note(&self) -> Result<Option<FolderNote>, Error> {
+        let folder = self.inner.options.folder.clone();
+        if !folder::exists(&folder) {
+            return Ok(None);
+        }
+        let status = self.status().await?;
+        let store = self.store(&status.instance_id);
+        // The state of an instance with a new address is not used (S7).
+        let is_known = store.read()?.address.as_ref() == Some(&self.inner.options.address);
+        let base = if is_known { self.base(&store)? } else { None };
+        blocking(move || {
+            let folder = folder::collect(&folder).map_err(Error::disk)?;
+            Ok(folder_note(&status, base.as_ref(), &folder))
+        })
+        .await
+    }
+
+    /// The owner's folder, to change it.
+    pub fn owner_folder(&self) -> OwnerFolder {
+        OwnerFolder::new(&self.inner.options.folder)
     }
 
     fn store(&self, instance: &InstanceId) -> StateStore {
@@ -237,6 +303,7 @@ impl CatalogueClient {
             base,
             folder,
             now: Utc::now(),
+            local_secrets: self.inner.options.local_secrets.clone(),
         })
     }
 
@@ -940,14 +1007,7 @@ fn bring(
         .clone();
     let other = own_files(&situation.active_files());
     let plan = plan(&base.files, &mine.files, &other);
-    folder::apply(folder, &plan.changes).map_err(|refused| {
-        Error::Refused(
-            refused
-                .into_iter()
-                .map(|(path, reason)| Shown::line(format!("{path}: {reason}")))
-                .collect(),
-        )
-    })?;
+    folder::apply(folder, &plan.changes).map_err(Error::not_written)?;
     let files = merged_base(&base.files, &other, &plan.conflicts);
     let is_done = plan.conflicts.is_empty();
     situation.store.write_base(&Base {

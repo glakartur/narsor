@@ -11,9 +11,7 @@ pub mod fetch;
 pub mod store;
 pub mod sync;
 
-pub use fetch::{
-    forget_host_key_command, FetchError, GitSetFetcher, RemotePolicy, SetFetcher, SetGitFiles,
-};
+pub use fetch::{FetchError, GitSetFetcher, RemotePolicy, SetFetcher, SetGitFiles};
 pub use store::{
     has_file_item, set_prefixes, SetEntries, SetMeta, SetStore, SetStoreError, StagingGeneration,
 };

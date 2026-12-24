@@ -26,6 +26,7 @@ use crate::files::{read_tree, set_dir, Files, Version};
 use crate::folder::{Collected, REGISTRATIONS};
 use crate::images::{need, ImageNeed, RuntimeWork};
 use crate::overview::{BaseView, ImageView, ProblemView, Proposal, ProposalId, UpstreamView};
+use crate::secrets::{needs, LocalSecrets};
 use crate::shown::Shown;
 use crate::state::{Base, InstanceState, Staged, StateStore, UpstreamState};
 
@@ -46,6 +47,7 @@ pub(crate) struct Situation {
     /// `None`: there is no folder.
     pub folder: Option<Collected>,
     pub now: DateTime<Utc>,
+    pub local_secrets: Option<LocalSecrets>,
 }
 
 impl Situation {
@@ -282,6 +284,12 @@ pub(crate) fn draft(
         sources: compare(before, after, &prefixes, selection, runs_images),
         images,
         upstream,
+        secrets: needs(
+            before.facts,
+            after.facts,
+            target,
+            situation.local_secrets.as_ref(),
+        ),
         unused_components: facts
             .unused_components(&composed.files)
             .iter()

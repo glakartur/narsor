@@ -565,7 +565,7 @@ fn a_build_gives_a_set_a_new_secret_only_after_a_manual_check() {
         );
         for _ in 0..2 {
             let refused = build().expect_err(case).message;
-            for part in ["'team/glab'", shown, "image check --runtime runner --force"] {
+            for part in ["'team/glab'", shown, "Check now"] {
                 assert!(refused.contains(part), "{case}: {refused}");
             }
         }

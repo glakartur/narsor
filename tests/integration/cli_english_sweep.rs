@@ -10,7 +10,6 @@ use std::sync::Arc;
 
 use chrono::{Duration, Utc};
 use clap::Parser;
-use narsor::cli::catalog_set_text::{catalog_set_list_output, catalog_set_update_output};
 use narsor::cli::task_text;
 use narsor::cli::Cli;
 use narsor_api_client::api::token::TokenSource;
@@ -64,7 +63,7 @@ const POLISH_WORDS: [&str; 16] = [
     "workflow nie",
 ];
 
-fn is_polish(text: &str) -> bool {
+pub(crate) fn is_polish(text: &str) -> bool {
     let mut text = text.to_string();
     for key in FIXED_KEYS {
         text = text.replace(key, "");
@@ -327,7 +326,7 @@ impl SetFetcher for GoneRepository {
 }
 
 #[test]
-fn the_catalog_set_texts_and_refusals_are_english() {
+fn the_catalog_set_problems_and_refusals_are_english() {
     let root = std::env::temp_dir().join(format!("narsor-sweep-sets-{}", uuid::Uuid::new_v4()));
     let catalog = root.join("catalog");
     fs::create_dir_all(&catalog).unwrap();
@@ -351,17 +350,9 @@ fn the_catalog_set_texts_and_refusals_are_english() {
         .map(|refusal| refusal.to_string())
         .collect();
     sets.request(None).unwrap();
-    texts.push(catalog_set_list_output(&sets.list(), now));
     sets.run_pass(now);
     let listing = sets.list();
-    let prefixes: Vec<String> = listing.sets.iter().map(|set| set.prefix.clone()).collect();
-    texts.push(catalog_set_list_output(&listing, now));
-    // No attempt before the request: every problem is from the update.
-    let before = prefixes
-        .iter()
-        .map(|prefix| (prefix.clone(), None))
-        .collect();
-    texts.push(catalog_set_update_output(&listing, &prefixes, &before, now));
+    texts.push(serde_json::to_string(&listing).unwrap());
     let _ = fs::remove_dir_all(&root);
 
     assert!(
@@ -374,7 +365,7 @@ fn the_catalog_set_texts_and_refusals_are_english() {
     let polish: Vec<&String> = texts.iter().filter(|text| is_polish(text)).collect();
     assert!(
         polish.is_empty(),
-        "Polish text in the catalog set output: {polish:#?}"
+        "Polish text about the catalog sets: {polish:#?}"
     );
 }
 

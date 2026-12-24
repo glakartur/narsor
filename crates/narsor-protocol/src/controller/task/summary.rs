@@ -369,8 +369,7 @@ impl QueueReason {
             }
             Self::ControllerOffline => "waiting for the backend's controller to come online".into(),
             Self::TaskImageMissing => {
-                "waiting for a task image to be published (narsor-cli image build --runtime runner)"
-                    .into()
+                "waiting for a catalogue with a task image (narsor-cli catalog approve)".into()
             }
             Self::DockerNotAnswering => "waiting for Docker on the controller".into(),
             Self::BackendUnknown { detail } => format!("cannot be scheduled: {detail}"),

@@ -270,12 +270,11 @@ impl TaskImages {
             let (image, next) = match runtime {
                 RuntimeKind::Runner => (
                     "task image",
-                    "build and publish the task image again (`narsor-cli image build --runtime \
-                     runner`), then run `narsor-cli task refresh-env`",
+                    "approve the catalogue again, which builds it (`narsor-cli catalog approve`), then run `narsor-cli task refresh-env`",
                 ),
                 RuntimeKind::Automation => (
                     "image of runtime-automation",
-                    "build and publish it again (`narsor-cli image build --runtime automation`)",
+                    "approve the catalogue again, which builds it (`narsor-cli catalog approve`)",
                 ),
             };
             return ImageState::Failed(format!(

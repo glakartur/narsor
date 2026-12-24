@@ -22,15 +22,15 @@
 //! | [`EXIT_SUCCESS`] | the command did what it was asked |
 //! | [`EXIT_FAILURE`] | the definition is invalid, the execution failed, or the store could not answer |
 //! | [`EXIT_USAGE`]   | the invocation itself is wrong: bad flags, an unknown input, a missing required input |
-//! | [`EXIT_PROPOSAL`] | `image check` only: a task image build or publication waits |
+//! | [`EXIT_PROPOSAL`] | `catalog diff` only: the folder or a set has something to approve |
 //!
 //! A *failing workflow* is [`EXIT_FAILURE`], not a usage error: the engine ran
 //! exactly as asked and the workflow ended in a failure terminal state.
 //! Conversely a missing `--input` is [`EXIT_USAGE`], because nothing was run —
 //! which is also the code clap itself returns for a malformed command line.
 
-pub mod catalog_set;
-pub mod catalog_set_text;
+pub mod catalog;
+pub mod catalog_text;
 pub mod client_server;
 pub mod commands;
 pub mod control_text;
@@ -61,7 +61,7 @@ pub const EXIT_FAILURE: i32 = 1;
 /// The invocation itself was wrong.
 pub const EXIT_USAGE: i32 = 2;
 
-/// `image check`: a task image build or publication waits for the user.
+/// `catalog diff`: something waits for an approval.
 pub const EXIT_PROPOSAL: i32 = 3;
 
 /// The `narsor` command line.
@@ -294,12 +294,12 @@ pub enum Command {
         command: queue::QueueCommand,
     },
 
-    /// The shared catalog sets of the instance: their copy, updates and
-    /// problems, and an update now.
-    CatalogSet {
+    /// Your catalogue folder and the approved catalogue of the instance:
+    /// the differences, the approval, new versions and catalog sets.
+    Catalog {
         /// What to do.
         #[command(subcommand)]
-        command: catalog_set::CatalogSetCommand,
+        command: catalog::CatalogCommand,
     },
 
     /// The default agent harness of the daemon: which agent CLI runs new
@@ -356,74 +356,12 @@ pub enum Command {
         command: SshHostKeyCommand,
     },
 
-    /// Checks, builds and publishes the task image of the instance.
-    Image {
-        /// What to do with the images.
-        #[command(subcommand)]
-        command: ImageCommand,
-    },
-
     /// Manages the harness profile Secret of a Kubernetes backend with your
     /// own kubectl.
     HarnessProfile {
         /// What to do with the profile.
         #[command(subcommand)]
         command: harness_profile::HarnessProfileCommand,
-    },
-}
-
-/// What `image` can do.
-#[derive(Debug, Subcommand)]
-pub enum ImageCommand {
-    /// Compares the image of a runtime with the published one and shows what
-    /// changed. Exit code 0: nothing to do; 3: a build or a publication
-    /// waits; 1: a failure.
-    Check {
-        /// Check now, even when the last check is younger than
-        /// `client.image.check_interval`, and accept what a catalog set
-        /// changed: run its version scripts, let a build use its new
-        /// secrets.
-        #[arg(long)]
-        force: bool,
-        /// The runtime to check: `runner` (tasks) or `automation`
-        /// (automation scripts). Default: both.
-        #[arg(long, value_name = RUNTIMES)]
-        runtime: Option<RuntimeKind>,
-        /// The definition file to check (default:
-        /// `{catalog}/runtime/runtime-<runtime>.yaml`).
-        #[arg(long, value_name = "FILE", requires = "runtime")]
-        definition: Option<PathBuf>,
-    },
-    /// Builds the image of a runtime for the controller of the instance and
-    /// publishes it. For the runner, it then lists the stopped tasks that
-    /// still use the older one.
-    Build {
-        /// The runtime to build: `runner` (tasks) or `automation`
-        /// (automation scripts).
-        #[arg(long, value_name = RUNTIMES)]
-        runtime: RuntimeKind,
-        /// Push to this registry prefix (`registry.example/team`). Default:
-        /// the prefix of the last pushed build, else
-        /// `client.image.registry`; needed only when the controller runs
-        /// images from a registry.
-        #[arg(long, value_name = "PREFIX")]
-        push: Option<String>,
-        /// The definition file to build (default:
-        /// `{catalog}/runtime/runtime-<runtime>.yaml`).
-        #[arg(long, value_name = "FILE")]
-        definition: Option<PathBuf>,
-    },
-    /// Publishes a build that waits for publication.
-    Publish {
-        /// The runtime of the build: `runner` or `automation`.
-        #[arg(long, value_name = RUNTIMES)]
-        runtime: RuntimeKind,
-    },
-    /// Hides the proposed versions until another value shows up.
-    Skip {
-        /// The runtime of the versions: `runner` or `automation`.
-        #[arg(long, value_name = RUNTIMES)]
-        runtime: RuntimeKind,
     },
 }
 
@@ -517,11 +455,13 @@ pub enum WorkflowCommand {
 
 /// The registry half of the command line.
 ///
-/// The registry lives in `{catalog}/repositories/`, so every one of these
-/// honours `server.catalog` — and the global `--root`, which sets it.
+/// `list` and `show` read the approved catalogue of the instance. `add` and
+/// `remove` change the owner's folder (`client.catalog`), and the change needs
+/// an approval.
 #[derive(Debug, Subcommand)]
 pub enum RepoCommand {
-    /// Registers a repository under an id workflows can name.
+    /// Registers a repository in your catalogue folder, under an id workflows
+    /// can name. It needs an approval (`catalog approve`).
     Add {
         /// The identifier a workflow writes in `globals.workspaces.<name>.repository`.
         #[arg(value_name = "ID")]
@@ -549,17 +489,18 @@ pub enum RepoCommand {
         description: Option<String>,
     },
 
-    /// Lists the registered repositories, ordered by id.
+    /// Lists the repositories of the approved catalogue, ordered by id.
     List,
 
-    /// Shows every field of one registered repository.
+    /// Shows every field of one repository of the approved catalogue.
     Show {
         /// The repository identifier.
         #[arg(value_name = "ID")]
         id: String,
     },
 
-    /// Removes a repository from the registry.
+    /// Removes a repository from your catalogue folder. It needs an approval
+    /// (`catalog approve`).
     Remove {
         /// The repository identifier.
         #[arg(value_name = "ID")]
@@ -607,9 +548,8 @@ impl Command {
             | Command::Auth { .. }
             | Command::Daemon { .. }
             | Command::Secret { .. }
-            | Command::Image { .. }
             | Command::Queue { .. }
-            | Command::CatalogSet { .. } => false,
+            | Command::Catalog { .. } => false,
             // Configured by its own flags and environment only, like the
             // runner: it reads no Narsor configuration file. Its operator
             // subcommands talk to a control plane and need none either.
@@ -727,7 +667,9 @@ pub async fn run(cli: Cli, config: Resolved) -> i32 {
             commands::input(&config, &flags, &execution_id, answer, file.as_deref()).await
         }
         Command::Workflow { command } => remote::workflow(command, &target, &state, &flags).await,
-        Command::Repo { command } => remote::repo_admin(command, &target, &state, &flags).await,
+        Command::Repo { command } => {
+            remote::repo_admin(command, &target, &config, &state, &flags).await
+        }
         Command::Config { command } => match command {
             ConfigCommand::Show { format } => {
                 commands::config_show(&config, flags.root.as_deref(), format)
@@ -737,11 +679,19 @@ pub async fn run(cli: Cli, config: Resolved) -> i32 {
         Command::Purge(options) => init::purge(options, config_file.as_deref()),
         Command::Task { command } => {
             let observer_run = std::env::var(observer_effect::OBSERVER_RUN_ENV).ok();
-            remote::task(command, &target, observer_run.as_deref(), &state, &flags).await
+            remote::task(
+                command,
+                &target,
+                observer_run.as_deref(),
+                &config,
+                &state,
+                &flags,
+            )
+            .await
         }
         Command::Queue { command } => queue::queue(command, &target, &state, &flags).await,
-        Command::CatalogSet { command } => {
-            catalog_set::catalog_set(command, &target, &state, &flags).await
+        Command::Catalog { command } => {
+            catalog::catalog(command, &target, &config, &state, &flags).await
         }
         Command::Harness { command } => remote::harness(command, &target, &state, &flags).await,
         Command::Usage { json } => remote::usage(json, &target, &state, &flags).await,
@@ -759,9 +709,6 @@ pub async fn run(cli: Cli, config: Resolved) -> i32 {
             state_root,
             command: SshHostKeyCommand::Forget { host },
         } => commands::ssh_host_key_forget(&host, state_root.as_deref()),
-        Command::Image { command } => {
-            commands::image(command, &target, &state, &flags, &config).await
-        }
         Command::HarnessProfile { command } => harness_profile::harness_profile(command).await,
         Command::Daemon {
             command: DaemonCommand::Stop,

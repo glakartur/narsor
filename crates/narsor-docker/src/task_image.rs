@@ -1,5 +1,5 @@
 //! The task image build shared by the local controller's Docker mode and
-//! `narsor-cli image build` (KTD12): the Dockerfile of a sealed
+//! the approval of a catalogue (KTD12): the Dockerfile of a sealed
 //! [`TaskImage`], its build context, the `version` scripts, and one build.
 //!
 //! The Dockerfile starts from the base, adds a passwd and group entry for

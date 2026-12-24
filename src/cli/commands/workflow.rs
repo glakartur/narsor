@@ -12,6 +12,7 @@ use narsor_protocol::controller::{WorkflowInputType, WorkflowInputView, Workflow
 use super::daemon_access::{daemon_client, load_execution_summary, STATUS_POLL_INTERVAL};
 use super::open_matters::print_open_matters;
 use super::{CliError, Result};
+use crate::cli::catalog::note_unapproved_changes;
 
 /// `narsor validate <workflow>` — static validation, all violations at
 /// once.
@@ -145,6 +146,7 @@ pub async fn run(
         .await
         .map_err(|error| CliError::failure(format!("Could not start the workflow: {error}")))?;
     println!("Queued task: {}", started.task.task_id);
+    note_unapproved_changes(config, None, &client).await;
     let task_id = started.task.task_id.to_string();
     let final_task = wait_until_task_terminal(&client, &task_id).await?;
     if let Some(runner) = &final_task.runner {
