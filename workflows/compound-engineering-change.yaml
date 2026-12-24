@@ -48,7 +48,7 @@
 #   narsor-cli run workflows/compound-engineering-change.yaml --input description="..."
 schema: v2
 name: compound-engineering-change
-version: 1
+version: 2
 description: >
   Brainstorm, plan, work, code review and compound on one repository, with
   one Draft pull request from the first document to the end. The person
@@ -156,7 +156,7 @@ states:
 
           {{ inputs.description }}
 
-          Do not ask the person anything in this session. When the direction is unclear, take the safest assumption, write it in the document and continue.
+          Do not ask the person anything in this session. When the direction is unclear, take the safest assumption, write it in the document and continue. Write the requirements document as a file in every case, also for a small change that the skill would end in chat: the next step needs its path.
         - when: context.workspace.code.pr_url
           text: &process_threads |
             First run the `ce-resolve-pr-feedback` skill with `mode:pipeline {{ context.workspace.code.pr_url }}`. Then handle every open thread of the pull request, whoever opened it and whatever its mark:
@@ -604,10 +604,10 @@ states:
       message:
         - |
           Run `git add -N .` so that the review sees new files. The review scope is `{{ context.variables.review_scope }}`.
-          * `full`: run the `ce-code-review` skill with these arguments: mode:headless base:{{ context.variables.review_from }} plan:{{ artifacts.plan_doc }}
-          * `incremental`: an earlier round already reviewed the change up to `{{ context.variables.review_from }}`. Run the `ce-code-review` skill with these arguments: mode:headless base:{{ context.variables.review_from }}
+          * `full`: run the `ce-code-review` skill with these arguments: apply:local base:{{ context.variables.review_from }} plan:{{ artifacts.plan_doc }}
+          * `incremental`: an earlier round already reviewed the change up to `{{ context.variables.review_from }}`. Run the `ce-code-review` skill with these arguments: apply:local base:{{ context.variables.review_from }}
             Do not pass the plan: the diff holds only the commits since the last review, so a requirement that is not in it is not a gap. Read the code around the diff only as far as you need to judge it.
-          The skill applies the safe fixes itself. Put each finding that is left and that an agent can fix without a decision of the person in `review_findings`, with file, line, problem and suggested fix, and answer `findings`.
+          With `apply:local` the skill applies its verified fixes to the working tree; without that token it only reports. Put each finding that is left and that an agent can fix without a decision of the person in `review_findings`, with file, line, problem and suggested fix, and answer `findings`.
           When no such finding is left, publish the change and answer `published`. A finding that needs a decision of the person is a question for them.
           When the step history below shows that the last three attempts all ended with `findings`, do not answer `findings` again: commit the fixes you can make, publish the change, ask about each finding that is left in a `[Q<n>]` thread with the fix you suggest, and answer `published`.
         - *publish
