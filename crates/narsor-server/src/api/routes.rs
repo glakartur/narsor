@@ -33,6 +33,7 @@ use serde_json::Value;
 use crate::api::ApiServices;
 use crate::auth_gate as gate;
 use crate::auth_gate::OwnerAuth;
+use crate::catalogue::CatalogueStore;
 use crate::controller_protocol::http as protocol_http;
 use narsor_engine::api::dto::{
     HarnessSelectionSnapshot, RequestErrorResponse, SetHarnessSelectionRequest, StartTaskRequest,
@@ -52,6 +53,7 @@ use narsor_engine::persistence::{
 use narsor_engine::registry::{BranchLister, GitBranchLister};
 use narsor_engine::tasks::{self, TaskError};
 use narsor_engine::workflows::WorkflowResolver;
+use narsor_protocol::controller::CatalogueRefusal;
 
 mod control;
 pub mod internal;
@@ -60,6 +62,8 @@ pub mod internal;
 struct AppState {
     /// The active catalogue: every read goes through a snapshot of it.
     catalogue: Arc<dyn CatalogueHandle>,
+    /// The approved versions, for the approval routes.
+    catalogue_store: Option<Arc<CatalogueStore>>,
     /// `server.catalog`, only for the routes that change a repository entry.
     catalog_dir: PathBuf,
     harness_selector: Option<Arc<DefaultHarnessSelector>>,
@@ -144,12 +148,16 @@ pub fn public_router(auth: OwnerAuth, catalog_dir: PathBuf, services: ApiService
     let control = services.control.clone();
     let local = matches!(auth, OwnerAuth::Trusted { .. });
     let state = AppState {
-        catalogue: services.catalogue.unwrap_or_else(|| {
-            let workflows = services
-                .workflows
-                .unwrap_or_else(|| WorkflowResolver::new(&catalog_dir));
-            Arc::new(LiveCatalogue::new(&catalog_dir, workflows))
-        }),
+        catalogue: match &services.catalogue {
+            Some(store) => Arc::clone(store) as Arc<dyn CatalogueHandle>,
+            None => {
+                let workflows = services
+                    .workflows
+                    .unwrap_or_else(|| WorkflowResolver::new(&catalog_dir));
+                Arc::new(LiveCatalogue::new(&catalog_dir, workflows))
+            }
+        },
+        catalogue_store: services.catalogue,
         local,
         connection_name: services
             .connection_name
@@ -258,6 +266,8 @@ enum ApiError {
         code: &'static str,
         message: String,
     },
+    /// An approval of the catalogue that changed nothing, with every reason.
+    Catalogue(StatusCode, Box<CatalogueRefusal>),
     /// Anything else that stops a handler from completing: `500`.
     Internal(String),
 }
@@ -302,6 +312,7 @@ impl IntoResponse for ApiError {
                 }),
             )
                 .into_response(),
+            ApiError::Catalogue(status, refusal) => (status, Json(refusal)).into_response(),
             ApiError::Internal(message) => {
                 tracing::warn!(message, "api: internal error serving request");
                 StatusCode::INTERNAL_SERVER_ERROR.into_response()

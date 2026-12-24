@@ -1,6 +1,7 @@
 //! The owner routes of `/control/v1` that read the daemon's own disk (U6):
 //! the workflow catalogue, workflow validation, the repository registry,
-//! the shared catalog sets, the published task image, and the capabilities
+//! the approved catalogue versions, the shared catalog sets, the published
+//! task image, and the capabilities
 //! a client checks before it offers any of it.
 //!
 //! They sit beside [`crate::controller_protocol::http::owner_routes`], behind
@@ -91,6 +92,7 @@ pub(super) fn routes() -> Router<AppState> {
             RuntimeKind::Automation.control_route(),
             task_image::routes(RuntimeKind::Automation),
         )
+        .merge(catalogue::routes())
 }
 
 /// Runs blocking file work off the async threads.
@@ -663,6 +665,7 @@ async fn post_catalog_sets_forget_host_key(
     }))
 }
 
+mod catalogue;
 mod task_image;
 
 #[cfg(test)]

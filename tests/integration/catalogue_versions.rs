@@ -1,29 +1,46 @@
 //! The approved versions of the catalogue on the server: which one is
-//! active, what a crash leaves, and what an operation reads while another
-//! version becomes active.
+//! active, what a crash leaves, what an operation reads while another
+//! version becomes active, how the owner approves one through the API, and
+//! which automation worker gets its scripts.
 
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
+use narsor_api_client::api::{ApiClient, CatalogueWriteError, ClientError, TokenSource};
 use narsor_catalog::digest::sha256_hex;
+use narsor_controller_runtime::backend::WorkerSpec;
+use narsor_engine::auth::{pop, ControllerCredential, ControllerKey};
 use narsor_engine::catalogue::{CatalogueHandle, CatalogueSnapshot, LiveCatalogue};
-use narsor_engine::controller_protocol::{ProtocolService, LOCAL_OWNER};
+use narsor_engine::controller_protocol::{
+    ControllerIdentity, ProtocolConfig, ProtocolService, LOCAL_OWNER,
+};
 use narsor_engine::domain::TaskId;
 use narsor_engine::launch::{CatalogLaunchResolver, OwnerDefaults, StaticHarnessDefaults};
-use narsor_engine::orchestration::{ControlPlane, OwnerRef};
+use narsor_engine::orchestration::{
+    ControlPlane, ControllerReport, Observation, ObservedSummary, OwnerRef, SchedulingPolicy,
+};
 use narsor_engine::persistence::ServerStatePaths;
 use narsor_engine::workflows::WorkflowResolver;
 use narsor_protocol::controller::{
-    CatalogueContent, CatalogueFile, CatalogueVersionId, CreateTaskRequest, ImageUser,
-    LaunchRequest, RuntimeKind, TaskImageBase, TaskImageRecord, TaskImageReference,
-    TASK_IMAGE_RECORD_VERSION,
+    AutomationWorkerReport, CatalogueCommitRequest, CatalogueContent, CatalogueFile,
+    CatalogueFileBytes, CatalogueProblem, CatalogueRefusal, CatalogueVersionId,
+    CreateEnrollmentRequest, CreateTaskRequest, HeartbeatRequest, HeartbeatResponse,
+    ImageCapability, ImageUser, LaunchRequest, ObserverWorkerCredentialRequest,
+    RunnerCredentialRequest, RuntimeKind, TaskImageBase, TaskImageRecord, TaskImageReference,
+    CATALOGUE_INVALID_CODE, CATALOGUE_NOT_CURRENT_CODE, CATALOGUE_NO_PREVIOUS_CODE,
+    CATALOGUE_TOO_LARGE_CODE, MAX_CATALOGUE_COMMIT_BODY, TASK_IMAGE_RECORD_VERSION,
 };
+use narsor_server::api::{start_with_services, ApiHandle, ApiServices};
 use narsor_server::catalogue::{
     CatalogueError, CatalogueStore, CommittedVersion, StagedCatalogue, VerifiedCatalogue,
 };
 
 const WORKFLOW: &str = "workflows/wf.yaml";
+
+/// How long a claim waits for a run.
+const CLAIM_WAIT: Duration = Duration::from_millis(100);
 
 /// The state of a server and its `server.catalog`; removed on drop.
 struct Server(PathBuf);
@@ -59,7 +76,7 @@ impl Server {
     }
 
     fn service(&self, catalogue: Arc<dyn CatalogueHandle>) -> ProtocolService {
-        ProtocolService::new(
+        ProtocolService::with_config(
             ControlPlane::new(self.paths()),
             Arc::new(CatalogLaunchResolver::new(
                 catalogue,
@@ -68,6 +85,10 @@ impl Server {
                 },
                 Arc::new(StaticHarnessDefaults::builtin("claude-code")),
             )),
+            ProtocolConfig {
+                observer_claim_wait: CLAIM_WAIT,
+                ..ProtocolConfig::default()
+            },
         )
     }
 
@@ -441,4 +462,498 @@ fn a_refused_commit_leaves_the_active_version() {
     assert_eq!(store.status().active_id(), Some(&second));
     assert_eq!(workflow_in(&store.snapshot()), 2);
     assert!(names_in(server.paths().catalogue_staging_dir()).is_empty());
+}
+
+/// A running server with its version store, and its owner's client.
+struct Api {
+    store: Arc<CatalogueStore>,
+    service: Arc<ProtocolService>,
+    http: ApiHandle,
+    owner: ApiClient,
+}
+
+impl Api {
+    async fn start(server: &Server) -> Self {
+        let store = server.open();
+        let service = Arc::new(server.service(store.clone()));
+        let services = ApiServices {
+            control: Some(service.clone()),
+            catalogue: Some(store.clone()),
+            ..ApiServices::default()
+        };
+        let http = start_with_services(server.0.join("catalog"), services)
+            .await
+            .unwrap();
+        let token = TokenSource::Static(http.token().to_string());
+        let owner = ApiClient::remote(&format!("http://{}", http.addr()), token).unwrap();
+        Self {
+            store,
+            service,
+            http,
+            owner,
+        }
+    }
+}
+
+/// The approval of the catalogue `version` on top of `expected`, as a client
+/// sends it.
+fn commit_request(expected: Option<&CatalogueVersionId>, version: u32) -> CatalogueCommitRequest {
+    CatalogueCommitRequest {
+        expected: expected.cloned(),
+        content: content(version),
+        files: files(version)
+            .into_iter()
+            .map(|(path, text)| (path.to_string(), CatalogueFileBytes(text.into_bytes())))
+            .collect(),
+    }
+}
+
+fn refusal<T: std::fmt::Debug>(result: Result<T, CatalogueWriteError>) -> CatalogueRefusal {
+    match result {
+        Err(CatalogueWriteError::Refused(refusal)) => refusal,
+        other => panic!("not a refusal: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn the_owner_approves_reads_and_restores_versions_through_the_api() {
+    let server = Server::new();
+    let api = Api::start(&server).await;
+    let owner = &api.owner;
+    let empty = owner.catalogue_status().await.unwrap();
+    assert_eq!((empty.active_id(), &empty.target), (None, &None));
+    let controller = enrolled(&api.service);
+    heartbeat(&api.service, &controller);
+
+    // A file over the usual body limit of 2 MB, with bytes that are no text.
+    let mut first = commit_request(None, 1);
+    let asset = "automations/ticker/asset.bin";
+    let bytes = [0xff, 0x00, b'\n'].repeat(1024 * 1024);
+    let listed = CatalogueFile {
+        sha256: sha256_hex(&bytes),
+        executable: true,
+    };
+    first.content.files.insert(asset.into(), listed);
+    first.files.insert(asset.into(), CatalogueFileBytes(bytes));
+    let v1 = owner.commit_catalogue(&first).await.unwrap();
+    let again = owner.commit_catalogue(&first).await.unwrap();
+    assert_eq!(again, v1, "a repeated commit makes no version");
+    let nothing_before = refusal(owner.restore_catalogue(&v1.active).await);
+    assert_eq!(nothing_before.code, CATALOGUE_NO_PREVIOUS_CODE);
+
+    let x = commit_request(Some(&v1.active), 2);
+    let v2 = owner.commit_catalogue(&x).await.unwrap();
+    // Another computer still compares with version 1.
+    let stale = commit_request(Some(&v1.active), 3);
+    let stale = refusal(owner.commit_catalogue(&stale).await);
+    assert_eq!(stale.code, CATALOGUE_NOT_CURRENT_CODE);
+    assert_eq!(stale.active, Some(v2.active.clone()));
+
+    let restored = owner.restore_catalogue(&v2.active).await.unwrap();
+    assert!(restored.is_active());
+    let late = owner.commit_catalogue(&x).await.unwrap();
+    assert!(!late.is_active(), "a newer version is active");
+    assert_eq!(
+        (&late.version, &late.active),
+        (&v2.version, &restored.active)
+    );
+
+    let active = owner.catalogue_version(3).await.unwrap();
+    assert_eq!(active.id, restored.active);
+    assert_eq!(active.files, first.files);
+    assert_eq!(active.manifest.content, first.content);
+    let previous = owner.catalogue_version(2).await.unwrap();
+    assert_eq!(previous.manifest.content, content(2));
+    let gone = owner.catalogue_version(1).await;
+    assert!(matches!(gone, Err(ClientError::NotFound)), "{gone:?}");
+
+    let x_again = commit_request(Some(&restored.active), 2);
+    let v4 = owner.commit_catalogue(&x_again).await.unwrap();
+    let status = owner.catalogue_status().await.unwrap();
+    let made = [v1, v2, restored, v4].map(|made| made.version);
+    assert_eq!(status.history, made);
+    assert_eq!(&status.instance_id, api.store.instance_id());
+    assert_eq!(status.active.unwrap().content, content(2));
+    assert_eq!(status.target, Some(registry()));
+}
+
+#[tokio::test]
+async fn a_refused_approval_names_every_problem_and_changes_nothing() {
+    let server = Server::new();
+    let api = Api::start(&server).await;
+    let v1 = api
+        .owner
+        .commit_catalogue(&commit_request(None, 1))
+        .await
+        .unwrap();
+    let request = || commit_request(Some(&v1.active), 2);
+    let file = || CatalogueFile {
+        sha256: sha256_hex(b""),
+        executable: false,
+    };
+
+    let mut paths = request();
+    for path in ["../active.json", "sets/x/.git/config"] {
+        paths.content.files.insert(path.into(), file());
+        paths
+            .files
+            .insert(path.into(), CatalogueFileBytes(Vec::new()));
+    }
+    let mut contents = request();
+    contents.content.files.get_mut(WORKFLOW).unwrap().sha256 = "0".repeat(64);
+    contents
+        .content
+        .files
+        .insert("queues/lost.yaml".into(), file());
+    type Expected<'a> = (
+        &'a str,
+        Option<&'a str>,
+        Option<(&'a str, &'a str)>,
+        &'a str,
+    );
+    let cases: [(CatalogueCommitRequest, [Expected; 2]); 2] = [
+        (
+            paths,
+            [
+                ("../active.json", None, None, "relative path"),
+                ("sets/x/.git/config", Some("x"), None, "'.git'"),
+            ],
+        ),
+        (
+            contents,
+            [
+                ("queues/lost.yaml", None, Some(("queue", "lost")), "missing"),
+                (WORKFLOW, None, Some(("workflow", "wf")), "hash"),
+            ],
+        ),
+    ];
+    for (request, expected) in cases {
+        let refused = refusal(api.owner.commit_catalogue(&request).await);
+        assert_eq!(refused.code, CATALOGUE_INVALID_CODE);
+        assert_eq!(refused.problems.len(), expected.len(), "{refused:?}");
+        for (problem, (file, set, item, reason)) in refused.problems.iter().zip(expected) {
+            let CatalogueProblem {
+                file: named,
+                set: of_set,
+                item: of_item,
+                reason: said,
+            } = problem;
+            let of_item = of_item
+                .as_ref()
+                .map(|item| (item.kind.as_str(), item.name.as_str()));
+            assert_eq!(
+                (named.as_str(), of_set.as_deref(), of_item),
+                (file, set, item)
+            );
+            assert!(said.contains(reason), "{said}");
+        }
+    }
+
+    // The server has the limit too, whatever the client checks.
+    let url = format!("http://{}/control/v1/catalogue/versions", api.http.addr());
+    let too_large = reqwest::Client::new()
+        .post(url)
+        .bearer_auth(api.http.token())
+        .body(vec![b' '; MAX_CATALOGUE_COMMIT_BODY + 1])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(too_large.status(), 413);
+    let too_large: CatalogueRefusal = too_large.json().await.unwrap();
+    assert_eq!(too_large.code, CATALOGUE_TOO_LARGE_CODE);
+
+    assert_eq!(api.store.status().active_id(), Some(&v1.active));
+    assert_eq!(workflow_in(&api.store.snapshot()), 1);
+}
+
+#[tokio::test]
+async fn no_controller_runner_or_automation_reaches_the_approval_routes() {
+    let server = Server::new();
+    let api = Api::start(&server).await;
+    let service = &api.service;
+    let active = approve(&api.store, 1);
+    service.observer_pass();
+    let run = service.claim_observer_run().unwrap().expect("a due run");
+    let worker = service.issue_observer_worker_key().expect("a worker key");
+    let key = ControllerKey::generate();
+    let controller = enroll(service, &key);
+    let runner = runner_credential(service, &controller);
+    let controller = ControllerCredential::new(controller.controller_id, key);
+
+    let commit = serde_json::to_vec(&commit_request(Some(&active), 2)).unwrap();
+    let restore = serde_json::to_vec(&serde_json::json!({ "expected": active })).unwrap();
+    let routes = [
+        ("GET", "/control/v1/catalogue", Vec::new()),
+        ("GET", "/control/v1/catalogue/versions/1", Vec::new()),
+        ("POST", "/control/v1/catalogue/versions", commit),
+        ("POST", "/control/v1/catalogue/restore", restore),
+    ];
+    let http = reqwest::Client::new();
+    for (method, path, body) in routes {
+        let credentials = [
+            ("controller", controller.authorization(method, path, &body)),
+            ("runner", format!("Bearer {runner}")),
+            ("observer worker", format!("Bearer {}", worker.expose())),
+            ("observer run", format!("Bearer {}", run.token.expose())),
+        ];
+        for (name, authorization) in credentials {
+            let answer = http
+                .request(
+                    method.parse().unwrap(),
+                    format!("http://{}{path}", api.http.addr()),
+                )
+                .header("Authorization", authorization)
+                .body(body.clone())
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(answer.status(), 401, "{name}: {method} {path}");
+            assert!(answer.bytes().await.unwrap().is_empty(), "{name}: {path}");
+        }
+    }
+    assert_eq!(api.store.status().active_id(), Some(&active));
+}
+
+fn enroll(service: &ProtocolService, key: &ControllerKey) -> ControllerIdentity {
+    let code = service
+        .create_enrollment(CreateEnrollmentRequest::default())
+        .unwrap();
+    let request = pop::signed_enrollment_request(&code.enrollment_code, key);
+    ControllerIdentity {
+        controller_id: service.enroll(request).unwrap().controller_id,
+    }
+}
+
+fn enrolled(service: &ProtocolService) -> ControllerIdentity {
+    enroll(service, &ControllerKey::generate())
+}
+
+fn registry() -> ImageCapability {
+    ImageCapability::Registry {
+        user: ImageUser {
+            uid: 1000,
+            gid: 1000,
+        },
+    }
+}
+
+/// `controller` reports that it runs images and the automation worker.
+fn heartbeat(service: &ProtocolService, controller: &ControllerIdentity) -> HeartbeatResponse {
+    let report = HeartbeatRequest {
+        image_capability: Some(registry()),
+        automation_worker: Some(AutomationWorkerReport::default()),
+        ..HeartbeatRequest::default()
+    };
+    service.heartbeat(controller, report).unwrap()
+}
+
+/// The credential of the runner of a task that `controller` starts.
+fn runner_credential(service: &ProtocolService, controller: &ControllerIdentity) -> String {
+    create_task(service, "running", 1).unwrap();
+    let control = service.control_plane();
+    let lease = control
+        .acquire_lease(&controller.controller_id, chrono::Duration::hours(1))
+        .unwrap();
+    control.schedule(&SchedulingPolicy::default()).unwrap();
+    let task_id = TaskId::parse("running").unwrap();
+    let task = control.task(&task_id).unwrap();
+    let started = ControllerReport {
+        task_id: task_id.clone(),
+        lease: lease.token(),
+        desired_generation: task.generation,
+        observation: Observation::StartAccepted,
+        resource: None,
+        summary: ObservedSummary {
+            workload_present: true,
+            storage_present: true,
+            runner_status: None,
+            detail: None,
+        },
+        observed_at: chrono::Utc::now(),
+    };
+    control.report(started).unwrap();
+    let request = RunnerCredentialRequest {
+        lease_epoch: lease.epoch,
+        generation: task.generation,
+        incarnation: "runner-1".to_string(),
+    };
+    service
+        .issue_runner_credential(controller, "running", request)
+        .unwrap()
+        .credential
+}
+
+/// What the owner may change of a catalogue whose automations run in an
+/// image with the component `notes`.
+#[derive(Clone, Copy)]
+struct Automations {
+    workflow: u32,
+    image: u32,
+    start: &'static str,
+    note: &'static str,
+}
+
+const AUTOMATIONS: Automations = Automations {
+    workflow: 1,
+    image: 1,
+    start: "start: { inline: cp -r . ~ }\n",
+    note: "be brief\n",
+};
+
+/// Activates the catalogue of `automations`.
+fn approve_automations(store: &CatalogueStore, automations: Automations) {
+    let mut files = files(automations.workflow);
+    files.push((
+        "runtime/runtime-automation.yaml",
+        "base: debian:trixie-slim\ncomponents: [notes]\n".to_string(),
+    ));
+    let component = format!(
+        "secrets: [{{ name: gitlab-token, env: GITLAB_TOKEN }}]\n{}",
+        automations.start
+    );
+    files.push(("runtime/components/notes/component.yaml", component));
+    if !automations.note.is_empty() {
+        let note = automations.note.to_string();
+        files.push(("runtime/components/notes/files/AGENTS.md", note));
+    }
+    let mut content = content(automations.workflow);
+    let staged = store.stage().unwrap();
+    for (path, text) in files {
+        staged.add_file(path, text.as_bytes(), false).unwrap();
+        let file = CatalogueFile {
+            sha256: sha256_hex(text.as_bytes()),
+            executable: false,
+        };
+        content.files.insert(path.to_string(), file);
+    }
+    let mut record = image(automations.image);
+    record.components = serde_json::from_value(serde_json::json!([{
+        "name": "notes",
+        "script_hash": format!("sha256:{}", "c".repeat(64)),
+        "secrets": [{ "name": "gitlab-token", "env": "GITLAB_TOKEN" }],
+    }]))
+    .unwrap();
+    content.images.insert(RuntimeKind::Automation, record);
+    let active = store.status().active_id().cloned();
+    let verified = staged.verify(content).unwrap();
+    store.commit(active.as_ref(), verified).unwrap();
+}
+
+/// A new worker of `controller`, created from `definition`.
+fn worker(
+    service: &ProtocolService,
+    controller: &ControllerIdentity,
+    definition: Option<String>,
+) -> String {
+    let request = ObserverWorkerCredentialRequest {
+        incarnation: uuid::Uuid::new_v4().to_string(),
+        definition,
+    };
+    service
+        .issue_controller_observer_worker_credential(controller, request)
+        .unwrap()
+        .credential
+}
+
+fn active_definition(store: &CatalogueStore) -> Option<String> {
+    let snapshot = store.snapshot();
+    let definition = snapshot.automation_worker_definition().unwrap();
+    definition.map(str::to_string)
+}
+
+/// Whether the worker with `credential` gets a run.
+async fn gets_a_run(service: &Arc<ProtocolService>, credential: &str) -> bool {
+    Arc::clone(service)
+        .claim_observer_run_waiting(credential.to_string(), Some(Default::default()))
+        .await
+        .unwrap()
+        .is_some()
+}
+
+#[tokio::test]
+async fn after_an_activation_only_a_worker_with_the_active_definition_gets_a_script() {
+    let cases = [
+        (
+            "only a workflow",
+            Automations {
+                workflow: 2,
+                ..AUTOMATIONS
+            },
+            true,
+        ),
+        (
+            "the image",
+            Automations {
+                image: 2,
+                ..AUTOMATIONS
+            },
+            false,
+        ),
+        (
+            "only the start script",
+            Automations {
+                start: "start: { inline: cp -rf . ~ }\n",
+                ..AUTOMATIONS
+            },
+            false,
+        ),
+        (
+            "only a component file",
+            Automations {
+                note: "be exact\n",
+                ..AUTOMATIONS
+            },
+            false,
+        ),
+    ];
+    for (changed, next, keeps_its_scripts) in cases {
+        let server = Server::new();
+        let store = server.open();
+        let service = Arc::new(server.service(store.clone()));
+        approve_automations(&store, AUTOMATIONS);
+        let controller = enrolled(&service);
+        heartbeat(&service, &controller);
+        let old = worker(&service, &controller, active_definition(&store));
+
+        // The claim waits already when the version changes.
+        let (got_a_run, ()) = tokio::join!(gets_a_run(&service, &old), async {
+            tokio::task::yield_now().await;
+            approve_automations(&store, next);
+            service.observer_pass();
+        });
+
+        assert_eq!(got_a_run, keeps_its_scripts, "{changed}");
+        if !keeps_its_scripts {
+            let queues = service.observer_queues_of(&OwnerRef::new(LOCAL_OWNER));
+            let shown = queues.unwrap().queues[0].problem.clone();
+            assert!(shown.unwrap().contains("active catalogue"), "{changed}");
+            let unnamed = worker(&service, &controller, None);
+            assert!(!gets_a_run(&service, &unnamed).await, "{changed}");
+            let new = worker(&service, &controller, active_definition(&store));
+            assert!(gets_a_run(&service, &new).await, "{changed}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_controller_and_the_server_name_a_definition_the_same() {
+    let server = Server::new();
+    let store = server.open();
+    let service = Arc::new(server.service(store.clone()));
+    let controller = enrolled(&service);
+    // Without files and a `start` script, which this controller does not run.
+    let plain = Automations {
+        start: "",
+        note: "",
+        ..AUTOMATIONS
+    };
+    approve_automations(&store, plain);
+
+    let wanted = heartbeat(&service, &controller).automation_worker.unwrap();
+    let identity = WorkerSpec::of(&wanted).unwrap().identity;
+
+    assert_eq!(active_definition(&store), Some(identity.clone()));
+    let credential = worker(&service, &controller, Some(identity));
+    service.observer_pass();
+    assert!(gets_a_run(&service, &credential).await);
 }

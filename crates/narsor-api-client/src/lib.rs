@@ -24,7 +24,7 @@ pub mod api {
 
     pub use client::{
         error_kind, reconnect_delay, ApiClient, BranchRead, BranchSource, CallFailure,
-        FailureObserver, ForwardAuth, UsageRead, UsageSource,
+        CatalogueWriteError, FailureObserver, ForwardAuth, UsageRead, UsageSource,
     };
     pub use connect::{connect, resolve_server, ServerOrigin, ServerTarget};
     pub use discovery::{ensure_daemon_running, DiscoveryError};

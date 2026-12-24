@@ -2181,7 +2181,7 @@ mod tests {
             let mut state = self.state();
             assert_eq!(state.worker, None, "never two workers");
             state.worker = Some(WorkerInstance {
-                identity: launch.worker.identity(),
+                identity: launch.worker.identity.clone(),
                 incarnation: launch.incarnation.clone(),
                 image: launch.worker.image.clone(),
                 phase: WorkerPhase::Starting,
@@ -2331,6 +2331,8 @@ mod tests {
         wanted_worker: Arc<Mutex<Option<WantedAutomationWorker>>>,
         /// Whether it refuses the credential of an automation worker.
         refuse_worker: Arc<Mutex<bool>>,
+        /// The definition the last credential of a worker was asked for.
+        worker_definition: Arc<Mutex<Option<String>>>,
     }
 
     impl StubLink {
@@ -2532,6 +2534,10 @@ mod tests {
                 });
             }
             self.say("issue_worker_credential");
+            self.worker_definition
+                .lock()
+                .unwrap()
+                .clone_from(&request.definition);
             Ok(ObserverWorkerCredentialResponse {
                 incarnation: request.incarnation.clone(),
                 credential: "nsw.test".into(),
@@ -2652,6 +2658,7 @@ mod tests {
                 published: Arc::default(),
                 wanted_worker: Arc::default(),
                 refuse_worker: Arc::default(),
+                worker_definition: Arc::default(),
             };
             let mut config = ControllerConfig::new("http://cp.test");
             config.reader_restart_interval = Duration::from_secs(60);
@@ -2818,6 +2825,16 @@ mod tests {
             rig.steps_for(Duration::from_secs(2)).await;
             created += 1;
             assert_eq!(count(&rig.log, "create_worker"), created);
+            let running = rig
+                .backend
+                .state()
+                .worker
+                .as_ref()
+                .unwrap()
+                .identity
+                .clone();
+            let told = rig.link.worker_definition.lock().unwrap().clone();
+            assert_eq!(told, Some(running), "the server knows what the worker has");
         }
 
         // The same publication again changes nothing.

@@ -7,9 +7,10 @@ use std::fmt;
 
 use crate::environment::published_image;
 use crate::launch_specs::LaunchSpecs;
+use narsor_catalog::worker_definition::worker_definition;
 use narsor_model::domain::{
-    canonical_sha256, HomeSource, PinnedImageComponent, ResolvedEnvironment, SecretDelivery,
-    SecretGrant, TaskLaunchSpec,
+    HomeSource, PinnedImageComponent, ResolvedEnvironment, SecretDelivery, SecretGrant,
+    TaskLaunchSpec,
 };
 use narsor_protocol::controller::{
     is_automation_secret_env, AutomationWorkerReport, HeartbeatRequest, ImageCapability,
@@ -227,6 +228,10 @@ pub struct WorkerSpec {
     pub secrets: Vec<SecretGrant>,
     /// The components that copy host files into the scripts' HOME.
     pub home: Vec<PinnedImageComponent>,
+    /// Tells two wanted workers apart ([`worker_definition`]): a worker with
+    /// another identity is replaced, and the server gives the scripts of the
+    /// active catalogue version only to a worker with its identity.
+    pub identity: String,
 }
 
 impl WorkerSpec {
@@ -282,18 +287,11 @@ impl WorkerSpec {
             image: image.pinned,
             secrets,
             home,
+            // This controller gives the worker no component files and runs no
+            // `start` script, so it names none: a version that has some gives
+            // such a worker no script.
+            identity: worker_definition(&wanted.image, &wanted.components, &[]),
         })
-    }
-
-    /// Tells two wanted workers apart: a digest of the image, the secrets
-    /// and the host files. A worker with another identity is replaced.
-    pub fn identity(&self) -> String {
-        let secrets: Vec<String> = self.secrets.iter().map(SecretGrant::to_string).collect();
-        canonical_sha256(&serde_json::json!({
-            "image": self.image,
-            "secrets": secrets,
-            "home": self.home,
-        }))
     }
 }
 

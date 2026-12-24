@@ -132,7 +132,10 @@ impl AutomationWorker {
             return;
         };
         // Together: a slow platform must not use up the time to revoke.
-        let request = ObserverWorkerCredentialRequest { incarnation };
+        let request = ObserverWorkerCredentialRequest {
+            incarnation,
+            definition: None,
+        };
         let (removed, revoked) = tokio::join!(
             backend.remove_automation_worker(),
             link.revoke_observer_worker_credential(&request)
@@ -153,7 +156,7 @@ impl AutomationWorker {
         now: Instant,
     ) -> Progress {
         let keep = self.current.as_ref() == Some(&worker.incarnation)
-            && self.wanted.as_ref().map(WorkerSpec::identity) == Some(worker.identity);
+            && self.wanted.as_ref().map(|wanted| &wanted.identity) == Some(&worker.identity);
         let removing = worker.phase == WorkerPhase::Removing;
         if keep {
             match worker.phase {
@@ -194,7 +197,10 @@ impl AutomationWorker {
             self.failed("it vanished".to_string(), now);
         }
         if let Some(incarnation) = self.to_revoke.clone() {
-            let request = ObserverWorkerCredentialRequest { incarnation };
+            let request = ObserverWorkerCredentialRequest {
+                incarnation,
+                definition: None,
+            };
             if let Err(reason) = refusal_of(link.revoke_observer_worker_credential(&request).await)?
             {
                 tracing::warn!(%reason, "controller: the automation worker's credential was not revoked");
@@ -221,6 +227,7 @@ impl AutomationWorker {
         let incarnation = format!("automation-worker-{}", uuid::Uuid::new_v4().simple());
         let request = ObserverWorkerCredentialRequest {
             incarnation: incarnation.clone(),
+            definition: Some(worker.identity.clone()),
         };
         // Before the call: a controller that stops from here on revokes it and
         // removes what the creation may still make.

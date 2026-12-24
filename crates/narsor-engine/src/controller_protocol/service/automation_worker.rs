@@ -24,6 +24,13 @@
 //! the sleep verdict use the last claim of the current worker
 //! ([`WorkerClaim`]); without one — the worker is new, or the server
 //! started again — they hold nothing back, and the next claim decides.
+//!
+//! A controller's worker also gets no script of an approved catalogue version
+//! while it runs from another definition than that version has
+//! ([`ProtocolService::hold_of_definition`]): after an activation, the old
+//! worker must not run a new script. Only the claims wait for this. Runs still
+//! fall due and keep the instance awake, because the controller replaces the
+//! worker by itself.
 
 use std::sync::{MutexGuard, PoisonError};
 
@@ -60,6 +67,11 @@ const MAX_MISSING_SECRETS: usize = 20;
 const NO_CAPABLE_CONTROLLER: &str = "server.observer.placement is 'task_image', but the \
      controller cannot run the automation worker: automation scripts wait. Remove the setting, \
      or use a controller that runs task images";
+
+/// Why the worker of a controller gets no script of the active version.
+const WORKER_OF_OTHER_DEFINITION: &str = "the automation worker does not run from the \
+     runtime-automation of the active catalogue version: automation scripts wait until the \
+     controller has replaced it";
 
 /// Longest problem of the worker kept from a controller's report, in
 /// characters.
@@ -317,6 +329,32 @@ impl ProtocolService {
         hold
     }
 
+    /// Why the worker that holds the current credential gets no script of
+    /// `catalogue`: it was created from another definition than that version
+    /// has. Without a version, and for the server's own worker, which runs
+    /// from no definition, there is no reason. What cannot be read counts as
+    /// another definition: the next claim looks again.
+    pub(crate) fn hold_of_definition(&self, catalogue: &CatalogueSnapshot) -> Option<String> {
+        if self.observer_worker_key.is_active() {
+            return None;
+        }
+        let other = match catalogue.automation_worker_definition() {
+            Ok(None) => false,
+            Ok(Some(definition)) => self
+                .credentials
+                .observer_worker_session_lacks(definition)
+                .unwrap_or_else(|error| {
+                    tracing::warn!(%error, "automations: cannot read the worker credential");
+                    true
+                }),
+            Err(error) => {
+                tracing::warn!(%error, "automations: cannot read runtime-automation of the active version");
+                true
+            }
+        };
+        other.then(|| WORKER_OF_OTHER_DEFINITION.to_string())
+    }
+
     /// What the current worker said in its last claim.
     fn last_worker_claim(&self) -> Option<WorkerClaim> {
         let claim = self.lock_worker_claim().clone()?;
@@ -340,7 +378,8 @@ impl ProtocolService {
     }
 
     /// What the owner must know of the automation worker: why scripts wait,
-    /// else why the controller's worker does not run.
+    /// else why the controller's worker does not run, else that it runs from
+    /// another definition than the active one.
     pub(crate) fn automation_worker_problem(
         &self,
         catalogue: &CatalogueSnapshot,
@@ -351,7 +390,8 @@ impl ProtocolService {
             WorkerSite::Controller(record) => record
                 .automation_worker
                 .and_then(|report| report.problem)
-                .map(|problem| format!("the automation worker does not run: {problem}")),
+                .map(|problem| format!("the automation worker does not run: {problem}"))
+                .or_else(|| self.hold_of_definition(catalogue)),
             _ => None,
         })
     }

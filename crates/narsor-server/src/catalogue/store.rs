@@ -1,11 +1,12 @@
 //! The versions on disk, the pointer to the active one, and its snapshot.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 
 use chrono::Utc;
+use narsor_catalog::digest::sha256_hex;
 use narsor_catalog::manifest::{content_digest, version_id};
 use narsor_catalog::validate::ValidationProblem;
 use narsor_engine::catalogue::{CatalogueHandle, CatalogueSnapshot};
@@ -16,8 +17,8 @@ use narsor_engine::persistence::atomic::{
 use narsor_engine::persistence::paths::ServerStatePaths;
 use narsor_engine::persistence::PersistenceError;
 use narsor_protocol::controller::{
-    CatalogueContent, CatalogueManifest, CatalogueVersionId, CatalogueVersionRecord, InstanceId,
-    CATALOGUE_MANIFEST_FORMAT,
+    CatalogueContent, CatalogueFileBytes, CatalogueManifest, CatalogueVersionId,
+    CatalogueVersionRecord, CatalogueVersionResponse, InstanceId, CATALOGUE_MANIFEST_FORMAT,
 };
 use serde::{Deserialize, Serialize};
 
@@ -26,6 +27,9 @@ use super::{FILES_DIR, FILE_MODE, MANIFEST_FILE};
 
 /// The only format of `active.json` this build reads and writes.
 const POINTER_FORMAT: u32 = 1;
+
+/// How many versions keep their files: the active and the previous one.
+const KEPT_VERSIONS: usize = 2;
 
 /// `active.json`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -196,6 +200,39 @@ impl CatalogueStore {
     /// The active version and the history, as they are together.
     pub fn status(&self) -> CatalogueStatus {
         self.read_state().clone()
+    }
+
+    /// The version `number` with all its files; `None` when it is neither the
+    /// active nor the previous one.
+    pub fn read_version(
+        &self,
+        number: u64,
+    ) -> Result<Option<CatalogueVersionResponse>, CatalogueError> {
+        // No commit removes the files meanwhile.
+        let _writer = self.lock_writer();
+        let kept = {
+            let state = self.read_state();
+            let mut recent = state.history.iter().rev().take(KEPT_VERSIONS);
+            recent.find(|record| record.id.number == number).cloned()
+        };
+        let Some(CatalogueVersionRecord { id, .. }) = kept else {
+            return Ok(None);
+        };
+        let manifest = self.manifest(&id)?;
+        let mut files = BTreeMap::new();
+        for (path, listed) in &manifest.content.files {
+            let source = self.version_dir(number).join(FILES_DIR).join(path);
+            let bytes = fs::read(&source).map_err(|error| PersistenceError::io(&source, error))?;
+            if sha256_hex(&bytes) != listed.sha256 {
+                return Err(unusable(source, "it is not the file that was approved"));
+            }
+            files.insert(path.clone(), CatalogueFileBytes(bytes));
+        }
+        Ok(Some(CatalogueVersionResponse {
+            id,
+            manifest,
+            files,
+        }))
     }
 
     /// An empty place for the files of a commit.
@@ -408,7 +445,7 @@ impl CatalogueStore {
                 .history
                 .iter()
                 .rev()
-                .take(2)
+                .take(KEPT_VERSIONS)
                 .map(|kept| kept.id.number),
         );
         drop(recent);

@@ -761,6 +761,7 @@ fn the_worker_runs_where_the_controller_and_the_setting_put_it() {
             &controller,
             ObserverWorkerCredentialRequest {
                 incarnation: "worker-1".into(),
+                definition: None,
             },
         );
         assert_eq!(credential.is_ok(), case.controller_worker, "{name}");
@@ -810,6 +811,7 @@ fn worker_credential(
             controller,
             ObserverWorkerCredentialRequest {
                 incarnation: incarnation.into(),
+                definition: None,
             },
         )
         .map(|issued| issued.credential)
@@ -886,6 +888,7 @@ fn the_server_and_a_controller_never_run_a_worker_at_the_same_time() {
             &controller,
             ObserverWorkerCredentialRequest {
                 incarnation: "worker-1".into(),
+                definition: None,
             },
         )
         .unwrap();
@@ -985,6 +988,7 @@ fn replacing_a_worker_loses_check_without_counting_a_failure_and_retries_at_the_
             &controller,
             ObserverWorkerCredentialRequest {
                 incarnation: "worker-1".into(),
+                definition: None,
             },
         )
         .unwrap();
@@ -997,6 +1001,7 @@ fn replacing_a_worker_loses_check_without_counting_a_failure_and_retries_at_the_
             &controller,
             ObserverWorkerCredentialRequest {
                 incarnation: "worker-2".into(),
+                definition: None,
             },
         )
         .unwrap();
@@ -1016,6 +1021,7 @@ fn replacing_a_worker_loses_check_without_counting_a_failure_and_retries_at_the_
             &controller,
             ObserverWorkerCredentialRequest {
                 incarnation: "worker-1".into(),
+                definition: None,
             },
         )
         .unwrap();
@@ -1052,6 +1058,7 @@ fn a_replaced_worker_hook_retries_without_consuming_an_attempt() {
             &controller,
             ObserverWorkerCredentialRequest {
                 incarnation: "worker-hook-replacement".into(),
+                definition: None,
             },
         )
         .unwrap();

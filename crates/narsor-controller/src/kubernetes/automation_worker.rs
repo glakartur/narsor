@@ -112,7 +112,7 @@ pub fn pod(
             "annotations": {
                 INCARNATION_ANNOTATION: launch.incarnation,
                 IMAGE_ANNOTATION: launch.worker.image,
-                IDENTITY_ANNOTATION: launch.worker.identity(),
+                IDENTITY_ANNOTATION: launch.worker.identity.clone(),
             },
             "ownerReferences": [owner_reference(&owner.name, &owner.uid)],
         },

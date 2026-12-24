@@ -407,6 +407,9 @@ struct ObserverWorkerSession {
     controller_id: String,
     incarnation: String,
     credential_digest: String,
+    /// What the worker was created from, as its controller said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    definition: Option<String>,
 }
 
 impl CredentialStore {
@@ -684,11 +687,13 @@ impl CredentialStore {
     }
 
     /// Replaces the persisted worker credential with a digest for one
-    /// controller-owned incarnation. The bearer itself is returned once.
+    /// controller-owned incarnation, created from `definition`. The bearer
+    /// itself is returned once.
     pub fn issue_observer_worker_session(
         &self,
         controller_id: &str,
         incarnation: &str,
+        definition: Option<String>,
     ) -> Result<BearerToken> {
         let credential = BearerToken::issue_observer_worker(incarnation);
         let session = ObserverWorkerSession {
@@ -696,6 +701,7 @@ impl CredentialStore {
             controller_id: controller_id.to_string(),
             incarnation: incarnation.to_string(),
             credential_digest: credential.digest(),
+            definition,
         };
         Ok(write_json_atomic_with_mode(
             &self.paths().observer_worker_session_file(),
@@ -765,6 +771,14 @@ impl CredentialStore {
         Ok(self
             .observer_worker_session()?
             .map(|session| session.incarnation))
+    }
+
+    /// Whether there is a persisted worker credential and its worker was not
+    /// created from `definition`, or did not say from what.
+    pub fn observer_worker_session_lacks(&self, definition: &str) -> Result<bool> {
+        Ok(self
+            .observer_worker_session()?
+            .is_some_and(|session| session.definition.as_deref() != Some(definition)))
     }
 
     fn observer_worker_session(&self) -> Result<Option<ObserverWorkerSession>> {
@@ -1219,7 +1233,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("narsor-worker-key-{}", uuid::Uuid::new_v4()));
         let store = CredentialStore::new(ControlPlane::new(ServerStatePaths::new(&root)));
         let first = store
-            .issue_observer_worker_session("ctl-1", "worker-1")
+            .issue_observer_worker_session("ctl-1", "worker-1", None)
             .unwrap();
         let session_file = store.paths().observer_worker_session_file();
         assert!(!std::fs::read_to_string(&session_file)
@@ -1231,7 +1245,7 @@ mod tests {
             .authenticate_observer_worker(first.expose())
             .unwrap());
         let second = restarted
-            .issue_observer_worker_session("ctl-1", "worker-2")
+            .issue_observer_worker_session("ctl-1", "worker-2", None)
             .unwrap();
         assert!(!restarted
             .authenticate_observer_worker(first.expose())

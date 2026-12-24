@@ -88,11 +88,18 @@ pub const OBSERVER_WORKER_KEY_ENV: &str = "NARSOR_OBSERVER_WORKER_KEY";
 /// rather than restart it unchanged.
 pub const EXIT_CREDENTIAL_REFUSED: i32 = 3;
 
-/// Request a fresh credential for one automation worker incarnation.
+/// Request a fresh credential for one automation worker incarnation, or
+/// revoke it.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ObserverWorkerCredentialRequest {
     pub incarnation: String,
+    /// The identity of the definition the worker is created from
+    /// (`narsor_catalog::worker_definition`). A worker gets no script of an
+    /// approved catalogue version with another definition, and none at all of
+    /// an approved version when this is `None`. A revocation ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub definition: Option<String>,
 }
 
 /// A credential returned only to the controller creating the worker.

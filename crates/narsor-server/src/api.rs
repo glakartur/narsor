@@ -70,8 +70,8 @@ pub use narsor_protocol::api::*;
 use crate::auth_gate as gate;
 use crate::auth_gate::{NetworkAuth, OwnerAuth};
 use crate::catalog_sets::CatalogSets;
+use crate::catalogue::CatalogueStore;
 use narsor_engine::auth::{CorsPolicy, ProxyPolicy};
-use narsor_engine::catalogue::CatalogueHandle;
 use narsor_engine::controller_protocol::ProtocolService;
 use narsor_engine::launch::CatalogLaunchResolver;
 use narsor_engine::persistence::DefaultHarnessSelector;
@@ -259,10 +259,12 @@ pub struct ApiServices {
     /// Resolver shared with the local create facade. It accepts daemon-local
     /// workflow references before sealing them into a control-plane task.
     pub local_launch: Option<Arc<CatalogLaunchResolver>>,
-    /// The active catalogue that the routes read. Defaults to the catalogue
-    /// directory with [`Self::workflows`]; the daemon shares the one of its
-    /// launch resolver.
-    pub catalogue: Option<Arc<dyn CatalogueHandle>>,
+    /// The approved catalogue versions: the active one is what the routes
+    /// read, and the approval routes change it. The daemon shares the store
+    /// of its launch resolver. Without it the routes read the catalogue
+    /// directory with [`Self::workflows`], and the approval routes answer
+    /// `503`.
+    pub catalogue: Option<Arc<CatalogueStore>>,
     /// The shared catalog sets the owner lists and asks to update; the
     /// routes answer `503` without them. A test names its own, with a fake
     /// fetcher.

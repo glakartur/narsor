@@ -14,7 +14,9 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
 
-use narsor_protocol::controller::RuntimeKind;
+use narsor_protocol::controller::{
+    CatalogueProblem, CatalogueProblemItem, RuntimeKind, MAX_CATALOGUE_BYTES,
+};
 use narsor_shared::catalog_paths::{
     CatalogPaths, CATALOG_SETS_FILE, COMPONENTS_DIR, COMPONENT_FILE, REPOSITORIES_DIR, RUNTIME_DIR,
     SETS_DIR,
@@ -51,6 +53,23 @@ pub struct ValidationProblem {
     pub reason: String,
 }
 
+impl From<ValidationProblem> for CatalogueProblem {
+    fn from(problem: ValidationProblem) -> Self {
+        Self {
+            file: problem.file,
+            set: match problem.source {
+                CatalogSource::Own => None,
+                CatalogSource::Set(prefix) => Some(prefix),
+            },
+            item: problem.item.map(|item| CatalogueProblemItem {
+                kind: item.kind.noun().to_string(),
+                name: item.name,
+            }),
+            reason: problem.reason,
+        }
+    }
+}
+
 impl fmt::Display for ValidationProblem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} ({}): {}", self.file, self.source, self.reason)
@@ -72,6 +91,7 @@ pub fn validate(dir: &Path) -> Vec<ValidationProblem> {
         root: dir,
         items: BTreeMap::new(),
         sets: BTreeMap::new(),
+        bytes: 0,
         refused: Vec::new(),
         is_unsafe_to_read: false,
         problems: Vec::new(),
@@ -106,6 +126,8 @@ struct Check<'a> {
     items: BTreeMap<CatalogItem, String>,
     /// The set copies, by prefix.
     sets: BTreeMap<String, SetSize>,
+    /// The size of all files together.
+    bytes: u64,
     /// The paths the walk refused. What a loader says about them is only a
     /// consequence.
     refused: Vec<String>,
@@ -163,7 +185,7 @@ impl Check<'_> {
     }
 
     /// Walks the directory: only files at paths of the layout, no links, one
-    /// file for each item, and the limits of a set.
+    /// file for each item, and the limits of a set and of the catalogue.
     fn files(&mut self) {
         let mut pending = vec![String::new()];
         while let Some(folder) = pending.pop() {
@@ -207,7 +229,10 @@ impl Check<'_> {
                             path,
                             format!("it is larger than {} MiB", MAX_FILE_BYTES / (1024 * 1024)),
                         ),
-                    Ok(metadata) if metadata.is_file() => self.file(path, metadata.len()),
+                    Ok(metadata) if metadata.is_file() => {
+                        self.bytes += metadata.len();
+                        self.file(path, metadata.len());
+                    }
                     Ok(_) => self.refuse_unsafe(
                         path,
                         "it is a link or a special file; a catalogue has only files and folders, \
@@ -215,6 +240,15 @@ impl Check<'_> {
                     ),
                 }
             }
+        }
+        if self.bytes > MAX_CATALOGUE_BYTES {
+            self.refuse_unsafe(
+                ".".to_string(),
+                format!(
+                    "the catalogue is larger than {} MiB",
+                    MAX_CATALOGUE_BYTES / (1024 * 1024)
+                ),
+            );
         }
         let too_large: Vec<(String, String)> = self
             .sets

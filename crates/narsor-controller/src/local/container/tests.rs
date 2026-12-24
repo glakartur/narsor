@@ -463,6 +463,7 @@ mod containers {
             image: fixture.published.clone(),
             secrets: vec!["gitlab-token=env:GITLAB_TOKEN".parse().unwrap()],
             home: serde_json::from_value(components).unwrap(),
+            identity: "sha256:definition".into(),
         }
     }
 
@@ -661,7 +662,7 @@ mod containers {
         fs::rename(host.join("new"), host.join("config.yml")).unwrap();
         let worker = backend.observe_automation_worker().await.unwrap().unwrap();
         assert_eq!(seen(), "token: two");
-        assert_eq!(worker.identity, launch.worker.identity());
+        assert_eq!(worker.identity, launch.worker.identity);
 
         define("");
         backend.observe_automation_worker().await.unwrap();

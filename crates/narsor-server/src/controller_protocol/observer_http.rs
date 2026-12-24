@@ -493,6 +493,7 @@ mod tests {
                 &identity,
                 ObserverWorkerCredentialRequest {
                     incarnation: "http-worker-1".into(),
+                    definition: None,
                 },
             )
             .unwrap();
@@ -965,6 +966,7 @@ mod tests {
                 &identity,
                 ObserverWorkerCredentialRequest {
                     incarnation: "http-worker-2".into(),
+                    definition: None,
                 },
             )
             .unwrap();

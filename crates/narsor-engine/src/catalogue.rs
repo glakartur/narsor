@@ -14,11 +14,13 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use narsor_catalog::manifest;
+use narsor_catalog::worker_definition::{start_manifest, worker_definition};
 use narsor_protocol::controller::{
-    CatalogueManifest, CatalogueVersionId, PublishedTaskImage, RuntimeKind,
+    AutomationWorkerComponent, CatalogueManifest, CatalogueVersionId, PublishedTaskImage,
+    RuntimeKind,
 };
 
 use crate::automations::{
@@ -26,6 +28,7 @@ use crate::automations::{
 };
 use crate::catalog_sets::{has_file_item, set_prefixes};
 use crate::domain::catalog_set::{resolve_reference, Lookup, SetItemKind};
+use crate::domain::runtime_catalog::{load_runtime, RuntimeError};
 use crate::domain::WorkflowDefinition;
 use crate::environment::LaunchError;
 use crate::persistence::CatalogPaths;
@@ -70,6 +73,9 @@ impl CatalogueHandle for LiveCatalogue {
 pub struct CatalogueVersion {
     id: CatalogueVersionId,
     manifest: CatalogueManifest,
+    /// [`CatalogueSnapshot::automation_worker_definition`], made at its first
+    /// use: every claim compares with it, and the files never change.
+    automation_worker: OnceLock<String>,
 }
 
 impl CatalogueVersion {
@@ -111,6 +117,7 @@ impl CatalogueSnapshot {
         let version = CatalogueVersion {
             id: manifest::version_id(&manifest),
             manifest,
+            automation_worker: OnceLock::new(),
         };
         Self::over(directory, workflows, Some(version))
     }
@@ -136,6 +143,27 @@ impl CatalogueSnapshot {
     /// The approved version, `None` for `server.catalog`.
     pub fn version(&self) -> Option<&CatalogueVersion> {
         self.version.as_ref()
+    }
+
+    /// The identity of what a worker must run from to get the scripts of this
+    /// approved version ([`worker_definition`]). `None` without a version, and
+    /// for one that has no image for the automations.
+    pub fn automation_worker_definition(&self) -> Result<Option<&str>, RuntimeError> {
+        let Some(version) = &self.version else {
+            return Ok(None);
+        };
+        let images = &version.manifest.content.images;
+        let Some(record) = images.get(&RuntimeKind::Automation) else {
+            return Ok(None);
+        };
+        if let Some(known) = version.automation_worker.get() {
+            return Ok(Some(known));
+        }
+        let runtime = load_runtime(&self.directory, RuntimeKind::Automation)?;
+        let start: Vec<_> = runtime.start.iter().map(start_manifest).collect();
+        let components = AutomationWorkerComponent::of_record(record);
+        let definition = worker_definition(&record.image, &components, &start);
+        Ok(Some(version.automation_worker.get_or_init(|| definition)))
     }
 
     /// The workflows, the built-in ones included.

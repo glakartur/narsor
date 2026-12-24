@@ -11,6 +11,7 @@
 //! | [`layout`] | the paths a catalogue may hold, with their item and source |
 //! | [`validate`] | a complete catalogue, before its approval |
 //! | [`manifest`] | the files, sets and digests of a catalogue version |
+//! | [`worker_definition`] | nothing: the identity of what the automation worker runs from |
 //! | [`git`] | the `git` command that the fetch and the branch list run |
 //!
 //! The runtimes and the components in `runtime/` are read by
@@ -33,6 +34,7 @@ pub mod profiles;
 pub mod registry;
 pub mod sets;
 pub mod validate;
+pub mod worker_definition;
 pub mod workflows;
 
 /// The file extensions a catalogue entry may use, in lookup order.

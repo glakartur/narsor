@@ -657,7 +657,9 @@ impl ProtocolService {
     /// [`Self::claim_observer_run`] for the worker that holds `bearer`,
     /// refused once another worker or none took its place: the check and the
     /// claim are one step. `body` says whether that worker can run scripts;
-    /// it alone decides, not what an earlier claim said.
+    /// it alone decides, not what an earlier claim said. The definition the
+    /// worker runs from is compared with the same snapshot that gives the
+    /// script, so an activation never gives a new script to an old worker.
     pub(super) fn claim_observer_run_as(
         &self,
         bearer: &str,
@@ -668,7 +670,10 @@ impl ProtocolService {
             return Err(ProtocolError::Unauthorized);
         }
         let catalogue = self.catalogue();
-        self.claim_unless_held(&catalogue, self.hold_of_claim(&catalogue, body))
+        let hold = self
+            .hold_of_claim(&catalogue, body)
+            .or_else(|| self.hold_of_definition(&catalogue));
+        self.claim_unless_held(&catalogue, hold)
     }
 
     /// Clears a queued run while scripts may not run
@@ -832,6 +837,16 @@ impl ProtocolService {
                 "an incarnation is a non-empty identifier of at most 256 characters",
             ));
         }
+        if request
+            .definition
+            .as_ref()
+            .is_some_and(|text| text.len() > 256)
+        {
+            return Err(ProtocolError::bad_request(
+                "invalid_definition",
+                "the identity of a definition has at most 256 characters",
+            ));
+        }
         // Until the credential is written: a revocation waits, and then ends
         // it too.
         let mut gate = self.lock_worker_gate();
@@ -849,9 +864,11 @@ impl ProtocolService {
         }
         // The new credential first: the runs lost below may fall due at
         // once, and the old one must not claim them.
-        let credential = self
-            .credentials
-            .issue_observer_worker_session(&identity.controller_id, incarnation)?;
+        let credential = self.credentials.issue_observer_worker_session(
+            &identity.controller_id,
+            incarnation,
+            request.definition,
+        )?;
         gate.left_at = None;
         self.lose_worker_runs()?;
         Ok(ObserverWorkerCredentialResponse {

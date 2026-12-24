@@ -335,7 +335,7 @@ impl ContainerRunners {
         let record = WorkerRecord {
             incarnation: launch.incarnation.clone(),
             image: worker.image.clone(),
-            identity: worker.identity(),
+            identity: worker.identity.clone(),
             home: worker.home.clone(),
         };
         let text = serde_json::to_vec(&record).map_err(|error| written(error.into()))?;

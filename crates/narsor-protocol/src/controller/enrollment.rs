@@ -1,11 +1,13 @@
 //! Controller enrollment, key rotation, heartbeat and runner credential DTOs.
 
+use std::collections::BTreeMap;
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::controller::{
-    ImageCapability, LeaseView, TaskImageHomeSource, TaskImageRecord, TaskImageReference,
-    TaskImageSecret,
+    CatalogueFile, ImageCapability, LeaseView, TaskImageHomeSource, TaskImageRecord,
+    TaskImageReference, TaskImageSecret,
 };
 use crate::identifier::TaskId;
 
@@ -115,6 +117,21 @@ impl AutomationWorkerComponent {
             })
             .collect()
     }
+}
+
+/// What one component brings to the start of a container, by hashes: its
+/// files and its `start` script.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComponentStartManifest {
+    /// The component name.
+    pub component: String,
+    /// The SHA-256 of the text of the `start` script, 64 lower-case hex
+    /// digits; `None` without a script.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<String>,
+    /// The files of its `files/` folder, by the path below it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub files: BTreeMap<String, CatalogueFile>,
 }
 
 impl HeartbeatRequest {

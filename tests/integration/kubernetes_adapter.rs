@@ -929,6 +929,7 @@ fn worker_launch(incarnation: &str) -> WorkerLaunch {
             image: format!("registry.test/task@sha256:{}", "c".repeat(64)),
             secrets: vec!["gitlab-token=env:GITLAB_TOKEN".parse().unwrap()],
             home: Vec::new(),
+            identity: "sha256:definition".into(),
         },
         control_plane_url: "http://narsor-server:8081".into(),
         credential: RunnerCredential::new("nsw.worker-credential"),
@@ -1004,7 +1005,7 @@ async fn the_automation_worker_is_one_pod_of_the_published_image_owned_by_the_co
     let seen = backend.observe_automation_worker().await.unwrap().unwrap();
     assert_eq!(seen.incarnation, "worker-1");
     assert_eq!(seen.image, launch.worker.image);
-    assert_eq!(seen.identity, launch.worker.identity());
+    assert_eq!(seen.identity, launch.worker.identity);
     assert_eq!(seen.phase, WorkerPhase::Starting);
 
     // A second one cannot exist, and removal waits for the Pod to go.
