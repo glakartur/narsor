@@ -171,8 +171,9 @@ reaches the server only through the gateway
 ([The gateway and sleeping instances](gateway.md)), by default at
 `https://<user>.<base-domain>` — one browser origin per user; the
 `/u/<user>` path mode shares one origin between users and suits only a
-single user or users who trust each other. The Ingress needs no
-settings for event streams beyond its own read timeouts and buffering. An owner route on the internal port, and
+single user or users who trust each other. An Ingress of your own needs the
+settings of [the proxy rules](server.md#network-mode): the limit of the request
+body, the read timeout and the buffering. An owner route on the internal port, and
 an observer or `/internal/v1` route on the public port, answer `404`.
 
 ## User-owned objects
@@ -241,12 +242,13 @@ it and no Pod uses it. Do not edit or delete these ConfigMaps. The Role of the
 controller can list, create and delete ConfigMaps. Kubernetes cannot limit
 these rights to a name prefix, so they hold for all ConfigMaps of the
 namespace; the controller itself deletes only those with this prefix and its
-labels.
+labels. An admission rule can enforce it: see
+[The controller makes only its own ConfigMaps](cluster-contract.md#the-controller-makes-only-its-own-configmaps).
 
 ### The task Secret
 
 The chart does not create the task Secret. The owner creates it in the
-instance namespace, with one key for each secret name that the published
+instance namespace, with one key for each secret name that the approved
 `runtime-runner` or a profile declares:
 
 ```bash

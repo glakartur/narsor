@@ -94,8 +94,8 @@ A task that exists already keeps its image until you refresh its environment
 ## A new instance
 
 A new instance has no approved catalogue. It refuses a new task and names the
-command. Set `client.image.registry` if the images need a registry, then approve
-the first catalogue with [`narsor-cli catalog approve`](cli.md#catalog).
+command. The steps are in
+[The first approval](../install/README.md#the-first-approval).
 
 | Reason of a waiting task | What to do |
 | --- | --- |

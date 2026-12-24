@@ -244,7 +244,8 @@ check_gateway_rendered() {
         --set login.clientSecret.name=gw-client --set login.clientSecret.key=secret)
     "${base[@]}" "${login[@]}" >"$rendered"
     for expected in '--login-url=https://auth.narsor.example' 'secretName: gw-client' \
-        'host: "auth.narsor.example"' 'hosts: ["auth.narsor.example"]'; do
+        'host: "auth.narsor.example"' 'hosts: ["auth.narsor.example"]' \
+        'nginx.ingress.kubernetes.io/proxy-body-size: 48m'; do
         grep -qF -- "$expected" "$rendered" || fail "the gateway chart has no '$expected'"
     done
     for expected in '' 'login=null'; do
@@ -338,8 +339,8 @@ check_public_port() {
     stop_forward
 }
 
-# 8. The bindings deny a foreign Pod of the controller in a labelled
-# namespace and leave other namespaces alone.
+# 8. The bindings deny a foreign Pod and a foreign ConfigMap of the
+# controller in a labelled namespace and leave other namespaces alone.
 check_admission() {
     local ns=narsor-u-bob output
     step "Admission in $ns"
@@ -356,6 +357,25 @@ check_admission() {
     output="$(probe 1)"
     [[ "$output" == *"narsor-task-pods"*"denied"* ]] || fail "busybox as the controller: $output"
     ok "$ns: a foreign Pod of the controller is denied by narsor-task-pods"
+    as_controller() {
+        kube -n "$ns" "$@" --dry-run=server --as="system:serviceaccount:$ns:narsor-controller" 2>&1 || true
+    }
+    output="$(as_controller create configmap probe-foreign)"
+    [[ "$output" == *"narsor-component-files"*"denied"* ]] || fail "a foreign ConfigMap as the controller: $output"
+    output="$(as_controller create -f - <<'EOF'
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: narsor-component-probe
+  labels: {app.kubernetes.io/managed-by: narsor, narsor.dev/component: component-files}
+immutable: true
+EOF
+)"
+    [[ "$output" == *"created"* ]] || fail "the ConfigMap of a component as the controller: $output"
+    output="$(as_controller delete configmap narsor-controller-config --wait=false)"
+    [[ "$output" == *"narsor-controller-delete-guard"*"denied"* ]] \
+        || fail "a delete of narsor-controller-config as the controller: $output"
+    ok "$ns: the controller creates and deletes only the ConfigMaps of component files"
     output="$(kube -n default run probe-default --image=busybox --restart=Never --dry-run=server 2>&1)" \
         || fail "a Pod outside the Narsor namespaces was refused: $output"
     ok "default: a Pod outside the Narsor namespaces is admitted"

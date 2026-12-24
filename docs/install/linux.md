@@ -44,7 +44,7 @@ names the installed version.
 | Role | Installed programs | Use |
 | --- | --- | --- |
 | `local` | `narsor`, `narsor-cli`, `narsor-web`, `narsor-server`, `narsor-controller`, `narsor-runner`, `narsor-observer-worker` | Run the TUI, CLI and browser interface with the local server and controller. |
-| `frontend` | `narsor`, `narsor-cli`, `narsor-web`, `narsor-controller` | Connect the TUI, CLI or browser interface to a separately operated server. |
+| `frontend` | `narsor`, `narsor-cli`, `narsor-web` | Connect the TUI, CLI or browser interface to a separately operated server, and approve its catalogue. |
 | `server` | `narsor-server`, `narsor-controller`, `narsor-runner`, `narsor-observer-worker`, `narsor-cli` | Run a network control plane. Automation scripts need `narsor-cli`. Add `--with-frontend` to install the TUI and `narsor-web` too. See [Install a network server](server.md). |
 | `admin` | `narsor-admin` | Administer a multi-user Kubernetes platform. Writes no configuration; see [Install on Kubernetes](kubernetes.md). |
 
@@ -139,6 +139,7 @@ narsor-cli config show        # the settings in force and where each comes from
 With the `local` role, go on with the
 [quick start in the README](../../README.md#quick-start). With the
 `frontend` role, go on with [Connect to a server](../user/connecting.md).
+Both end with the [first approval](README.md#the-first-approval) of a catalogue.
 
 ## Unattended installation
 

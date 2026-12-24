@@ -313,7 +313,11 @@ If the system namespace has a quota on `limits.cpu` and no LimitRange, add
 [The gateway in a namespace with a quota](../operations/gateway.md#the-gateway-in-a-namespace-with-a-quota).
 
 `nginx` is the ingress class of RKE2 and of most Rancher clusters;
-`kubectl get ingressclass` shows yours. Run exactly one gateway replica.
+`kubectl get ingressclass` shows yours. The chart permits request bodies of
+48 MiB on ingress-nginx, which an approval of a catalogue needs. On another
+controller, or with a proxy before it, set this limit yourself (see
+[Ingress examples](../operations/gateway.md#ingress-examples)). Run exactly one
+gateway replica.
 All values, the routing modes and Ingress examples are in
 [The gateway and sleeping instances](../operations/gateway.md).
 
@@ -525,11 +529,12 @@ The user configures the instance as
 [Your instance on Kubernetes](../user/kubernetes.md) describes (including
 `kubectl` access to their namespace). The chart does not create the task
 Secret `narsor-task-secrets`: the user creates it with the secrets their
-tasks need (see [Secrets](../user/catalogue.md#secrets)). The instance has
-no task image: tasks wait until the user approves a catalogue with
-[`narsor-cli catalog approve`](../user/cli.md#catalog), which builds the
-images of tasks and automations. The user needs a registry that
-the cluster can pull from, set as `client.image.registry`.
+tasks need (see [Secrets](../user/catalogue.md#secrets)).
+
+The instance has no catalogue and refuses a new task. The user ends the
+installation with [the first approval](README.md#the-first-approval) on their
+own computer. Tell them a registry that the cluster can pull from, and that
+your admission rules permit.
 
 The platform is installed. Day-to-day work (more users, `doctor`,
 upgrades, removal) is in the [`narsor-admin` reference](../operations/narsor-admin.md).

@@ -908,13 +908,19 @@ fn doctor_reports_each_missing_outcome_with_its_reason() {
         "spec": {"hard": {"requests.memory": "2048Mi"}},
     });
     type Change = Box<dyn Fn(&mut crate::cluster::fake::FakeContract)>;
-    let cases: [(Change, &[(&str, &str)]); 3] = [
+    let cases: [(Change, &[(&str, &str)]); 4] = [
         (
             Box::new(|contract| contract.quota_refuses_pods = true),
             &[
                 ("no-privileged-pods", "unverified: the unchanged task Pod was refused too: pods \"x\" is forbidden: exceeded quota"),
                 ("no-host-path", "unverified: the unchanged task Pod was refused too"),
             ],
+        ),
+        // A cluster without the volume of the component files is found before
+        // the first task.
+        (
+            Box::new(|contract| contract.component_files_refused = true),
+            &[("no-host-path", "unverified: the unchanged task Pod was refused too: admission webhook")],
         ),
         (
             Box::new(move |contract| contract.network_policies = vec![ingress_only.clone()]),

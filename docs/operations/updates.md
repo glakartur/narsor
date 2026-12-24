@@ -26,6 +26,10 @@ converted.
 | Instance chart: `narsor-catalog` | Seeded, and copied at each start of the server | Not rendered and not read. An existing one stays in the cluster. |
 | Instance chart: `server.catalogInit` | Resources of the init container `catalog` | `server.secretsInit`, of the init container `observer-secrets`. The old value is ignored. |
 | Instance chart: `catalog.files` | Extra keys of `narsor-catalog` | Ignored |
+| Request body that a proxy must let through | No requirement | 48 MiB, for an approval (see [the proxy rules](server.md#network-mode)). The gateway chart sets it for ingress-nginx. |
+| Role of the Kubernetes controller | Could read events | Cannot: it never did |
+| Example admission rules | No rule for ConfigMaps | The controller creates and deletes only `narsor-component-*`, and a task Pod mounts only these. The older examples accept the component files, but do not limit the controller. |
+| `frontend` install role | Also `narsor-controller` | `narsor`, `narsor-cli`, `narsor-web`. The installer leaves an existing `narsor-controller` in place: delete it when no server runs on that computer. |
 
 ### Before the update
 
@@ -48,13 +52,15 @@ converted.
 
 1. Update the server, the controllers and the clients together: the versions
    cannot be mixed.
-2. In the configuration of your computer, set `client.catalog` to your folder and
+2. When your cluster uses the example admission rules, install the current ones
+   (see [Cluster contract](cluster-contract.md)).
+3. In the configuration of your computer, set `client.catalog` to your folder and
    delete `server.catalog`. When neither was set, the catalogue was the root
    itself: move `workflows/`, `profiles/`, `repositories/`, `automations/`,
    `queues/`, `runtime/` and `catalog-sets.yaml` to `catalog/` below it.
-3. For values of your own in the instance chart, rename `server.catalogInit` to
+4. For values of your own in the instance chart, rename `server.catalogInit` to
    `server.secretsInit` and delete `catalog.files`.
-4. Make the first approval:
+5. Make the first approval:
 
    ```console
    $ narsor-cli catalog check           # asks for your consent to fetch the sets

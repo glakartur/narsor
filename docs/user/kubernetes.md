@@ -45,10 +45,9 @@ With the role `admin` in your namespace you own:
 
 - the [catalogue](catalogue.md) (profiles, workflows, automations, queues,
   repositories, the runtimes): you edit it in a folder on your computer and
-  approve it with [`narsor-cli catalog approve`](cli.md#catalog). The approval
-  builds the [images](task-image.md) of tasks and automation scripts with your
-  own Docker or Podman, and pushes them to a registry that the cluster can pull
-  from (`client.image.registry`). No `kubectl` is needed for it;
+  approve it (see [The first approval](../install/README.md#the-first-approval)).
+  The approval builds the [images](task-image.md) with your own Docker or
+  Podman and pushes them to your registry. It needs no `kubectl`;
 - the controller's settings (`backend.yaml`) in the ConfigMap
   `narsor-controller-config`: the task resources (default and largest),
   within the namespace quota, and the name of the task Secret;

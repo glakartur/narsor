@@ -26,16 +26,14 @@ rules:
   - apiGroups: [""]
     resources: ["secrets"]
     verbs: ["create"]
-  # The files of the components in the catalogue. Kubernetes cannot limit
-  # these rights to a name prefix or a label: the controller itself touches
-  # only ConfigMaps named narsor-component-* that carry its labels.
+  # The files of the components in the catalogue. RBAC cannot limit these
+  # rights to a name prefix or a label: the controller itself touches only
+  # ConfigMaps named narsor-component-* that carry its labels, and the
+  # cluster's admission rules must refuse it to create or delete another one
+  # (docs/operations/cluster-contract.md). Nothing limits what it can list.
   - apiGroups: [""]
     resources: ["configmaps"]
     verbs: ["list", "create", "delete"]
-  # Diagnostics only (why a Pod does not start); never written.
-  - apiGroups: [""]
-    resources: ["events"]
-    verbs: ["get", "list"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

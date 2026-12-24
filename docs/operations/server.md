@@ -2,8 +2,8 @@
 
 This page is the reference for the operator of a Narsor control plane
 (`narsor-server`): its two modes, the network-mode settings, its one
-controller, controller identities, and an external local controller on
-another computer. The installation steps are in
+controller, controller identities, and a local controller that you start by
+hand. The installation steps are in
 [Install a network server](../install/server.md) and
 [Install on Kubernetes](../install/kubernetes.md); how the parts fit is in
 [Choose a setup](../install/README.md#how-the-parts-fit).
@@ -74,12 +74,26 @@ the client spoke HTTPS. The proxy must:
   when every listed scheme is `https`;
 * not rewrite the path, the query or the body (controller requests are
   signed over method, path with query, and body);
+* let through a request body of 48 MiB: an
+  [approval of the catalogue](../user/cli.md#catalog) sends the complete
+  catalogue in one request, and its files can have 32 MiB together. Every proxy
+  on the way needs this limit;
 * pass the `Authorization` header unchanged;
 * allow long-lived responses without buffering for
   `GET /control/v1/events/stream` (SSE): disable response buffering and use a
   read timeout well above the 15 s keep-alive interval. A stream also ends
   when the token it was opened with expires; clients reconnect with a fresh
   token and resume from their cursor.
+
+When a proxy refuses the size with `413`, the approval fails, the previous
+version stays active, and the owner sees:
+
+```text
+API error: a proxy before the server refuses a request of this size; it must let through 48 MiB
+```
+
+The finished version is kept. After you raise the limit, `narsor-cli catalog
+approve` offers to send it without a new build.
 
 **CORS.** Empty `server.cors_allowed_origins` sends no CORS headers at all, so
 browsers refuse every cross-origin call. List exact origins
@@ -265,7 +279,10 @@ nonce); the control plane and the controller clocks must agree within
 3. Rotate the controller's Kubernetes service-account token (delete the
    Pod / token Secret so a new projected token is issued) and review the
    namespace's audit log.
-4. Enroll a fresh controller.
+4. On Kubernetes, delete the ConfigMaps of the components: a new controller
+   takes one that exists as it is.
+   `kubectl -n <namespace> delete configmap -l app.kubernetes.io/managed-by=narsor,narsor.dev/component=component-files`
+5. Enroll a fresh controller.
 
 ## The launch spec
 
@@ -276,8 +293,9 @@ A task's launch spec has two parts, each sealed by a digest:
   from the owner's catalogue and requests. The server seals it when the task
   is created.
 * **The environment** (image, runtime bundle, profile, secret names)
-  is assembled by the controller from its own configuration and the
-  approved task image at the task's first start (see [The catalogue](../user/catalogue.md#who-reads-what)).
+  is assembled by the controller at the task's first start, from the profile
+  and the task image of the active version of the catalogue and from its own
+  runtime bundle (see [The catalogue](../user/catalogue.md#who-reads-what)).
   The controller seals it with its own digest and reports it; the server
   stores it as the task's pinned environment. Later starts use it again,
   and the controller checks it with its own rules each time. Only

@@ -2225,7 +2225,7 @@ fn controller_rbac_is_namespaced_and_minimal() {
         BTreeSet::from(["create"]),
         "launch Secret creation only: no Secret, the profile Secret included, is read or updated"
     );
-    for (resource, verb) in [
+    let used = [
         ("pods", "get"),
         // The Pod watch that wakes the controller (R4).
         ("pods", "list"),
@@ -2240,12 +2240,13 @@ fn controller_rbac_is_namespaced_and_minimal() {
         ("configmaps", "list"),
         ("configmaps", "create"),
         ("configmaps", "delete"),
-    ] {
-        assert!(
-            granted.contains(&(resource.into(), verb.into())),
-            "{resource} {verb}"
-        );
-    }
+    ];
+    assert_eq!(
+        granted,
+        used.map(|(resource, verb)| (resource.to_string(), verb.to_string()))
+            .into(),
+        "exactly what the adapter calls"
+    );
 
     // No cluster-wide grant at all.
     for kind in ["ClusterRole", "ClusterRoleBinding"] {
@@ -2352,6 +2353,7 @@ fn the_admission_policy_covers_the_pod_contract() {
     for name in [
         "narsor-task-pods",
         "narsor-task-storage",
+        "narsor-component-files",
         "narsor-controller-delete-guard",
     ] {
         let conditions = policy(name)["spec"]["matchConditions"]
@@ -2377,6 +2379,63 @@ fn the_admission_policy_covers_the_pod_contract() {
             serde_json::json!({
                 "namespaceSelector": {"matchLabels": {"narsor.dev/policy": "enforce"}}
             })
+        );
+    }
+}
+
+/// RBAC cannot limit the controller to its own ConfigMaps, so the admission
+/// rules do: both examples let the ConfigMap that the controller makes
+/// through, under the prefix and the labels the controller gives it, for a
+/// create, a delete and a mount.
+#[tokio::test]
+async fn the_admission_rules_limit_the_controller_to_the_config_maps_it_makes() {
+    use narsor_controller::kubernetes::component_copies::{COMPONENT, NAME_PREFIX};
+
+    let quiet = Quiet::new();
+    let task = task_resources(&quiet.backend, "task-1");
+    let mut launch = launch_of("task-1", 1, spec());
+    launch.start.components = vec![component("agent", "rules")];
+    quiet.backend.provision(&task, &launch).await.unwrap();
+    let made = quiet.cluster.config_maps().into_values().next().unwrap();
+
+    let kyverno = yaml_documents_in(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("deploy/site-profiles/rancher-kyverno/manifests"),
+    );
+    let rules = &of_kind(&kyverno, "Policy")[0]["spec"]["rules"];
+    let rule = |name: &str| {
+        let found = rules.as_array().unwrap().iter().find(|r| r["name"] == name);
+        found.unwrap_or_else(|| panic!("the rule {name}"))["validate"].clone()
+    };
+    let pattern = &rule("controller-creates-only-component-files")["pattern"];
+    assert_eq!(pattern["metadata"]["name"], format!("{NAME_PREFIX}*"));
+    assert_eq!(pattern["metadata"]["labels"], made["metadata"]["labels"]);
+    assert_eq!(pattern["immutable"], made["immutable"]);
+    let conditions = |name: &str| rule(name)["deny"]["conditions"]["any"].clone();
+    let own = serde_json::json!([format!("{NAME_PREFIX}*")]);
+    let mounts = conditions("pods-mount-only-component-files");
+    let deletes = conditions("controller-deletes-only-component-files");
+    for condition in [&mounts[0], &mounts[1], &deletes[0]] {
+        assert_eq!(condition["operator"], "AnyNotIn");
+        assert_eq!(condition["value"], own);
+    }
+    assert_eq!(deletes[2]["value"], COMPONENT);
+
+    let documents = kind_policy_documents();
+    let policies = of_kind(&documents, "ValidatingAdmissionPolicy");
+    for (policy, rule) in [
+        ("narsor-task-pods", "s.configMap.name.startsWith"),
+        ("narsor-component-files", "object.metadata.name.startsWith"),
+        (
+            "narsor-controller-delete-guard",
+            "oldObject.metadata.name.startsWith",
+        ),
+    ] {
+        let found = policies.iter().find(|p| p["metadata"]["name"] == policy);
+        let rules = found.unwrap()["spec"]["validations"].to_string();
+        assert!(
+            rules.contains(&format!("{rule}('{NAME_PREFIX}')")),
+            "{policy}"
         );
     }
 }

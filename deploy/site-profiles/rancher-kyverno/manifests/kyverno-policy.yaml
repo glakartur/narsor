@@ -3,12 +3,13 @@
 # create it. Each rule acts only on requests authenticated as the
 # namespace's `narsor-controller` ServiceAccount, so the Deployment
 # controller and the namespace owner still create and delete the server
-# and controller Pods and their state PVCs.
+# and controller Pods, their state PVCs and their ConfigMaps.
 #
 # `narsor-admin doctor` proves the result on the cluster with server-side
 # dry-runs as the controller: a privileged Pod (no-privileged-pods), a
 # hostPath Pod (no-host-path) and a delete of the controller's state PVC
-# (controller-protected) must be denied.
+# (controller-protected) must be denied. It does not try the rules about
+# ConfigMaps.
 apiVersion: kyverno.io/v1
 kind: Policy
 metadata:
@@ -96,6 +97,59 @@ spec:
               - key: "{{ request.object.spec.[containers, initContainers][].envFrom[].secretRef.name || `[]` }}"
                 operator: AnyIn
                 value: *automation-secrets
+    # A task Pod or the worker gets no other ConfigMap of the namespace and
+    # no token of a service account.
+    - name: pods-mount-only-component-files
+      match:
+        any:
+          - resources:
+              kinds: [Pod]
+              operations: [CREATE, UPDATE]
+      preconditions:
+        all:
+          - key: "{{ request.userInfo.username }}"
+            operator: Equals
+            value: "system:serviceaccount:{{ request.namespace }}:narsor-controller"
+      validate:
+        message: >-
+          task Pods and the automation worker mount only the ConfigMaps of
+          component files (narsor-component-*) and no service-account token
+        deny:
+          conditions:
+            any:
+              - key: "{{ request.object.spec.volumes[].configMap.name || `[]` }}"
+                operator: AnyNotIn
+                value: &component-files ["narsor-component-*"]
+              - key: "{{ request.object.spec.volumes[].projected.sources[].configMap.name || `[]` }}"
+                operator: AnyNotIn
+                value: *component-files
+              - key: "{{ length(request.object.spec.volumes[].projected.sources[].serviceAccountToken || `[]`) }}"
+                operator: GreaterThan
+                value: 0
+    # RBAC cannot limit the ConfigMaps that the controller creates to a name
+    # prefix or a label.
+    - name: controller-creates-only-component-files
+      match:
+        any:
+          - resources:
+              kinds: [ConfigMap]
+              operations: [CREATE, UPDATE]
+      preconditions:
+        all:
+          - key: "{{ request.userInfo.username }}"
+            operator: Equals
+            value: "system:serviceaccount:{{ request.namespace }}:narsor-controller"
+      validate:
+        message: >-
+          the controller creates only the immutable ConfigMaps of component
+          files (narsor-component-*)
+        pattern:
+          metadata:
+            name: "narsor-component-*"
+            labels:
+              app.kubernetes.io/managed-by: narsor
+              narsor.dev/component: component-files
+          immutable: true
     - name: task-storage-uses-the-task-class
       match:
         any:
@@ -161,3 +215,28 @@ spec:
               - key: "{{ request.oldObject.metadata.labels.\"narsor.dev/component\" || '' }}"
                 operator: AnyNotIn
                 value: [storage]
+    - name: controller-deletes-only-component-files
+      match:
+        any:
+          - resources:
+              kinds: [ConfigMap]
+              operations: [DELETE]
+      preconditions:
+        all:
+          - key: "{{ request.userInfo.username }}"
+            operator: Equals
+            value: "system:serviceaccount:{{ request.namespace }}:narsor-controller"
+      validate:
+        message: "the controller may delete only the ConfigMaps of component files"
+        deny:
+          conditions:
+            any:
+              - key: "{{ request.oldObject.metadata.name }}"
+                operator: AnyNotIn
+                value: *component-files
+              - key: "{{ request.oldObject.metadata.labels.\"app.kubernetes.io/managed-by\" || '' }}"
+                operator: NotEquals
+                value: narsor
+              - key: "{{ request.oldObject.metadata.labels.\"narsor.dev/component\" || '' }}"
+                operator: NotEquals
+                value: component-files

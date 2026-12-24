@@ -34,15 +34,17 @@ decisions behind this structure, see `architecture.md`.
 
 Taken from the `[dependencies]` sections of the `Cargo.toml` files. An arrow
 means "depends on". Every crate except `narsor-protocol` also depends on
-`narsor-protocol` directly (except `narsor-docker`); those edges are left
-out for readability.
+`narsor-protocol` directly; those edges are left out for readability.
 
 ```mermaid
 graph TD
   narsor["narsor (TUI + CLI)"] --> api[narsor-api-client]
   web[narsor-web] --> api
+  narsor --> catclient
   web --> catclient
   obs[narsor-observer-worker] --> api
+  obs --> model
+  obs --> shared
   admin[narsor-admin] --> shared
   gateway[narsor-gateway] --> auth[narsor-auth]
   gateway --> shared
@@ -55,13 +57,14 @@ graph TD
   server --> catalog
   runner[narsor-runner] --> exec[narsor-exec]
   runner --> cc[narsor-controller-client]
+  runner --> shared
   ctrl[narsor-controller] --> cc
   ctrl --> cr
   ctrl --> model
   ctrl --> docker[narsor-docker]
-  narsor --> docker
-  narsor --> model
+  ctrl --> catclient
   docker --> model
+  docker --> shared
   engine --> exec
   engine --> cc
   engine --> cr
@@ -79,7 +82,9 @@ graph TD
   exec --> store
   exec --> model[narsor-model]
   store --> model
+  store --> shared
   cc --> model
+  cc --> shared
   cc --> cr
   model --> shared[narsor-shared]
   ctrl --> shared
@@ -94,22 +99,22 @@ graph TD
 
 | Crate | Depends on |
 |---|---|
-| `narsor` (root) | api-client, docker, model, protocol, shared |
+| `narsor` (root) | api-client, catalog-client, protocol, shared |
 | `narsor-web` | api-client, catalog-client, protocol, shared |
-| `narsor-observer-worker` | api-client, protocol |
+| `narsor-observer-worker` | api-client, model, protocol, shared |
 | `narsor-admin` | protocol, shared |
 | `narsor-gateway` | auth, protocol, shared |
 | `narsor-auth` | protocol, shared |
 | `narsor-server` | api-client, auth, catalog, engine, controller-runtime, protocol, shared |
-| `narsor-runner` | exec, controller-client, protocol |
+| `narsor-runner` | exec, controller-client, protocol, shared |
 | `narsor-controller` | model, docker, catalog-client, controller-client, controller-runtime, protocol, shared |
-| `narsor-docker` | model |
+| `narsor-docker` | model, protocol, shared |
 | `narsor-engine` | auth, catalog, exec, model, store, controller-client, controller-runtime, protocol |
 | `narsor-exec` | catalog, model, store, protocol, shared |
 | `narsor-catalog` | model, store, protocol, shared |
 | `narsor-catalog-client` | api-client, catalog, docker, model, protocol, shared |
 | `narsor-controller-client` | model, controller-runtime, protocol, shared |
-| `narsor-store` | model, protocol |
+| `narsor-store` | model, protocol, shared |
 | `narsor-model` | protocol, shared |
 | `narsor-api-client` | protocol, shared |
 | `narsor-controller-runtime` | catalog, model, protocol, shared |
@@ -123,8 +128,10 @@ Rules this graph keeps:
 - Only `narsor-server` links `narsor-engine` (the control plane).
   `narsor-runner` links only the execution layer (`narsor-exec`) and the
   protocol client (`narsor-controller-client`). `narsor-controller` links
-  neither: it needs only the domain types (`narsor-model`), configuration
-  and Git rules (`narsor-shared`) and the controller crates.
+  neither: it needs the domain types (`narsor-model`), configuration
+  and Git rules (`narsor-shared`), the controller crates, `narsor-docker`,
+  and `narsor-catalog-client` only to read which images an approval that was
+  not sent still needs.
 - `narsor-catalog` links no engine, no control plane and no controller, so a
   client can use the same rules as the server.
 - `narsor-protocol` has no workspace dependencies.
@@ -155,7 +162,7 @@ graph TD
   k8s[narsor-controller kubernetes] -. "/controller/v1" .-> server
 
   local -- "one process per task" --> runner[narsor-runner]
-  k8s -- "Kubernetes API: one Pod + one PVC per task" --> pod["Pod: narsor-runner"]
+  k8s -- "Kubernetes API: one Pod + one PVC per task,<br/>one ConfigMap per component with files" --> pod["Pod: narsor-runner"]
   runner -. "/runner/v1: poll, renew, snapshots, usage, materials" .-> server
   pod -. "/runner/v1" .-> server
 
@@ -187,7 +194,7 @@ graph TD
 | `narsor-cli`, `narsor`, `narsor-web` | `narsor-server` | Read the state of a runtime's image | REST, `GET /control/v1/task-image` (`runtime-runner`) and `GET /control/v1/automation-image` (`runtime-automation`) |
 | a client of the owner (`narsor-api-client`) | `narsor-server` | Read the approved catalogue (status, history, the files of the active and the previous version), approve a new version, activate the previous one again. Only with the owner's credential and only on the public listener; a commit has at most 32 MiB of files in a body of at most 48 MiB | REST, `/control/v1/catalogue` |
 | `narsor-cli` | `kubectl` | `harness-profile edit --secret <name>`: read the profile Secret, write it back (on stdin) with the user's kube credentials | `kubectl` CLI (`src/cli/harness_profile/kubectl.rs`) |
-| `narsor-controller kubernetes` | Kubernetes | One Pod (command `narsor-runner`) and one PVC per task | Kubernetes API (`controller/src/kubernetes/manifest.rs`) |
+| `narsor-controller kubernetes` | Kubernetes | One Pod (command `narsor-runner`) and one PVC per task; one immutable ConfigMap for the files of each component | Kubernetes API (`controller/src/kubernetes/manifest.rs`, `component_copies.rs`) |
 | `narsor-runner` | `narsor-server` | Poll, renew, snapshots, usage, materials | HTTP, `/runner/v1` ([runner report contract](runner-report-contract.md)) |
 | `narsor-runner` | agent harness, scripts, git | Execute workflow actions | process (`engine/src/engine/actions/`) |
 | `narsor-runner` | conductor harness (`claude-code`, `codex`) | One chat turn: a session in `conductor-work/` with the opening prompt or the operator's text | process (`narsor-exec/src/conductor/invoke.rs`, `chat_mode.rs`) |

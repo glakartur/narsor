@@ -80,29 +80,48 @@ fn yaml_documents(path: &std::path::Path) -> Vec<serde_json::Value> {
         .collect()
 }
 
-/// Both Roles let the controller list, create and delete the ConfigMaps of
-/// the component files, and never change or read one by name.
+/// The controller has the same rights from the chart and from the plain
+/// manifest. Both let it list, create and delete the ConfigMaps of the
+/// component files, and never change or read one by name.
 #[test]
 fn the_controller_can_only_list_create_and_delete_config_maps() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    for file in [
+    let [plain, chart] = [
         "deploy/kubernetes/controller-rbac.yaml",
         "deploy/helm/narsor-instance/templates/rbac-controller.yaml",
-    ] {
+    ]
+    .map(|file| {
         let documents = yaml_documents(&root.join(file));
-        let rules: Vec<&serde_json::Value> = documents
+        let role = documents
             .iter()
-            .filter(|document| document["kind"] == "Role")
-            .flat_map(|role| role["rules"].as_array().unwrap())
-            .filter(|rule| rule["resources"].to_string().contains("configmaps"))
-            .collect();
-        assert_eq!(rules.len(), 1, "{file}");
-        assert_eq!(
-            rules[0]["verbs"],
-            serde_json::json!(["list", "create", "delete"]),
-            "{file}"
-        );
-    }
+            .find(|document| document["kind"] == "Role")
+            .unwrap_or_else(|| panic!("{file}: no Role"));
+        role["rules"].as_array().unwrap().clone()
+    });
+    assert_eq!(plain, chart);
+    let config_maps: Vec<&serde_json::Value> = plain
+        .iter()
+        .filter(|rule| rule["resources"].to_string().contains("configmaps"))
+        .collect();
+    assert_eq!(config_maps.len(), 1);
+    assert_eq!(
+        config_maps[0]["verbs"],
+        serde_json::json!(["list", "create", "delete"])
+    );
+}
+
+/// A cluster administrator copies the example admission policies from the
+/// cluster contract; the kind test runs the fixture. They are the same.
+#[test]
+fn the_documented_admission_policies_are_the_tested_ones() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let read = |file: &str| std::fs::read_to_string(root.join(file)).unwrap();
+    let start = "apiVersion: admissionregistration.k8s.io/v1";
+    let page = read("docs/operations/cluster-contract.md");
+    let example = &page[page.find(start).expect("the example")..];
+    let example = &example[..example.find("```").unwrap()];
+    let fixture = read("tests/kind/policies/narsor-admission.yaml");
+    assert_eq!(example, &fixture[fixture.find(start).unwrap()..]);
 }
 
 /// The controller never reads or updates a Secret — the harness profile
@@ -538,6 +557,7 @@ fn the_chart_takes_the_runtime_bundle_of_the_release_and_holds_no_catalogue() {
             !rendered.contains("narsor-catalog"),
             "{version}: {rendered}"
         );
+        assert_prepares_observer_secrets(object("Deployment", "narsor-server"));
         assert_eq!(
             controller_env(
                 object("Deployment", "narsor-controller"),
@@ -547,6 +567,67 @@ fn the_chart_takes_the_runtime_bundle_of_the_release_and_holds_no_catalogue() {
             "{version}"
         );
     }
+}
+
+/// The owner approves the catalogue from their computer, so nothing under
+/// `deploy/` carries one. The secrets of the automations stay on the
+/// instance: the server Pod still prepares them.
+#[test]
+fn no_manifest_carries_a_catalogue_and_the_server_still_gets_the_observer_secrets() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    for file in yaml_files(&root.join("deploy")) {
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(!text.contains("narsor-catalog"), "{}", file.display());
+    }
+    for file in [
+        "deploy/helm/narsor-instance/templates/server.yaml",
+        "deploy/kind/server.yaml",
+    ] {
+        let documents = yaml_documents(&root.join(file));
+        let server = documents
+            .iter()
+            .find(|object| object["kind"] == "Deployment")
+            .unwrap_or_else(|| panic!("{file}: no Deployment"));
+        assert_prepares_observer_secrets(server);
+    }
+}
+
+/// The init container `observer-secrets` of `deployment` reads the optional
+/// Secret `narsor-observer-secrets` and writes to a volume of the server.
+fn assert_prepares_observer_secrets(deployment: &serde_json::Value) {
+    let pod = &deployment["spec"]["template"]["spec"];
+    let named = |list: &serde_json::Value, name: &str| {
+        let found = list.as_array().unwrap().iter().find(|i| i["name"] == name);
+        found.unwrap_or_else(|| panic!("no {name}")).clone()
+    };
+    let secret = &named(&pod["volumes"], "observer-secrets")["secret"];
+    assert_eq!(secret["secretName"], "narsor-observer-secrets");
+    assert_eq!(secret["optional"], true);
+    let init = named(&pod["initContainers"], "observer-secrets");
+    named(&init["volumeMounts"], "observer-secrets");
+    let target = named(&init["volumeMounts"], "run");
+    let server = named(&pod["containers"], "server");
+    assert_eq!(
+        named(&server["volumeMounts"], "run")["mountPath"],
+        target["mountPath"]
+    );
+}
+
+/// ingress-nginx refuses a body over 1 MiB by default, so an owner could not
+/// approve a catalogue through the gateway's Ingress. Other ingress
+/// controllers ignore the annotation.
+#[test]
+fn the_ingress_of_the_gateway_lets_the_largest_approval_through() {
+    use narsor_protocol::controller::MAX_CATALOGUE_COMMIT_BODY;
+
+    let template = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("deploy/helm/narsor-gateway/templates/ingress.yaml");
+    let template = std::fs::read_to_string(template).unwrap();
+    let limit = format!(
+        "\"nginx.ingress.kubernetes.io/proxy-body-size\" \"{}m\"",
+        MAX_CATALOGUE_COMMIT_BODY / (1024 * 1024)
+    );
+    assert!(template.contains(&limit), "no {limit}");
 }
 
 /// The plain controller manifest names the release's runtime bundle by
@@ -608,4 +689,25 @@ fn the_init_script_of_the_chart_makes_the_secrets_of_the_automations_private() {
     assert_eq!((mode(&secrets), mode(&copy)), (0o700, 0o600));
     assert_eq!(std::fs::read_to_string(copy).unwrap(), "t0ken");
     std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// A person who only connects to a server builds the images in the client, so
+/// the role has no program that runs tasks (R19).
+#[test]
+fn the_frontend_role_installs_the_clients_and_no_part_of_a_server() {
+    let installer = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("dist/install.sh");
+    let script = r#"eval "$(sed -n '/^instance_binaries=/p; /^binaries_for_role() {/,/^}/p' "$1")"
+        role=frontend with_frontend=0
+        binaries_for_role"#;
+    let output = std::process::Command::new("bash")
+        .args(["-euc", script, "bash"])
+        .arg(&installer)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let programs = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(
+        programs.lines().collect::<Vec<_>>(),
+        ["narsor", "narsor-cli", "narsor-web"]
+    );
 }

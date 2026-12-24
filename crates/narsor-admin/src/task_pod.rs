@@ -1,9 +1,10 @@
 //! The task Pod as the controller generates it, for `doctor`'s dry-runs.
 //!
-//! Origin: `pod` in `crates/narsor-controller/src/kubernetes/manifest.rs`.
-//! Only what admission rules and quotas look at is kept: the labels, the
-//! service account, the Pod and container security contexts and the
-//! resources. Keep these in step with the controller. A forbidden variant
+//! Origin: `pod` in `crates/narsor-controller/src/kubernetes/manifest.rs`
+//! and `mount` in `component_copies.rs` beside it. Only what admission rules
+//! and quotas look at is kept: the labels, the service account, the Pod and
+//! container security contexts, the resources and the volume of the component
+//! files. Keep these in step with the controller. A forbidden variant
 //! changes only its forbidden field, so a refusal of the variant after the
 //! unchanged Pod was accepted proves the admission rule.
 
@@ -20,6 +21,10 @@ pub struct TaskSize {
     /// Memory, in MiB.
     pub memory_mib: u64,
 }
+
+/// The ConfigMap of the component files. It does not exist: the API server
+/// does not look for it in a dry-run, and an admission rule sees its name.
+const COMPONENT_FILES: &str = "narsor-component-00000000000000000000000000000000";
 
 /// The labels of a working task Pod; the egress NetworkPolicy and the
 /// admission rules select task Pods by them.
@@ -81,9 +86,28 @@ pub fn task_pod(
                     "capabilities": { "drop": ["ALL"] },
                     "seccompProfile": { "type": "RuntimeDefault" },
                 },
-                "volumeMounts": [{ "name": "narsor-runtime", "mountPath": "/opt/narsor" }],
+                "volumeMounts": [
+                    { "name": "narsor-runtime", "mountPath": "/opt/narsor" },
+                    {
+                        "name": "component-files",
+                        "mountPath": "/var/run/narsor/components",
+                        "readOnly": true,
+                    },
+                ],
             }],
-            "volumes": [{ "name": "narsor-runtime", "emptyDir": {} }],
+            "volumes": [
+                { "name": "narsor-runtime", "emptyDir": {} },
+                {
+                    "name": "component-files",
+                    "projected": {
+                        "defaultMode": 0o440,
+                        "sources": [{ "configMap": {
+                            "name": COMPONENT_FILES,
+                            "items": [{ "key": "manifest", "path": "0/component.json" }],
+                        }}],
+                    },
+                },
+            ],
         },
     })
 }

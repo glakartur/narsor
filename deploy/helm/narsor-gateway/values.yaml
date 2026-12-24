@@ -110,7 +110,10 @@ ingress:
     secretName: ""
   # For example cert-manager.io/cluster-issuer, or
   # nginx.ingress.kubernetes.io/proxy-buffering: "off" and longer read
-  # timeouts for event streams.
+  # timeouts for event streams. The chart adds
+  # nginx.ingress.kubernetes.io/proxy-body-size: 48m when you do not set it:
+  # an approval of the catalogue sends up to 48 MiB. For another ingress
+  # controller, set its own limit if it has one.
   annotations: {}
 
 # Extra labels of the gateway Pod.

@@ -48,8 +48,8 @@ You need:
 - the VM (x86_64 Linux, see [Install on Linux](linux.md));
 - an HTTPS proxy that is the only network path to the server. It must
   terminate TLS, set `X-Forwarded-Proto: https`, pass the `Authorization`
-  header unchanged, not rewrite the path, query or body, and not buffer the
-  event stream (see [Trusted proxy and TLS](../operations/server.md#network-mode));
+  header unchanged, not rewrite the path, query or body, let through a request
+  body of 48 MiB, and not buffer the event stream (see [Trusted proxy and TLS](../operations/server.md#network-mode));
 - an OIDC identity provider: the issuer URL and the audience of the access
   tokens, and optionally a public client for `narsor-cli auth login` (see
   [Login configuration](../operations/oidc-login.md)).
@@ -129,28 +129,13 @@ person without a code, see [The owner](../operations/server.md#the-owner).
 
 ## 4. Approve the catalogue
 
-The server has no catalogue yet. It refuses a new task until you approve one,
-with the image that the tasks run in. The controller on the VM runs tasks in its own Docker daemon,
-so an image that you build on your own computer goes through a registry
-that the VM's Docker can pull from. On your computer, with the frontend,
-Docker or Podman and a login to that registry, set the registry in the
-configuration file:
+Do [the first approval](README.md#the-first-approval) on your own computer. The
+controller on the VM runs tasks in its own Docker daemon, so the images go
+through a registry that the VM's Docker can pull from. With
+`--insecure-process-mode` no image is built.
 
-```yaml
-client:
-  image:
-    registry: registry.example.com/team
-```
-
-Then approve your catalogue. In an empty folder the command offers an example
-first:
-
-```bash
-narsor-cli catalog approve
-```
-
-The command is described in [`catalog`](../user/cli.md#catalog), the images in
-[The runtime images](../user/task-image.md).
+Store the values of the secrets on the VM, as the server's user (see
+[Tokens](../user/local-docker.md#tokens)).
 
 ## 5. Optional: run automations
 
