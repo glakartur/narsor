@@ -21,7 +21,7 @@ use narsor_shared::catalog_paths::{
     CatalogPaths, CATALOG_SETS_FILE, COMPONENTS_DIR, COMPONENT_FILE, REPOSITORIES_DIR, RUNTIME_DIR,
     SETS_DIR,
 };
-use narsor_shared::git::repository_address;
+use narsor_shared::git::{has_login, repository_address};
 
 use crate::automations::{set_secret_problem, AutomationCatalog};
 use crate::domain::catalog_set::{split_qualified, RegisteredSet, SetItemKind};
@@ -112,6 +112,11 @@ pub fn validate(dir: &Path) -> Vec<ValidationProblem> {
     problems.dedup();
     problems
 }
+
+/// A version is stored for good and other people can read it.
+const LOGIN_IN_ADDRESS: &str = "its address has a user name, a password or a token in it, which \
+     an approval would store in the instance: remove the login from the address and name a secret \
+     instead";
 
 /// How much a set holds.
 #[derive(Default)]
@@ -340,6 +345,13 @@ impl Check<'_> {
                     problem,
                 );
             }
+            if has_login(&entry.set.url) {
+                self.add(
+                    CATALOG_SETS_FILE,
+                    CatalogSource::Set(entry.set.prefix.clone()),
+                    LOGIN_IN_ADDRESS,
+                );
+            }
         }
         for prefix in self.sets.keys().cloned().collect::<Vec<_>>() {
             let registered = read.entries.iter().find(|entry| entry.set.prefix == prefix);
@@ -478,8 +490,14 @@ impl Check<'_> {
                 kind: ItemKind::Repository,
                 name: entry.id.clone(),
             };
-            if let (Err(error), Some(file)) = (entry.validate(), self.items.get(&item).cloned()) {
+            let Some(file) = self.items.get(&item).cloned() else {
+                continue;
+            };
+            if let Err(error) = entry.validate() {
                 self.refuse(&file, error);
+            }
+            if has_login(&entry.remote) {
+                self.refuse(&file, LOGIN_IN_ADDRESS);
             }
         }
     }

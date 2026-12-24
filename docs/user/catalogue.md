@@ -301,6 +301,10 @@ your private network and this machine.
 | A transport (`ext::`, `<transport>::`) | `ext::sh -c …` | no |
 | A user, host or path that starts with `-` | `ssh://-oProxyCommand=…/x` | no |
 
+Do not write a password, a token or an `https://` user name into the address
+of a repository or a catalog set. An approval refuses it, because a version
+is stored in the instance. Use a [git secret](#git-secrets).
+
 git reads the text as written: the scheme is case-sensitive (`HTTPS://` is
 refused), and `https:host/x` is the short SSH form to the host `https`.
 

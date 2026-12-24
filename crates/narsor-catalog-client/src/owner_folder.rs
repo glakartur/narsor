@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use narsor_catalog::domain::catalog_set::{set_prefix_problem, split_qualified};
 use narsor_catalog::registry::{RegistryError, RepositoryEntry, RepositoryRegistry};
-use narsor_shared::git::repository_address;
+use narsor_shared::git::{has_login, repository_address};
 use serde::{Deserialize, Serialize};
 
 use crate::error::Error;
@@ -137,44 +137,9 @@ fn has_hidden(text: &str) -> bool {
     Shown::line(text).as_str() != text
 }
 
-/// Whether `remote` has a login that can be a secret: a password in any URL,
-/// or a user name in an `http(s)` one, where a token often stands. The user
-/// name of SSH is no secret.
-fn has_login(remote: &str) -> bool {
-    let Some((scheme, rest)) = remote.split_once("://") else {
-        return false;
-    };
-    let login = rest
-        .split(['/', '?', '#'])
-        .next()
-        .and_then(|authority| authority.rsplit_once('@'));
-    let is_http = ["http", "https"].contains(&scheme.to_ascii_lowercase().as_str());
-    login.is_some_and(|(user, _)| is_http || user.contains(':'))
-}
-
 fn refusal(error: RegistryError) -> Error {
     match error {
         RegistryError::Storage { .. } => Error::disk(error),
         _ => Error::refused(error.to_string()),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_address_with_a_secret_in_it_is_found_and_an_ssh_user_is_none() {
-        for (remote, expected) in [
-            ("https://bot:s3cret@git.example/a.git", true),
-            ("https://glpat-0123456789@git.example/a.git", true),
-            ("ssh://git:s3cret@git.example/a.git", true),
-            ("ssh://git@git.example/a.git", false),
-            ("git@git.example:team/a.git", false),
-            ("https://git.example/a@b.git", false),
-            ("/srv/repos/a@b", false),
-        ] {
-            assert_eq!(has_login(remote), expected, "{remote}");
-        }
     }
 }
