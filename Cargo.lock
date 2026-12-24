@@ -1864,9 +1864,11 @@ dependencies = [
  "narsor-api-client",
  "narsor-auth",
  "narsor-catalog",
+ "narsor-catalog-client",
  "narsor-controller",
  "narsor-controller-client",
  "narsor-controller-runtime",
+ "narsor-docker",
  "narsor-engine",
  "narsor-exec",
  "narsor-gateway",
@@ -1968,6 +1970,28 @@ dependencies = [
  "serde_yaml",
  "sha2 0.11.2",
  "thiserror 2.0.21",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "narsor-catalog-client"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "futures",
+ "libc",
+ "narsor-api-client",
+ "narsor-catalog",
+ "narsor-docker",
+ "narsor-model",
+ "narsor-protocol",
+ "narsor-shared",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "thiserror 2.0.21",
+ "tokio",
  "tracing",
  "uuid",
 ]

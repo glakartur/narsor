@@ -40,6 +40,7 @@ pub mod kube_access;
 pub mod kubernetes_backend;
 pub mod masking;
 pub mod pkce;
+pub mod private_files;
 pub mod process_liveness;
 pub mod qualified_name;
 pub mod run_paths;

@@ -524,6 +524,10 @@ pub enum SettingKey {
     /// The server the clients talk to when neither `--server` nor
     /// `NARSOR_SERVER` names one; empty is the local daemon.
     ClientServer,
+    /// The owner's catalogue folder on this computer, which a client compares
+    /// with the approved catalogue of the instance; not set: the folder that
+    /// `server.catalog` names.
+    ClientCatalog,
     /// How often a client checks the task image for updates at most;
     /// `off` (or `none`) turns the automatic check off.
     ClientImageCheckInterval,
@@ -535,7 +539,7 @@ pub enum SettingKey {
 impl SettingKey {
     /// Every setting, in the order `config show` prints them: grouped by
     /// section, in the order of [`Section::ALL`].
-    pub const ALL: [SettingKey; 60] = [
+    pub const ALL: [SettingKey; 61] = [
         SettingKey::GlobalRoot,
         SettingKey::LogLevel,
         SettingKey::CatalogDir,
@@ -594,16 +598,19 @@ impl SettingKey {
         SettingKey::WebToken,
         SettingKey::WebImageCheck,
         SettingKey::ClientServer,
+        SettingKey::ClientCatalog,
         SettingKey::ClientImageCheckInterval,
         SettingKey::ClientImageRegistry,
     ];
 
-    /// The three server directories, which are joined to `global.root` when
-    /// they are relative.
-    pub const ROOTS: [SettingKey; 3] = [
+    /// The directories that are joined to `global.root` when they are
+    /// relative: the three of the server and the catalogue folder of the
+    /// clients.
+    pub const ROOTS: [SettingKey; 4] = [
         SettingKey::CatalogDir,
         SettingKey::StateDir,
         SettingKey::WorkDir,
+        SettingKey::ClientCatalog,
     ];
 
     /// The path of the setting in the tree, segments joined by `.`.
@@ -670,6 +677,7 @@ impl SettingKey {
             SettingKey::WebToken => "web.token",
             SettingKey::WebImageCheck => "web.image_check",
             SettingKey::ClientServer => "client.server",
+            SettingKey::ClientCatalog => "client.catalog",
             SettingKey::ClientImageCheckInterval => "client.image.check_interval",
             SettingKey::ClientImageRegistry => "client.image.registry",
         }
@@ -708,6 +716,7 @@ impl SettingKey {
             | SettingKey::UsageWaitMargin
             | SettingKey::WebImageCheck
             | SettingKey::ClientServer
+            | SettingKey::ClientCatalog
             | SettingKey::ClientImageCheckInterval
             | SettingKey::ClientImageRegistry => return None,
             SettingKey::LogLevel => "log_level",
@@ -848,6 +857,7 @@ impl SettingKey {
             | SettingKey::WebToken
             | SettingKey::WebImageCheck
             | SettingKey::ClientServer
+            | SettingKey::ClientCatalog
             | SettingKey::ClientImageCheckInterval
             | SettingKey::ClientImageRegistry => false,
         }
@@ -867,7 +877,11 @@ impl SettingKey {
     pub fn built_in(self) -> SettingValue {
         match self {
             SettingKey::GlobalRoot => SettingValue::Path(PathBuf::from(DEFAULT_ROOT)),
-            SettingKey::CatalogDir => SettingValue::Path(PathBuf::from(".")),
+            // Resolution takes the value of `server.catalog` when nothing sets
+            // the folder of the clients (`crate::config::resolve`).
+            SettingKey::CatalogDir | SettingKey::ClientCatalog => {
+                SettingValue::Path(PathBuf::from("."))
+            }
             SettingKey::StateDir => SettingValue::Path(PathBuf::from("state")),
             SettingKey::WorkDir => SettingValue::Path(PathBuf::from("work")),
             SettingKey::AgentHarness => SettingValue::Text(CLAUDE_CODE.to_string()),

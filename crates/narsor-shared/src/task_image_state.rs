@@ -17,12 +17,7 @@
 //! check is in progress) and then reads the fresh result.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File, OpenOptions};
-use std::io::{Read as _, Write as _};
-use std::os::fd::AsRawFd as _;
-use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -32,7 +27,12 @@ use narsor_protocol::controller::{
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::private_files;
 use crate::run_paths::{prepare_private_dir, RunDirError};
+
+pub use crate::private_files::{
+    PrivateFileError as TaskImageStateError, PrivateFileLock as TaskImageStateLock,
+};
 
 /// The state directory's name below the state root.
 pub const TASK_IMAGE_STATE_DIR: &str = "narsor-image";
@@ -44,9 +44,6 @@ pub const EXIT_OLD_RUNTIME: i32 = 3;
 
 /// The directory of the automations' state, inside [`TASK_IMAGE_STATE_DIR`].
 const AUTOMATION_DIR: &str = "automation";
-
-/// The permissions of `state.json`, `state.lock` and `baseline.json`.
-const FILE_MODE: u32 = 0o600;
 
 /// Every path of the image state of one runtime, built from the state root.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -424,48 +421,6 @@ pub fn is_due(
     }
 }
 
-/// Why the task image state cannot be read or written.
-#[derive(Debug, thiserror::Error)]
-pub enum TaskImageStateError {
-    /// The state directory is unusable (a symbolic link, another owner…).
-    #[error(transparent)]
-    Dir(#[from] RunDirError),
-    /// A file of the state is a symbolic link.
-    #[error(
-        "refusing '{0}': it is a symbolic link; remove it so narsor can write the file itself"
-    )]
-    Symlink(PathBuf),
-    /// A file could not be read, written or locked.
-    #[error("cannot use '{path}': {source}")]
-    Io {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
-    /// `state.json` is not a state this Narsor reads.
-    #[error("cannot read '{path}': {source}")]
-    Parse {
-        path: PathBuf,
-        #[source]
-        source: serde_json::Error,
-    },
-}
-
-/// The exclusive lock of the state, held until dropped. Writing the state
-/// needs it.
-#[derive(Debug)]
-pub struct TaskImageStateLock {
-    file: File,
-}
-
-impl Drop for TaskImageStateLock {
-    fn drop(&mut self) {
-        // SAFETY: the descriptor is owned by `self.file`. Closing it would
-        // release the lock anyway; unlocking first makes it prompt.
-        let _ = unsafe { libc::flock(self.file.as_raw_fd(), libc::LOCK_UN) };
-    }
-}
-
 /// Reads, locks and writes the task image state.
 #[derive(Debug, Clone)]
 pub struct TaskImageStateStore {
@@ -493,14 +448,15 @@ impl TaskImageStateStore {
 
     /// Takes the lock, waiting while another program holds it.
     pub fn lock(&self) -> Result<TaskImageStateLock, TaskImageStateError> {
-        self.acquire(libc::LOCK_EX)
-            .map(|lock| lock.expect("a blocking flock returns only when it holds the lock"))
+        self.paths.prepare()?;
+        private_files::lock(&self.paths.lock_file())
     }
 
     /// Takes the lock when it is free; `None` while another program holds
     /// it (a check or a build is in progress).
     pub fn try_lock(&self) -> Result<Option<TaskImageStateLock>, TaskImageStateError> {
-        self.acquire(libc::LOCK_EX | libc::LOCK_NB)
+        self.paths.prepare()?;
+        private_files::try_lock(&self.paths.lock_file())
     }
 
     /// Replaces the state atomically, `0600` from the first byte.
@@ -523,7 +479,7 @@ impl TaskImageStateStore {
     ) -> Result<(), TaskImageStateError> {
         let bytes = serde_json::to_vec_pretty(&baseline).expect("a published record serializes");
         let path = self.paths.baseline_file();
-        if read_bytes(&path).is_ok_and(|written| written == bytes) {
+        if private_files::read(&path).is_ok_and(|written| written == bytes) {
             return Ok(());
         }
         self.write_file(&path, &bytes)
@@ -545,14 +501,7 @@ impl TaskImageStateStore {
             return Ok(T::default());
         }
         self.paths.prepare()?;
-        match read_json(path) {
-            Err(TaskImageStateError::Io { source, .. })
-                if source.kind() == std::io::ErrorKind::NotFound =>
-            {
-                Ok(T::default())
-            }
-            other => other,
-        }
+        private_files::read_json_or_default(path)
     }
 
     /// Takes the lock, reads the state, applies `change`, writes it back
@@ -568,59 +517,9 @@ impl TaskImageStateStore {
         Ok(state)
     }
 
-    fn acquire(&self, operation: i32) -> Result<Option<TaskImageStateLock>, TaskImageStateError> {
-        self.paths.prepare()?;
-        let path = self.paths.lock_file();
-        let file = open_no_follow(
-            &path,
-            OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .mode(FILE_MODE),
-        )?;
-        loop {
-            // SAFETY: `file` owns a valid descriptor for the call.
-            if unsafe { libc::flock(file.as_raw_fd(), operation) } == 0 {
-                return Ok(Some(TaskImageStateLock { file }));
-            }
-            let source = std::io::Error::last_os_error();
-            match source.kind() {
-                std::io::ErrorKind::Interrupted => continue,
-                std::io::ErrorKind::WouldBlock => return Ok(None),
-                _ => return Err(io(&path, source)),
-            }
-        }
-    }
-
     fn write_file(&self, path: &Path, bytes: &[u8]) -> Result<(), TaskImageStateError> {
         self.paths.prepare()?;
-        if fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
-            return Err(TaskImageStateError::Symlink(path.to_path_buf()));
-        }
-        let temp = temp_path_for(path);
-        let written = open_no_follow(
-            &temp,
-            OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(FILE_MODE),
-        )
-        .and_then(|mut file| {
-            file.write_all(bytes)
-                .and_then(|()| file.sync_all())
-                .map_err(|source| io(&temp, source))
-        })
-        .and_then(|()| fs::rename(&temp, path).map_err(|source| io(path, source)));
-        if written.is_err() {
-            let _ = fs::remove_file(&temp);
-        }
-        written?;
-        if let Ok(dir) = File::open(&self.paths.dir) {
-            let _ = dir.sync_all();
-        }
-        Ok(())
+        private_files::write(path, bytes)
     }
 }
 
@@ -628,61 +527,12 @@ impl TaskImageStateStore {
 /// `Option<PublishedTaskImage>`, as [`TaskImageStateStore::write_baseline`]
 /// writes it). A missing file is an error here; a symbolic link is refused.
 pub fn read_baseline_file(path: &Path) -> Result<Option<PublishedTaskImage>, TaskImageStateError> {
-    read_json(path)
-}
-
-/// The JSON in `path`; a symbolic link is refused.
-fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T, TaskImageStateError> {
-    serde_json::from_slice(&read_bytes(path)?).map_err(|source| TaskImageStateError::Parse {
-        path: path.to_path_buf(),
-        source,
-    })
-}
-
-/// The bytes of `path`; a symbolic link is refused.
-fn read_bytes(path: &Path) -> Result<Vec<u8>, TaskImageStateError> {
-    let mut bytes = Vec::new();
-    open_no_follow(path, OpenOptions::new().read(true))?
-        .read_to_end(&mut bytes)
-        .map_err(|source| io(path, source))?;
-    Ok(bytes)
-}
-
-/// Opens `path` without following a symbolic link at its last component.
-fn open_no_follow(path: &Path, options: &mut OpenOptions) -> Result<File, TaskImageStateError> {
-    options
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(path)
-        .map_err(|source| {
-            if source.raw_os_error() == Some(libc::ELOOP) {
-                TaskImageStateError::Symlink(path.to_path_buf())
-            } else {
-                io(path, source)
-            }
-        })
-}
-
-fn io(path: &Path, source: std::io::Error) -> TaskImageStateError {
-    TaskImageStateError::Io {
-        path: path.to_path_buf(),
-        source,
-    }
-}
-
-/// A temporary file next to `path`, unique per process and write.
-fn temp_path_for(path: &Path) -> PathBuf {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(format!(
-        ".{}.{}.tmp",
-        std::process::id(),
-        COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
-    path.with_file_name(name)
+    private_files::read_json(path)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
     use std::os::unix::fs::PermissionsExt as _;
 
     use super::*;

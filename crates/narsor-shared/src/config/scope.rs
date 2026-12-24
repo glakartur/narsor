@@ -20,17 +20,18 @@ impl Scope {
     pub const SERVER: Scope = Scope::new(&[Section::Global, Section::Server], &[]);
 
     /// `narsor-web`: it finds the local daemon through `server.state`, and
-    /// a remote server through `client.server`.
+    /// a remote server through `client.server`. `client.catalog` follows
+    /// `server.catalog` when it is not set, here and in the other clients.
     pub const WEB: Scope = Scope::new(
         &[Section::Global, Section::Web, Section::Client],
-        &[SettingKey::StateDir],
+        &[SettingKey::StateDir, SettingKey::CatalogDir],
     );
 
     /// `narsor` (the terminal interface): it finds the local daemon through
     /// `server.state`, and a remote server through `client.server`.
     pub const TUI: Scope = Scope::new(
         &[Section::Global, Section::Tui, Section::Client],
-        &[SettingKey::StateDir],
+        &[SettingKey::StateDir, SettingKey::CatalogDir],
     );
 
     /// `narsor-cli`: it also hosts the `tui` command (R25), finds the local
@@ -38,7 +39,11 @@ impl Scope {
     /// where the server reads them (`server.observer.secrets_dir`).
     pub const CLI: Scope = Scope::new(
         &[Section::Global, Section::Cli, Section::Tui, Section::Client],
-        &[SettingKey::StateDir, SettingKey::ObserverSecretsDir],
+        &[
+            SettingKey::StateDir,
+            SettingKey::CatalogDir,
+            SettingKey::ObserverSecretsDir,
+        ],
     );
 
     /// `narsor-runner`.
@@ -89,9 +94,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_client_reads_its_sections_and_only_the_named_server_setting() {
+    fn a_client_reads_its_sections_and_only_the_named_server_settings() {
         for client in [Scope::WEB, Scope::TUI, Scope::CLI] {
             assert!(client.includes(SettingKey::StateDir));
+            // The default of `client.catalog`.
+            assert!(client.includes(SettingKey::CatalogDir));
             assert!(client.includes(SettingKey::LogLevel));
             assert!(client.includes(SettingKey::ClientServer));
             assert!(!client.includes(SettingKey::ServerMode));
@@ -99,9 +106,6 @@ mod tests {
         for service in [Scope::SERVER, Scope::RUNNER, Scope::CONTROLLER] {
             assert!(!service.includes(SettingKey::ClientServer));
         }
-        assert!(!Scope::WEB.includes(SettingKey::CatalogDir));
-        assert!(!Scope::TUI.includes(SettingKey::CatalogDir));
-        assert!(!Scope::CLI.includes(SettingKey::CatalogDir));
         assert!(Scope::CLI.includes(SettingKey::TuiRefreshInterval));
         assert!(!Scope::SERVER.includes(SettingKey::LocalHome));
         assert_eq!(Scope::ALL.settings().count(), SettingKey::ALL.len());

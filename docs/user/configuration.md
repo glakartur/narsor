@@ -52,7 +52,7 @@ section belongs to one program:
 | Section | Read by |
 |---|---|
 | `global` | every program |
-| `server` | `narsor-server` (the daemon); `server.state` also by `narsor-cli`, `narsor` and `narsor-web`; `server.catalog` (`image build`) and `server.observer.secrets_dir` (`secret set`) also by `narsor-cli` |
+| `server` | `narsor-server` (the daemon); `server.state` and `server.catalog` also by `narsor-cli`, `narsor` and `narsor-web`; `server.observer.secrets_dir` (`secret set`) also by `narsor-cli` |
 | `controller` | `narsor-controller local` |
 | `runner` | `narsor-runner` |
 | `tui` | `narsor` and `narsor-cli` (which hosts the `tui` command) |
@@ -62,8 +62,8 @@ section belongs to one program:
 
 **Section ownership.** A program reads `global` and its own sections, and
 nothing else, with named exceptions: the clients (`narsor-cli`, `narsor`,
-`narsor-web`) read the `client` section and `server.state` (to find the local daemon in `state/run/`), `narsor-cli`
-reads `server.catalog` (for `image build`) and `server.observer.secrets_dir`
+`narsor-web`) read the `client` section, `server.state` (to find the local daemon in `state/run/`) and `server.catalog` (the default of `client.catalog`), `narsor-cli`
+reads `server.observer.secrets_dir`
 (for `secret set --runtime automation`), and `narsor-cli` reads the whole `tui` section. A program checks only what it reads, so an
 error in the `web` section does not stop the server or a runner, and an error
 in `global` stops every program. Each setting has exactly one place in the
@@ -133,6 +133,7 @@ web:
   token: server                # `server` (its own token) or `passthrough` (the browser's)
   image_check: true            # narsor-web checks the runtime images for updates; false next to a server
 client:
+  catalog: catalog             # your catalogue folder on this computer; not set: the folder of server.catalog
   image:
     check_interval: 24h        # how often the clients check each runtime image at most; `off`: only a manual check
     registry: ""               # the registry prefix the runtime images are pushed to, for example registry.example/team
@@ -215,6 +216,7 @@ its new one; the program still starts on the values it found.
 | `web.token` | `NARSOR_WEB__TOKEN` | `server` |
 | `web.image_check` | `NARSOR_WEB__IMAGE_CHECK` (`false` or `true`) | `true`: `narsor-web` checks the image of each runtime for updates on its own and offers the build. |
 | `client.server` | `NARSOR_CLIENT__SERVER` | empty (the local daemon). The server `narsor` and `narsor-cli` use when there is no `--server` or `NARSOR_SERVER`, and `narsor-web` when `web.upstream` is not set. `https://` (plain `http://` only for a loopback host). `narsor-cli auth login --server` saves it; see [Save the server](connecting.md#save-the-server). |
+| `client.catalog` | `NARSOR_CLIENT__CATALOG` | not set: the folder of `server.catalog`. Your catalogue folder on this computer, relative to `global.root` or absolute. `narsor`, `narsor-cli` and `narsor-web` compare it with the approved catalogue of the instance. One folder belongs to one instance. |
 | `client.image.check_interval` | `NARSOR_CLIENT__IMAGE__CHECK_INTERVAL` | `24h`. How often `narsor`, `narsor-cli` and `narsor-web` check each runtime image for updates at most; `off` turns the automatic check off. |
 | `client.image.registry` | `NARSOR_CLIENT__IMAGE__REGISTRY` | empty. The registry prefix (for example `registry.example/team`) the runtime images are pushed to when the instance needs a registry image. No credentials: the push uses your own `docker login`. |
 
@@ -331,7 +333,7 @@ installation. The three directories of the server are resolved against it:
 | `.` | `/srv/narsor` |
 | `/var/lib/narsor-state` | `/var/lib/narsor-state` |
 
-The same rule applies to `server.catalog` and `server.work`. A relative value
+The same rule applies to `server.catalog`, `server.work` and `client.catalog`. A relative value
 is joined to the root, an absolute value is used as is. `--root` sets
 `global.root` only, so `--root /x` with nothing else puts the catalogue at
 `/x`, the state root at `/x/state` and the work root at `/x/work`. The clients resolve `server.state` the same
@@ -356,7 +358,7 @@ for the upgrade steps.
 |---|---|---|
 | `global.root` | (new; `--root`) | all |
 | `global.log_level` | `log_level` | all (used by `narsor-cli`, `narsor`, `narsor-server`) |
-| `server.catalog` | `catalog_dir` | server; cli |
+| `server.catalog` | `catalog_dir` | server; cli, tui, web |
 | `server.state` | `state_dir` | server; cli, tui, web |
 | `server.work` | `work_dir` | server |
 | `server.agent_harness` | `agent_harness` | server |
@@ -427,7 +429,7 @@ SETTING                       VALUE                    SOURCE    READ BY
 global.root                   /srv/narsor              file      narsor-cli, narsor-server, narsor-web, narsor, narsor-runner, narsor-controller
 global.log_level              info                     file      narsor-cli, narsor-server, narsor-web, narsor, narsor-runner, narsor-controller
 [server]
-server.catalog                /srv/narsor              built-in  narsor-cli, narsor-server
+server.catalog                /srv/narsor              built-in  narsor-cli, narsor-server, narsor-web, narsor
 server.state                  /srv/narsor/state        file      narsor-cli, narsor-server, narsor-web, narsor
 …
 server.mode                   network                  file      narsor-server
@@ -541,6 +543,7 @@ repository registry and the other catalogue files. With the built-in values
 │   │   ├── images/                  # task image cache entries of tasks from older versions
 │   │   └── tasks/{task_id}.json     # last runner kind and image of a task
 │   ├── narsor-automation-secrets/   # secrets of the automations (`secret set --runtime automation`), 0700; server.observer.secrets_dir names another place
+│   ├── narsor-catalogue/{instance}/ # the approval of the catalogue on this computer, per instance, 0700
 │   ├── narsor-image/                # the check of runtime-runner, shared by the clients (see task-image.md)
 │   │   └── automation/              # the check of runtime-automation
 │   ├── narsor-web/                  # web-session, web-open.html (0600)

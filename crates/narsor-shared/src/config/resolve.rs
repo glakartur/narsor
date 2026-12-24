@@ -199,6 +199,12 @@ impl Resolved {
         self.root_of(SettingKey::CatalogDir)
     }
 
+    /// The owner's catalogue folder on this computer (`client.catalog`),
+    /// already joined to the root when it was written relative.
+    pub fn client_catalog(&self) -> &Path {
+        self.root_of(SettingKey::ClientCatalog)
+    }
+
     /// The state root (`server.state`): every binary keeps its state in a
     /// directory of its own below it.
     pub fn state_dir(&self) -> &Path {
@@ -457,6 +463,7 @@ pub fn resolve_with(
         values.insert(setting, (value, source));
     }
 
+    follow_server_catalog(&mut values);
     join_directories_to_root(&mut values);
 
     Resolved {
@@ -464,6 +471,20 @@ pub fn resolve_with(
         scope,
         file: file_resolution,
         errors,
+    }
+}
+
+/// The clients use the folder of `server.catalog` when nothing sets
+/// `client.catalog`, so that one setting is enough on a computer with a
+/// server. The source is then that of `server.catalog`.
+fn follow_server_catalog(values: &mut BTreeMap<SettingKey, (SettingValue, Source)>) {
+    let Some(server) = values.get(&SettingKey::CatalogDir).cloned() else {
+        return;
+    };
+    if let Some(client) = values.get_mut(&SettingKey::ClientCatalog) {
+        if client.1 == Source::BuiltIn {
+            *client = server;
+        }
     }
 }
 

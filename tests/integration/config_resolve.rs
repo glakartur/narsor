@@ -160,6 +160,43 @@ fn server_directories_are_relative_to_the_root_unless_absolute() {
     }
 }
 
+#[test]
+fn the_catalogue_folder_of_the_clients_follows_the_one_of_the_server_until_it_is_set() {
+    let root = TempRoot::new();
+    for (file, expected, named) in [
+        ("", "/srv/narsor", None),
+        (
+            "server:\n  catalog: catalog\n",
+            "/srv/narsor/catalog",
+            Some("server.catalog"),
+        ),
+        (
+            "server:\n  catalog: catalog\nclient:\n  catalog: mine\n",
+            "/srv/narsor/mine",
+            Some("client.catalog"),
+        ),
+        (
+            "client:\n  catalog: /home/ann/catalogue\n",
+            "/home/ann/catalogue",
+            Some("client.catalog"),
+        ),
+    ] {
+        root.user_config(&format!("global:\n  root: /srv/narsor\n{file}"));
+        for scope in [Scope::WEB, Scope::TUI, Scope::CLI] {
+            let resolved = root.resolve(&Flags::default(), &[], scope);
+            assert!(resolved.is_ok(), "{scope:?}: {:?}", resolved.errors());
+            assert_eq!(
+                resolved.client_catalog(),
+                Path::new(expected),
+                "{scope:?} {file}"
+            );
+            let is_from_file =
+                matches!(resolved.source(SettingKey::ClientCatalog), Source::File(_));
+            assert_eq!(is_from_file, named.is_some(), "{scope:?} {file}");
+        }
+    }
+}
+
 /// `narsor-controller local` as the server starts it, for parsing the
 /// arguments the server hands it.
 #[derive(Debug, clap::Parser)]
