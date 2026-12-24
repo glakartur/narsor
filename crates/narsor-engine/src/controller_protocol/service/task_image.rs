@@ -12,12 +12,13 @@
 //!
 //! [`ServerStatePaths::published_image_file`]: crate::persistence::ServerStatePaths::published_image_file
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use narsor_protocol::controller::{
-    docker_does_not_answer, ImageCapability, PublishTaskImageRequest, PublishedTaskImage,
-    RuntimeKind, TaskImageRecord, TaskImageStatus, TASK_IMAGE_GENERATION_CONFLICT_CODE,
-    TASK_IMAGE_INVALID_CODE,
+    docker_does_not_answer, ActiveRuntime, ActiveRuntimeQuery, ImageCapability,
+    PublishTaskImageRequest, PublishedTaskImage, RuntimeKind, TaskImageRecord, TaskImageStatus,
+    COMPONENT_FILE_GONE_CODE, TASK_IMAGE_GENERATION_CONFLICT_CODE, TASK_IMAGE_INVALID_CODE,
 };
 
 use crate::automations::set_secret_problem;
@@ -30,7 +31,59 @@ use crate::domain::task_image_record::{publication_problems, record_problems};
 use crate::orchestration::OrchestrationError;
 use crate::persistence::{read_json, write_json_atomic};
 
+/// The refusal of a controller's question about a catalogue that cannot be
+/// read: it stops the task that asked, not the controller.
+const CATALOGUE_UNREADABLE_CODE: &str = "catalogue_unreadable";
+
+fn catalogue_unreadable(error: impl std::fmt::Display) -> ProtocolError {
+    ProtocolError::conflict(CATALOGUE_UNREADABLE_CODE, error.to_string())
+}
+
 impl ProtocolService {
+    /// What a controller starts tasks from, all of it of the catalogue that
+    /// is active now (KTD8).
+    pub fn active_runtime(&self, query: &ActiveRuntimeQuery) -> ProtocolResult<ActiveRuntime> {
+        let catalogue = self.catalogue();
+        let profile = match &query.profile {
+            Some(id) => catalogue.profile_text(id).map_err(catalogue_unreadable)?,
+            None => None,
+        };
+        let mut start = BTreeMap::new();
+        for kind in [RuntimeKind::Runner, RuntimeKind::Automation] {
+            let manifests = catalogue
+                .start_manifests(kind)
+                .map_err(catalogue_unreadable)?;
+            if !manifests.is_empty() {
+                start.insert(kind, manifests);
+            }
+        }
+        Ok(ActiveRuntime {
+            version: catalogue.version().map(|version| version.id().clone()),
+            profile,
+            image: self.image_record(&catalogue, RuntimeKind::Runner)?,
+            start,
+        })
+    }
+
+    /// The component file or `start` script with the hash `sha256`, of the
+    /// active version or of an earlier one that still has its files.
+    pub fn component_file(&self, sha256: &str) -> ProtocolResult<Arc<[u8]>> {
+        let active = self.catalogue().start_content(sha256);
+        if let Some(content) = active.map_err(catalogue_unreadable)? {
+            return Ok(content);
+        }
+        for earlier in self.launch.superseded_catalogues() {
+            // Its files can go away while they are read: then they are gone.
+            if let Ok(Some(content)) = earlier.start_content(sha256) {
+                return Ok(content);
+            }
+        }
+        Err(ProtocolError::conflict(
+            COMPONENT_FILE_GONE_CODE,
+            "no kept catalogue version has this component file",
+        ))
+    }
+
     /// `GET` of the record of `kind`: the published record, the publication
     /// target and whether the Docker of the controller that
     /// gives the target answers.

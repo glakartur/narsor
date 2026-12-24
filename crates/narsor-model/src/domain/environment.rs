@@ -37,7 +37,7 @@ use thiserror::Error;
 
 use super::BackendId;
 pub use narsor_protocol::controller::{EnvironmentDiff, NamedChanges, ValueChange};
-use narsor_protocol::controller::{TaskImageAccess, TaskImageHomeSource, TaskImageSecret};
+use narsor_protocol::controller::{TaskImageAccess, TaskImageSecret};
 
 /// Prefix of every SHA-256 digest this crate writes.
 pub const SHA256_PREFIX: &str = "sha256:";
@@ -956,9 +956,6 @@ pub struct TaskImageComponent {
     /// Secrets from the controller's token store the component needs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub secrets: Vec<ComponentSecret>,
-    /// Host configuration copied into the task's private HOME.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub home: Vec<HomeSource>,
 }
 
 /// One secret a [`TaskImageComponent`] needs: a token store name and how
@@ -984,19 +981,10 @@ pub fn record_secret(name: &str, delivery: &SecretDelivery) -> TaskImageSecret {
     }
 }
 
-/// Host configuration copied into the task's private HOME.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HomeSource {
-    /// The host path as configured. A leading `~` is expanded by the
-    /// controller, not by the control plane.
-    pub from: String,
-    /// The target, relative to the private HOME.
-    pub to: String,
-}
-
 /// One component of the published task image as a task pins it: what a
-/// refresh compares and the host configuration the local controller copies
-/// into the private HOME. The scripts stay out: the image is already built.
+/// refresh compares, and which components of the active catalogue bring
+/// their files and `start` scripts to the task. The scripts stay out: the
+/// image is already built, and a `start` script is always the current one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PinnedImageComponent {
     /// The component name.
@@ -1005,10 +993,6 @@ pub struct PinnedImageComponent {
     /// it at the build; `None` without one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
-    /// Host configuration copied into the private HOME (a local image
-    /// only).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub home: Vec<HomeSource>,
 }
 
 /// Every pinned component a task's runner environment is made of (KTD5).
@@ -1133,7 +1117,7 @@ impl ResolvedEnvironment {
         canonical_sha256(&value)
     }
 
-    /// The secrets and host files of the environment, as the published
+    /// The secrets of the environment, as the published
     /// record of an image names them. An environment from before the
     /// component secrets were marked ([`component_secret_tool`]) has only
     /// the name of the component as their tool. A profile's secret for a
@@ -1158,15 +1142,6 @@ impl ResolvedEnvironment {
         TaskImageAccess {
             secrets: named(secrets),
             other_secrets: named(other_secrets),
-            home: self
-                .image_components
-                .iter()
-                .flat_map(|component| &component.home)
-                .map(|home| TaskImageHomeSource {
-                    from: home.from.clone(),
-                    to: home.to.clone(),
-                })
-                .collect(),
         }
     }
 
@@ -1480,7 +1455,6 @@ mod tests {
                 install: Some("apt-get install -y glab\n".to_string()),
                 version: None,
                 secrets: Vec::new(),
-                home: Vec::new(),
             }],
             secrets: Vec::new(),
         });
@@ -1519,7 +1493,6 @@ mod tests {
             install: Some(install.to_string()),
             version: None,
             secrets: Vec::new(),
-            home: Vec::new(),
         }
     }
 
@@ -1531,7 +1504,6 @@ mod tests {
             .with_image_components(vec![PinnedImageComponent {
                 name: "glab".into(),
                 version: None,
-                home: Vec::new(),
             }]);
         environment.secrets = [("gitlab-token", "glab"), ("github-token", "gh")]
             .map(|(name, tool)| {

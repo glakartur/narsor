@@ -19,6 +19,8 @@
 //!     storage/{storage}/              task storage
 //!     workloads/{workload}/           one live workload per task
 //!     readers/{reader}/               the task's read-only runner (D63)
+//!     components/{digest}/            the files and the `start` script of a
+//!                                     component (Docker mode)
 //! ```
 //!
 //! Each type is built from a *root* and appends only this controller's
@@ -154,5 +156,10 @@ impl ControllerWorkPaths {
     /// `readers/`: one directory per live read-only runner.
     pub fn readers_dir(&self) -> PathBuf {
         self.dir.join("readers")
+    }
+
+    /// `components/`: the copies of components that containers mount.
+    pub fn components_dir(&self) -> PathBuf {
+        self.dir.join("components")
     }
 }

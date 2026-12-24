@@ -12,7 +12,7 @@ use clap::Parser;
 use narsor_api_client::api::{ApiClient, ClientError, TokenSource};
 use narsor_model::domain::{SecretDelivery, SecretGrant};
 use narsor_protocol::controller::{is_automation_secret_env, OBSERVER_WORKER_KEY_ENV};
-use narsor_shared::home_files::{mirror_secrets, HomeSource};
+use narsor_shared::home_files::mirror_secrets;
 
 use crate::worker::{
     check_secrets_dir, current_uid, inheritable_environment, ProcessRunner, ScriptUser, Worker,
@@ -63,10 +63,12 @@ pub struct WorkerArgs {
     #[arg(long, value_name = "SECRET", conflicts_with = "script_user")]
     pub deliver_secret: Vec<SecretGrant>,
 
-    /// Copy this file or directory into the scripts' HOME before each claim
-    /// (`<source>=<target relative to HOME>`; repeatable).
-    #[arg(long, value_name = "SOURCE=TARGET", conflicts_with = "script_user")]
-    pub home_source: Vec<HomeSource>,
+    /// The mounted directory of a component with its files and its `start`
+    /// script, which runs once before the first automation script
+    /// (repeatable, in the order of the scripts). While one fails no
+    /// automation script runs.
+    #[arg(long, value_name = "DIRECTORY", conflicts_with = "script_user")]
+    pub component_start: Vec<PathBuf>,
 
     /// Run scripts as this system user, which must not be able to read the
     /// secrets directory or the worker's environment. Required unless
@@ -149,7 +151,8 @@ async fn serve(args: WorkerArgs) -> Result<(), StartError> {
         std::env::var(OBSERVER_WORKER_KEY_ENV).ok(),
         args.credential_file.as_deref(),
     )?;
-    let options = worker_options(&args)?;
+    let mut options = worker_options(&args)?;
+    options.known_secrets.add(&key);
     let client = ApiClient::remote(&args.server, TokenSource::Static(key))
         .map_err(|error| failure("Cannot reach the control plane", error))?;
     let worker = Worker::new(client, ProcessRunner, options);
@@ -184,7 +187,7 @@ pub fn worker_options(args: &WorkerArgs) -> Result<WorkerOptions, StartError> {
     options.secrets_dir = args.secrets_dir.clone();
     options.secrets_source = args.secrets_source.clone();
     options.component_secrets = args.deliver_secret.clone();
-    options.home_sources = args.home_source.clone();
+    options.component_start = args.component_start.clone();
     if let Some(name) = &args.script_user {
         let user = ScriptUser::lookup(name).map_err(|error| {
             StartError::Failure(format!("Cannot run scripts as '{name}': {error}"))
@@ -229,9 +232,9 @@ pub fn worker_options(args: &WorkerArgs) -> Result<WorkerOptions, StartError> {
 }
 
 /// Refuses a component secret in a variable that is the worker's to set, and
-/// files for HOME without one.
+/// what needs HOME without one.
 fn check_deliveries(options: &WorkerOptions) -> Result<(), StartError> {
-    let mut needs_home = !options.home_sources.is_empty();
+    let mut needs_home = !options.component_start.is_empty();
     for secret in &options.component_secrets {
         match &secret.delivery {
             SecretDelivery::Env(variable) if !is_automation_secret_env(variable) => {
@@ -246,9 +249,7 @@ fn check_deliveries(options: &WorkerOptions) -> Result<(), StartError> {
     }
     if needs_home && options.home().is_none() {
         return Err(StartError::Usage(
-            "files for the scripts' HOME (--deliver-secret name=file:..., --home-source) need \
-             HOME to be set"
-                .to_string(),
+            "--deliver-secret name=file:... and --component-start need HOME to be set".to_string(),
         ));
     }
     Ok(())
@@ -423,8 +424,8 @@ mod tests {
             source.to_str().unwrap(),
             "--deliver-secret",
             "gitlab-token=env:GITLAB_TOKEN",
-            "--home-source",
-            "/host/glab=.config/glab-cli",
+            "--component-start",
+            "/run/narsor/start/0",
         ]))
         .unwrap();
 
@@ -441,8 +442,8 @@ mod tests {
             ["gitlab-token=env:GITLAB_TOKEN".parse().unwrap()]
         );
         assert_eq!(
-            options.home_sources,
-            ["/host/glab=.config/glab-cli".parse().unwrap()]
+            options.component_start,
+            [PathBuf::from("/run/narsor/start/0")]
         );
         std::fs::remove_dir_all(root).unwrap();
     }

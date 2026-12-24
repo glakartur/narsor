@@ -11,7 +11,7 @@ connect to it; how to use it is in the [user guides](../README.md#use-narsor-doc
 | --- | --- | --- | --- |
 | **Local** | as processes of your user on your computer | one person who trusts the workflows they run | [Install on Linux](linux.md), role `local` |
 | **Local with Docker** | in a hardened container per task, on your computer | one person who wants each task isolated from the host | [Install on Linux](linux.md), role `local` with `--local-mode docker` |
-| **Network server on a VM** | in a Docker container per task on a dedicated VM (or on another computer of the owner) | one owner who wants Narsor on a dedicated machine behind a corporate proxy, reachable from their computers | [Install a network server](server.md) |
+| **Network server on a VM** | in a Docker container per task on a dedicated VM | one owner who wants Narsor on a dedicated machine behind a corporate proxy, reachable from their computers | [Install a network server](server.md) |
 | **Kubernetes, one instance per user** | as Pods in each user's namespace | an organisation: an administrator gives each user an instance with one command; idle instances sleep | [Install on Kubernetes](kubernetes.md) |
 
 ```mermaid
@@ -44,10 +44,10 @@ A server has exactly one controller, which runs all its tasks
 * `local`: the server starts its own local controller on its host. This is
   the setup of a local installation and of a network server on a VM.
 * `external`: one controller enrolls from outside. This is the Kubernetes
-  controller of an instance, or a local controller on another computer of
-  the owner (see
-  [An external local controller](../operations/server.md#an-external-local-controller)),
-  which reaches the server through its HTTPS proxy. Only a network server
+  controller of an instance, or a local controller that you start by hand on
+  the server's computer (see
+  [An external local controller](../operations/server.md#an-external-local-controller)).
+  Only a network server
   can have an external controller: a trusted (local) server listens on
   loopback only and refuses `external`.
 

@@ -9,7 +9,7 @@
 //!               [--secrets-dir <dir>] \
 //!               [--home private|host] [--codex-home <dir>] \
 //!               [--claude-config-dir <dir>] [--claude-profile-source <dir>]
-//!               [--home-source <source>=<target>]...
+//!               [--component-start <dir>]... [--image-outdated]
 //!               [--deliver-secret <name>=env:<VAR>|file:<path>]...
 //!               [--pinned-git-credential-only] [--read-only]
 //!               [--ssh-forget-command <text> [--ssh-known-host <line>]...]
@@ -43,9 +43,12 @@
 //! * `--claude-profile-source` — the Claude Code profile (in Kubernetes the
 //!   read-only mount of the profile Secret) merged into Claude's work
 //!   directory before every start; see [`super::profile`].
-//! * `--home-source` — repeatable: a read-only file or directory copied over
-//!   `<target>` (relative to the private HOME) at every start, replacing
-//!   what was there; see [`super::home_sources`]. Refused with `--home host`.
+//! * `--component-start` — repeatable: the read-only directory of one
+//!   component with its files and its `start` script. Before any work, at
+//!   every start, the runner runs the scripts in the order of the arguments;
+//!   see [`narsor_shared::component_start`]. Refused with `--home host`.
+//! * `--image-outdated` — the image of the task is older than those scripts,
+//!   which the problem of a failed one then says.
 //! * `--deliver-secret` — repeatable: a file of `--secrets-dir` delivered
 //!   as an environment variable or a file below the private HOME, beside
 //!   the secrets the task's environment names; see [`super::secrets`].
@@ -90,7 +93,6 @@ use clap::Args;
 
 use crate::domain::TaskId;
 
-use super::home_sources::HomeSource;
 use super::secrets::SecretGrant;
 use super::{
     run, BaseImageContract, HarnessHome, HomeMode, ProcessEnvironment, RunnerConfig, RunnerError,
@@ -184,15 +186,20 @@ pub struct RunnerArgs {
     #[arg(long = "deliver-secret", value_name = "NAME=env:VAR|file:PATH")]
     pub secret_grants: Vec<SecretGrant>,
 
-    /// A read-only file or directory copied over a target relative to the
-    /// private HOME at every start, as `<source>=<target>`; repeatable.
-    #[arg(long = "home-source", value_name = "SOURCE=TARGET")]
-    pub home_sources: Vec<HomeSource>,
+    /// The read-only directory of a component with its files and its `start`
+    /// script, which runs before any work; repeatable, in the order the
+    /// scripts run.
+    #[arg(long, value_name = "DIRECTORY")]
+    pub component_start: Vec<PathBuf>,
+
+    /// The `start` scripts can be newer than the image of the task.
+    #[arg(long)]
+    pub image_outdated: bool,
 
     /// Only answer reads of the storage (conversation pages, events, the
     /// conductor's chat) and change nothing on it: no preparation,
     /// initialization, session, snapshot or work. `--launch-digest`,
-    /// `--secrets-dir`, `--home`, the harness directories, the home sources
+    /// `--secrets-dir`, `--home`, the harness directories, the components
     /// and the granted secrets are ignored.
     #[arg(long)]
     pub read_only: bool,
@@ -319,7 +326,8 @@ pub fn runner_config(args: RunnerArgs) -> Result<RunnerConfig, String> {
             claude_config_dir: args.claude_config_dir,
             claude_profile_source: args.claude_profile_source,
         },
-        home_sources: args.home_sources,
+        component_start: args.component_start,
+        image_outdated: args.image_outdated,
         agent_args: resolved.agent_args(),
         conductor_profile: narsor_exec::conductor::ConductorProfile {
             model: resolved.conductor_model(),
@@ -468,28 +476,6 @@ mod tests {
                 claude_config_dir: Some("/srv/claude".into()),
                 claude_profile_source: Some("/srv/profile".into()),
             }
-        );
-    }
-
-    #[test]
-    fn home_sources_are_repeatable() {
-        let config = config(&[
-            "--home-source",
-            "/srv/skills=.claude/skills",
-            "--home-source",
-            "/srv/gitconfig=.gitconfig",
-        ]);
-        let targets: Vec<_> = config
-            .home_sources
-            .iter()
-            .map(|source| (source.source.clone(), source.target.clone()))
-            .collect();
-        assert_eq!(
-            targets,
-            [
-                ("/srv/skills".into(), ".claude/skills".into()),
-                ("/srv/gitconfig".into(), ".gitconfig".into()),
-            ]
         );
     }
 

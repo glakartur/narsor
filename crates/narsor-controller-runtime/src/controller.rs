@@ -91,6 +91,21 @@
 //! backend that finds the same at creation ([`BackendErrorKind::Waiting`])
 //! is handled the same way.
 //!
+//! # What a start is made from
+//!
+//! A task that starts on a backend that runs images gets the files and the
+//! `start` scripts of the components that are both in its image and in the
+//! active catalogue version, also when its environment is pinned
+//! ([`crate::component_start`]). Profile, image and components come in one
+//! answer of the server ([`ControllerLink::active_runtime`]), so that they
+//! are of one version. When a file in it is gone meanwhile, the controller
+//! asks for a new answer. A file with a wrong hash stops the start.
+//!
+//! When the active version changes, and every [`COPIES_INTERVAL`], the
+//! controller lets the backend create the copies of the new components and
+//! remove the ones that nothing uses any more
+//! ([`ExecutionBackend::keep_component_copies`]).
+//!
 //! The controller never replaces a lost workload by itself (R13). A
 //! replacement comes only with a new desired generation: an owner's
 //! `start`/`resume`, or the control plane's resume policy, which acts on
@@ -108,14 +123,17 @@ use crate::backend::{
     BackendError, BackendErrorKind, ExecutionBackend, PreLaunch, Removal, RunnerCredential,
     TaskObservation, TaskResources, WorkloadLaunch, WorkloadPhase, WorkloadState,
 };
+use crate::component_start::{ComponentCopy, ComponentFiles, FetchProblem, LaunchStart};
+use crate::environment::{published_image, requested_profile};
 use crate::launch_specs::{verify_launch_spec, LaunchSpecs};
-use narsor_model::domain::TaskLaunchSpec;
+use narsor_model::domain::{ResolvedEnvironment, TaskLaunchSpec};
 use narsor_protocol::controller::{
-    AckResponse, CommandAck, CommandsResponse, DesiredAction, DesiredCommand, EnvironmentReport,
-    EnvironmentReportResponse, HeartbeatRequest, HeartbeatResponse, LeaseView, Observation,
-    ObservedSummary, ObserverWorkerCredentialRequest, ObserverWorkerCredentialResponse,
-    PublishedTaskImage, ReportRequest, ReportResponse, ResourceIdentity, RunnerCredentialRequest,
-    RunnerCredentialResponse, RunnerState,
+    AckResponse, ActiveRuntime, ActiveRuntimeQuery, CatalogueVersionId, CommandAck,
+    CommandsResponse, DesiredAction, DesiredCommand, EnvironmentReport, EnvironmentReportResponse,
+    HeartbeatRequest, HeartbeatResponse, ImageCapability, LeaseView, Observation, ObservedSummary,
+    ObserverWorkerCredentialRequest, ObserverWorkerCredentialResponse, ReportRequest,
+    ReportResponse, ResourceIdentity, RunnerCredentialRequest, RunnerCredentialResponse,
+    RunnerState, RuntimeKind,
 };
 use narsor_protocol::identifier::TaskId;
 use narsor_protocol::launch::unrunnable_launch_spec_version;
@@ -159,11 +177,19 @@ pub trait ControllerLink: Send + Sync + 'static {
         &self,
         report: &HeartbeatRequest,
     ) -> impl Future<Output = Result<HeartbeatResponse, ClientError>> + Send;
-    /// `GET /controller/v1/task-image`: the published task image record;
-    /// `None` before the first publication.
-    fn task_image(
+    /// `GET /controller/v1/runtime`: the profile of `query`, the image of
+    /// the runner and the component starts, all of the active catalogue.
+    fn active_runtime(
         &self,
-    ) -> impl Future<Output = Result<Option<PublishedTaskImage>, ClientError>> + Send;
+        query: &ActiveRuntimeQuery,
+    ) -> impl Future<Output = Result<ActiveRuntime, ClientError>> + Send;
+    /// `GET /controller/v1/component-files/{sha256}`: one component file or
+    /// `start` script, not checked against its hash. Refused with
+    /// `component_file_gone` when no kept version has it.
+    fn component_file(
+        &self,
+        sha256: &str,
+    ) -> impl Future<Output = Result<Vec<u8>, ClientError>> + Send;
     /// `GET /controller/v1/commands`: the whole desired state without
     /// `since`, else what changed since the response with that cursor,
     /// waiting up to `wait_secs` for a change.
@@ -233,6 +259,15 @@ pub trait ControllerLink: Send + Sync + 'static {
 /// worker: with the lease release after it, inside a supervisor's stop
 /// timeout of ten seconds.
 const WORKER_STOP_TIMEOUT: Duration = Duration::from_secs(4);
+
+/// How often the backend's copies of components are looked at while the
+/// active catalogue version stays the same: a copy that a container still
+/// used goes away after it.
+const COPIES_INTERVAL: Duration = Duration::from_secs(60);
+
+/// How many answers about the active catalogue one start asks for while
+/// each names files that an activation removed meanwhile.
+const MAX_ANSWERS: usize = 5;
 
 /// Timing and policy of a controller.
 #[derive(Debug, Clone)]
@@ -413,6 +448,37 @@ enum SpecMissing {
     Rejected(String),
 }
 
+/// What a task starts from, all of one catalogue version.
+struct ActiveStart {
+    runtime: ActiveRuntime,
+    /// The components of the runner; empty when they were not asked for.
+    components: Vec<ComponentCopy>,
+}
+
+impl ActiveStart {
+    /// What a workload in `environment` gets of it.
+    fn of(self, environment: &ResolvedEnvironment) -> LaunchStart {
+        let in_image = |copy: &ComponentCopy| {
+            let name = &copy.manifest().component;
+            let installed = &environment.image_components;
+            installed.iter().any(|component| component.name == *name)
+        };
+        let active_image = self
+            .runtime
+            .image
+            .as_ref()
+            .and_then(|published| published_image(&published.record.image).ok());
+        LaunchStart {
+            version: self.runtime.version,
+            components: self.components.into_iter().filter(in_image).collect(),
+            image_outdated: match (&environment.base_image, active_image) {
+                (Some(own), Some(active)) => own.pinned != active.pinned,
+                _ => false,
+            },
+        }
+    }
+}
+
 /// How one task's reconciliation ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Progress {
@@ -471,6 +537,13 @@ pub struct Controller<B, L> {
     last_report: Option<HeartbeatRequest>,
     /// The instance's automation worker, for a backend that runs it.
     automation_worker: AutomationWorker,
+    /// The component files fetched so far.
+    component_files: ComponentFiles,
+    /// The active catalogue version, as the last heartbeat said.
+    catalogue: Option<CatalogueVersionId>,
+    /// For which version, and when, the backend's copies of components were
+    /// brought in line last.
+    copies_kept: Option<(Option<CatalogueVersionId>, Instant)>,
 }
 
 /// The cached desired state and where it was read.
@@ -548,6 +621,9 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
             desired: DesiredCache::default(),
             last_report: None,
             automation_worker: AutomationWorker::default(),
+            component_files: ComponentFiles::default(),
+            catalogue: None,
+            copies_kept: None,
         }
     }
 
@@ -731,6 +807,7 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
             .reconcile(
                 &self.backend,
                 &self.link,
+                &self.component_files,
                 &self.config.runner_control_plane_url,
                 Instant::now(),
             )
@@ -738,7 +815,92 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
         if worker == Progress::Settling {
             progress = Progress::Settling;
         }
+        self.keep_component_copies().await?;
         Ok(progress)
+    }
+
+    /// Whether the backend runs tasks in images, and so gives them the
+    /// components of the active catalogue. One that cannot tell its images
+    /// yet does: a task must not start without its files.
+    fn runs_images(&self) -> bool {
+        self.backend.image_capability() != Some(ImageCapability::None)
+    }
+
+    /// Brings the backend's copies of components in line with the active
+    /// version, when that is due. A failure is tried again at the next time.
+    async fn keep_component_copies(&mut self) -> Result<(), Interrupt> {
+        let due = self.copies_kept.as_ref().is_none_or(|(version, at)| {
+            *version != self.catalogue || at.elapsed() >= COPIES_INTERVAL
+        });
+        if !due || !self.runs_images() {
+            return Ok(());
+        }
+        self.copies_kept = Some((self.catalogue.clone(), Instant::now()));
+        let asked = self
+            .link
+            .active_runtime(&ActiveRuntimeQuery::default())
+            .await;
+        let active = match refusal_of(asked)? {
+            Ok(active) => active,
+            Err(reason) => {
+                tracing::warn!(%reason, "controller: the active catalogue cannot be read");
+                return Ok(());
+            }
+        };
+        let manifests: Vec<_> = active.start.into_values().flatten().collect();
+        let copies = match self.component_files.fetch(&self.link, &manifests).await? {
+            Ok(copies) => copies,
+            Err(problem) => {
+                tracing::warn!(?problem, "controller: component files cannot be fetched");
+                return Ok(());
+            }
+        };
+        self.component_files.keep_only(&copies);
+        if let Err(error) = self.backend.keep_component_copies(&copies).await {
+            tracing::warn!(%error, "controller: the copies of components cannot be updated");
+        }
+        Ok(())
+    }
+
+    /// What the active catalogue starts a task from: the profile, when one is
+    /// named, and the runner's components, when `with_components`. The error
+    /// is for the owner.
+    async fn active_start(
+        &self,
+        profile: Option<&str>,
+        with_components: bool,
+    ) -> Result<Result<ActiveStart, String>, Interrupt> {
+        let query = ActiveRuntimeQuery {
+            profile: profile.map(str::to_string),
+        };
+        for _ in 0..MAX_ANSWERS {
+            let runtime = match self.call(self.link.active_runtime(&query)).await? {
+                Ok(runtime) => runtime,
+                Err(reason) => {
+                    return Ok(Err(format!(
+                        "the active catalogue cannot be read: {reason}"
+                    )))
+                }
+            };
+            let manifests = match runtime.start.get(&RuntimeKind::Runner) {
+                Some(manifests) if with_components => manifests.as_slice(),
+                _ => &[],
+            };
+            match self.component_files.fetch(&self.link, manifests).await? {
+                Ok(components) => {
+                    return Ok(Ok(ActiveStart {
+                        runtime,
+                        components,
+                    }))
+                }
+                Err(FetchProblem::Gone) => {}
+                Err(FetchProblem::Refused(problem)) => return Ok(Err(problem)),
+            }
+        }
+        // A step later the server answers again.
+        Err(Interrupt::Disconnected(
+            "the catalogue changed while its component files were read".into(),
+        ))
     }
 
     /// The report of the next heartbeat.
@@ -754,6 +916,7 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
     async fn heartbeat(&mut self, report: HeartbeatRequest) -> Result<(), Interrupt> {
         if let Ok(answer) = self.call(self.link.heartbeat(&report)).await? {
             self.automation_worker.want(answer.automation_worker);
+            self.catalogue = answer.catalogue;
         }
         self.last_report = Some(report);
         Ok(())
@@ -1056,7 +1219,7 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
         }
         // Fetched only now that a workload is to be created; a refusal or a
         // spec that is not the command's creates nothing.
-        let launch_spec = match self.launch_spec(context, Pin::Pin).await? {
+        let (launch_spec, active) = match self.launch_spec(context, Pin::Pin).await? {
             Ok(spec) => spec,
             Err(SpecMissing::Refused) => return Ok(Progress::Settling),
             // Nothing is issued or created, and the task is not lost.
@@ -1078,6 +1241,13 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
             }
         };
         self.launch_retry_at.remove(&command.task_id);
+        let start = match self.launch_start(&launch_spec, active).await? {
+            Ok(start) => start,
+            Err(problem) => {
+                let detail = format!("environment problem: {problem}");
+                return self.lost(context, observed, true, detail).await;
+            }
+        };
 
         let incarnation = new_incarnation(&context.task.workload, command.generation);
         let issued = self
@@ -1101,6 +1271,7 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
             launch_spec,
             control_plane_url: self.config.runner_control_plane_url.clone(),
             credential: RunnerCredential::new(issued.credential),
+            start,
         };
         let created = if observed.storage.exists() {
             self.backend.resume(&context.task, &launch).await
@@ -1119,6 +1290,33 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
             }
             Err(error) => self.launch_failed(context, observed, error).await,
         }
+    }
+
+    /// What the active version gives to the workload of `launch_spec`.
+    /// `active` is the answer its environment was just assembled from; one
+    /// that was pinned before gets the current answer.
+    async fn launch_start(
+        &self,
+        launch_spec: &Value,
+        active: Option<ActiveStart>,
+    ) -> Result<Result<LaunchStart, String>, Interrupt> {
+        if !self.runs_images() {
+            return Ok(Ok(LaunchStart::default()));
+        }
+        let active = match active {
+            Some(active) => active,
+            None => match self.active_start(None, true).await? {
+                Ok(active) => active,
+                Err(problem) => return Ok(Err(problem)),
+            },
+        };
+        let typed = serde_json::from_value::<TaskLaunchSpec>(launch_spec.clone())
+            .map_err(|error| format!("the launch spec is malformed: {error}"));
+        Ok(typed.map(|spec| {
+            spec.pinned_environment()
+                .map(|environment| active.of(environment))
+                .unwrap_or_default()
+        }))
     }
 
     async fn launch_failed(
@@ -1412,7 +1610,7 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
         }
         // A reader never pins: a pending refresh stays for the next start.
         let launch_spec = match self.launch_spec(context, Pin::ReaderOnly).await? {
-            Ok(spec) => spec,
+            Ok((spec, _)) => spec,
             Err(SpecMissing::Refused) => return Ok(Progress::Settling),
             Err(SpecMissing::Environment(problem)) => {
                 tracing::warn!(task = %task_id, %problem, "controller: no reader: the environment cannot be assembled");
@@ -1459,6 +1657,7 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
             launch_spec,
             control_plane_url: self.config.runner_control_plane_url.clone(),
             credential: RunnerCredential::new(issued.credential),
+            start: LaunchStart::default(),
         };
         match self.backend.start_reader(&context.task, &launch).await {
             Ok(started) => {
@@ -1652,11 +1851,14 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
     /// With [`Pin::Pin`] the spec is for a workload that runs the task, so a
     /// spec of a version this build reads but does not run (a stored-only
     /// version) is refused, kept or not. A reader takes it.
+    ///
+    /// Beside the spec: the answer that an environment was just assembled
+    /// from, so that its components are of the same version.
     async fn launch_spec(
         &self,
         context: &TaskContext<'_>,
         pin: Pin,
-    ) -> Result<Result<Value, SpecMissing>, Interrupt> {
+    ) -> Result<Result<(Value, Option<ActiveStart>), SpecMissing>, Interrupt> {
         let command = context.command;
         let task_id = &command.task_id;
         let unrunnable = |version: Option<u64>| {
@@ -1685,7 +1887,7 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
                     }
                 }
             }
-            return Ok(Ok(spec));
+            return Ok(Ok((spec, None)));
         }
         let fetched = self
             .call(
@@ -1721,7 +1923,7 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
                 return Ok(Err(missing));
             }
         }
-        let (spec, pinned) = match self.assemble_if_missing(context, spec, pin).await? {
+        let (spec, pinned, active) = match self.assemble_if_missing(context, spec, pin).await? {
             Ok(assembled) => assembled,
             Err(missing) => return Ok(Err(missing)),
         };
@@ -1730,7 +1932,7 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
             self.launch_specs
                 .insert(task_id, command.generation, spec.clone());
         }
-        Ok(Ok(spec))
+        Ok(Ok((spec, active)))
     }
 
     /// What the backend's [`ExecutionBackend::pre_launch`] says against the
@@ -1747,7 +1949,8 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
     }
 
     /// The verified `spec` with the environment the backend assembles for
-    /// it, and whether that environment is the task's pinned one. With
+    /// it, whether that environment is the task's pinned one, and the answer
+    /// it was assembled from. With
     /// [`Pin::Pin`] the control plane pins it first; with
     /// [`Pin::ReaderOnly`] it is not reported. A spec that carries its
     /// environment (pinned, or assembled by the server) is returned as it
@@ -1757,7 +1960,7 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
         context: &TaskContext<'_>,
         spec: TaskLaunchSpec,
         pin: Pin,
-    ) -> Result<Result<(TaskLaunchSpec, bool), SpecMissing>, Interrupt> {
+    ) -> Result<Result<(TaskLaunchSpec, bool, Option<ActiveStart>), SpecMissing>, Interrupt> {
         let command = context.command;
         let task_id = &command.task_id;
         // A spec that carries its environment — pinned, or assembled by the
@@ -1766,7 +1969,7 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
         if spec.pinned_environment().is_some() {
             return Ok(
                 match self.backend.check_pinned_environment(task_id, &spec) {
-                    Ok(()) => Ok((spec, true)),
+                    Ok(()) => Ok((spec, true, None)),
                     Err(problem) => {
                         tracing::warn!(task = %task_id, %problem, "controller: refusing the task's pinned environment");
                         Err(SpecMissing::Environment(problem))
@@ -1778,23 +1981,26 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
         // Phase B is archived or refreshed; see
         // docs/follow-ups/2026-12-12-remove-server-assembled-environment.md
         if !spec.is_controller_environment() {
-            return Ok(Ok((spec, true)));
+            return Ok(Ok((spec, true, None)));
         }
-        // The published task image, fetched for the backend, which makes no
-        // call to the control plane itself (KTD4). The server holds a task
-        // that needs one while none is published (KTD3), so `None` is the
-        // backend's problem to name, not a reason to wait here.
-        let task_image = match self.call(self.link.task_image()).await? {
-            Ok(published) => published.map(|published| published.record),
-            Err(reason) => {
-                let problem = format!("the published task image cannot be read: {reason}");
+        // Fetched for the backend, which makes no call to the control plane
+        // itself (KTD4). The server holds a task that needs an image while
+        // none is published (KTD3), so a missing one is the backend's
+        // problem to name, not a reason to wait here. The components come
+        // first: an environment is pinned only from an answer that still has
+        // its files.
+        let with_components = pin == Pin::Pin && self.runs_images();
+        let asked = self.active_start(Some(requested_profile(&spec)), with_components);
+        let active = match asked.await? {
+            Ok(active) => active,
+            Err(problem) => {
                 tracing::warn!(task = %task_id, %problem, "controller: the task's environment cannot be assembled");
                 return Ok(Err(SpecMissing::Environment(problem)));
             }
         };
         let environment = match self
             .backend
-            .assemble_environment(task_id, &spec, task_image.as_ref())
+            .assemble_environment(task_id, &spec, &active.runtime)
             .await
         {
             Ok(environment) => environment,
@@ -1804,7 +2010,7 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
             }
         };
         if pin == Pin::ReaderOnly {
-            return Ok(Ok((spec.with_environment(environment), false)));
+            return Ok(Ok((spec.with_environment(environment), false, None)));
         }
         if let Err(problem) = self
             .backend
@@ -1828,7 +2034,7 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
             .call(self.link.report_environment(task_id.as_str(), &report))
             .await?
         {
-            Ok(_) => Ok(Ok((spec.with_environment(environment), true))),
+            Ok(_) => Ok(Ok((spec.with_environment(environment), true, Some(active)))),
             Err(reason) => {
                 tracing::debug!(task = %task_id, %reason, "controller: the environment was not pinned");
                 Ok(Err(SpecMissing::Refused))
@@ -1941,6 +2147,7 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
         self.readers_clear.clear();
         self.reader_retry_at.clear();
         self.launch_retry_at.clear();
+        self.copies_kept = None;
     }
 }
 
@@ -2019,8 +2226,9 @@ mod tests {
         WakeSignal, WorkerInstance, WorkerLaunch, WorkerPhase,
     };
     use narsor_protocol::controller::{
-        AutomationWorkerComponent, AutomationWorkerReport, ImageCapability, ReportResponse,
-        RunnerProgress, TaskImageRecord, TaskImageReference, WantedAutomationWorker,
+        AutomationWorkerComponent, AutomationWorkerReport, ComponentStartManifest, ImageCapability,
+        PublishedTaskImage, ReportResponse, RunnerProgress, TaskImageReference,
+        WantedAutomationWorker,
     };
     use std::collections::VecDeque;
     use std::sync::{Arc, Mutex};
@@ -2074,8 +2282,12 @@ mod tests {
         observed: usize,
         /// Why the environment cannot be assembled, when it cannot.
         assembly_problem: Option<String>,
-        /// The published record each assembly was given.
-        assembled_with: Vec<Option<TaskImageRecord>>,
+        /// The answer each assembly was given.
+        assembled_with: Vec<ActiveRuntime>,
+        /// What the last working launch got beside its spec.
+        launched_start: Option<LaunchStart>,
+        /// The components of each update of the copies.
+        kept_copies: Vec<Vec<String>>,
         /// Whether the stub's Docker answers, as it reports it.
         docker_answers: Option<bool>,
         /// What the pre-launch decision says; `None` proceeds.
@@ -2110,6 +2322,8 @@ mod tests {
                     observed: 0,
                     assembly_problem: None,
                     assembled_with: Vec::new(),
+                    launched_start: None,
+                    kept_copies: Vec::new(),
                     docker_answers: None,
                     pre_launch: None,
                     provision_error: None,
@@ -2137,16 +2351,21 @@ mod tests {
             &self,
             _task_id: &TaskId,
             _spec: &TaskLaunchSpec,
-            task_image: Option<&TaskImageRecord>,
+            active: &ActiveRuntime,
         ) -> Result<narsor_model::domain::ResolvedEnvironment, String> {
             self.say("assemble_environment");
-            self.state().assembled_with.push(task_image.cloned());
+            self.state().assembled_with.push(active.clone());
             match self.state().assembly_problem.clone() {
                 Some(problem) => Err(problem),
                 None => Ok(narsor_model::domain::ResolvedEnvironment::harness_only(
                     "claude-code",
                 )),
             }
+        }
+        async fn keep_component_copies(&self, active: &[ComponentCopy]) -> BackendResult<()> {
+            let names = active.iter().map(|copy| copy.manifest().component.clone());
+            self.state().kept_copies.push(names.collect());
+            Ok(())
         }
         fn launch_specs(&self) -> Option<LaunchSpecs> {
             Some(self.specs.clone())
@@ -2223,6 +2442,7 @@ mod tests {
             }
             let created = workload(launch.generation, WorkloadPhase::Running);
             self.state().work = Some(created.clone());
+            self.state().launched_start = Some(launch.start.clone());
             self.state().launched_spec = Some(launch.launch_spec.clone());
             Ok(Provisioned {
                 workload: created,
@@ -2325,8 +2545,12 @@ mod tests {
         heartbeats_at_acquire: Arc<Mutex<Vec<usize>>>,
         /// Every heartbeat's report.
         heartbeats: Arc<Mutex<Vec<HeartbeatRequest>>>,
-        /// The published task image the control plane serves.
-        published: Arc<Mutex<Option<PublishedTaskImage>>>,
+        /// What the control plane says of its active catalogue.
+        active: Arc<Mutex<ActiveRuntime>>,
+        /// Answers it gives before `active`, once each.
+        earlier_answers: Arc<Mutex<VecDeque<ActiveRuntime>>>,
+        /// The component files it serves, by the hash asked for.
+        component_files: Arc<Mutex<HashMap<String, Vec<u8>>>>,
         /// The automation worker the control plane wants of this controller.
         wanted_worker: Arc<Mutex<Option<WantedAutomationWorker>>>,
         /// Whether it refuses the credential of an automation worker.
@@ -2404,13 +2628,27 @@ mod tests {
             self.heartbeats.lock().unwrap().push(report.clone());
             Ok(HeartbeatResponse {
                 automation_worker: self.wanted_worker.lock().unwrap().clone(),
+                catalogue: self.active.lock().unwrap().version.clone(),
                 controller_id: "c".into(),
                 server_time: Utc::now(),
                 lease: Some(self.lease()),
             })
         }
-        async fn task_image(&self) -> Result<Option<PublishedTaskImage>, ClientError> {
-            Ok(self.published.lock().unwrap().clone())
+        async fn active_runtime(
+            &self,
+            _query: &ActiveRuntimeQuery,
+        ) -> Result<ActiveRuntime, ClientError> {
+            if let Some(earlier) = self.earlier_answers.lock().unwrap().pop_front() {
+                return Ok(earlier);
+            }
+            Ok(self.active.lock().unwrap().clone())
+        }
+        async fn component_file(&self, sha256: &str) -> Result<Vec<u8>, ClientError> {
+            let known = self.component_files.lock().unwrap().get(sha256).cloned();
+            known.ok_or_else(|| ClientError::Refused {
+                code: "component_file_gone".into(),
+                message: "no kept version has it".into(),
+            })
         }
         async fn commands(
             &self,
@@ -2655,7 +2893,9 @@ mod tests {
                 acquires: Arc::default(),
                 heartbeats_at_acquire: Arc::default(),
                 heartbeats: Arc::default(),
-                published: Arc::default(),
+                active: Arc::default(),
+                earlier_answers: Arc::default(),
+                component_files: Arc::default(),
                 wanted_worker: Arc::default(),
                 refuse_worker: Arc::default(),
                 worker_definition: Arc::default(),
@@ -2716,6 +2956,8 @@ mod tests {
                     ),
                 },
                 components,
+                start: Vec::new(),
+                version: None,
             });
         }
 
@@ -2803,22 +3045,27 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_publication_that_changes_only_the_secrets_or_host_files_replaces_the_worker() {
-        let glab = |secrets: serde_json::Value, home: serde_json::Value| {
-            let component = serde_json::json!({ "name": "glab", "secrets": secrets, "home": home });
-            vec![serde_json::from_value::<AutomationWorkerComponent>(component).unwrap()]
-        };
-        let token = serde_json::json!([{ "name": "gitlab-token", "env": "GITLAB_TOKEN" }]);
-        let files = serde_json::json!([{ "from": "~/.config/glab-cli", "to": ".config/glab-cli" }]);
+    async fn a_version_that_changes_only_the_secrets_or_the_files_replaces_the_worker() {
+        let glab = vec![
+            serde_json::from_value::<AutomationWorkerComponent>(serde_json::json!({
+                "name": "glab",
+                "secrets": [{ "name": "gitlab-token", "env": "GITLAB_TOKEN" }],
+            }))
+            .unwrap(),
+        ];
         let mut rig = worker_rig('a');
         rig.steps_for(Duration::from_secs(2)).await;
         let mut created = 1;
-        for components in [
-            glab(token.clone(), serde_json::json!([])),
-            glab(token, files),
-        ] {
+        for start in [Vec::new(), vec![rig.serves("glab", b"cp config \"$HOME\"")]] {
             rig.worker_phase(WorkerPhase::Running);
-            rig.want_worker_with('a', components);
+            rig.want_worker_with('a', glab.clone());
+            rig.link
+                .wanted_worker
+                .lock()
+                .unwrap()
+                .as_mut()
+                .unwrap()
+                .start = start;
             rig.steps_for(Duration::from_secs(30)).await;
             assert_eq!(count(&rig.log, "remove_worker"), created);
             rig.backend.state().worker = None;
@@ -3347,24 +3594,18 @@ mod tests {
     }
 
     /// The backend's image capability goes with the first heartbeat of a
-    /// new lease, and the published record reaches the backend's assembly:
+    /// new lease, and the server's one answer reaches the backend's assembly:
     /// the backend itself makes no control-plane call.
     #[tokio::test]
-    async fn the_capability_is_reported_and_the_published_record_reaches_assembly() {
+    async fn the_capability_is_reported_and_the_active_runtime_reaches_assembly() {
         let mut rig = controller_spec_rig();
-        let record: TaskImageRecord = serde_json::from_value(serde_json::json!({
-            "version": 1,
-            "image": {"kind": "registry", "reference": format!("r.example/t@sha256:{}", "a".repeat(64))},
-            "user": "1000:1000",
-            "base": {"reference": "debian:trixie-slim"},
-            "definition_hash": "b".repeat(64),
-        }))
-        .unwrap();
-        *rig.link.published.lock().unwrap() = Some(PublishedTaskImage {
-            generation: 3,
-            published_at: Utc::now(),
-            record: record.clone(),
-        });
+        let image = format!("r.example/t@sha256:{}", "a".repeat(64));
+        let active = ActiveRuntime {
+            profile: Some("version: 2".into()),
+            image: Some(published(&image)),
+            ..ActiveRuntime::default()
+        };
+        *rig.link.active.lock().unwrap() = active.clone();
 
         rig.controller.step().await;
         rig.controller.step().await;
@@ -3376,13 +3617,179 @@ mod tests {
                 .and_then(|report| report.image_capability.clone()),
             Some(stub_capability())
         );
-        assert_eq!(rig.backend.state().assembled_with, vec![Some(record)]);
+        assert_eq!(rig.backend.state().assembled_with, vec![active]);
         assert!(
             heartbeats
                 .iter()
                 .all(|report| report.docker_answers.is_none()),
             "a backend that runs no Docker reports nothing of it (R11)"
         );
+    }
+
+    fn published(image: &str) -> PublishedTaskImage {
+        serde_json::from_value(serde_json::json!({
+            "generation": 3,
+            "published_at": Utc::now(),
+            "record": {
+                "version": 1,
+                "image": {"kind": "registry", "reference": image},
+                "user": "1000:1000",
+                "base": {"reference": "debian:trixie-slim"},
+                "definition_hash": "b".repeat(64),
+            },
+        }))
+        .unwrap()
+    }
+
+    fn version(number: u64) -> Option<CatalogueVersionId> {
+        Some(CatalogueVersionId {
+            number,
+            manifest_digest: format!("sha256:{number}"),
+        })
+    }
+
+    impl Rig {
+        /// Makes the control plane serve `script` as the `start` script of
+        /// `component`.
+        fn serves(&self, component: &str, script: &[u8]) -> ComponentStartManifest {
+            let manifest = manifest_of(component, script);
+            let sha256 = manifest.script.clone().unwrap();
+            let mut files = self.link.component_files.lock().unwrap();
+            files.insert(sha256, script.to_vec());
+            manifest
+        }
+
+        /// The active version `number` starts the runner with `start`.
+        fn activates(&self, number: u64, start: Vec<ComponentStartManifest>) -> ActiveRuntime {
+            let active = ActiveRuntime {
+                version: version(number),
+                start: BTreeMap::from([(RuntimeKind::Runner, start)]),
+                ..ActiveRuntime::default()
+            };
+            *self.link.active.lock().unwrap() = active.clone();
+            active
+        }
+    }
+
+    fn manifest_of(component: &str, script: &[u8]) -> ComponentStartManifest {
+        narsor_catalog::worker_definition::start_manifest(
+            &narsor_model::domain::runtime_catalog::ComponentStart {
+                component: component.into(),
+                script: Some(String::from_utf8(script.to_vec()).unwrap()),
+                files: Vec::new(),
+            },
+        )
+    }
+
+    /// A [`Rig`] with a task to provision whose environment was pinned with
+    /// the component glab.
+    fn pinned_rig() -> Rig {
+        let mut environment = ResolvedEnvironment::harness_only("claude-code");
+        environment.image_components = vec![narsor_model::domain::PinnedImageComponent {
+            name: "glab".into(),
+            version: None,
+        }];
+        let rig = controller_spec_rig();
+        let pinned = controller_spec().with_environment(environment.sealed());
+        *rig.link.spec.lock().unwrap() = serde_json::to_value(&pinned).unwrap();
+        rig
+    }
+
+    /// KTD8, KTD11: every start asks for the current components, only those
+    /// in the task's image count, and a file that an activation removed
+    /// meanwhile makes the controller ask again.
+    #[tokio::test]
+    async fn a_task_with_a_pinned_environment_starts_with_the_components_of_the_active_version() {
+        let mut rig = pinned_rig();
+        let served = rig.link.spec.lock().unwrap().clone();
+        let removed = rig.activates(6, vec![manifest_of("glab", b"echo old")]);
+        rig.link.earlier_answers.lock().unwrap().push_back(removed);
+        let start = vec![
+            rig.serves("not-in-the-image", b"exit 1"),
+            rig.serves("glab", b"echo new"),
+        ];
+        rig.activates(7, start);
+
+        rig.controller.step().await;
+
+        let state = rig.backend.state();
+        let launched = state.launched_start.as_ref().expect("launched");
+        assert_eq!(launched.version, version(7));
+        let scripts: Vec<_> = launched.components.iter().map(|c| c.script()).collect();
+        assert_eq!(scripts, [Some(b"echo new".as_slice())]);
+        assert_eq!(
+            state.launched_spec.as_ref(),
+            Some(&served),
+            "the components are not part of the spec"
+        );
+        assert_eq!(count(&rig.log, "report_environment"), 0);
+    }
+
+    /// A `start` script can need a tool that only the current image has: the
+    /// runner is told when the image of the task is another one, until a
+    /// refresh pins the current one.
+    #[tokio::test]
+    async fn a_task_is_told_that_its_image_is_older_than_the_scripts_until_its_refresh() {
+        let image = |digit: &str| format!("r.example/t@sha256:{}", digit.repeat(64));
+        for (pinned, outdated) in [("a", true), ("b", false)] {
+            let mut rig = pinned_rig();
+            let mut spec: TaskLaunchSpec =
+                serde_json::from_value(rig.link.spec.lock().unwrap().clone()).unwrap();
+            let mut environment = spec.pinned_environment().unwrap().clone();
+            let reference = TaskImageReference::Registry {
+                reference: image(pinned),
+            };
+            environment.base_image = Some(published_image(&reference).unwrap());
+            spec.environment = Some(environment.sealed());
+            *rig.link.spec.lock().unwrap() = serde_json::to_value(&spec).unwrap();
+            let glab = rig.serves("glab", b"glab --new-option");
+            let mut active = rig.activates(2, vec![glab]);
+            active.image = Some(published(&image("b")));
+            *rig.link.active.lock().unwrap() = active;
+
+            rig.controller.step().await;
+
+            let state = rig.backend.state();
+            let start = state.launched_start.as_ref().expect("launched");
+            assert_eq!(start.image_outdated, outdated, "image {pinned}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_component_file_with_a_wrong_hash_stops_the_start() {
+        let mut rig = pinned_rig();
+        let manifest = rig.serves("glab", b"echo approved");
+        let sha256 = manifest.script.clone().unwrap();
+        rig.activates(1, vec![manifest]);
+        let mut files = rig.link.component_files.lock().unwrap();
+        files.insert(sha256, b"echo changed".to_vec());
+        drop(files);
+
+        rig.controller.step().await;
+
+        assert_eq!(count(&rig.log, "provision"), 0);
+        assert_eq!(
+            count(&rig.log, "report WorkloadLost { state_known: true }"),
+            1
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_activation_and_the_passing_of_time_update_the_copies_of_components() {
+        let mut rig = Rig::new(desired(RunnerState::Stopped, DesiredAction::Hold, false));
+        let glab = rig.serves("glab", b"echo");
+        rig.activates(1, vec![glab]);
+        rig.steps_for(Duration::from_secs(30)).await;
+        assert_eq!(rig.backend.state().kept_copies, [["glab"]]);
+
+        rig.activates(2, Vec::new());
+        rig.steps_for(Duration::from_secs(30)).await;
+        let kept = rig.backend.state().kept_copies.clone();
+        assert_eq!(kept, [vec!["glab".to_string()], Vec::new()]);
+
+        // A copy that was still used then can go later.
+        rig.steps_for(COPIES_INTERVAL).await;
+        assert_eq!(rig.backend.state().kept_copies.len(), 3);
     }
 
     /// R6, R7: a change of whether the backend's Docker answers is sent at

@@ -146,7 +146,7 @@ confirmation (`y` / `n`).
 | *Choose exit* | Ends the current step with a declared exit of the workflow. | `task transition` |
 | *Change step* | Moves a stopped task to any step. For an agent step, you can add a comment for the agent. | `task select-step` |
 | *Start again* | Starts again a script step, an interrupted task, a failed provisioning or a waiting `human` gate. | `task start` |
-| *Refresh environment* | Reads the published image, its secrets and host files, and the profile again for the next start. | `task refresh-env` |
+| *Refresh environment* | Reads the published image, its secrets and the profile again for the next start. | `task refresh-env` |
 | *Clone* | Opens the new-task form filled from this task. | — |
 | *Archive* `!` | Deletes the workload and storage. The task goes to *History*. Only for a task in a terminal state. | `task archive` |
 | *Open the link* | Opens a pull request in the browser (also `o`). | — |

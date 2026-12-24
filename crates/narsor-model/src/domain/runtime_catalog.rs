@@ -21,7 +21,6 @@
 //! version: { inline: "glab --version" }   # or the script text itself
 //! secrets: [{ name: gitlab-token, env: GITLAB_TOKEN }]
 //! start: start.sh                         # runs when a container starts
-//! home: [{ from: ~/.config/glab-cli, to: .config/glab-cli }]
 //! ```
 //!
 //! The files are in the folder `files/` next to `component.yaml`; no key
@@ -34,9 +33,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
-use narsor_protocol::controller::{is_automation_secret_env, RuntimeKind};
+use narsor_protocol::controller::{is_automation_secret_env, ComponentStartManifest, RuntimeKind};
 use narsor_shared::catalog_paths::{
     CatalogPaths, COMPONENTS_DIR, COMPONENT_FILE, OLD_RUNTIME_FILES,
 };
@@ -44,8 +43,8 @@ use serde::{Deserialize, Deserializer};
 
 use crate::domain::catalog_set::{set_prefix_problem, split_qualified, SetItemKind};
 use crate::domain::{
-    is_reference_name, ComponentSecret, HomeSource, ImageReference, ImageSpec, SecretDelivery,
-    TaskImage, TaskImageComponent,
+    is_reference_name, ComponentSecret, ImageReference, ImageSpec, SecretDelivery, TaskImage,
+    TaskImageComponent,
 };
 
 /// The component older versions supplied themselves. The program is now a
@@ -385,40 +384,6 @@ fn is_executable(_metadata: &std::fs::Metadata) -> bool {
     false
 }
 
-/// The host files that the components `names` of the runtime `kind` in the
-/// catalogue at `catalog` copy into HOME, by component. One that the runtime
-/// does not list has none, nor has one of a catalog set, which may copy no
-/// host file. Only the files of these components are read, so a problem in
-/// another component, such as one of a set that others push, does not count.
-pub fn load_home_sources(
-    catalog: &Path,
-    kind: RuntimeKind,
-    names: &BTreeSet<&str>,
-) -> Result<BTreeMap<String, Vec<HomeSource>>, RuntimeError> {
-    let file = CatalogPaths::new(catalog).runtime_file(kind);
-    let runtime = read_runtime_file(kind, &file)?;
-    let mut problems = Vec::new();
-    let mut sources = BTreeMap::new();
-    for ComponentName(name) in runtime.components {
-        if !names.contains(name.as_str()) || !is_plain_component_name(&name) {
-            continue;
-        }
-        let dir = runtime_dir_of(&file).join(COMPONENTS_DIR).join(&name);
-        let field = format!("component '{name}'");
-        match read_component(&name, &dir) {
-            Ok(component) => {
-                let home = sealed_home(&field, component.home, &mut problems);
-                sources.insert(name, home);
-            }
-            Err(problem) => problems.push(format!("{field}: {problem}")),
-        }
-    }
-    if !problems.is_empty() {
-        return Err(unusable(&file, problems));
-    }
-    Ok(sources)
-}
-
 fn unusable(file: &Path, problems: Vec<String>) -> RuntimeError {
     RuntimeError::Unusable {
         file: file.to_path_buf(),
@@ -476,7 +441,8 @@ fn migration_text(file: &Path) -> String {
          \x20   - Write 'base' and a list 'components' with only names to runtime-runner.yaml \
          (tasks) and to runtime-automation.yaml (automation scripts).\n\
          \x20   - Move each component to components/<name>/component.yaml with its 'install', \
-         'version', 'secrets' and 'home'. Script paths are relative to that folder.\n\
+         'version' and 'secrets'. Script paths are relative to that folder. Replace 'home' with \
+         a folder 'files' and a 'start' script that copies the files.\n\
          \x20   - Make each entry of 'task_image.secrets' a component that has only this \
          secret.\n\
          \x20   - Delete the component 'narsor-cli': Narsor supplies the program to automation \
@@ -529,9 +495,6 @@ struct ComponentConfig {
     /// Token store entries the component needs.
     #[serde(default)]
     secrets: Vec<ComponentSecretConfig>,
-    /// Host configuration copied into the private HOME.
-    #[serde(default)]
-    home: Vec<HomeSourceConfig>,
 }
 
 /// Reads the `component.yaml` of the component `name` in `dir`.
@@ -610,12 +573,6 @@ impl ComponentConfig {
                 }
             }
         }
-        if split_qualified(&name).is_some() && !self.home.is_empty() {
-            problems.push(format!(
-                "{field} home: a component of a catalog set may not copy files of this computer"
-            ));
-        }
-        let home = sealed_home(&field, self.home, problems);
         (problems.len() == before).then(|| ComponentDefinition {
             image: TaskImageComponent {
                 name: name.clone(),
@@ -626,7 +583,6 @@ impl ComponentConfig {
                     .iter()
                     .filter_map(ComponentSecretConfig::sealed)
                     .collect(),
-                home,
             },
             start: ComponentStart {
                 component: name,
@@ -635,34 +591,6 @@ impl ComponentConfig {
             },
         })
     }
-}
-
-/// The `home` of the component at `field`; adds the problem of every path
-/// that cannot be used to `problems`.
-fn sealed_home(
-    field: &str,
-    home: Vec<HomeSourceConfig>,
-    problems: &mut Vec<String>,
-) -> Vec<HomeSource> {
-    for (index, home) in home.iter().enumerate() {
-        let field = format!("{field} home[{index}]");
-        if let Some(problem) = home_from_problem(&home.from) {
-            problems.push(format!("{field}.from: {problem}"));
-        }
-        if !is_relative_inside(&home.to) {
-            problems.push(format!(
-                "{field}.to: '{}' must be a relative path inside the private HOME, without '.' \
-                 or '..' components",
-                home.to
-            ));
-        }
-    }
-    home.into_iter()
-        .map(|home| HomeSource {
-            from: home.from,
-            to: home.to,
-        })
-        .collect()
 }
 
 /// A component script: a bare string is a path relative to the directory of
@@ -810,18 +738,6 @@ impl ComponentSecretConfig {
     }
 }
 
-/// Host configuration copied into the private HOME, as `component.yaml`
-/// writes it.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct HomeSourceConfig {
-    /// An absolute host path, or one that starts with `~`; the controller
-    /// expands `~`.
-    from: String,
-    /// The target, relative to the private HOME.
-    to: String,
-}
-
 /// Why `name` is not the name of a component, if it is not:
 /// `[a-z0-9][a-z0-9-]*`, or `<prefix>/<name>` for one of a catalog set.
 pub fn component_name_problem(name: &str) -> Option<String> {
@@ -837,6 +753,28 @@ pub fn component_name_problem(name: &str) -> Option<String> {
              catalog set"
         )
     })
+}
+
+/// Why `manifest` cannot be used, if it cannot. A controller asks it about
+/// what the server sent: the names become paths and requests.
+pub fn start_manifest_problem(manifest: &ComponentStartManifest) -> Option<String> {
+    let of_component = |problem: String| {
+        let component = &manifest.component;
+        Some(format!("the component '{component}': {problem}"))
+    };
+    if let Some(problem) = component_name_problem(&manifest.component) {
+        return of_component(problem);
+    }
+    if let Some(path) = manifest.files.keys().find(|path| !is_relative_inside(path)) {
+        return of_component(format!("'{path}' is not a path inside its files"));
+    }
+    let files = manifest.files.values().map(|file| &file.sha256);
+    let wrong = manifest
+        .script
+        .iter()
+        .chain(files)
+        .find(|sha256| !is_fingerprint(sha256))?;
+    of_component(format!("'{wrong}' is not a hash"))
 }
 
 pub(crate) fn is_fingerprint(value: &str) -> bool {
@@ -865,35 +803,6 @@ pub fn is_relative_inside(path: &str) -> bool {
         && path
             .split('/')
             .all(|part| !part.is_empty() && part != "." && part != "..")
-}
-
-/// Why a home source's host path cannot be used, if it cannot. It must be
-/// absolute or start with `~`, and must name neither a filesystem root nor
-/// the Docker socket: either would hand the task the whole host.
-pub(crate) fn home_from_problem(from: &str) -> Option<String> {
-    let path = Path::new(from);
-    if !(from.starts_with('/') || from == "~" || from.starts_with("~/")) {
-        return Some(format!(
-            "'{from}' must be an absolute path or start with '~/'"
-        ));
-    }
-    if from.chars().any(char::is_control)
-        || path
-            .components()
-            .any(|part| matches!(part, Component::ParentDir | Component::CurDir))
-    {
-        return Some(format!("'{from}' must not contain '.' or '..' components"));
-    }
-    if !path
-        .components()
-        .any(|part| matches!(part, Component::Normal(_)))
-    {
-        return Some(format!("'{from}' is a filesystem root"));
-    }
-    if path.file_name().is_some_and(|name| name == "docker.sock") {
-        return Some(format!("'{from}' is the Docker socket"));
-    }
-    None
 }
 
 #[cfg(test)]
@@ -954,8 +863,7 @@ mod tests {
             .write(
                 "runtime/components/glab/component.yaml",
                 "install: install.sh\nversion: { inline: glab --version }\n\
-                 secrets: [{ name: gitlab-token, env: GITLAB_TOKEN }, { name: netrc, file: .netrc }]\n\
-                 home: [{ from: ~/.config/glab-cli, to: .config/glab-cli }]\n",
+                 secrets: [{ name: gitlab-token, env: GITLAB_TOKEN }, { name: netrc, file: .netrc }]\n",
             )
             .write(
                 "runtime/components/jira-api/component.yaml",
@@ -971,7 +879,7 @@ mod tests {
         };
         assert_eq!(glab.install.as_deref(), Some("install glab\n"));
         assert_eq!(glab.version.as_deref(), Some("glab --version"));
-        assert_eq!((glab.secrets.len(), glab.home.len()), (2, 1));
+        assert_eq!(glab.secrets.len(), 2);
         assert_eq!((&jira.install, jira.secrets.len()), (&None, 1));
     }
 
@@ -1001,12 +909,11 @@ mod tests {
         let secret = |delivery: &str| {
             format!("install: {{ inline: x }}\nsecrets: [{{ name: t, {delivery} }}]\n")
         };
-        let home = |home: &str| format!("install: {{ inline: x }}\nhome: [{{ {home} }}]\n");
         let cases = [
             ("{}".to_string(), "neither an install script nor a secret"),
             (
-                "home: [{ from: ~/.x, to: .x }]".to_string(),
-                "neither an install script nor a secret",
+                "install: { inline: x }\nhome: [{ from: ~/.x, to: .x }]".to_string(),
+                "unknown field `home`",
             ),
             (
                 "version: { inline: x }\nsecrets: [{ name: t, env: T }]".to_string(),
@@ -1026,9 +933,6 @@ mod tests {
             (secret("env: ANTHROPIC_API_KEY"), "secrets[0]: "),
             (secret("file: ../x"), "secrets[0]: "),
             (secret("env: X, file: x"), "secrets[0]: "),
-            (home("from: ~/.x, to: ../x"), "home[0].to: "),
-            (home("from: /, to: x"), "home[0].from: "),
-            (home("from: /var/run/docker.sock, to: x"), "home[0].from: "),
         ];
         for (component, expected) in cases {
             let catalog = Catalog::with_components("one");
@@ -1055,7 +959,6 @@ mod tests {
             ("one, one", "components: 'one' is listed twice"),
             ("{ name: one }", "components: an entry"),
             ("team/bare", "component 'team/bare': the catalog set 'team'"),
-            ("team/home", "component 'team/home' home: "),
             ("team/linked", "component 'team/linked' install: 'link.sh' lies outside"),
             ("one, two", "component 'two' secrets[0]: env T is already delivered by component 'one' secrets[0]"),
         ];
@@ -1066,10 +969,6 @@ mod tests {
                 .write("runtime/components/one/component.yaml", secret)
                 .write("runtime/components/two/component.yaml", secret)
                 .write("sets/team/components/bare/install.sh", "x")
-                .write(
-                    "sets/team/components/home/component.yaml",
-                    &format!("{secret}home: [{{ from: ~/.ssh, to: .ssh }}]\n"),
-                )
                 .write(
                     "sets/team/components/linked/component.yaml",
                     "install: link.sh\n",

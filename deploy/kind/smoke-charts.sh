@@ -207,8 +207,8 @@ EOF
 }
 
 # 4b. The rendered chart gives the controller its environment settings: the
-# catalogue mount, task resources and the task Secret in backend.yaml, the
-# slot limit in the server configuration, and no catalogue backend key.
+# task resources and the task Secret in backend.yaml, the slot limit in the
+# server configuration, no catalogue of its own and no catalogue backend key.
 check_rendered() {
     local rendered="$WORK/rendered-alice.yaml" expected
     local -a template=(helm template narsor-alice deploy/helm/narsor-instance
@@ -218,11 +218,14 @@ check_rendered() {
     "${template[@]}" >"$rendered"
     "${template[@]}" --set server.catalogInit=null | cmp -s - "$rendered" \
         || fail "the values of a release older than server.catalogInit render another chart"
-    for expected in 'max_concurrent_tasks: 2' 'catalog_dir: /etc/narsor/catalog' \
+    for expected in 'max_concurrent_tasks: 2' \
         'task_secret: "narsor-task-secrets"' 'max_task_resources:' 'default_task_resources:' \
-        'mountPath: /etc/narsor/catalog' 'value: /etc/narsor/controller/backend.yaml'; do
+        'value: /etc/narsor/controller/backend.yaml'; do
         grep -qF -- "$expected" "$rendered" || fail "the rendered chart has no '$expected'"
     done
+    if grep -qE 'catalog_dir:|mountPath: /etc/narsor/catalog' "$rendered"; then
+        fail "the rendered controller still reads the catalogue from a directory"
+    fi
     if grep -qE '^  backend-[^:]*\.yaml:' "$rendered"; then
         fail "the rendered catalogue still has a backend key"
     fi

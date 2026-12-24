@@ -27,7 +27,6 @@ fn component(name: &str) -> TaskImageComponent {
         install: Some(format!("install {name}\n")),
         version: Some(format!("version {name}")),
         secrets: Vec::new(),
-        home: Vec::new(),
     }
 }
 
@@ -416,7 +415,6 @@ fn secret_only(component: &str, name: &str, env: &str) -> TaskImageComponent {
             name: name.into(),
             delivery: SecretDelivery::Env(env.into()),
         }],
-        home: Vec::new(),
     }
 }
 

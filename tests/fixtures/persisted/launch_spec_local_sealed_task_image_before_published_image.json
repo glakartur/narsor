@@ -57,12 +57,6 @@
                 "env": "GITLAB_TOKEN"
               }
             }
-          ],
-          "home": [
-            {
-              "from": "~/.config/glab-cli",
-              "to": ".config/glab-cli"
-            }
           ]
         }
       ],
@@ -75,7 +69,7 @@
         }
       ]
     },
-    "identity": "sha256:156c2db164d4e792120a491bdfb51e675723e5cb19d08c37a8221f082537f139"
+    "identity": "sha256:f71212f6f3aab0847fee8ac274d72e3ca3507e407a814fee8b5d6d83a386229d"
   },
   "definition": null,
   "environment_source": "controller",

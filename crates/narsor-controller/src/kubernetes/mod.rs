@@ -13,6 +13,7 @@
 //! | `incarnation`, `launch_generation` | the Pod's annotations |
 //! | release compute | delete the Pod (UID precondition) |
 //! | archive | delete the Pod, then — once it is gone — the PVC |
+//! | component files (KTD11) | ConfigMaps `narsor-component-{hash}`, no owner ([`component_copies`]) |
 //! | reader (D63) | a second Pod `narsor-{key}-{hash}-reader`, the same PVC mounted `readOnly` |
 //!
 //! Why not a Job or a StatefulSet: both would restart or replace a Pod on
@@ -87,6 +88,7 @@
 
 pub mod automation_worker;
 pub mod client;
+pub mod component_copies;
 pub mod manifest;
 pub mod names;
 pub mod objects;
@@ -96,6 +98,7 @@ use std::sync::{Arc, Once};
 
 use chrono::Utc;
 use serde_json::Value;
+use tokio::sync::RwLock;
 
 pub use self::automation_worker::OwnerPod;
 use self::client::{ClusterAccess, Created, KubeClient, KubeTransport};
@@ -108,6 +111,7 @@ use narsor_controller_runtime::backend::{
     ReaderStart, Removal, StorageState, TaskObservation, TaskResources, WakeListener, WakeSignal,
     WorkerInstance, WorkerLaunch, WorkerSpec, WorkloadLaunch, WorkloadPhase, WorkloadState,
 };
+use narsor_controller_runtime::component_start::ComponentCopy;
 use narsor_model::domain::TaskId;
 
 /// The Kubernetes adapter. Cloning shares the HTTP client and the Pod
@@ -128,6 +132,9 @@ pub struct KubernetesBackend {
     /// The controller's own Pod, which owns the automation worker. `None`
     /// for a controller outside the cluster, which runs no worker.
     own_pod: Option<OwnerPod>,
+    /// Read while the ConfigMaps of components and then the Pod that names
+    /// them are created, written while unused ones are removed.
+    component_changes: Arc<RwLock<()>>,
 }
 
 impl Clone for KubernetesBackend {
@@ -140,6 +147,7 @@ impl Clone for KubernetesBackend {
             following: Arc::clone(&self.following),
             ssh_host_keys: self.ssh_host_keys.clone(),
             own_pod: self.own_pod.clone(),
+            component_changes: Arc::clone(&self.component_changes),
         }
     }
 }
@@ -182,6 +190,7 @@ impl KubernetesBackend {
             following: Arc::new(Once::new()),
             ssh_host_keys: None,
             own_pod: None,
+            component_changes: Arc::default(),
         })
     }
 
@@ -351,6 +360,10 @@ impl KubernetesBackend {
         };
 
         let pods = self.client.core_path("pods", None);
+        // Held until the Pod names the ConfigMaps, so that none is removed.
+        let changes = self.component_changes.read().await;
+        self.create_component_copies(&launch.start.components)
+            .await?;
         let created = match self.client.create(&pods, &pod).await? {
             Created::Created(value) => parse::<Pod>("Pod", value)?,
             Created::AlreadyExists => {
@@ -367,6 +380,8 @@ impl KubernetesBackend {
                 });
             }
         };
+
+        drop(changes);
 
         // The launch Secret is owned by the Pod, so it can only be made
         // after it. Should that fail, the Pod — which could never start —
@@ -516,25 +531,17 @@ impl ExecutionBackend for KubernetesBackend {
         &self,
         _task_id: &TaskId,
         spec: &narsor_model::domain::TaskLaunchSpec,
-        task_image: Option<&narsor_protocol::controller::TaskImageRecord>,
+        active: &narsor_protocol::controller::ActiveRuntime,
     ) -> Result<narsor_model::domain::ResolvedEnvironment, String> {
         // Resources above this controller's limit are refused here too,
         // before the environment is pinned.
-        let spec = spec.clone();
-        let task_image = task_image.cloned();
-        let config = manifest::environment_config(&self.config);
-        let capability = manifest::image_capability(&self.config);
-        tokio::task::spawn_blocking(move || {
-            narsor_controller_runtime::environment::assemble(
-                &spec,
-                &config,
-                &capability,
-                task_image.as_ref(),
-            )
-            .map_err(|problem| problem.to_string())
-        })
-        .await
-        .map_err(|error| format!("assembling the task's environment failed: {error}"))?
+        narsor_controller_runtime::environment::assemble(
+            spec,
+            &manifest::environment_config(&self.config),
+            &manifest::image_capability(&self.config),
+            active,
+        )
+        .map_err(|problem| problem.to_string())
     }
 
     fn image_capability(&self) -> Option<narsor_protocol::controller::ImageCapability> {
@@ -652,9 +659,13 @@ impl ExecutionBackend for KubernetesBackend {
         self.worker_parts().is_some()
     }
 
-    /// The node pulls the image; only what a Pod cannot run is refused.
-    async fn prepare_automation_worker(&self, worker: &WorkerSpec) -> BackendResult<()> {
-        automation_worker::check_home(worker)
+    async fn keep_component_copies(&self, active: &[ComponentCopy]) -> BackendResult<()> {
+        self.sync_component_copies(active).await
+    }
+
+    /// The node pulls the image.
+    async fn prepare_automation_worker(&self, _worker: &WorkerSpec) -> BackendResult<()> {
+        Ok(())
     }
 
     async fn observe_automation_worker(&self) -> BackendResult<Option<WorkerInstance>> {

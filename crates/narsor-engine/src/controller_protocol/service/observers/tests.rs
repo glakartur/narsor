@@ -605,7 +605,7 @@ fn a_run_waits_for_what_the_worker_lacks_and_starts_once_it_has_it() {
             vec!["'gitlab-token'", "'narsor-observer-secrets'"],
             700,
         ),
-        ("HOME", Some(broken), vec!["~/.config"], 700),
+        ("HOME", Some(broken), vec!["~/.config"], 1700),
         ("an older worker", None, vec!["older"], 700),
         (
             "too many names, one of them unsafe",
@@ -797,7 +797,7 @@ fn the_reason_a_controllers_worker_does_not_run_is_shown_on_its_queues() {
         .clone()
         .expect("a problem");
     assert!(shown.contains("glibc"), "{shown}");
-    assert!(!shown.contains('\u{1b}') && shown.len() < 600, "{shown}");
+    assert!(!shown.contains('\u{1b}') && shown.len() < 1700, "{shown}");
     assert_eq!(fx.service.observer_pass().due.len(), 1, "runs still wait");
 }
 

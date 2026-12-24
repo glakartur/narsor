@@ -533,6 +533,10 @@ impl LaunchResolver for CatalogLaunchResolver {
         self.catalogue.snapshot()
     }
 
+    fn superseded_catalogues(&self) -> Vec<CatalogueSnapshot> {
+        self.catalogue.superseded()
+    }
+
     fn default_harness(&self) -> Option<TaskDefaultHarness> {
         let harness = self.harness.live_default()?;
         Some(TaskDefaultHarness::Available { harness })

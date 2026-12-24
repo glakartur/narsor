@@ -908,12 +908,6 @@ const OPTIONAL_SETTINGS: &[(SettingKey, &str, &str)] = &[
          server.local_workspace_roots.",
     ),
     (
-        SettingKey::LocalControllerCatalog,
-        "\"\"",
-        "Catalogue this local controller reads runtime files and profiles from; empty: the \
-         server's catalogue.",
-    ),
-    (
         SettingKey::LocalRemoteRepositories,
         "approve",
         "With a server on another machine: approve (a task waits until each repository address \

@@ -192,8 +192,8 @@ pub struct ObserverClaimRequest {
     /// The component secrets without a value, by name; never a value.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub missing_secrets: Vec<String>,
-    /// Why the secrets or the host files cannot be handed over otherwise;
-    /// holds no secret.
+    /// Why the secrets cannot be handed over otherwise, or which component's
+    /// `start` script failed; holds no secret.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
 }

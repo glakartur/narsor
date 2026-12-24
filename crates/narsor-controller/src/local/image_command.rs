@@ -37,7 +37,7 @@ use narsor_protocol::controller::{
 };
 use narsor_shared::catalog_paths::CatalogPaths;
 use narsor_shared::config::file::value_from_text;
-use narsor_shared::config::local_controller::{self, ContainerEngine};
+use narsor_shared::config::local_controller::ContainerEngine;
 use narsor_shared::config::{Flags, Resolved, Scope, Section, SettingKey};
 use narsor_shared::task_image_state::{
     is_due, read_baseline_file, Finding, LastCheck, PendingPublication, TaskImageState,
@@ -55,8 +55,7 @@ use crate::controller::ControllerError;
 const IMAGE_NAME: &str = "narsor-task-image";
 
 /// What the commands read from the configuration: the catalogue
-/// (`controller.local.catalog`, else `server.catalog`) and the client's
-/// image settings.
+/// (`server.catalog`) and the client's image settings.
 const IMAGE_SCOPE: Scope = Scope::new(
     &[Section::Global, Section::Controller, Section::Client],
     &[SettingKey::CatalogDir],
@@ -260,8 +259,7 @@ pub(super) struct Sources {
 
 impl Sources {
     fn of(root: &Path, args: &ImageSourceArgs, config: &Resolved) -> Self {
-        let catalog = local_controller::catalog(config, Some(config.catalog_dir()))
-            .unwrap_or_else(|| config.catalog_dir().to_path_buf());
+        let catalog = config.catalog_dir().to_path_buf();
         Self {
             kind: args.runtime,
             store: TaskImageStateStore::new(root, args.runtime),
@@ -465,9 +463,6 @@ pub(super) fn run_build(
     waiting: &mut dyn FnMut(),
 ) -> Result<BuildSummary, ControllerError> {
     let definition = sources.load()?;
-    if request.place != BuildPlace::Local {
-        refuse_home(&definition.image)?;
-    }
     let lock = lock_state(&sources.store, waiting)?;
     let mut state = sources.store.read().map_err(state_error)?;
     let baseline = sources.baseline()?;
@@ -656,24 +651,6 @@ fn check_against(
         available,
         run_script,
     )
-}
-
-/// A registry image runs on another computer: a component that copies
-/// host files into HOME cannot go with it.
-fn refuse_home(image: &TaskImage) -> Result<(), ControllerError> {
-    match image
-        .components
-        .iter()
-        .find(|component| !component.home.is_empty())
-    {
-        Some(component) => Err(ControllerError::failure(format!(
-            "component '{}' copies host files into HOME ('home'), but an image pushed to a \
-             registry runs on another computer. Remove 'home' from the component, or build \
-             for this computer's Docker (without --push)",
-            component.name
-        ))),
-        None => Ok(()),
-    }
 }
 
 /// The record reference of a [ready image](is_ready_image): its base, by

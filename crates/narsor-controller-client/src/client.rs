@@ -16,6 +16,7 @@ use serde::Serialize;
 use super::pop::{rotation_message, ControllerCredential, ControllerKey};
 use super::wire::*;
 use narsor_protocol::api::{MaterialUploadResponse, MaterialView, BUNDLE_CONTENT_TYPE};
+use narsor_protocol::controller::{ActiveRuntime, ActiveRuntimeQuery};
 use narsor_shared::api_error::{handle_json_response, ClientError};
 
 /// Bound of a plain request; a long-poll adds its own wait on top.
@@ -405,12 +406,22 @@ impl ControllerClient {
             .await
     }
 
-    /// `GET /controller/v1/task-image`: the published task image record;
-    /// `None` before the first publication.
-    pub async fn task_image(&self) -> Result<Option<PublishedTaskImage>, ClientError> {
-        let no_query: [(&str, &str); 0] = [];
+    /// `GET /controller/v1/runtime`: what the active catalogue starts tasks
+    /// from, with the profile of `query`.
+    pub async fn active_runtime(
+        &self,
+        query: &ActiveRuntimeQuery,
+    ) -> Result<ActiveRuntime, ClientError> {
         self.transport
-            .get("/controller/v1/task-image", &no_query, Duration::ZERO)
+            .get("/controller/v1/runtime", query, Duration::ZERO)
+            .await
+    }
+
+    /// `GET /controller/v1/component-files/{sha256}`: unverified bytes; the
+    /// caller checks them against the hash.
+    pub async fn component_file(&self, sha256: &str) -> Result<bytes::Bytes, ClientError> {
+        self.transport
+            .get_bytes(&format!("/controller/v1/component-files/{sha256}"))
             .await
     }
 

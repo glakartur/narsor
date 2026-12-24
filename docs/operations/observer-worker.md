@@ -12,7 +12,7 @@ and a queue is in [Automations and queues](../user/automations.md).
 ## Where the worker runs
 
 Automation scripts have a [runtime](../user/task-image.md) of their own,
-`runtime-automation`. Its published image, secrets and host files are
+`runtime-automation`. Its published image, secrets and component files are
 separate from those of the tasks:
 
 | Work mode | Who runs the worker | The tools of a script |
@@ -40,8 +40,9 @@ show this reason.
 The instance has one worker at most. The controller starts a new one, with a
 new credential:
 
-- when you publish `runtime-automation`, also when only secrets or host files
-  changed;
+- when you publish `runtime-automation`, also when only secrets changed;
+- when the active version of the catalogue changes the files or the `start`
+  script of one of its components;
 - when the controller restarts;
 - when the worker ends. After a failure the controller waits 5 seconds, then
   twice as long after each further failure, up to 5 minutes.
@@ -57,15 +58,15 @@ views show the reason:
 | --- | --- |
 | `runtime-automation is not published: automation scripts wait. …` | [Build and publish it](../user/task-image.md): `narsor-cli image build --runtime automation`. |
 | `automation scripts wait: the secret 'X' of runtime-automation has no value: …` | Store the value as the text says (see [Secrets](#secrets)). |
-| `the secrets or host files of runtime-automation cannot be prepared: …` | Correct the cause in the text, for example a host file that does not exist. |
-| `the automation worker is older than this server and cannot get the secrets and host files of runtime-automation: …` | Update the controller to the version of the server. |
+| `runtime-automation cannot be prepared: …` | Correct the cause in the text. For a failed `start` script the text names the component and shows the end of its output: restore the previous version of the catalogue, or correct the script. The worker tries again every minute. |
+| `the automation worker is older than this server and cannot get the secrets of runtime-automation: …` | Update the controller to the version of the server. |
 | `server.observer.placement is 'task_image', but the controller cannot run the automation worker…` | Remove the setting, or use a controller that runs images. |
-| `the automation worker does not run: …` | Correct the cause in the text, for example an image without `/bin/sh`, a component with `home` on Kubernetes, or a Pod that has no node. |
+| `the automation worker does not run: …` | Correct the cause in the text, for example an image without `/bin/sh`, or a Pod that has no node. |
 
 > **Warning: every automation script can read all secrets of the worker.** In
 > the container or the Pod, scripts run as the user of the worker. Each
 > script, those of catalog sets included, and each program of the image can
-> read all component secrets and host files of `runtime-automation`, the
+> read all component secrets of `runtime-automation`, the
 > secrets of all other automations, the fetch secrets of the catalog sets,
 > and the worker's credential. Use only automations and components that you
 > trust. Tasks never get these secrets.
@@ -177,11 +178,10 @@ install -m 0600 -o narsor /dev/stdin \
 ```
 
 In the Docker mode the controller keeps a private copy of the whole directory
-for the worker's container. A changed value or host file reaches the next
-script without a restart.
+for the worker's container. A changed value reaches the next script without a
+restart.
 
-A controller that you start by hand, or that serves a control plane on
-another machine, has no secrets directory. Start it with
+A controller that you start by hand has no secrets directory. Start it with
 `--automation-secrets-dir DIRECTORY`. Without this option its worker has no
 secrets, and does not start when a component of `runtime-automation` has a
 secret.
@@ -285,8 +285,9 @@ In a container or a Pod, a script also gets the environment of the image,
 system directories, then the `PATH` of the image. Its `HOME` is a
 directory in memory that all scripts share until the worker is replaced, so a
 tool can write its configuration there. Before each script the worker writes
-the `file` secrets (`0600`) and the host files (`home`) of the components
-there again, over what an earlier script left. Other logins of the host are
+the `file` secrets (`0600`) of the components there again, over what an
+earlier script left. The [`start` scripts](../user/local-docker.md#the-start-script-and-its-files)
+of the components run once, before the first script. Other logins of the host are
 not there.
 
 With a script user, nothing of the worker's own environment is passed on,
@@ -312,7 +313,7 @@ replaced by `[masked]`, error messages included:
 | Of a `file` secret, or of a value with more than one line: a line of 8 or more characters, or a word of 12 or more characters that has a digit | yes |
 | Of such a secret: a line that is only a key, for example `github.com:` | **no**: it is not a secret, and an address in the output stays correct |
 | Of such a secret: another part of a line, for example a credential of letters only | only when the script prints the whole line |
-| The content of host files (`home`) | **no**: deliver a credential as a `file` secret |
+| The content of component files (`files/`) | **no**: deliver a credential as a `file` secret |
 
 Masking is a second line of
 defence: scripts should not print secrets in the first place.

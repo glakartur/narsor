@@ -293,22 +293,12 @@ async fn a_publication_with_a_forbidden_field_is_refused_and_a_stored_one_is_rea
     let component = |name: &str, secret: Value| json!([{ "name": name, "script_hash": DIGEST, "secrets": [secret] }]);
     let fetch = json!({ "name": "fetch-token", "env": "TOKEN" });
     let other = json!({ "name": "other", "env": "TOKEN" });
-    let home = json!([{
-        "name": "team/glab", "script_hash": DIGEST, "home": [{ "from": "~/.ssh", "to": ".ssh" }],
-    }]);
     let local = json!({ "kind": "local", "id": DIGEST, "daemon_id": "D" });
     let tools = json!({ "gh": format!("ghcr.io/narsor/tools/gh@{DIGEST}") });
     let lower_case = json!({ "name": "t", "env": "token" });
     let cases = [
         (URI, registered, "tools", tools.clone(), Some("tools:")),
         (URI, registered, "secrets", json!([other]), Some("secrets:")),
-        (
-            URI,
-            registered,
-            "components",
-            home,
-            Some("components[0].home"),
-        ),
         (
             URI,
             registered,

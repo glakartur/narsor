@@ -80,6 +80,31 @@ fn yaml_documents(path: &std::path::Path) -> Vec<serde_json::Value> {
         .collect()
 }
 
+/// Both Roles let the controller list, create and delete the ConfigMaps of
+/// the component files, and never change or read one by name.
+#[test]
+fn the_controller_can_only_list_create_and_delete_config_maps() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    for file in [
+        "deploy/kubernetes/controller-rbac.yaml",
+        "deploy/helm/narsor-instance/templates/rbac-controller.yaml",
+    ] {
+        let documents = yaml_documents(&root.join(file));
+        let rules: Vec<&serde_json::Value> = documents
+            .iter()
+            .filter(|document| document["kind"] == "Role")
+            .flat_map(|role| role["rules"].as_array().unwrap())
+            .filter(|rule| rule["resources"].to_string().contains("configmaps"))
+            .collect();
+        assert_eq!(rules.len(), 1, "{file}");
+        assert_eq!(
+            rules[0]["verbs"],
+            serde_json::json!(["list", "create", "delete"]),
+            "{file}"
+        );
+    }
+}
+
 /// The controller never reads or updates a Secret — the harness profile
 /// Secret included, which the user edits with `narsor-cli harness-profile
 /// edit` — and no manifest keeps the removed in-Pod edit session.
@@ -213,14 +238,14 @@ fn every_site_profile_manifest_is_a_namespaced_object_for_any_namespace() {
     }
 }
 
-/// The controller Deployment mounts the catalogue where its settings
-/// (`backend.yaml`) look for it, and its settings file where
-/// `NARSOR_KUBERNETES_CONFIG` names it. No mount sits inside another: a
+/// The controller Deployment mounts its settings file where
+/// `NARSOR_KUBERNETES_CONFIG` names it, and no catalogue: the server gives the
+/// controller the active version. No mount sits inside another: a
 /// mount point inside a read-only ConfigMap volume cannot be created, and
 /// the Pod would never start.
 #[test]
-fn the_controller_mounts_the_catalogue_where_its_settings_look_for_it() {
-    use narsor_shared::kubernetes_backend::{config_problems, KubernetesBackendConfig};
+fn the_controller_mounts_its_settings_and_no_catalogue() {
+    use narsor_shared::kubernetes_backend::config_problems;
 
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     for file in [
@@ -233,11 +258,6 @@ fn the_controller_mounts_the_catalogue_where_its_settings_look_for_it() {
             .find(|document| document["metadata"]["name"] == "narsor-controller-config")
             .and_then(|document| document["data"]["backend.yaml"].as_str())
             .unwrap_or_else(|| panic!("{file}: no backend.yaml"));
-        let settings_yaml: serde_json::Value = serde_yaml::from_str(settings).unwrap();
-        let catalog_dir = settings_yaml["catalog_dir"].as_str().map_or_else(
-            || KubernetesBackendConfig::new("x").catalog_dir,
-            str::to_string,
-        );
         if file.starts_with("deploy/kubernetes") {
             // The chart's copy holds template values; this one is complete.
             assert_eq!(config_problems(settings), Vec::<String>::new(), "{file}");
@@ -265,7 +285,11 @@ fn the_controller_mounts_the_catalogue_where_its_settings_look_for_it() {
             mount["mountPath"].as_str().unwrap().to_string()
         };
 
-        assert_eq!(mount_of("narsor-catalog"), catalog_dir, "{file}");
+        assert!(!settings.contains("catalog_dir"), "{file}");
+        assert!(
+            !pod["volumes"].to_string().contains("narsor-catalog"),
+            "{file}: the controller mounts the catalogue"
+        );
         let settings_path = container["env"]
             .as_array()
             .unwrap()

@@ -5,16 +5,15 @@ use std::sync::Arc;
 
 use std::fmt;
 
+use crate::component_start::{ComponentCopy, LaunchStart};
 use crate::environment::published_image;
 use crate::launch_specs::LaunchSpecs;
 use narsor_catalog::worker_definition::worker_definition;
-use narsor_model::domain::{
-    HomeSource, PinnedImageComponent, ResolvedEnvironment, SecretDelivery, SecretGrant,
-    TaskLaunchSpec,
-};
+use narsor_model::domain::runtime_catalog::start_manifest_problem;
+use narsor_model::domain::{ResolvedEnvironment, SecretGrant, TaskLaunchSpec};
 use narsor_protocol::controller::{
-    is_automation_secret_env, AutomationWorkerReport, HeartbeatRequest, ImageCapability,
-    TaskImageRecord, WantedAutomationWorker,
+    is_automation_secret_env, ActiveRuntime, AutomationWorkerReport, CatalogueVersionId,
+    ComponentStartManifest, HeartbeatRequest, ImageCapability, WantedAutomationWorker,
 };
 use narsor_protocol::identifier::TaskId;
 use narsor_protocol::launch::{unsupported_launch_spec_version, LaunchSpecEnvelope};
@@ -173,6 +172,11 @@ pub struct WorkloadLaunch {
     pub control_plane_url: String,
     /// The incarnation's credential, mounted read-only outside storage.
     pub credential: RunnerCredential,
+    /// What the components of the active catalogue version bring to this
+    /// start. A backend that runs images gives it to the runner beside the
+    /// spec; it never becomes part of the pinned environment. Empty for a
+    /// reader, which runs no script.
+    pub start: LaunchStart,
 }
 
 impl WorkloadLaunch {
@@ -218,16 +222,22 @@ impl WorkloadLaunch {
     }
 }
 
-/// The automation worker the server wants, as `runtime-automation` is
-/// published: its image and what it hands to every script.
+/// The automation worker the server wants: the image of
+/// `runtime-automation`, what the worker hands to every script and what its
+/// components bring to its start.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkerSpec {
     /// The published image of the automations, pinned.
     pub image: String,
     /// The secrets of the components, by name; never a value.
     pub secrets: Vec<SecretGrant>,
-    /// The components that copy host files into the scripts' HOME.
-    pub home: Vec<PinnedImageComponent>,
+    /// The files and `start` scripts of the components, in the order the
+    /// scripts run.
+    pub start: Vec<ComponentStartManifest>,
+    /// The catalogue version all of it is from; not part of
+    /// [`Self::identity`], so a version that changes nothing here replaces
+    /// no worker.
+    pub version: Option<CatalogueVersionId>,
     /// Tells two wanted workers apart ([`worker_definition`]): a worker with
     /// another identity is replaced, and the server gives the scripts of the
     /// active catalogue version only to a worker with its identity.
@@ -240,7 +250,6 @@ impl WorkerSpec {
     pub fn of(wanted: &WantedAutomationWorker) -> Result<Self, String> {
         let image = published_image(&wanted.image).map_err(|problem| problem.to_string())?;
         let mut secrets = Vec::new();
-        let mut home = Vec::new();
         for component in &wanted.components {
             let refused = |problem: String| {
                 format!(
@@ -263,34 +272,16 @@ impl WorkerSpec {
                 };
                 secrets.push(grant.parse().map_err(refused)?);
             }
-            for source in &component.home {
-                if let Some(problem) = SecretDelivery::File(source.to.clone()).problem() {
-                    return Err(refused(problem));
-                }
-            }
-            if !component.home.is_empty() {
-                home.push(PinnedImageComponent {
-                    name: component.name.clone(),
-                    version: None,
-                    home: component
-                        .home
-                        .iter()
-                        .map(|source| HomeSource {
-                            from: source.from.clone(),
-                            to: source.to.clone(),
-                        })
-                        .collect(),
-                });
-            }
+        }
+        if let Some(problem) = wanted.start.iter().find_map(start_manifest_problem) {
+            return Err(format!("runtime-automation cannot be used: {problem}"));
         }
         Ok(Self {
             image: image.pinned,
             secrets,
-            home,
-            // This controller gives the worker no component files and runs no
-            // `start` script, so it names none: a version that has some gives
-            // such a worker no script.
-            identity: worker_definition(&wanted.image, &wanted.components, &[]),
+            identity: worker_definition(&wanted.image, &wanted.components, &wanted.start),
+            start: wanted.start.clone(),
+            version: wanted.version.clone(),
         })
     }
 }
@@ -302,6 +293,8 @@ pub struct WorkerLaunch {
     pub incarnation: String,
     /// What it runs from and hands to the scripts.
     pub worker: WorkerSpec,
+    /// The components of [`WorkerSpec::start`], with their content.
+    pub components: Vec<ComponentCopy>,
     /// Base URL the worker and its scripts reach the control plane at.
     pub control_plane_url: String,
     /// The incarnation's credential.
@@ -583,17 +576,16 @@ pub trait ExecutionBackend: Send + Sync + 'static {
 
     /// Assembles and seals the environment of `spec`, the launch spec of
     /// `task_id` that leaves it to the controller, from the backend's own
-    /// configuration and `task_image`, the record the owner published
-    /// (`None` before the first publication), which the controller fetched
-    /// for it (`crate::environment::assemble`). A backend makes no call to
-    /// the control plane itself. The error names what is missing or wrong,
-    /// for the owner: the task stops with it and nothing is created. It
-    /// reads files, so a backend runs it off the async runtime.
+    /// configuration and `active`, the profile and the image of the server's
+    /// active catalogue, which the controller fetched for it
+    /// (`crate::environment::assemble`). A backend makes no call to the
+    /// control plane itself. The error names what is missing or wrong, for
+    /// the owner: the task stops with it and nothing is created.
     fn assemble_environment(
         &self,
         task_id: &TaskId,
         spec: &TaskLaunchSpec,
-        task_image: Option<&TaskImageRecord>,
+        active: &ActiveRuntime,
     ) -> impl Future<Output = Result<ResolvedEnvironment, String>> + Send;
 
     /// What task image the backend can run, reported with every heartbeat
@@ -622,6 +614,23 @@ pub trait ExecutionBackend: Send + Sync + 'static {
                 .runs_automation_worker()
                 .then(AutomationWorkerReport::default),
         }
+    }
+
+    /// Brings the copies of components on the platform in line with
+    /// `active`, all components of both runtimes of the active version. It
+    /// first creates the missing copies. Then it removes each copy that is
+    /// neither in `active` nor used by a container; one that is still used
+    /// goes at a later call. A copy belongs to no task: it stays when the
+    /// last task that used it goes. The operations that create a workload or
+    /// the worker make the copies they need themselves, and no copy is
+    /// removed between its creation and the creation of its container.
+    ///
+    /// Nothing to do by default, for a backend that runs no image.
+    fn keep_component_copies(
+        &self,
+        _active: &[ComponentCopy],
+    ) -> impl Future<Output = BackendResult<()>> + Send {
+        async { Ok(()) }
     }
 
     /// Whether the backend can run the instance's automation worker from

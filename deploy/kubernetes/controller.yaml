@@ -21,10 +21,6 @@
 #     your own computer, with Claude Code and kubectl (rights to get, create
 #     and update Secrets in this namespace). The controller has no right to
 #     it;
-#   * create the ConfigMap narsor-catalog (the server's catalogue keys, see
-#     deploy/kind/server.yaml): the controller assembles a task's
-#     environment from its profile-<id>.yaml keys and the task image the
-#     owner published;
 #   * create the task Secret (task_secret below) with one key per secret
 #     name that the published task image or a profile declares, for example
 #       kubectl -n narsor-user create secret generic narsor-task-secrets \
@@ -47,8 +43,6 @@ data:
     run_as_group: 1000
     fs_group: 1000
     start_timeout_secs: 900
-    # Where the ConfigMap narsor-catalog is mounted (the default).
-    catalog_dir: /etc/narsor/catalog
     task_secret: narsor-task-secrets
     # What a task gets when its owner asks for no resources, and the most
     # one task may ask for.
@@ -156,13 +150,8 @@ spec:
               cpu: 500m
               memory: 256Mi
           volumeMounts:
-            # Two sibling mounts: a mount point inside the read-only
-            # ConfigMap volume of the other would need a directory there.
             - name: config
               mountPath: /etc/narsor/controller
-              readOnly: true
-            - name: catalog
-              mountPath: /etc/narsor/catalog
               readOnly: true
             - name: state
               mountPath: /var/lib/narsor-controller
@@ -175,11 +164,6 @@ spec:
         - name: config
           configMap:
             name: narsor-controller-config
-        # No subPath: an edit of the catalogue reaches the controller
-        # without a restart.
-        - name: catalog
-          configMap:
-            name: narsor-catalog
         - name: state
           persistentVolumeClaim:
             claimName: narsor-controller-state

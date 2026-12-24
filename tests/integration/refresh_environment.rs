@@ -13,6 +13,7 @@ use chrono::{Duration, Utc};
 use narsor_api_client::api::token::TokenSource;
 use narsor_api_client::api::{ApiClient, ClientError};
 use narsor_api_client::task_image::{stale_tasks_of, TaskImageServer};
+use narsor_controller_runtime::environment::requested_profile;
 use narsor_engine::controller_protocol::{
     CommandsQuery, ControllerIdentity, DesiredCommand, EnvironmentRefreshResult, EnvironmentReport,
     OwnerCommandRequest, ProtocolError, ProtocolService, RefreshEnvironmentRequest,
@@ -25,8 +26,8 @@ use narsor_engine::orchestration::{
 };
 use narsor_engine::persistence::ServerStatePaths;
 use narsor_protocol::controller::{
-    CreateTaskRequest, ImageCapability, LaunchRequest, PublishTaskImageRequest, PublishedTaskImage,
-    RuntimeKind, TaskActionId, TaskImageRecord, TaskSummary,
+    ActiveRuntimeQuery, CreateTaskRequest, ImageCapability, LaunchRequest, PublishTaskImageRequest,
+    PublishedTaskImage, RuntimeKind, TaskActionId, TaskImageRecord, TaskSummary,
 };
 use narsor_server::api::{start_with_services, ApiHandle, ApiServices};
 
@@ -169,23 +170,20 @@ impl Fixture {
         if spec.pinned_environment().is_some() {
             return Ok(());
         }
-        let config = crate::environment_support::local_environment(&self.state, Vec::new());
+        let config = crate::environment_support::local_environment(Vec::new());
         let capability = ImageCapability::Docker {
             daemon_id: DAEMON.to_string(),
             user: crate::environment_support::TASK_USER,
         };
-        let published = self
+        let active = self
             .service
-            .published_task_image(RuntimeKind::Runner)
-            .expect("the published record")
-            .map(|published| published.record);
-        let environment = narsor_controller_runtime::environment::assemble(
-            &spec,
-            &config,
-            &capability,
-            published.as_ref(),
-        )
-        .map_err(|problem| problem.to_string())?;
+            .active_runtime(&ActiveRuntimeQuery {
+                profile: Some(requested_profile(&spec).to_string()),
+            })
+            .expect("the active catalogue");
+        let environment =
+            narsor_controller_runtime::environment::assemble(&spec, &config, &capability, &active)
+                .map_err(|problem| problem.to_string())?;
         self.service
             .report_environment(
                 &identity,

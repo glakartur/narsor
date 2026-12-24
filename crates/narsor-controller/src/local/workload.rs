@@ -50,6 +50,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use super::container::StartRecord;
 use super::paths::{ControllerStatePaths, ControllerWorkPaths};
 use narsor_controller_runtime::backend::{
     BackendError, BackendResult, RunnerCredential, TaskResources, WorkloadLaunch, WorkloadPhase,
@@ -131,6 +132,13 @@ pub(super) struct ContainerRecord {
     pub(super) started_at_ms: Option<u64>,
     /// The control plane the runner reaches.
     pub(super) control_plane: String,
+    /// The components it gets at its start: the container can start long
+    /// after the launch, also from a restarted controller.
+    #[serde(default)]
+    pub(super) start: StartRecord,
+    /// Whether its image is not the one of the active catalogue version.
+    #[serde(default)]
+    pub(super) image_outdated: bool,
     /// Why the workload ended without its runner, when it did.
     #[serde(default)]
     pub(super) problem: Option<String>,
@@ -462,6 +470,8 @@ mod tests {
                     image: None,
                     started_at_ms: None,
                     control_plane: "http://127.0.0.1:9".into(),
+                    start: StartRecord::default(),
+                    image_outdated: false,
                     problem: None,
                 },
             },

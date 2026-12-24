@@ -1,6 +1,5 @@
 //! The identity of what the automation worker runs from: the image, the
-//! secrets and host files of the components, their files and their `start`
-//! scripts.
+//! secrets of the components, their files and their `start` scripts.
 //!
 //! The controller sends it with the request for the worker's credential; the
 //! server makes it of the active catalogue version at each claim and gives a

@@ -11,8 +11,8 @@
 //! * a Secret with its credential, owned by the Pod like a task's launch
 //!   Secret.
 //!
-//! A component that copies host files into HOME cannot run here: a Pod has
-//! no host of the owner. No Pod is created for it, and the owner sees why.
+//! It mounts the files and `start` scripts of its components like a task Pod
+//! ([`super::component_copies`]).
 //!
 //! The Pod is owned by the controller's own Pod. When the gateway scales
 //! the controller to zero, Kubernetes removes the worker with it. The
@@ -24,6 +24,7 @@
 use serde_json::{json, Value};
 
 use super::client::Created;
+use super::component_copies;
 use super::manifest::{
     container_security, owner_reference, pod_security, COMPONENT_LABEL, CREDENTIAL_KEY,
     INCARNATION_ANNOTATION, INSTALL_COMMAND, LAUNCH_MOUNT, MANAGED_BY, RUNTIME_MOUNT,
@@ -32,8 +33,7 @@ use super::manifest::{
 use super::objects::Pod;
 use super::{names, parse, KubernetesBackend, KubernetesBackendConfig};
 use narsor_controller_runtime::backend::{
-    BackendError, BackendResult, Removal, WorkerInstance, WorkerLaunch, WorkerPhase, WorkerSpec,
-    WorkloadPhase,
+    BackendError, BackendResult, Removal, WorkerInstance, WorkerLaunch, WorkerPhase, WorkloadPhase,
 };
 use narsor_model::domain::ImageSpec;
 
@@ -53,7 +53,8 @@ pub const SECRETS: &str = "narsor-observer-secrets";
 /// Annotation: the pinned image the Pod was created from.
 const IMAGE_ANNOTATION: &str = "narsor.dev/task-image";
 
-/// Annotation: the [`WorkerSpec::identity`] the Pod was created for.
+/// Annotation: the identity of the definition
+/// ([`WorkerSpec::identity`](narsor_controller_runtime::backend::WorkerSpec::identity)) the Pod was created for.
 const IDENTITY_ANNOTATION: &str = "narsor.dev/automation-worker-identity";
 
 /// The worker's writable HOME, in memory: scripts keep tool logins there.
@@ -102,7 +103,7 @@ pub fn pod(
         args.push("--deliver-secret".to_string());
         args.push(secret.to_string());
     }
-    json!({
+    let mut pod = json!({
         "apiVersion": "v1",
         "kind": "Pod",
         "metadata": {
@@ -169,7 +170,9 @@ pub fn pod(
                 { "name": "private", "emptyDir": { "medium": "Memory" } },
             ],
         },
-    })
+    });
+    component_copies::mount(&mut pod, launch.worker.version.as_ref(), &launch.components);
+    pod
 }
 
 /// The Secret with the credential of `launch`, owned by the worker Pod.
@@ -200,18 +203,6 @@ fn pinned<'a>(what: &str, reference: &'a str) -> BackendResult<&'a str> {
         Ok(_) => Ok(reference),
         Err(_) => Err(BackendError::rejected(format!(
             "{what} '{reference}' is not an image pinned by digest"
-        ))),
-    }
-}
-
-/// Refuses a worker whose components copy host files into HOME.
-pub(super) fn check_home(worker: &WorkerSpec) -> BackendResult<()> {
-    match worker.home.first() {
-        None => Ok(()),
-        Some(component) => Err(BackendError::rejected(format!(
-            "the component '{}' of runtime-automation copies host files into HOME, which a Pod \
-             cannot get: remove its 'home' from the definition and publish the runtime again",
-            component.name
         ))),
     }
 }
@@ -271,12 +262,14 @@ impl KubernetesBackend {
                  run the automation worker",
             )
         })?;
-        check_home(&launch.worker)?;
         pinned("the image of runtime-automation", &launch.worker.image)?;
         let bundle = pinned("the runtime bundle", bundle)?;
         let namespace = self.client.namespace();
         let manifest = pod(&self.config, namespace, owner, bundle, launch);
         let pods = self.client.core_path("pods", None);
+        // Held until the Pod names the ConfigMaps, so that none is removed.
+        let changes = self.component_changes.read().await;
+        self.create_component_copies(&launch.components).await?;
         let created: Pod = match self.client.create(&pods, &manifest).await? {
             Created::Created(value) => parse("Pod", value)?,
             Created::AlreadyExists => {
@@ -285,6 +278,7 @@ impl KubernetesBackend {
                 )))
             }
         };
+        drop(changes);
         let secret = credential_secret(namespace, launch, &created.metadata.uid);
         let secrets = self.client.core_path("secrets", None);
         match self.client.create(&secrets, &secret).await? {

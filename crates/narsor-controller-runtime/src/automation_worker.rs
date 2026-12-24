@@ -2,9 +2,9 @@
 //! automations' scripts from the published image of `runtime-automation`.
 //!
 //! The server says in every heartbeat answer whether this controller must
-//! run a worker, from which image, and which secrets and host files it hands
-//! to the scripts. The three together are the worker's identity
-//! ([`WorkerSpec::identity`]). The rules are the same on every
+//! run a worker, from which image, which secrets it hands to the scripts, and
+//! which files and `start` scripts its components bring to its start. All of
+//! it together is the worker's identity ([`WorkerSpec::identity`]). The rules are the same on every
 //! platform; a backend only observes, creates and removes
 //! ([`ExecutionBackend::observe_automation_worker`] and the operations next
 //! to it).
@@ -35,6 +35,7 @@ use crate::backend::{
     BackendError, BackendErrorKind, ExecutionBackend, RunnerCredential, WorkerInstance,
     WorkerLaunch, WorkerPhase, WorkerSpec,
 };
+use crate::component_start::{ComponentFiles, FetchProblem};
 use crate::controller::{refusal_of, ControllerLink, Interrupt, Progress};
 
 /// Pause after the first failure of a worker.
@@ -98,6 +99,7 @@ impl AutomationWorker {
         &mut self,
         backend: &B,
         link: &L,
+        files: &ComponentFiles,
         control_plane_url: &str,
         now: Instant,
     ) -> Result<Progress, Interrupt> {
@@ -111,7 +113,8 @@ impl AutomationWorker {
             }
             Ok(None) => {
                 self.absent = true;
-                self.replace(backend, link, control_plane_url, now).await
+                self.replace(backend, link, files, control_plane_url, now)
+                    .await
             }
             // Cannot tell: nothing is created beside a worker that may live.
             Err(error) => {
@@ -189,6 +192,7 @@ impl AutomationWorker {
         &mut self,
         backend: &B,
         link: &L,
+        files: &ComponentFiles,
         control_plane_url: &str,
         now: Instant,
     ) -> Result<Progress, Interrupt> {
@@ -224,6 +228,15 @@ impl AutomationWorker {
                 return Ok(Progress::Settled);
             }
         }
+        let components = match files.fetch(link, &worker.start).await? {
+            Ok(components) => components,
+            // The next heartbeat says what is wanted now.
+            Err(FetchProblem::Gone) => return Ok(Progress::Settled),
+            Err(FetchProblem::Refused(problem)) => {
+                self.failed(problem, now);
+                return Ok(Progress::Settled);
+            }
+        };
         let incarnation = format!("automation-worker-{}", uuid::Uuid::new_v4().simple());
         let request = ObserverWorkerCredentialRequest {
             incarnation: incarnation.clone(),
@@ -243,6 +256,7 @@ impl AutomationWorker {
         let launch = WorkerLaunch {
             incarnation: incarnation.clone(),
             worker,
+            components,
             control_plane_url: control_plane_url.to_string(),
             credential: RunnerCredential::new(issued.credential),
         };

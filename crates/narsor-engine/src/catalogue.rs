@@ -12,15 +12,17 @@
 //! owner may edit at any time: such a snapshot names the directory and keeps
 //! nothing of its content.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
+use narsor_catalog::digest::sha256_hex;
 use narsor_catalog::manifest;
+use narsor_catalog::profiles::{CatalogReadError, CatalogReader};
 use narsor_catalog::worker_definition::{start_manifest, worker_definition};
 use narsor_protocol::controller::{
-    AutomationWorkerComponent, CatalogueManifest, CatalogueVersionId, PublishedTaskImage,
-    RuntimeKind,
+    AutomationWorkerComponent, CatalogueManifest, CatalogueVersionId, ComponentStartManifest,
+    PublishedTaskImage, RuntimeKind,
 };
 
 use crate::automations::{
@@ -39,6 +41,13 @@ use crate::workflows::WorkflowResolver;
 pub trait CatalogueHandle: Send + Sync {
     /// The snapshot for one operation that starts now.
     fn snapshot(&self) -> Arc<CatalogueSnapshot>;
+
+    /// The snapshots of the versions before the active one that still have
+    /// their files: a controller may still fetch what it was told before an
+    /// activation. None by default.
+    fn superseded(&self) -> Vec<CatalogueSnapshot> {
+        Vec::new()
+    }
 }
 
 /// The directory `server.catalog`, read as it is at each read.
@@ -76,6 +85,40 @@ pub struct CatalogueVersion {
     /// [`CatalogueSnapshot::automation_worker_definition`], made at its first
     /// use: every claim compares with it, and the files never change.
     automation_worker: OnceLock<String>,
+    /// What the components bring to a start, read at its first use.
+    start: OnceLock<VersionStart>,
+}
+
+/// What the components of both runtimes of a version bring to the start of a
+/// container.
+#[derive(Debug, Clone, Default)]
+struct VersionStart {
+    manifests: BTreeMap<RuntimeKind, Vec<ComponentStartManifest>>,
+    /// The files and the scripts by the hash of their content.
+    content: HashMap<String, Arc<[u8]>>,
+}
+
+impl VersionStart {
+    fn read(directory: &Path) -> Result<Self, RuntimeError> {
+        let mut read = Self::default();
+        for kind in [RuntimeKind::Runner, RuntimeKind::Automation] {
+            let runtime = match load_runtime(directory, kind) {
+                Ok(runtime) => runtime,
+                Err(RuntimeError::NotDefined { .. }) => continue,
+                Err(error) => return Err(error),
+            };
+            let manifests = runtime.start.iter().map(start_manifest).collect();
+            read.manifests.insert(kind, manifests);
+            for start in runtime.start {
+                let script = start.script.map(String::into_bytes);
+                let files = start.files.into_iter().map(|file| file.content);
+                for content in script.into_iter().chain(files) {
+                    read.content.insert(sha256_hex(&content), content.into());
+                }
+            }
+        }
+        Ok(read)
+    }
 }
 
 impl CatalogueVersion {
@@ -118,6 +161,7 @@ impl CatalogueSnapshot {
             id: manifest::version_id(&manifest),
             manifest,
             automation_worker: OnceLock::new(),
+            start: OnceLock::new(),
         };
         Self::over(directory, workflows, Some(version))
     }
@@ -159,11 +203,47 @@ impl CatalogueSnapshot {
         if let Some(known) = version.automation_worker.get() {
             return Ok(Some(known));
         }
-        let runtime = load_runtime(&self.directory, RuntimeKind::Automation)?;
-        let start: Vec<_> = runtime.start.iter().map(start_manifest).collect();
+        let start = self.start_manifests(RuntimeKind::Automation)?;
         let components = AutomationWorkerComponent::of_record(record);
         let definition = worker_definition(&record.image, &components, &start);
         Ok(Some(version.automation_worker.get_or_init(|| definition)))
+    }
+
+    fn version_start(&self) -> Result<Option<&VersionStart>, RuntimeError> {
+        let Some(version) = &self.version else {
+            return Ok(None);
+        };
+        if let Some(known) = version.start.get() {
+            return Ok(Some(known));
+        }
+        let read = VersionStart::read(&self.directory)?;
+        Ok(Some(version.start.get_or_init(|| read)))
+    }
+
+    /// What the components of the runtime `kind` bring to the start of a
+    /// container, in the order their scripts run. Empty without a version:
+    /// only what the owner approved runs in every task.
+    pub fn start_manifests(
+        &self,
+        kind: RuntimeKind,
+    ) -> Result<Vec<ComponentStartManifest>, RuntimeError> {
+        let start = self.version_start()?;
+        Ok(start
+            .and_then(|start| start.manifests.get(&kind).cloned())
+            .unwrap_or_default())
+    }
+
+    /// The component file or `start` script of this version whose content has
+    /// the hash `sha256`. No other file of the catalogue is found here.
+    pub fn start_content(&self, sha256: &str) -> Result<Option<Arc<[u8]>>, RuntimeError> {
+        let start = self.version_start()?;
+        Ok(start.and_then(|start| start.content.get(sha256).cloned()))
+    }
+
+    /// The text of the file of the profile `id`, not checked: the controller
+    /// checks it when it assembles an environment.
+    pub fn profile_text(&self, id: &str) -> Result<Option<String>, CatalogReadError> {
+        CatalogReader::new(&self.directory).profile_text(id)
     }
 
     /// The workflows, the built-in ones included.

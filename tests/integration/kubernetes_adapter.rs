@@ -33,6 +33,7 @@ use narsor_controller_runtime::backend::{
     BackendErrorKind, ExecutionBackend, Removal, RunnerCredential, StorageState, TaskResources,
     WorkerLaunch, WorkerPhase, WorkerSpec, WorkloadLaunch, WorkloadPhase,
 };
+use narsor_controller_runtime::component_start::{ComponentCopy, LaunchStart};
 use narsor_engine::domain::{
     GitIdentity, ImageDigest, ImageSource, ResolvedEnvironment, ResolvedImage, ResourceProfile,
     SecretDelivery, SecretReference, TaskId, TaskLaunchSpec, TaskRepository, TaskRepositorySource,
@@ -40,7 +41,9 @@ use narsor_engine::domain::{
 };
 use narsor_engine::orchestration::{Observation, OwnerCommand, RunnerState};
 use narsor_engine::runner::HomeMode;
+use narsor_protocol::controller::{ActiveRuntime, CatalogueFile, ComponentStartManifest};
 use serde_json::Value;
+use sha2::Digest as _;
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -110,6 +113,7 @@ fn launch_of(task: &str, generation: u64, spec: TaskLaunchSpec) -> WorkloadLaunc
         launch_spec: serde_json::to_value(spec).unwrap(),
         control_plane_url: "https://narsor.example".into(),
         credential: RunnerCredential::new("nsr.secret-runner-credential"),
+        start: LaunchStart::default(),
     }
 }
 
@@ -897,6 +901,175 @@ fn the_admission_policy_admits_a_read_only_reader_pod() {
 }
 
 // ---------------------------------------------------------------------------
+// The files and start scripts of components
+// ---------------------------------------------------------------------------
+
+/// A component whose script copies `agents`, a file in a folder and an
+/// executable into HOME.
+fn component(name: &str, agents: &str) -> ComponentCopy {
+    let script = "cp -r \"$NARSOR_COMPONENT_FILES/.\" \"$HOME/\"\n";
+    let mut content = std::collections::HashMap::new();
+    let mut add = |text: &str| {
+        let digest = sha2::Sha256::digest(text);
+        let digest: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+        content.insert(digest.clone(), Arc::from(text.as_bytes()));
+        digest
+    };
+    let script = add(script);
+    let files = [
+        ("AGENTS.md", agents, false),
+        ("skills/review/SKILL.md", "review", false),
+        ("bin/tool", "#!/bin/sh\necho ran\n", true),
+    ]
+    .map(|(path, text, executable)| {
+        let sha256 = add(text);
+        (path.to_string(), CatalogueFile { sha256, executable })
+    });
+    let manifest = ComponentStartManifest {
+        component: name.into(),
+        script: Some(script),
+        files: files.into(),
+    };
+    ComponentCopy::new(manifest, &content).unwrap()
+}
+
+/// The names of the ConfigMaps that `pod` mounts, in order.
+fn mounted_config_maps(pod: &Value) -> Vec<String> {
+    let volumes = pod["spec"]["volumes"].as_array().unwrap();
+    let sources = volumes
+        .iter()
+        .filter_map(|volume| volume["projected"]["sources"].as_array())
+        .flatten();
+    sources
+        .filter_map(|source| source["configMap"]["name"].as_str())
+        .map(str::to_string)
+        .collect()
+}
+
+/// Runs the `start` scripts that `pod` is told to run, with its volume as the
+/// kubelet shows it, and checks the private HOME they fill.
+fn assert_scripts_fill_home(quiet: &Quiet, pod: &Value, agents: &str) {
+    let container = &pod["spec"]["containers"][0];
+    let mount = container["volumeMounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|mount| mount["name"] == "component-files")
+        .expect("the components are mounted");
+    assert_eq!(mount["readOnly"], true);
+    let mount_path = mount["mountPath"].as_str().unwrap();
+    let volume = quiet
+        .cluster
+        .project_config_maps(pod, "component-files")
+        .expect("every ConfigMap of the Pod exists");
+    let args = runner_args(pod);
+    let mounts = args
+        .windows(2)
+        .filter(|pair| pair[0] == "--component-start")
+        .map(|pair| volume.join(Path::new(&pair[1]).strip_prefix(mount_path).unwrap()))
+        .collect();
+    let (home, work_dir) = (volume.join("home"), volume.join("work"));
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&work_dir).unwrap();
+
+    narsor_shared::component_start::StartScripts {
+        mounts,
+        home: home.clone(),
+        work_dir,
+        path: std::env::var("PATH").unwrap(),
+        masker: Default::default(),
+        remedy: String::new(),
+        time_limit: Duration::from_secs(20),
+    }
+    .run()
+    .unwrap();
+
+    let read = |path: &str| std::fs::read_to_string(home.join(path)).unwrap();
+    assert_eq!(read("AGENTS.md"), agents);
+    assert_eq!(read("skills/review/SKILL.md"), "review");
+    let ran = std::process::Command::new(home.join("bin/tool"))
+        .output()
+        .expect("the tool is executable again");
+    assert_eq!(ran.stdout, b"ran\n");
+}
+
+/// A task Pod and the automation worker's Pod mount the files of their
+/// components from immutable ConfigMaps that no object owns, and only with
+/// the volume types of the cluster contract. A reader gets none of them.
+#[tokio::test]
+async fn a_pod_gets_the_files_of_its_components_from_projected_config_maps() {
+    let quiet = Quiet::with(worker_config());
+    let backend = in_pod(&quiet, "uid-1");
+    let task = task_resources(&backend, "task-1");
+    let mut launch = launch_of("task-1", 1, spec());
+    launch.start.components = vec![component("agent", "task rules")];
+    let mut worker = worker_launch("worker-1");
+    worker.components = vec![component("agent", "worker rules")];
+
+    backend.provision(&task, &launch).await.unwrap();
+    backend.create_automation_worker(&worker).await.unwrap();
+
+    let work = quiet.cluster.pod(&task.workload).unwrap();
+    let automation = quiet.cluster.pod("narsor-automation-worker").unwrap();
+    assert_scripts_fill_home(&quiet, &work, "task rules");
+    assert_scripts_fill_home(&quiet, &automation, "worker rules");
+    let plan = manifest::plan(&launch, &config()).unwrap();
+    let reader = manifest::reader_pod(&config(), NAMESPACE, &task, &launch, &plan);
+    assert!(mounted_config_maps(&reader).is_empty());
+    assert!(!runner_args(&reader).contains(&"--component-start".to_string()));
+    for pod in [&work, &automation, &reader] {
+        for volume in pod["spec"]["volumes"].as_array().unwrap() {
+            let kinds = ["emptyDir", "persistentVolumeClaim", "secret", "projected"];
+            assert!(
+                kinds.iter().any(|kind| volume.get(kind).is_some()),
+                "the cluster contract refuses {volume}"
+            );
+        }
+    }
+    for (name, config_map) in quiet.cluster.config_maps() {
+        assert!(name.starts_with("narsor-component-"), "{name}");
+        assert_eq!(config_map["immutable"], true);
+        assert!(config_map["metadata"]["ownerReferences"].is_null());
+    }
+}
+
+/// The ConfigMap of a component stays while the active version has it, also
+/// after its last task is gone, and while a Pod that did not end uses it.
+/// The controller leaves every other ConfigMap alone.
+#[tokio::test]
+async fn a_config_map_of_a_component_stays_until_no_version_and_no_pod_needs_it() {
+    let quiet = Quiet::new();
+    let backend = &quiet.backend;
+    quiet.cluster.seed_config_map("narsor-catalog");
+    let (old, new) = (component("agent", "old"), component("agent", "new"));
+    let task = task_resources(backend, "task-1");
+    let mut launch = launch_of("task-1", 1, spec());
+    launch.start.components = vec![old.clone()];
+    backend.provision(&task, &launch).await.unwrap();
+    let old_name = mounted_config_maps(&quiet.cluster.pod(&task.workload).unwrap()).remove(0);
+    let exists = |name: &str| quiet.cluster.config_maps().contains_key(name);
+
+    // Deleted with its task, but still of the active version.
+    let short = task_resources(backend, "task-2");
+    let mut short_launch = launch_of("task-2", 1, spec());
+    short_launch.start.components = vec![new.clone()];
+    backend.provision(&short, &short_launch).await.unwrap();
+    let new_name = mounted_config_maps(&quiet.cluster.pod(&short.workload).unwrap()).remove(0);
+    backend.archive(&short).await.unwrap();
+    backend.keep_component_copies(&[new]).await.unwrap();
+    assert!(exists(&new_name), "the active version has it");
+    assert!(exists(&old_name), "a Pod uses it");
+
+    // A version without the component, then the end of the Pod.
+    backend.keep_component_copies(&[]).await.unwrap();
+    assert!(!exists(&new_name) && exists(&old_name));
+    quiet.cluster.end_pod(&task.workload);
+    backend.keep_component_copies(&[]).await.unwrap();
+    assert!(!exists(&old_name));
+    assert!(exists("narsor-catalog"));
+}
+
+// ---------------------------------------------------------------------------
 // The automation worker
 // ---------------------------------------------------------------------------
 
@@ -928,9 +1101,11 @@ fn worker_launch(incarnation: &str) -> WorkerLaunch {
         worker: WorkerSpec {
             image: format!("registry.test/task@sha256:{}", "c".repeat(64)),
             secrets: vec!["gitlab-token=env:GITLAB_TOKEN".parse().unwrap()],
-            home: Vec::new(),
+            start: Vec::new(),
+            version: None,
             identity: "sha256:definition".into(),
         },
+        components: Vec::new(),
         control_plane_url: "http://narsor-server:8081".into(),
         credential: RunnerCredential::new("nsw.worker-credential"),
     }
@@ -1018,29 +1193,6 @@ async fn the_automation_worker_is_one_pod_of_the_published_image_owned_by_the_co
     assert!(!removal.is_complete());
     let going = backend.observe_automation_worker().await.unwrap().unwrap();
     assert_eq!(going.phase, WorkerPhase::Removing);
-}
-
-/// R8: a Pod has no host of the owner, so a component with host files gets a
-/// reason instead of a Pod.
-#[tokio::test]
-async fn a_worker_whose_runtime_copies_host_files_is_refused_and_gets_no_pod() {
-    let quiet = Quiet::with(worker_config());
-    let backend = in_pod(&quiet, "uid-1");
-    let mut launch = worker_launch("worker-1");
-    launch.worker.home = serde_json::from_value(serde_json::json!([{
-        "name": "glab",
-        "home": [{ "from": "~/.config/glab-cli", "to": ".config/glab-cli" }],
-    }]))
-    .unwrap();
-
-    for refused in [
-        backend.prepare_automation_worker(&launch.worker).await,
-        backend.create_automation_worker(&launch).await,
-    ] {
-        let refused = refused.unwrap_err().to_string();
-        assert!(refused.contains("'glab'"), "{refused}");
-    }
-    assert!(quiet.cluster.pod("narsor-automation-worker").is_none());
 }
 
 #[test]
@@ -2084,6 +2236,10 @@ fn controller_rbac_is_namespaced_and_minimal() {
         ("persistentvolumeclaims", "create"),
         ("persistentvolumeclaims", "delete"),
         ("secrets", "create"),
+        // The copies of the component files.
+        ("configmaps", "list"),
+        ("configmaps", "create"),
+        ("configmaps", "delete"),
     ] {
         assert!(
             granted.contains(&(resource.into(), verb.into())),
@@ -2315,49 +2471,33 @@ async fn live_cluster_smoke() {
 // The environment the Kubernetes controller assembles (U7) and old specs (R25)
 // ---------------------------------------------------------------------------
 
-/// A directory laid out like the mounted `narsor-catalog` ConfigMap: the
-/// flat key `profile-default.yaml`, with the task image `image` published.
-/// Removed on drop.
-struct MountedCatalog(PathBuf, String);
-
-impl MountedCatalog {
-    fn new(image: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("narsor-catalog-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
-            dir.join("profile-default.yaml"),
-            "version: 1\nsecrets:\n  - { name: github-token, env: GH_TOKEN, tool: gh }\n",
-        )
-        .unwrap();
-        Self(dir, image.to_string())
-    }
-
-    fn config(&self) -> KubernetesBackendConfig {
-        KubernetesBackendConfig {
-            catalog_dir: self.0.display().to_string(),
-            runtime_bundle: Some(format!("registry.test/runtime@sha256:{}", "b".repeat(64))),
-            ..config()
-        }
-    }
-
-    /// The published record of the image, built for the Pod user.
-    fn record(&self) -> narsor_protocol::controller::TaskImageRecord {
-        let config = self.config();
-        serde_json::from_value(serde_json::json!({
-            "version": 1,
-            "image": {"kind": "registry", "reference": self.1},
-            "user": format!("{}:{}", config.run_as_user, config.run_as_group),
-            "base": {"reference": "debian:trixie-slim"},
-            "definition_hash": "e".repeat(64),
-        }))
-        .unwrap()
+/// The configuration of a controller that knows its runtime bundle.
+fn assembling_config() -> KubernetesBackendConfig {
+    KubernetesBackendConfig {
+        runtime_bundle: Some(format!("registry.test/runtime@sha256:{}", "b".repeat(64))),
+        ..config()
     }
 }
 
-impl Drop for MountedCatalog {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
+/// What the server answers for the default profile, with the registry image
+/// `image` published for the Pod user.
+fn active_runtime(image: &str) -> ActiveRuntime {
+    let config = config();
+    serde_json::from_value(serde_json::json!({
+        "profile": "version: 1\nsecrets:\n  - { name: github-token, env: GH_TOKEN, tool: gh }\n",
+        "image": {
+            "generation": 1,
+            "published_at": "2026-12-23T10:00:00Z",
+            "record": {
+                "version": 1,
+                "image": {"kind": "registry", "reference": image},
+                "user": format!("{}:{}", config.run_as_user, config.run_as_group),
+                "base": {"reference": "debian:trixie-slim"},
+                "definition_hash": "e".repeat(64),
+            },
+        },
+    }))
+    .unwrap()
 }
 
 fn controller_spec() -> TaskLaunchSpec {
@@ -2375,16 +2515,15 @@ fn controller_spec() -> TaskLaunchSpec {
 
 #[test]
 fn a_profile_secret_mounts_only_its_key_of_the_task_secret_as_an_optional_item() {
-    let catalog = MountedCatalog::new(&format!("registry.test/base@sha256:{}", "a".repeat(64)));
-    let config = catalog.config();
+    let config = assembling_config();
     let spec = controller_spec();
     let environment = narsor_controller_runtime::environment::assemble(
         &spec,
         &manifest::environment_config(&config),
         &manifest::image_capability(&config),
-        Some(&catalog.record()),
+        &active_runtime(&format!("registry.test/base@sha256:{}", "a".repeat(64))),
     )
-    .expect("assembled from the mounted catalogue");
+    .expect("assembled from the answer");
     let pinned = spec.clone().with_environment(environment.clone());
 
     let (pod, _, launch) = generated_pod_with(&config, pinned);
@@ -2426,13 +2565,11 @@ fn a_profile_secret_mounts_only_its_key_of_the_task_secret_as_an_optional_item()
 
 #[test]
 fn an_image_without_a_digest_is_an_environment_problem_naming_it() {
-    let catalog = MountedCatalog::new("debian:trixie-slim");
-
     let problem = narsor_controller_runtime::environment::assemble(
         &controller_spec(),
-        &manifest::environment_config(&catalog.config()),
-        &manifest::image_capability(&catalog.config()),
-        Some(&catalog.record()),
+        &manifest::environment_config(&assembling_config()),
+        &manifest::image_capability(&assembling_config()),
+        &active_runtime("debian:trixie-slim"),
     )
     .expect_err("a tag is not pinned");
 

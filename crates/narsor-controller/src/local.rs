@@ -44,18 +44,9 @@
 //!
 //! # A control plane beyond this machine
 //!
-//! Started by hand, the same controller serves a remote control plane
-//! (R16-R18). It reaches it only over `https://` with the certificate
-//! checked and follows no redirect ([`check_transport`]); it treats what the
-//! server sends as untrusted ([`untrusted`]); tasks get a private HOME and
-//! no harness login of the user's unless the user accepts their own with
-//! `--accept-host-home`; a Git clone always uses none of the user's git
-//! credentials, and in the `approve` mode (`--remote-repositories`, the
-//! default) only a repository address approved on this computer is cloned
-//! ([`address_approvals`]) — `--accept-host-home` changes neither; and it
-//! warns about all of this at start. Its HOME settings come from the
-//! flags, then the `NARSOR_CONTROLLER__LOCAL__*` variables, then the
-//! `controller` section of the Narsor configuration file.
+//! Refused at start, before the first request, in every work mode: tasks of a
+//! server on another computer run on Kubernetes, not here. The rules for such
+//! a server in [`untrusted`] and [`address_approvals`] therefore never apply.
 //!
 //! # Started by the daemon
 //!
@@ -107,9 +98,7 @@ pub use image_command::{ImageBuildArgs, ImageCheckArgs};
 use narsor_controller_client::controller_runtime::load_or_enroll_with_options;
 use narsor_controller_client::{ClientOptions, ControllerClient};
 use narsor_controller_runtime::backend::ExecutionBackend;
-use narsor_controller_runtime::environment::{
-    CatalogLayout, ControllerKind, EnvironmentConfig, SecretLocator,
-};
+use narsor_controller_runtime::environment::{ControllerKind, EnvironmentConfig, SecretLocator};
 use narsor_controller_runtime::{Controller, ControllerConfig};
 use narsor_protocol::controller::{ImageUser, RuntimeKind};
 use narsor_shared::automation_secrets::AutomationSecretsDir;
@@ -220,11 +209,6 @@ pub struct LocalArgs {
     /// not set (the server's `server.local_workspace_roots`).
     #[arg(long = "default-workspace-root", hide = true, value_name = "DIRECTORY")]
     pub default_workspace_roots: Vec<String>,
-
-    /// The catalogue used when `controller.local.catalog` is not set (the
-    /// server's `server.catalog`).
-    #[arg(long = "default-catalog", hide = true, value_name = "DIRECTORY")]
-    pub default_catalog: Option<PathBuf>,
 
     /// The secrets of the automations, one file per name (what the server
     /// uses: `server.observer.secrets_dir` or its default): in the Docker
@@ -654,9 +638,6 @@ pub struct LocalSetup {
     pub home: HarnessHome,
     /// The host directories a task may use as its workspace.
     pub workspace_roots: Vec<String>,
-    /// The catalogue the controller assembles environments from; `None`
-    /// when neither the configuration nor the server names one.
-    pub catalog: Option<PathBuf>,
 }
 
 /// The controller's configuration step: the work mode and the HOME
@@ -707,7 +688,6 @@ fn configure(
         mode,
         home,
         workspace_roots: local_controller::workspace_roots(config, &args.default_workspace_roots),
-        catalog: local_controller::catalog(config, args.default_catalog.as_deref()),
     })
 }
 
@@ -904,16 +884,8 @@ async fn run(args: LocalArgs) -> Result<(), ControllerError> {
         work,
     } = args.directories()?;
     let connection = args.connection.resolve(Some(state.credential_file()))?;
-    let place = check_transport(
-        "--control-plane",
-        &connection.control_plane,
-        PLAIN_HTTP_BEYOND_LOOPBACK,
-    )?;
-    check_transport(
-        "--runner-control-plane",
-        &connection.runner_control_plane,
-        PLAIN_HTTP_BEYOND_LOOPBACK,
-    )?;
+    let place = local_control_plane("--control-plane", &connection.control_plane)?;
+    local_control_plane("--runner-control-plane", &connection.runner_control_plane)?;
     let config = read_config(&args)?;
     // R26: an un-migrated configuration runs on built-in values; say so.
     let environment = narsor_shared::config::resolve::environment_from_process();
@@ -941,14 +913,12 @@ async fn run(args: LocalArgs) -> Result<(), ControllerError> {
         backend_config.runner_args.push("--config".into());
         backend_config.runner_args.push(path.as_os_str().into());
     }
-    backend_config.environment = setup.catalog.clone().map(|catalog_dir| EnvironmentConfig {
-        catalog_dir,
-        catalog_layout: CatalogLayout::Tree,
+    backend_config.environment = EnvironmentConfig {
         kind: ControllerKind::Local {
             workspace_roots: setup.workspace_roots.iter().map(PathBuf::from).collect(),
         },
         secret_locator: SecretLocator::ByName,
-    });
+    };
     if place == ControlPlanePlace::Remote {
         apply_remote_rules(&mut backend_config, &args, &home, addresses)?;
     }
@@ -1049,9 +1019,6 @@ fn container_mode(
         secrets: secrets::SecretStore::of(state),
         state_root,
         user: current_user().into(),
-        host_home: std::env::var_os("HOME")
-            .filter(|home| !home.is_empty())
-            .map(PathBuf::from),
         config_file,
         runner_args: Vec::new(),
         automation_secrets,
@@ -1195,6 +1162,19 @@ pub fn check_transport(
     }
 }
 
+/// [`check_transport`], and a refusal of a control plane that is not on this
+/// computer (R29): its tasks would run here with the files of this user.
+fn local_control_plane(flag: &str, url: &str) -> Result<ControlPlanePlace, ControllerError> {
+    match check_transport(flag, url, PLAIN_HTTP_BEYOND_LOOPBACK)? {
+        ControlPlanePlace::Loopback => Ok(ControlPlanePlace::Loopback),
+        ControlPlanePlace::Remote => Err(ControllerError::usage(format!(
+            "{flag} '{url}' is not on this computer: a local controller runs tasks only for a \
+             server on the same computer. Use a loopback address (http://127.0.0.1:<port>), or \
+             run the tasks of that server on Kubernetes"
+        ))),
+    }
+}
+
 /// The state root of a controller started by hand: `$XDG_STATE_HOME/narsor`,
 /// else `~/.local/state/narsor`.
 fn default_state_root() -> Option<PathBuf> {
@@ -1328,7 +1308,6 @@ mod tests {
             allow_env: Vec::new(),
             network_server: false,
             default_workspace_roots: Vec::new(),
-            default_catalog: None,
             automation_secrets_dir: None,
         }
     }
@@ -1355,6 +1334,52 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         assert!(resolved.is_ok(), "{:?}", resolved.errors());
         resolved
+    }
+
+    /// R29: neither address may name another machine. The refusal comes
+    /// before the controller reads its state, enrolls or asks the server.
+    #[tokio::test]
+    async fn a_server_on_another_machine_is_refused_before_any_request_in_every_mode() {
+        let root = std::env::temp_dir().join(format!("narsor-remote-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let (here, there) = ("http://127.0.0.1:9", "https://narsor.example.com");
+        for mode in ["process", "docker"] {
+            let config = root.join(format!("{mode}.yaml"));
+            fs::write(
+                &config,
+                format!("controller:\n  local:\n    mode: {mode}\n"),
+            )
+            .unwrap();
+            for (flag, server, for_runners) in [
+                ("--control-plane", there, here),
+                ("--runner-control-plane", here, there),
+            ] {
+                let state = root.join("state");
+                let args = LocalArgs {
+                    connection: ConnectionArgs {
+                        control_plane: Some(server.into()),
+                        runner_control_plane: Some(for_runners.into()),
+                        lease_ttl_secs: 60,
+                        ..ConnectionArgs::default()
+                    },
+                    state_root: Some(state.clone()),
+                    work_root: Some(root.join("work")),
+                    config: Some(config.clone()),
+                    // The former consent does not help.
+                    accept_host_home: true,
+                    ..args()
+                };
+
+                let refused = run(args).await.expect_err("refused").message;
+
+                assert!(
+                    refused.contains(&format!("{flag} '{there}' is not on this computer")),
+                    "{mode}: {refused}"
+                );
+                assert!(!state.exists(), "{mode} {flag}: nothing was enrolled");
+            }
+        }
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1514,12 +1539,8 @@ mod tests {
             local: LocalArgs,
         }
         // The arguments exactly as the server hands them over.
-        let given = local_controller::default_args(
-            true,
-            &["/srv/repos".into()],
-            Path::new("/srv/catalog"),
-            Path::new("/srv/secrets"),
-        );
+        let given =
+            local_controller::default_args(true, &["/srv/repos".into()], Path::new("/srv/secrets"));
         let started =
             <Command as clap::Parser>::try_parse_from(std::iter::once("local".into()).chain(given))
                 .unwrap()
@@ -1536,7 +1557,6 @@ mod tests {
         assert_eq!(setup.mode, LocalMode::Docker);
         assert_eq!(setup.home.mode, HomeMode::Private);
         assert_eq!(setup.workspace_roots, ["/srv/repos"]);
-        assert_eq!(setup.catalog, Some(PathBuf::from("/srv/catalog")));
         assert_eq!(
             started.automation_secrets_dir,
             Some(PathBuf::from("/srv/secrets"))

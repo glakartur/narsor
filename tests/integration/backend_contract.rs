@@ -553,16 +553,11 @@ impl ContractTarget for LocalTarget {
 
     fn setup(scratch: &Path) -> Option<Self> {
         let program = stub_runner::install(&scratch.join("bin"));
-        let mut config = LocalBackendConfig::with_program(
+        let config = LocalBackendConfig::with_program(
             ControllerStatePaths::new(scratch.join("state")),
             ControllerWorkPaths::new(scratch.join("work")),
             program,
         );
-        // An empty catalogue: the default profile, the default harness.
-        config.environment = Some(crate::environment_support::local_environment(
-            &scratch.join("catalog"),
-            Vec::new(),
-        ));
         Some(Self { config })
     }
 
@@ -837,6 +832,7 @@ async fn removing_a_dead_runners_workload_kills_what_it_left_running() {
         .unwrap(),
         control_plane_url: "http://127.0.0.1:9".into(),
         credential: RunnerCredential::new("nsr.test"),
+        start: Default::default(),
     };
     backend.provision(&task, &launch).await.expect("provision");
     let leader = backend.runner_pid(&task).expect("a running runner");

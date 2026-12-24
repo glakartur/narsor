@@ -1,14 +1,9 @@
-//! Files copied into a private HOME: the runner's before a task starts, the
-//! automation worker's before each claim, and the copy of the host files the
-//! controller keeps for that worker.
+//! Files written into a private HOME: the login files and the configuration
+//! of the runner's harness, and the secrets of the automation worker.
 //!
-//! A *home source* is a file or a directory with a target relative to HOME.
-//! Its target is overwritten from the source: a file is replaced, a
-//! directory is replaced as a whole, so a file removed from the source is
-//! gone from HOME too. Every written file and directory belongs to its owner
-//! only. Nothing is written through a symbolic link at a target or at a
-//! temporary file; what may be on the way to a target is the caller's choice
-//! ([`link_on_the_way`], [`clear_target`]).
+//! Every written file and directory belongs to its owner only. Nothing is
+//! written through a symbolic link at a target or at a temporary file;
+//! [`clear_target`] removes what may be on the way to one.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -16,8 +11,7 @@ use std::io::{self, Write as _};
 use std::os::unix::fs::{
     DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _,
 };
-use std::path::{Component, Path, PathBuf};
-use std::str::FromStr;
+use std::path::{Path, PathBuf};
 
 /// Prefix of the entries a Secret volume keeps for itself (`..data`,
 /// `..2026_10_18_…`): its machinery, not part of a source.
@@ -45,53 +39,6 @@ impl FileError {
 
 type Result<T> = std::result::Result<T, FileError>;
 
-/// One read-only source and where it goes under the private HOME.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HomeSource {
-    /// The read-only file or directory.
-    pub source: PathBuf,
-    /// The target, relative to the private HOME.
-    pub target: PathBuf,
-}
-
-impl FromStr for HomeSource {
-    type Err = String;
-
-    /// Parses `<source>=<target>`. The target is after the last `=`, so a
-    /// source path may itself hold one.
-    fn from_str(value: &str) -> std::result::Result<Self, Self::Err> {
-        let Some((source, target)) = value.rsplit_once('=') else {
-            return Err(format!(
-                "'{value}' is not <source>=<target relative to HOME>"
-            ));
-        };
-        if source.is_empty() {
-            return Err(format!("'{value}' names no source"));
-        }
-        let target = PathBuf::from(target);
-        check_target(&target)?;
-        Ok(Self {
-            source: source.into(),
-            target,
-        })
-    }
-}
-
-/// A target is a non-empty relative path made of plain names: no root, no
-/// `..`, so it cannot leave HOME by its spelling.
-pub fn check_target(target: &Path) -> std::result::Result<(), String> {
-    let plain = target
-        .components()
-        .all(|component| matches!(component, Component::Normal(_)));
-    if target.as_os_str().is_empty() || !plain {
-        return Err(format!(
-            "the home source target '{}' must be a relative path inside HOME, without '..'",
-            target.display()
-        ));
-    }
-    Ok(())
-}
-
 /// The directories between `home` and `target`, the outermost first.
 fn ancestors(home: &Path, target: &Path) -> Vec<PathBuf> {
     let mut path = home.to_path_buf();
@@ -104,13 +51,6 @@ fn ancestors(home: &Path, target: &Path) -> Vec<PathBuf> {
             path.clone()
         })
         .collect()
-}
-
-/// The symbolic link a write to `target` below `home` would pass through.
-pub fn link_on_the_way(home: &Path, target: &Path) -> Option<PathBuf> {
-    ancestors(home, target).into_iter().find(|path| {
-        fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink())
-    })
 }
 
 /// Makes the way to `target` below `home` free for a write: whatever is on
@@ -138,51 +78,6 @@ fn open_to_owner(path: &Path) {
             let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode));
         }
     }
-}
-
-/// Replaces `target` with the current content of `source`, a file or a
-/// directory.
-pub fn copy_home_source(source: &Path, target: &Path) -> Result<()> {
-    let metadata = fs::metadata(source).map_err(FileError::at(source))?;
-    if metadata.is_dir() {
-        let files = read_tree(source)?;
-        if let Some(parent) = target.parent() {
-            create_private_dir(parent)?;
-        }
-        replace_tree(target, &files)
-    } else {
-        let bytes = fs::read(source).map_err(FileError::at(source))?;
-        write_private(target, &bytes, metadata.mode() & 0o111 != 0)
-    }
-}
-
-/// Makes `copy` the current content of the host path `source`; an equal copy
-/// is left alone. A symbolic link inside a source directory that leaves the
-/// directory is an error: in a container that mounts the directory it leads
-/// nowhere, and here it could reach any file of the host.
-pub fn mirror_home_source(source: &Path, copy: &Path) -> Result<()> {
-    let root = fs::canonicalize(source).map_err(FileError::at(source))?;
-    let metadata = fs::metadata(&root).map_err(FileError::at(source))?;
-    if metadata.is_dir() {
-        let files = read_files(&root, true)?;
-        if copy.is_dir() && read_tree(copy).is_ok_and(|current| current == files) {
-            return Ok(());
-        }
-        return replace_tree(copy, &files);
-    }
-    if !metadata.is_file() {
-        return Err(FileError::at(source)(io::Error::other(
-            "not a file or a directory",
-        )));
-    }
-    let bytes = fs::read(&root).map_err(FileError::at(source))?;
-    let executable = metadata.mode() & 0o111 != 0;
-    let current = fs::metadata(copy)
-        .is_ok_and(|current| current.is_file() && (current.mode() & 0o111 != 0) == executable);
-    if current && fs::read(copy).is_ok_and(|current| current == bytes) {
-        return Ok(());
-    }
-    write_private(copy, &bytes, executable)
 }
 
 /// Makes the files of `copy` (0700, each file 0600) those of the secrets
@@ -250,20 +145,7 @@ pub struct TreeFile {
 /// following symbolic links (a Secret volume is made of them) and skipping
 /// the volume's own entries.
 pub fn read_tree(root: &Path) -> Result<BTreeMap<PathBuf, TreeFile>> {
-    read_files(root, false)
-}
-
-/// [`read_tree`]; with `confined`, a link that leads out of the canonical
-/// directory `root`, or back to a directory that holds it, is an error.
-fn read_files(root: &Path, confined: bool) -> Result<BTreeMap<PathBuf, TreeFile>> {
-    /// `real` holds the canonical directories from `root` to `dir` of a
-    /// confined walk.
-    fn walk(
-        root: &Path,
-        dir: &Path,
-        mut real: Option<&mut Vec<PathBuf>>,
-        files: &mut BTreeMap<PathBuf, TreeFile>,
-    ) -> Result<()> {
+    fn walk(root: &Path, dir: &Path, files: &mut BTreeMap<PathBuf, TreeFile>) -> Result<()> {
         for entry in fs::read_dir(dir).map_err(FileError::at(dir))? {
             let entry = entry.map_err(FileError::at(dir))?;
             if entry
@@ -274,18 +156,9 @@ fn read_files(root: &Path, confined: bool) -> Result<BTreeMap<PathBuf, TreeFile>
                 continue;
             }
             let path = entry.path();
-            if let Some(dirs) = real.as_deref_mut() {
-                let target = fs::canonicalize(&path).map_err(FileError::at(&path))?;
-                if !target.starts_with(root) || dirs.contains(&target) {
-                    return Err(FileError::at(&path)(io::Error::other(
-                        "a symbolic link that leaves the copied directory or leads back up",
-                    )));
-                }
-                dirs.push(target);
-            }
             let metadata = fs::metadata(&path).map_err(FileError::at(&path))?;
             if metadata.is_dir() {
-                walk(root, &path, real.as_deref_mut(), files)?;
+                walk(root, &path, files)?;
             } else if metadata.is_file() {
                 let bytes = fs::read(&path).map_err(FileError::at(&path))?;
                 let relative = path
@@ -295,16 +168,12 @@ fn read_files(root: &Path, confined: bool) -> Result<BTreeMap<PathBuf, TreeFile>
                 let executable = metadata.mode() & 0o111 != 0;
                 files.insert(relative, TreeFile { bytes, executable });
             }
-            if let Some(dirs) = real.as_deref_mut() {
-                dirs.pop();
-            }
         }
         Ok(())
     }
 
     let mut files = BTreeMap::new();
-    let mut real = confined.then(|| vec![root.to_path_buf()]);
-    walk(root, root, real.as_mut(), &mut files)?;
+    walk(root, root, &mut files)?;
     Ok(files)
 }
 
@@ -464,46 +333,6 @@ mod tests {
             assert_eq!(metadata.mode() & 0o777, 0o600, "{case}");
             assert_eq!(fs::read(&written).unwrap(), b"ours", "{case}");
             assert_eq!(fs::read_to_string(&outside).unwrap(), "theirs", "{case}");
-        }
-    }
-
-    #[test]
-    fn the_copy_of_a_host_directory_follows_it_but_takes_nothing_from_outside() {
-        let dir = Dir::new();
-        dir.put("source/config.yml", "one");
-        dir.put("source/old", "old");
-        symlink("config.yml", dir.0.join("source/alias")).unwrap();
-        let (source, copy) = (dir.0.join("source"), dir.0.join("copy"));
-        mirror_home_source(&source, &copy).unwrap();
-        assert_eq!(fs::read_to_string(copy.join("alias")).unwrap(), "one");
-
-        fs::remove_file(source.join("old")).unwrap();
-        // An editor replaces the file instead of writing into it.
-        fs::rename(dir.put("new", "two"), source.join("config.yml")).unwrap();
-        mirror_home_source(&source, &copy).unwrap();
-        assert_eq!(fs::read_to_string(copy.join("config.yml")).unwrap(), "two");
-        assert!(!copy.join("old").exists());
-
-        let secret = dir.put("secret", "theirs");
-        for link in [secret.as_path(), Path::new("."), Path::new("..")] {
-            symlink(link, source.join("link")).unwrap();
-            let error = mirror_home_source(&source, &copy).unwrap_err();
-            assert!(error.to_string().contains("symbolic link"), "{error}");
-            fs::remove_file(source.join("link")).unwrap();
-        }
-    }
-
-    #[test]
-    fn the_argument_names_a_source_and_a_target() {
-        assert_eq!(
-            "/mnt/a=b/skills=.claude/skills".parse::<HomeSource>(),
-            Ok(HomeSource {
-                source: "/mnt/a=b/skills".into(),
-                target: ".claude/skills".into(),
-            })
-        );
-        for invalid in ["/mnt/skills", "=.gitconfig", "/mnt/x=", "/mnt/x=../y"] {
-            assert!(invalid.parse::<HomeSource>().is_err(), "{invalid}");
         }
     }
 }

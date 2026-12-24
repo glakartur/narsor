@@ -1,6 +1,6 @@
 //! The published image of each runtime (`/control/v1/task-image` and
-//! `/control/v1/automation-image`; the controllers read the runner's at
-//! `/controller/v1/task-image`): the record a client publishes after a build,
+//! `/control/v1/automation-image`; the controllers read the runner's with
+//! `/controller/v1/runtime`): the record a client publishes after a build,
 //! the image capability a controller reports in its heartbeat, and the
 //! publication target the server derives from that report.
 //!
@@ -16,8 +16,8 @@ use std::str::FromStr;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-/// One of the two runtimes of an instance: who runs in its image, gets its
-/// secrets and its host files. Each has its own definition file, local
+/// One of the two runtimes of an instance: who runs in its image and gets
+/// its secrets. Each has its own definition file, local
 /// state and published record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -269,23 +269,9 @@ pub struct TaskImageComponentRecord {
     /// Token store entries the component needs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub secrets: Vec<TaskImageSecret>,
-    /// Host configuration copied into the private HOME. Only a
-    /// [`TaskImageReference::Local`] image may carry it.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub home: Vec<TaskImageHomeSource>,
 }
 
-/// Host configuration copied into the task's private HOME.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct TaskImageHomeSource {
-    /// An absolute host path, or one that starts with `~`.
-    pub from: String,
-    /// The target, relative to the private HOME.
-    pub to: String,
-}
-
-/// The secrets and host files a task runs with, to compare with those of
+/// The secrets a task runs with, to compare with those of
 /// the published record ([`Self::is_outdated`]): the image reference alone
 /// does not show a change of them.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -297,14 +283,11 @@ pub struct TaskImageAccess {
     /// environment does not say where a secret comes from.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub other_secrets: Vec<TaskImageSecret>,
-    /// The host files copied into its HOME.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub home: Vec<TaskImageHomeSource>,
 }
 
 impl TaskImageAccess {
-    /// Whether a task started from `record` would get other secrets or host
-    /// files because of the image. A secret of the profile never makes a
+    /// Whether a task started from `record` would get other secrets because
+    /// of the image. A secret of the profile never makes a
     /// difference, also when a component declares the same one.
     pub fn is_outdated(&self, record: &TaskImageRecord) -> bool {
         let published: Vec<&TaskImageSecret> = record
@@ -312,15 +295,11 @@ impl TaskImageAccess {
             .iter()
             .chain(record.components.iter().flat_map(|c| &c.secrets))
             .collect();
-        let home: Vec<&TaskImageHomeSource> =
-            record.components.iter().flat_map(|c| &c.home).collect();
         let lost = self.secrets.iter().any(|own| !published.contains(&own));
         let gained = published
             .iter()
             .any(|new| !self.secrets.contains(new) && !self.other_secrets.contains(new));
-        let same_home = self.home.iter().all(|own| home.contains(&own))
-            && home.iter().all(|new| self.home.contains(new));
-        lost || gained || !same_home
+        lost || gained
     }
 }
 

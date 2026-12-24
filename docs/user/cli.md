@@ -682,9 +682,8 @@ $ narsor-cli secret set gitlab-token --runtime automation < token.txt
 
 ### `repository-address`
 
-Lists, approves and withdraws the repository addresses that a local
-controller serving a server on another machine may clone in its `approve`
-mode. Works only on the controller's computer; it runs the
+Lists, approves and withdraws approved repository addresses. It has no effect
+on tasks now: a local controller refuses a server on another machine. Works only on the controller's computer; it runs the
 `narsor-controller` next to `narsor-cli`. See
 [Repository addresses](../operations/server.md#repository-addresses).
 

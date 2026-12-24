@@ -372,7 +372,6 @@ fn local_controller_settings(
     config_args.extend(local_controller::default_args(
         plan.network_server,
         &config.list(SettingKey::LocalWorkspaceRoots),
-        config.catalog_dir(),
         automation_secrets.dir(),
     ));
     Ok(LocalControllerSettings {

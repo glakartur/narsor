@@ -102,6 +102,10 @@ impl ProtocolService {
             server_time: self.control.now(),
             lease: lease.map(lease_view),
             automation_worker,
+            catalogue: self
+                .catalogue()
+                .version()
+                .map(|version| version.id().clone()),
         })
     }
 

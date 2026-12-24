@@ -3,8 +3,8 @@
 //!
 //! A record comes from a remote party for everyone who reads it: the server
 //! checks it on `PUT`, and a controller checks it again before it runs the
-//! image. Both call [`record_problems`], which applies the image, secret and
-//! `home` rules of the runtime files ([`crate::domain::runtime_catalog`]).
+//! image. Both call [`record_problems`], which applies the image and secret
+//! rules of the runtime files ([`crate::domain::runtime_catalog`]).
 //! The server adds [`publication_problems`]: what only a new record may not
 //! have.
 
@@ -15,10 +15,8 @@ use narsor_protocol::controller::{
     TaskImageReference, TaskImageSecret, TASK_IMAGE_RECORD_VERSION,
 };
 
-use crate::domain::catalog_set::split_qualified;
 use crate::domain::runtime_catalog::{
-    component_name_problem, home_from_problem, is_fingerprint, is_relative_inside,
-    ComponentSecretConfig,
+    component_name_problem, is_fingerprint, ComponentSecretConfig,
 };
 use crate::domain::{is_reference_name, ImageDigest, ImageReference, ImageSpec};
 
@@ -38,12 +36,11 @@ pub fn record_problems(record: &TaskImageRecord) -> Vec<String> {
         return problems;
     }
 
-    let local = match &record.image {
+    match &record.image {
         TaskImageReference::Registry { reference } => {
             if let Some(problem) = pinned_reference_problem(reference) {
                 problems.push(format!("image.reference: {problem}"));
             }
-            false
         }
         TaskImageReference::Local { id, daemon_id } => {
             if ImageDigest::parse(id.as_str()).is_err() {
@@ -54,13 +51,11 @@ pub fn record_problems(record: &TaskImageRecord) -> Vec<String> {
             if let Some(problem) = narsor_protocol::controller::daemon_id_problem(daemon_id) {
                 problems.push(format!("image.daemon_id: {problem}"));
             }
-            true
         }
         TaskImageReference::Unrecognized => {
             problems.push("image.kind: unknown kind; use 'registry' or 'local'".to_string());
-            false
         }
-    };
+    }
 
     if let Some(problem) = reference_credentials_problem(&record.base.reference) {
         problems.push(format!("base.reference: {problem}"));
@@ -125,25 +120,6 @@ pub fn record_problems(record: &TaskImageRecord) -> Vec<String> {
                 &mut problems,
             );
         }
-        if !component.home.is_empty() && !local {
-            problems.push(format!(
-                "{field}.home: only an image published as a local image id may copy host \
-                 configuration; a registry image runs on another computer"
-            ));
-        }
-        for (home_index, home) in component.home.iter().enumerate() {
-            let field = format!("{field}.home[{home_index}]");
-            if let Some(problem) = home_from_problem(&home.from) {
-                problems.push(format!("{field}.from: {problem}"));
-            }
-            if !is_relative_inside(&home.to) {
-                problems.push(format!(
-                    "{field}.to: '{}' must be a relative path inside the private HOME, \
-                     without '.' or '..' components",
-                    home.to
-                ));
-            }
-        }
     }
 
     if !is_fingerprint(&record.definition_hash) {
@@ -175,17 +151,10 @@ pub fn publication_problems(kind: RuntimeKind, record: &TaskImageRecord) -> Vec<
         );
     }
     for (index, component) in record.components.iter().enumerate() {
-        let field = format!("components[{index}]");
-        if split_qualified(&component.name).is_some() && !component.home.is_empty() {
-            problems.push(format!(
-                "{field}.home: '{}' is a component of a catalog set, which may not copy files of \
-                 this computer",
-                component.name
-            ));
-        }
         if kind != RuntimeKind::Automation {
             continue;
         }
+        let field = format!("components[{index}]");
         for (secret_index, secret) in component.secrets.iter().enumerate() {
             if let Some(env) = secret
                 .env
@@ -266,7 +235,6 @@ mod tests {
                 "version": "glab 1.52.0 (2026-11-01)",
                 "script_hash": DIGEST,
                 "secrets": [{ "name": "netrc", "file": ".netrc" }],
-                "home": [{ "from": "~/.config/glab-cli", "to": ".config/glab-cli" }],
             }],
             "definition_hash": "ab".repeat(32),
         });
@@ -289,9 +257,6 @@ mod tests {
 
     #[test]
     fn an_unusable_record_is_refused_with_the_field_it_names() {
-        let registry_with_home = serde_json::json!({
-            "image": { "kind": "registry", "reference": format!("ghcr.io/acme/task@{DIGEST}") },
-        });
         let cases = [
             (
                 serde_json::json!({ "version": 2 }),
@@ -331,10 +296,6 @@ mod tests {
             (
                 serde_json::json!({ "secrets": [{ "name": "t", "file": ".netrc" }] }),
                 "components[0].secrets[0]: file ~/.netrc is already delivered by secrets[0]",
-            ),
-            (
-                registry_with_home,
-                "components[0].home: only an image published as a local",
             ),
             (
                 serde_json::json!({ "components": [{ "name": "a/b/c", "script_hash": DIGEST }] }),

@@ -145,6 +145,14 @@ pub trait LaunchResolver: Send + Sync {
     /// start, and reads all it needs from it.
     fn catalogue(&self) -> Arc<CatalogueSnapshot>;
 
+    /// The earlier versions that still have their files
+    /// ([`CatalogueHandle::superseded`]). None by default.
+    ///
+    /// [`CatalogueHandle::superseded`]: crate::catalogue::CatalogueHandle::superseded
+    fn superseded_catalogues(&self) -> Vec<CatalogueSnapshot> {
+        Vec::new()
+    }
+
     /// Resolves and validates `intent` against `catalogue` into the sealed
     /// launch spec, reading but never writing.
     fn resolve(

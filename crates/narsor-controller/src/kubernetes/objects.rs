@@ -31,8 +31,58 @@ pub struct ObjectMeta {
 pub struct Pod {
     /// Metadata.
     pub metadata: ObjectMeta,
+    /// Spec.
+    pub spec: PodSpec,
     /// Status.
     pub status: PodStatus,
+}
+
+/// `spec` of a Pod.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct PodSpec {
+    /// Its volumes.
+    pub volumes: Vec<Volume>,
+}
+
+/// One entry of `spec.volumes`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Volume {
+    /// Set on a volume made of several sources.
+    pub projected: Option<Projected>,
+}
+
+/// `projected` of a volume.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Projected {
+    /// What it is made of.
+    pub sources: Vec<ProjectedSource>,
+}
+
+/// One entry of `projected.sources`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ProjectedSource {
+    /// Set on a source that is a ConfigMap.
+    pub config_map: Option<ConfigMapSource>,
+}
+
+/// `configMap` of a source.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct ConfigMapSource {
+    /// The name of the ConfigMap.
+    pub name: String,
+}
+
+/// A ConfigMap, as far as the adapter reads it.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct ConfigMap {
+    /// Metadata.
+    pub metadata: ObjectMeta,
 }
 
 /// `status` of a Pod.

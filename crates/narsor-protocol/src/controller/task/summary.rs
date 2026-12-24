@@ -76,7 +76,7 @@ pub struct TaskSummary {
     /// image.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_image: Option<String>,
-    /// The secrets and host files of the pinned environment, to compare
+    /// The secrets of the pinned environment, to compare
     /// with the published record like [`Self::task_image`]. `None` without
     /// an image, and from a server before the field: a client then compares
     /// the image only.

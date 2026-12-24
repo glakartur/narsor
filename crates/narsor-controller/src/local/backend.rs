@@ -47,11 +47,13 @@ use narsor_controller_runtime::backend::{
     ReaderStart, Removal, StorageState, TaskObservation, TaskResources, WakeListener, WakeSignal,
     WorkerInstance, WorkerLaunch, WorkerSpec, WorkloadLaunch, WorkloadState,
 };
-use narsor_controller_runtime::environment::{assemble, EnvironmentConfig};
+use narsor_controller_runtime::component_start::ComponentCopy;
+use narsor_controller_runtime::environment::{
+    assemble, ControllerKind, EnvironmentConfig, SecretLocator,
+};
 use narsor_controller_runtime::LaunchSpecs;
-use narsor_model::domain::runtime_catalog::load_home_sources;
-use narsor_model::domain::{PinnedImageComponent, ResolvedEnvironment, TaskId, TaskLaunchSpec};
-use narsor_protocol::controller::{ImageCapability, ImageUser, RuntimeKind, TaskImageRecord};
+use narsor_model::domain::{ResolvedEnvironment, TaskId, TaskLaunchSpec};
+use narsor_protocol::controller::{ActiveRuntime, ImageCapability, ImageUser};
 
 use super::container::docker::DockerTransport;
 use super::container::secrets::SecretStore;
@@ -149,10 +151,10 @@ pub struct LocalBackendConfig {
     /// The Docker work mode: working runners run in containers. `None` runs
     /// them as host processes.
     pub container_mode: Option<ContainerMode>,
-    /// What the controller assembles a task's environment from: its
-    /// catalogue and its allowed workspace directories. `None` refuses every
-    /// task whose environment the controller assembles.
-    pub environment: Option<EnvironmentConfig>,
+    /// What the controller assembles a task's environment with, beside the
+    /// answer of the server: its allowed workspace directories, none by
+    /// default.
+    pub environment: EnvironmentConfig,
     /// With a control plane beyond this machine: the token store every
     /// secret an assembled environment declares must be in, so a task never
     /// names a credential this controller does not hold (R17).
@@ -205,7 +207,12 @@ impl LocalBackendConfig {
             withhold_user_credentials: false,
             docker: None,
             container_mode: None,
-            environment: None,
+            environment: EnvironmentConfig {
+                kind: ControllerKind::Local {
+                    workspace_roots: Vec::new(),
+                },
+                secret_locator: SecretLocator::ByName,
+            },
             stored_secrets_only: None,
             own_environments_only: false,
             docker_check: DockerCheckIntervals::default(),
@@ -592,32 +599,19 @@ impl LocalBackend {
     }
 
     /// [`ExecutionBackend::assemble_environment`] on the calling thread: it
-    /// reads the catalogue and the token store.
+    /// asks Docker and reads the token store.
     fn assemble_here(
         &self,
         spec: &TaskLaunchSpec,
-        task_image: Option<&TaskImageRecord>,
+        active: &ActiveRuntime,
     ) -> Result<ResolvedEnvironment, String> {
-        let config = self.config.environment.as_ref().ok_or_else(|| {
-            format!(
-                "this local controller has no catalogue to assemble the task's environment \
-                 from; set {}",
-                narsor_shared::config::SettingKey::LocalControllerCatalog
-            )
-        })?;
         let capability = self.docker_capability(true).ok_or_else(|| {
             "the docker work mode cannot read the id of its Docker daemon, which tells \
              whether a published local image is in it; check that Docker runs"
                 .to_string()
         })?;
-        let environment = assemble(spec, config, &capability, task_image)
+        let environment = assemble(spec, &self.config.environment, &capability, active)
             .map_err(|problem| problem.to_string())?;
-        check_home_sources(
-            &environment.image_components,
-            &config.catalog_dir,
-            RuntimeKind::Runner,
-            self.config.own_environments_only,
-        )?;
         if let Some(store) = &self.config.stored_secrets_only {
             for secret in &environment.secrets {
                 let stored = store
@@ -643,83 +637,15 @@ impl LocalBackend {
     }
 }
 
-/// Refuses host files the published record of `runtime` asks to copy into
-/// HOME, of a task or of the automations' scripts, unless this controller's
-/// own definition asks for them: the record comes from the server, and a
-/// `home` source is a path on this computer. Each `home` entry of a
-/// component must be one of the same component in `runtime` in the catalogue
-/// at `catalog_dir`, the definition the one-shot build of this computer
-/// reads. A problem of another component refuses nothing. With a control
-/// plane beyond this machine (`remote`) no `home` source is accepted at all.
-pub(super) fn check_home_sources(
-    components: &[PinnedImageComponent],
-    catalog_dir: &std::path::Path,
-    runtime: RuntimeKind,
-    remote: bool,
-) -> Result<(), String> {
-    let name = runtime.definition_name();
-    let Some(first) = components
-        .iter()
-        .find(|component| !component.home.is_empty())
-    else {
-        return Ok(());
-    };
-    if remote {
-        return Err(format!(
-            "the published {name} copies host files into HOME (component '{}'), which a \
-             control plane beyond this machine may not ask for",
-            first.name
-        ));
-    }
-    let names = components
-        .iter()
-        .filter(|component| !component.home.is_empty())
-        .map(|component| component.name.as_str())
-        .collect();
-    let local = load_home_sources(catalog_dir, runtime, &names).map_err(|error| {
-        format!(
-            "the published {name} copies host files into HOME (component '{}'), and this \
-             computer's own definition cannot confirm it: {error}",
-            first.name
-        )
-    })?;
-    let next = match runtime {
-        RuntimeKind::Runner => {
-            "publish an image built from it, then run `narsor-cli task refresh-env`"
-        }
-        RuntimeKind::Automation => {
-            "publish an image built from it with `narsor-cli image build --runtime automation`"
-        }
-    };
-    for component in components {
-        let own = local.get(&component.name);
-        let unknown = component
-            .home
-            .iter()
-            .find(|home| !own.is_some_and(|own| own.contains(home)));
-        if let Some(home) = unknown {
-            return Err(format!(
-                "the published {name} copies '{}' into HOME for component '{}', which \
-                 this computer's {name} in {} does not ask for: {next}",
-                home.from,
-                component.name,
-                catalog_dir.display()
-            ));
-        }
-    }
-    Ok(())
-}
-
 impl ExecutionBackend for LocalBackend {
     async fn assemble_environment(
         &self,
         _task_id: &TaskId,
         spec: &TaskLaunchSpec,
-        task_image: Option<&TaskImageRecord>,
+        active: &ActiveRuntime,
     ) -> Result<ResolvedEnvironment, String> {
-        let spec = spec.clone();
-        let task_image = task_image.cloned();
-        self.off_thread(move |backend| Ok(backend.assemble_here(&spec, task_image.as_ref())))
+        let (spec, active) = (spec.clone(), active.clone());
+        self.off_thread(move |backend| Ok(backend.assemble_here(&spec, &active)))
             .await
             .map_err(|error| error.to_string())?
     }
@@ -909,6 +835,12 @@ impl ExecutionBackend for LocalBackend {
             .await
     }
 
+    async fn keep_component_copies(&self, active: &[ComponentCopy]) -> BackendResult<()> {
+        let active = active.to_vec();
+        self.off_thread(move |backend| backend.containers.keep_component_copies(&active))
+            .await
+    }
+
     /// In the Docker mode; the process mode runs no task image.
     fn runs_automation_worker(&self) -> bool {
         self.config.container_mode.is_some()
@@ -943,34 +875,23 @@ mod tests {
     use crate::local::test_support::Scratch;
 
     /// With a control plane beyond this machine the controller assembles
-    /// only from what it holds itself: a profile its catalogue does not
-    /// define, or a secret its token store does not hold, is a problem and
-    /// no environment (and no secret) comes of it.
+    /// only with the secrets it holds itself: one its token store does not
+    /// hold, or a profile the active catalogue does not define, is a problem
+    /// and no environment (and no secret) comes of it.
     #[tokio::test]
-    async fn a_remote_control_plane_gets_only_the_profiles_and_secrets_held_here() {
-        use narsor_controller_runtime::environment::{
-            CatalogLayout, ControllerKind, SecretLocator,
-        };
+    async fn a_remote_control_plane_gets_only_the_secrets_held_here() {
         use narsor_model::domain::{EnvironmentRequest, ProfileRequest, TaskWorkspace};
 
         let mut scratch = Scratch::new();
-        let catalog = scratch.root.join("catalog");
-        fs::create_dir_all(catalog.join("profiles")).unwrap();
-        fs::write(
-            catalog.join("profiles/dev.yaml"),
-            "version: 1\nsecrets:\n  - { name: github-token, env: GH_TOKEN, tool: gh }\n",
-        )
-        .unwrap();
+        let dev = ActiveRuntime {
+            profile: Some(
+                "version: 1\nsecrets:\n  - { name: github-token, env: GH_TOKEN, tool: gh }\n"
+                    .to_string(),
+            ),
+            ..ActiveRuntime::default()
+        };
         let store = SecretStore::of(&scratch.backend.config.state);
         let mut config = (*scratch.backend.config).clone();
-        config.environment = Some(EnvironmentConfig {
-            catalog_dir: catalog,
-            catalog_layout: CatalogLayout::Tree,
-            kind: ControllerKind::Local {
-                workspace_roots: Vec::new(),
-            },
-            secret_locator: SecretLocator::ByName,
-        });
         config.stored_secrets_only = Some(store.clone());
         scratch.backend = LocalBackend::new(config);
         let spec = |profile: &str| {
@@ -990,13 +911,13 @@ mod tests {
         let task_id = TaskId::parse("task-1").unwrap();
         let unknown = scratch
             .backend
-            .assemble_environment(&task_id, &spec("ops"), None)
+            .assemble_environment(&task_id, &spec("ops"), &ActiveRuntime::default())
             .await
             .unwrap_err();
         assert!(unknown.contains("'ops'"), "{unknown}");
         let unstored = scratch
             .backend
-            .assemble_environment(&task_id, &spec("dev"), None)
+            .assemble_environment(&task_id, &spec("dev"), &dev)
             .await
             .unwrap_err();
         assert!(
@@ -1007,80 +928,10 @@ mod tests {
         store.set("github-token", "ghp_test").unwrap();
         let environment = scratch
             .backend
-            .assemble_environment(&task_id, &spec("dev"), None)
+            .assemble_environment(&task_id, &spec("dev"), &dev)
             .await
             .expect("held here");
         assert_eq!(environment.secrets[0].key, "github-token");
-    }
-
-    /// A `home` source of the published record is a path on this computer
-    /// that the server chose: only one this computer's own definition names
-    /// for the component is accepted, and none with a remote control plane.
-    #[test]
-    fn a_home_source_the_local_definition_does_not_name_is_refused() {
-        use narsor_model::domain::{HomeSource, PinnedImageComponent};
-        let scratch = Scratch::new();
-        let catalog = scratch.root.join("catalog");
-        fs::create_dir_all(catalog.join("runtime/components/glab")).unwrap();
-        fs::write(
-            catalog.join("runtime/runtime-runner.yaml"),
-            "base: debian:trixie-slim\ncomponents: [glab, team/lint]\n",
-        )
-        .unwrap();
-        let component = catalog.join("runtime/components/glab/component.yaml");
-        fs::write(
-            &component,
-            "install: { inline: \"true\" }\n\
-             home: [{ from: ~/.config/glab-cli, to: .config/glab-cli }]\n",
-        )
-        .unwrap();
-        // What others push to a catalog set stops no copy.
-        let of_set = catalog.join("sets/team/components/lint");
-        fs::create_dir_all(&of_set).unwrap();
-        fs::write(of_set.join("component.yaml"), "install: [broken").unwrap();
-        let with_home = |from: &str| {
-            [PinnedImageComponent {
-                name: "glab".into(),
-                version: None,
-                home: vec![HomeSource {
-                    from: from.into(),
-                    to: ".config/glab-cli".into(),
-                }],
-            }]
-        };
-
-        let check = |from: &str, runtime, remote| {
-            check_home_sources(&with_home(from), &catalog, runtime, remote)
-        };
-        assert_eq!(
-            check("~/.config/glab-cli", RuntimeKind::Runner, false),
-            Ok(())
-        );
-        let foreign = check("~/.ssh", RuntimeKind::Runner, false).unwrap_err();
-        assert!(
-            foreign.contains("~/.ssh") && foreign.contains("'glab'"),
-            "{foreign}"
-        );
-        // What the runner's definition allows says nothing of the scripts.
-        let other = check("~/.config/glab-cli", RuntimeKind::Automation, false).unwrap_err();
-        assert!(other.contains("runtime-automation"), "{other}");
-        let remote = check("~/.config/glab-cli", RuntimeKind::Runner, true).unwrap_err();
-        assert!(remote.contains("beyond this machine"), "{remote}");
-
-        let refused = || check("~/.config/glab-cli", RuntimeKind::Runner, false).unwrap_err();
-        fs::write(&component, "home: [broken").unwrap();
-        let unreadable = refused();
-        assert!(unreadable.contains("component 'glab'"), "{unreadable}");
-        fs::write(
-            catalog.join("runtime/runtime-runner.yaml"),
-            "base: debian:trixie-slim\ncomponents: []\n",
-        )
-        .unwrap();
-        let unlisted = refused();
-        assert!(unlisted.contains("does not ask for"), "{unlisted}");
-        fs::write(catalog.join("runtime/runtime.yaml"), "").unwrap();
-        let old = refused();
-        assert!(old.contains("older Narsor"), "{old}");
     }
 
     /// With a control plane beyond this machine a pinned environment is
@@ -1090,21 +941,10 @@ mod tests {
     /// created before Phase B keeps its stored environment (R25).
     #[tokio::test]
     async fn only_the_environment_this_controller_last_pinned_for_the_task_is_used() {
-        use narsor_controller_runtime::environment::{
-            CatalogLayout, ControllerKind, SecretLocator,
-        };
         use narsor_model::domain::{EnvironmentRequest, TaskWorkspace};
 
         let mut scratch = Scratch::new();
         let mut config = (*scratch.backend.config).clone();
-        config.environment = Some(EnvironmentConfig {
-            catalog_dir: scratch.root.join("catalog"),
-            catalog_layout: CatalogLayout::Tree,
-            kind: ControllerKind::Local {
-                workspace_roots: Vec::new(),
-            },
-            secret_locator: SecretLocator::ByName,
-        });
         config.own_environments_only = true;
         scratch.backend = LocalBackend::new(config.clone());
         let spec = TaskLaunchSpec::for_controller(
@@ -1123,7 +963,7 @@ mod tests {
         );
         let assembled = scratch
             .backend
-            .assemble_environment(&task_1, &spec, None)
+            .assemble_environment(&task_1, &spec, &ActiveRuntime::default())
             .await
             .expect("assembled");
         scratch

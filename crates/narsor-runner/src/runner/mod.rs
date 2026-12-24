@@ -92,7 +92,6 @@ pub mod cli;
 mod commands;
 mod conductor;
 pub mod home;
-pub mod home_sources;
 pub mod init;
 mod materials;
 mod operations;
@@ -145,6 +144,8 @@ use narsor_protocol::controller::{
     CommandActor, HarnessUnavailable, OwnerCommand, ResumeMessage, RunnerProblem,
 };
 use narsor_protocol::launch::unrunnable_launch_spec_version;
+use narsor_shared::component_start::{self, StartScripts};
+use narsor_shared::masking::Masker;
 use runner_state::{AttemptModel, RunnerState};
 
 pub use home::{HarnessHome, HomeMode};
@@ -166,6 +167,9 @@ pub const PROBLEM_LAUNCH_SPEC: &str = "launch_spec_invalid";
 pub const PROBLEM_SECRET: &str = "secret_unavailable";
 /// Problem code: the storage could not be initialized (clone, marker).
 pub const PROBLEM_INITIALIZATION: &str = "initialization_failed";
+/// Problem code: a component could not prepare the container: its files are
+/// not the approved ones, or its `start` script failed.
+pub const PROBLEM_COMPONENT_START: &str = "component_start_failed";
 /// Problem code: a read-only runner could not open the storage to read it.
 pub const PROBLEM_READER_UNAVAILABLE: &str = "reader_unavailable";
 /// Problem code: the storage was left by an unexpected stop and no start or
@@ -193,9 +197,6 @@ pub enum RunnerError {
     /// The Claude Code profile could not be brought into the work directory.
     #[error("Claude profile preparation failed: {0}")]
     Profile(String),
-    /// A home source could not be copied into the private HOME.
-    #[error("home source preparation failed: {0}")]
-    HomeSource(String),
     /// The Engine's store failed.
     #[error(transparent)]
     Persistence(#[from] PersistenceError),
@@ -343,9 +344,13 @@ pub struct RunnerConfig {
     pub secret_grants: Vec<secrets::SecretGrant>,
     /// Which HOME and harness configuration every action sees.
     pub harness_home: HarnessHome,
-    /// Read-only sources copied into the private HOME at every start
-    /// ([`home_sources`]).
-    pub home_sources: Vec<home_sources::HomeSource>,
+    /// The mounted directory of each component whose files and `start`
+    /// script the task gets, in the order the scripts run
+    /// ([`narsor_shared::component_start`]).
+    pub component_start: Vec<PathBuf>,
+    /// The image of the task is not the one of the active catalogue version,
+    /// so a `start` script can be newer than the tools in it.
+    pub image_outdated: bool,
     /// Runner configuration's extra command-line arguments, keyed by harness.
     pub agent_args: narsor_exec::config::AgentArgs,
     /// The model tier and effort the conductor runs with.
@@ -490,15 +495,7 @@ async fn work(
         OUTBOX_ENV.to_string(),
         storage.outbox_dir().display().to_string(),
     ));
-    let prepared = harness_variables(&config.harness_home, &storage).and_then(|variables| {
-        home_sources::prepare_home_sources(
-            &config.home_sources,
-            config.harness_home.mode,
-            &private_home,
-        )
-        .map(|()| variables)
-    });
-    match prepared {
+    match harness_variables(&config.harness_home, &storage) {
         Ok(variables) => environment.task.extend(variables),
         Err(error) => {
             return Ok(report_problem(
@@ -511,10 +508,20 @@ async fn work(
             .await)
         }
     }
+    if let Err(problem) = run_component_start(&config, &private_home, &environment).await {
+        return Ok(report_problem(
+            &storage,
+            &mut link,
+            &config.timing,
+            PROBLEM_COMPONENT_START,
+            problem,
+        )
+        .await);
+    }
     // Before the workspace is cloned: the clone is the task's first git
     // operation and must see what every later one sees — the private HOME
-    // with its file-delivered SSH keys and home sources (`.gitconfig`), and
-    // the `env`-delivered tokens a credential helper reads.
+    // with its file-delivered SSH keys and what the components copied there
+    // (`.gitconfig`), and the `env`-delivered tokens a credential helper reads.
     apply_environment(&environment);
 
     let git = init::GitClone {
@@ -580,6 +587,54 @@ async fn work(
         .set_repository_ops(operations::repository_ops(git.access, &environment.secrets));
     session.operations.set_task_git(task_git);
     session.begin(&spec).await
+}
+
+/// Runs the `start` scripts of the components with their files, at every
+/// start of a working runner. The error is for the owner of the task.
+async fn run_component_start(
+    config: &RunnerConfig,
+    private_home: &Path,
+    environment: &ProcessEnvironment,
+) -> Result<(), String> {
+    if config.component_start.is_empty() {
+        return Ok(());
+    }
+    if config.harness_home.mode == HomeMode::Host {
+        return Err("the 'start' scripts of components need the private HOME".to_string());
+    }
+    let mut masker = Masker::default();
+    for (_, value) in &environment.secrets {
+        masker.add_value(value.expose());
+    }
+    if let Some(dir) = &config.secrets_dir {
+        masker.add_directory(dir);
+    }
+    if let Ok(credential) = std::fs::read_to_string(&config.credential_file) {
+        masker.add_value(credential.trim_end());
+    }
+    let scripts = StartScripts {
+        mounts: config.component_start.clone(),
+        home: private_home.to_path_buf(),
+        work_dir: std::env::temp_dir(),
+        path: std::env::var("PATH").unwrap_or_default(),
+        masker,
+        remedy: if config.image_outdated {
+            format!(
+                "The script is newer than the image of this task: refresh the environment of \
+                 the task (narsor-cli task refresh-env {})",
+                config.task_id
+            )
+        } else {
+            "The image is that of the active catalogue version: restore the previous version of \
+             the catalogue, or approve a corrected script"
+                .to_string()
+        },
+        time_limit: component_start::TIME_LIMIT,
+    };
+    tokio::task::spawn_blocking(move || scripts.run())
+        .await
+        .map_err(|error| format!("the 'start' scripts of components stopped: {error}"))?
+        .map_err(|problem| problem.to_string())
 }
 
 /// Writes the task's git access into its repositories and the conductor's

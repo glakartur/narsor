@@ -66,11 +66,8 @@ gateway and the Narsor version. The Narsor version also sets the runtime
 bundle (the runner of the task Pods): you never set it.
 
 Edit these objects with `kubectl`, then restart the Deployment that reads
-them: `kubectl rollout restart deploy/narsor-server` for the workflows,
-automations and queues of the catalogue,
-`deploy/narsor-controller` for `backend.yaml`. The controller reads the
-profiles from its own read-only mount of `narsor-catalog`, so an edit of
-them needs no restart. A new key of the task
+them: `kubectl rollout restart deploy/narsor-server` for the catalogue,
+profiles included, and `deploy/narsor-controller` for `backend.yaml`. A new key of the task
 Secret is used at the next start of a task. A changed key of
 `narsor-observer-secrets` reaches the automation scripts without a restart;
 only the fetch secret of a catalog set needs a restart of the server. An

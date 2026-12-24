@@ -273,20 +273,16 @@ pub fn remote_repositories(
 }
 
 /// The `narsor-controller local` defaults the server passes: `--network-server`,
-/// one `--default-workspace-root` per root, `--default-catalog` and
-/// `--automation-secrets-dir`.
+/// one `--default-workspace-root` per root and `--automation-secrets-dir`.
 pub fn default_args(
     network_server: bool,
     workspace_roots: &[String],
-    catalog: &std::path::Path,
     automation_secrets: &std::path::Path,
 ) -> Vec<OsString> {
     let mut args = Vec::new();
     if network_server {
         args.push("--network-server".into());
     }
-    args.push("--default-catalog".into());
-    args.push(catalog.as_os_str().into());
     for root in workspace_roots {
         args.push("--default-workspace-root".into());
         args.push(root.into());
@@ -294,15 +290,6 @@ pub fn default_args(
     args.push("--automation-secrets-dir".into());
     args.push(automation_secrets.as_os_str().into());
     args
-}
-
-/// `controller.local.catalog` when it names a directory, else `default`.
-pub fn catalog(config: &Resolved, default: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
-    config
-        .text(SettingKey::LocalControllerCatalog)
-        .filter(|dir| !dir.is_empty())
-        .map(std::path::PathBuf::from)
-        .or_else(|| default.map(std::path::Path::to_path_buf))
 }
 
 /// `controller.local.mode` when something set it, else `default`.

@@ -1,6 +1,6 @@
-//! The assembler against a catalogue on disk.
+//! The assembler against the answers of a server.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use narsor_model::domain::{
     EnvironmentRequest, GitIdentity, ImageSource, ProfileRequest, ResolvedEnvironment,
@@ -8,7 +8,8 @@ use narsor_model::domain::{
     TaskWorkspace,
 };
 use narsor_protocol::controller::{
-    ImageCapability, ImageUser, TaskImageHomeSource, TaskImageRecord, TaskImageReference,
+    ActiveRuntime, ImageCapability, ImageUser, PublishedTaskImage, TaskImageRecord,
+    TaskImageReference,
 };
 
 use super::*;
@@ -21,12 +22,6 @@ impl TempDir {
         let path = std::env::temp_dir().join(format!("narsor-env-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&path).expect("temp dir");
         Self(path)
-    }
-
-    fn write(&self, relative: &str, text: &str) {
-        let path = self.0.join(relative);
-        std::fs::create_dir_all(path.parent().expect("parent")).expect("dir");
-        std::fs::write(path, text).expect("write");
     }
 
     fn mkdir(&self, relative: &str) -> String {
@@ -55,13 +50,15 @@ const USER: ImageUser = ImageUser {
 
 const DAEMON: &str = "daemon-1";
 
-/// A catalogue with the profile `dev`, in the tree layout and the flat
-/// one of a ConfigMap.
-fn catalogue() -> TempDir {
-    let root = TempDir::new();
-    root.write("profiles/dev.yaml", PROFILE);
-    root.write("profile-dev.yaml", PROFILE);
-    root
+/// The text of the profile `id` in the catalogue of these tests.
+fn profile_text(id: &str) -> Option<String> {
+    match id {
+        "dev" => Some(PROFILE.to_string()),
+        "tools" => Some("version: 1\ntools: [gh, kubectl]\n".to_string()),
+        "plain-secret" => Some("version: 1\nsecrets: [github-token]\n".to_string()),
+        "broken" => Some("version: [".to_string()),
+        _ => None,
+    }
 }
 
 /// A published record of `image` with the component `glab` at
@@ -93,18 +90,13 @@ fn registry_record(glab_version: &str) -> TaskImageRecord {
 }
 
 fn local_record() -> TaskImageRecord {
-    let mut record = record(
+    record(
         TaskImageReference::Local {
             id: format!("sha256:{}", "f".repeat(64)),
             daemon_id: DAEMON.to_string(),
         },
         "1.52.0",
-    );
-    record.components[0].home = vec![TaskImageHomeSource {
-        from: "~/.config/glab-cli".to_string(),
-        to: ".config/glab-cli".to_string(),
-    }];
-    record
+    )
 }
 
 fn spec(workspace: TaskWorkspace, profile: &str, required: bool) -> TaskLaunchSpec {
@@ -137,15 +129,22 @@ impl Controller {
         spec: &TaskLaunchSpec,
         record: Option<&TaskImageRecord>,
     ) -> Result<ResolvedEnvironment, EnvironmentProblem> {
-        assemble(spec, &self.config, &self.capability, record)
+        let active = ActiveRuntime {
+            profile: profile_text(requested_profile(spec)),
+            image: record.map(|record| PublishedTaskImage {
+                generation: 1,
+                published_at: chrono::Utc::now(),
+                record: record.clone(),
+            }),
+            ..ActiveRuntime::default()
+        };
+        assemble(spec, &self.config, &self.capability, &active)
     }
 }
 
-fn local(catalog: &Path, roots: Vec<PathBuf>, capability: ImageCapability) -> Controller {
+fn local(roots: Vec<PathBuf>, capability: ImageCapability) -> Controller {
     Controller {
         config: EnvironmentConfig {
-            catalog_dir: catalog.to_path_buf(),
-            catalog_layout: CatalogLayout::Tree,
             kind: ControllerKind::Local {
                 workspace_roots: roots,
             },
@@ -155,13 +154,12 @@ fn local(catalog: &Path, roots: Vec<PathBuf>, capability: ImageCapability) -> Co
     }
 }
 
-fn process(catalog: &Path, roots: Vec<PathBuf>) -> Controller {
-    local(catalog, roots, ImageCapability::None)
+fn process(roots: Vec<PathBuf>) -> Controller {
+    local(roots, ImageCapability::None)
 }
 
-fn docker(catalog: &Path) -> Controller {
+fn docker() -> Controller {
     local(
-        catalog,
         Vec::new(),
         ImageCapability::Docker {
             daemon_id: DAEMON.to_string(),
@@ -170,12 +168,10 @@ fn docker(catalog: &Path) -> Controller {
     )
 }
 
-fn kubernetes(catalog: &Path, runtime_bundle: Option<String>) -> Controller {
+fn kubernetes(runtime_bundle: Option<String>) -> Controller {
     let default = ResourceProfile::new(1000, 2048);
     Controller {
         config: EnvironmentConfig {
-            catalog_dir: catalog.to_path_buf(),
-            catalog_layout: CatalogLayout::Flat,
             kind: ControllerKind::Images {
                 resources: ResourceLimits {
                     default,
@@ -215,10 +211,9 @@ fn secret_names(environment: &ResolvedEnvironment) -> Vec<&str> {
 
 #[test]
 fn the_local_process_mode_takes_nothing_from_the_published_record() {
-    let catalog = catalogue();
     let host = TempDir::new();
     let code = host.mkdir("projects/app");
-    let config = process(&catalog.0, vec![host.0.join("projects")]);
+    let config = process(vec![host.0.join("projects")]);
     let task = spec(folder("app", code), "dev", true);
 
     let environment = config.assemble(&task, Some(&local_record())).unwrap();
@@ -242,13 +237,12 @@ fn the_local_process_mode_takes_nothing_from_the_published_record() {
 /// publication; the tool images reach none.
 #[test]
 fn a_record_stored_before_the_update_still_delivers_the_secrets_of_the_image() {
-    let catalog = catalogue();
     let mut stored = serde_json::to_value(local_record()).unwrap();
     stored["tools"] = serde_json::json!({"gh": pinned("tools/gh", 'c')});
     stored["secrets"] = serde_json::json!([{"name": "db-password", "env": "DB_PASSWORD"}]);
     let stored: TaskImageRecord = serde_json::from_value(stored).unwrap();
 
-    let environment = docker(&catalog.0)
+    let environment = docker()
         .assemble(&spec(TaskWorkspace::none(), "dev", true), Some(&stored))
         .unwrap();
 
@@ -264,10 +258,8 @@ fn a_record_stored_before_the_update_still_delivers_the_secrets_of_the_image() {
 }
 
 #[test]
-fn the_local_docker_mode_pins_its_own_daemons_image_with_the_components_home() {
-    let catalog = catalogue();
-
-    let environment = docker(&catalog.0)
+fn the_local_docker_mode_pins_its_own_daemons_image_with_its_components() {
+    let environment = docker()
         .assemble(
             &spec(TaskWorkspace::none(), "dev", true),
             Some(&local_record()),
@@ -287,7 +279,6 @@ fn the_local_docker_mode_pins_its_own_daemons_image_with_the_components_home() {
     assert!(environment.runtime_bundle.is_none());
     let glab = &environment.image_components[0];
     assert_eq!(glab.version.as_deref(), Some("1.52.0"));
-    assert_eq!(glab.home[0].to, ".config/glab-cli");
     assert_eq!(secret_names(&environment), ["github-token", "gitlab-token"]);
     assert_eq!(environment.secrets[1].key, "gitlab-token");
 }
@@ -296,14 +287,13 @@ fn the_local_docker_mode_pins_its_own_daemons_image_with_the_components_home() {
 /// new task and a refreshed one run the runner of the configured release.
 #[test]
 fn a_kubernetes_task_pins_the_published_image_and_the_configured_bundle() {
-    let catalog = catalogue();
     let task = spec(TaskWorkspace::none(), "dev", true);
-    let config = kubernetes(&catalog.0, Some(bundle("1.5.0")));
+    let config = kubernetes(Some(bundle("1.5.0")));
     let older = config
         .assemble(&task, Some(&registry_record("1.52.0")))
         .unwrap();
 
-    let config = kubernetes(&catalog.0, Some(bundle("1.6.0")));
+    let config = kubernetes(Some(bundle("1.6.0")));
     let newer = config
         .assemble(&task, Some(&registry_record("1.53.0")))
         .unwrap();
@@ -342,9 +332,8 @@ fn a_refresh_from_a_sealed_definition_to_the_published_image_lists_the_change() 
         "../../../../tests/fixtures/persisted/launch_spec_local_sealed_task_image_before_published_image.json"
     );
     let stored: TaskLaunchSpec = serde_json::from_str(stored).unwrap();
-    let catalog = catalogue();
 
-    let newer = docker(&catalog.0)
+    let newer = docker()
         .assemble(
             &spec(TaskWorkspace::none(), "dev", true),
             Some(&local_record()),
@@ -376,13 +365,9 @@ fn an_environment_that_cannot_be_assembled_names_what_is_missing() {
             })),
         ))
     };
-    let catalog = catalogue();
-    catalog.write("profiles/tools.yaml", "version: 1\ntools: [gh, kubectl]\n");
     let roots = vec![host.0.join("projects")];
-    let with_bundle = kubernetes(&catalog.0, Some(bundle("1.6.0")));
+    let with_bundle = kubernetes(Some(bundle("1.6.0")));
     let registry = registry_record("1.53.0");
-    let mut with_home = registry_record("1.53.0");
-    with_home.components[0].home = local_record().components[0].home.clone();
     let mut other_user = registry_record("1.53.0");
     other_user.user = ImageUser { uid: 501, gid: 20 };
     let mut other_daemon = local_record();
@@ -418,14 +403,6 @@ fn an_environment_that_cannot_be_assembled_names_what_is_missing() {
             &["local image", "--push"],
         ),
         (
-            "a component with home on kubernetes",
-            with_bundle.clone(),
-            none(),
-            "dev",
-            Some(with_home),
-            &["components[0].home"],
-        ),
-        (
             "an image built for another user",
             with_bundle.clone(),
             none(),
@@ -439,7 +416,7 @@ fn an_environment_that_cannot_be_assembled_names_what_is_missing() {
         ),
         (
             "an image built for another user in the docker mode",
-            docker(&catalog.0),
+            docker(),
             none(),
             "dev",
             Some(other_user),
@@ -447,7 +424,7 @@ fn an_environment_that_cannot_be_assembled_names_what_is_missing() {
         ),
         (
             "a local image of another daemon",
-            docker(&catalog.0),
+            docker(),
             none(),
             "dev",
             Some(other_daemon),
@@ -455,7 +432,7 @@ fn an_environment_that_cannot_be_assembled_names_what_is_missing() {
         ),
         (
             "kubernetes without a runtime bundle",
-            kubernetes(&catalog.0, None),
+            kubernetes(None),
             none(),
             "dev",
             Some(registry.clone()),
@@ -463,7 +440,7 @@ fn an_environment_that_cannot_be_assembled_names_what_is_missing() {
         ),
         (
             "a runtime bundle without a digest",
-            kubernetes(&catalog.0, Some("ghcr.io/narsor/runtime:1.6.0".to_string())),
+            kubernetes(Some("ghcr.io/narsor/runtime:1.6.0".to_string())),
             none(),
             "dev",
             Some(registry.clone()),
@@ -471,7 +448,7 @@ fn an_environment_that_cannot_be_assembled_names_what_is_missing() {
         ),
         (
             "a profile of an older version with tools (AE10)",
-            docker(&catalog.0),
+            docker(),
             none(),
             "tools",
             Some(local_record()),
@@ -482,8 +459,16 @@ fn an_environment_that_cannot_be_assembled_names_what_is_missing() {
             ],
         ),
         (
+            "a profile that is no YAML",
+            process(roots.clone()),
+            none(),
+            "broken",
+            None,
+            &["profile 'broken' cannot be read"],
+        ),
+        (
             "a required profile that is not defined",
-            process(&catalog.0, roots.clone()),
+            process(roots.clone()),
             none(),
             "someone",
             None,
@@ -491,7 +476,7 @@ fn an_environment_that_cannot_be_assembled_names_what_is_missing() {
         ),
         (
             "a local folder outside the allowed roots",
-            process(&catalog.0, roots.clone()),
+            process(roots.clone()),
             folder("app", outside.clone()),
             "dev",
             Some(registry.clone()),
@@ -499,7 +484,7 @@ fn an_environment_that_cannot_be_assembled_names_what_is_missing() {
         ),
         (
             "a local Git repository outside the allowed roots",
-            process(&catalog.0, roots.clone()),
+            process(roots.clone()),
             local_git(outside),
             "dev",
             Some(registry.clone()),
@@ -507,7 +492,7 @@ fn an_environment_that_cannot_be_assembled_names_what_is_missing() {
         ),
         (
             "a local folder named through '..'",
-            process(&catalog.0, roots.clone()),
+            process(roots.clone()),
             folder(
                 "app",
                 host.0.join("projects/app/../app").display().to_string(),
@@ -536,7 +521,7 @@ fn an_environment_that_cannot_be_assembled_names_what_is_missing() {
         }
     }
     // The implicit default profile may be absent: it is then empty.
-    let environment = process(&catalog.0, roots)
+    let environment = process(roots)
         .assemble(&spec(TaskWorkspace::none(), "default", false), None)
         .expect("the empty default profile");
     assert_eq!(environment.profile.version, 0);
@@ -544,11 +529,8 @@ fn an_environment_that_cannot_be_assembled_names_what_is_missing() {
 
 #[test]
 fn a_plain_profile_secret_is_refused_with_the_new_shape() {
-    let catalog = TempDir::new();
-    catalog.write("profiles/dev.yaml", "version: 1\nsecrets: [github-token]\n");
-
-    let problem = process(&catalog.0, Vec::new())
-        .assemble(&spec(TaskWorkspace::none(), "dev", true), None)
+    let problem = process(Vec::new())
+        .assemble(&spec(TaskWorkspace::none(), "plain-secret", true), None)
         .unwrap_err()
         .to_string();
 

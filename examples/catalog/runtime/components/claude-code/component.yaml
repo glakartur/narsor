@@ -7,8 +7,6 @@ version: version.sh
 secrets:
   # The output of `claude setup-token`.
   - { name: claude-token, env: CLAUDE_CODE_OAUTH_TOKEN }
-# Files of this computer copied into the private HOME at every start (only the
-# local Docker mode). A source that does not exist refuses the task, so this
-# is off here:
-# home:
-#   - { from: ~/.claude/skills, to: .claude/skills }
+# A folder `files/` next to this file and this script bring your own files,
+# such as skills, into the private HOME at every start. Off here:
+# start: { inline: 'cp -r "$NARSOR_COMPONENT_FILES/." "$HOME/"' }

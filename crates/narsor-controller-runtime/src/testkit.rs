@@ -24,12 +24,13 @@ use crate::backend::{
     ReaderStart, Removal, TaskObservation, TaskResources, WorkerInstance, WorkerLaunch, WorkerSpec,
     WorkloadLaunch, WorkloadPhase, WorkloadState,
 };
+use crate::component_start::ComponentCopy;
 use crate::controller::ControllerLink;
 use narsor_protocol::controller::{
-    AckResponse, CommandAck, CommandsResponse, EnvironmentReport, EnvironmentReportResponse,
-    HeartbeatResponse, LeaseView, ObserverWorkerCredentialRequest,
-    ObserverWorkerCredentialResponse, ReportRequest, ReportResponse, RunnerCredentialRequest,
-    RunnerCredentialResponse,
+    AckResponse, ActiveRuntime, ActiveRuntimeQuery, CommandAck, CommandsResponse,
+    EnvironmentReport, EnvironmentReportResponse, HeartbeatResponse, LeaseView,
+    ObserverWorkerCredentialRequest, ObserverWorkerCredentialResponse, ReportRequest,
+    ReportResponse, RunnerCredentialRequest, RunnerCredentialResponse,
 };
 use narsor_protocol::identifier::TaskId;
 use narsor_shared::api_error::ClientError;
@@ -317,11 +318,13 @@ impl<B: ExecutionBackend> ExecutionBackend for Probed<B> {
         &self,
         task_id: &TaskId,
         spec: &narsor_model::domain::TaskLaunchSpec,
-        task_image: Option<&narsor_protocol::controller::TaskImageRecord>,
+        active: &ActiveRuntime,
     ) -> Result<narsor_model::domain::ResolvedEnvironment, String> {
-        self.inner
-            .assemble_environment(task_id, spec, task_image)
-            .await
+        self.inner.assemble_environment(task_id, spec, active).await
+    }
+
+    async fn keep_component_copies(&self, active: &[ComponentCopy]) -> BackendResult<()> {
+        self.inner.keep_component_copies(active).await
     }
 
     fn image_capability(&self) -> Option<narsor_protocol::controller::ImageCapability> {
@@ -575,11 +578,17 @@ impl<L: ControllerLink> ControllerLink for SeverableLink<L> {
         self.inner.heartbeat(report).await
     }
 
-    async fn task_image(
+    async fn active_runtime(
         &self,
-    ) -> Result<Option<narsor_protocol::controller::PublishedTaskImage>, ClientError> {
+        query: &ActiveRuntimeQuery,
+    ) -> Result<ActiveRuntime, ClientError> {
         self.check()?;
-        self.inner.task_image().await
+        self.inner.active_runtime(query).await
+    }
+
+    async fn component_file(&self, sha256: &str) -> Result<Vec<u8>, ClientError> {
+        self.check()?;
+        self.inner.component_file(sha256).await
     }
 
     async fn commands(

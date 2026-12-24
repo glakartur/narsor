@@ -19,7 +19,9 @@ use narsor_engine::controller_protocol::{
 use narsor_engine::domain::TaskId;
 use narsor_engine::orchestration::{ControlPlane, QueueReason};
 use narsor_engine::persistence::ServerStatePaths;
-use narsor_protocol::controller::{CreateTaskRequest, LaunchRequest, RuntimeKind};
+use narsor_protocol::controller::{
+    ActiveRuntime, ActiveRuntimeQuery, CreateTaskRequest, LaunchRequest, RuntimeKind,
+};
 use narsor_server::api::{start_with_services, ApiHandle, ApiServices};
 
 const DIGEST: &str = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -44,6 +46,12 @@ struct Fixture {
 }
 
 impl Fixture {
+    /// What the server answers the controller for the default profile.
+    async fn active(&self) -> ActiveRuntime {
+        let query = ActiveRuntimeQuery::default();
+        self.controller.active_runtime(&query).await.unwrap()
+    }
+
     async fn new() -> Self {
         let root = std::env::temp_dir().join(format!("narsor-task-image-{}", uuid::Uuid::new_v4()));
         let state = root.join("state");
@@ -167,7 +175,7 @@ async fn a_task_waits_for_the_first_publication_and_starts_with_it() {
         .expect("the status");
     assert_eq!(status.record, None);
     assert_eq!(status.target, Some(ImageCapability::Registry { user }));
-    assert_eq!(fixture.controller.task_image().await.unwrap(), None);
+    assert_eq!(fixture.active().await.image, None);
 
     // The automations' image is another record: the task still waits.
     let for_automations = PublishTaskImageRequest {
@@ -197,10 +205,7 @@ async fn a_task_waits_for_the_first_publication_and_starts_with_it() {
         .expect("publish");
 
     assert_eq!(fixture.reason("task-waits"), Some(QueueReason::Admitted));
-    assert_eq!(
-        fixture.controller.task_image().await.unwrap(),
-        Some(published)
-    );
+    assert_eq!(fixture.active().await.image, Some(published));
     drop(fixture.server);
 }
 
@@ -265,12 +270,12 @@ async fn a_task_gets_no_secret_of_the_automations_components() {
         },
     );
 
-    let published = fixture.controller.task_image().await.unwrap().unwrap();
+    let active = fixture.active().await;
     let environment = assemble(
         &spec,
-        &crate::environment_support::kubernetes_environment(&fixture._root.0),
+        &crate::environment_support::kubernetes_environment(),
         &crate::environment_support::KUBERNETES_CAPABILITY,
-        Some(&published.record),
+        &active,
     )
     .expect("the environment");
 

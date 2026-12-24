@@ -82,6 +82,7 @@ impl Scratch {
             launch_spec: serde_json::to_value(spec).unwrap(),
             control_plane_url: "http://127.0.0.1:9".into(),
             credential: narsor_controller_runtime::backend::RunnerCredential::new("nsr.test"),
+            start: Default::default(),
         }
     }
 }

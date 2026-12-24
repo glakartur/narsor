@@ -83,18 +83,11 @@ impl ContractTarget for LocalDockerTarget {
             &self.program,
         );
         config.docker = Some(transport.clone());
-        let catalog = self.scratch.join("catalog");
-        fs::create_dir_all(&catalog).unwrap();
-        config.environment = Some(crate::environment_support::local_environment(
-            &catalog,
-            Vec::new(),
-        ));
         config.container_mode = Some(ContainerMode {
             images: TaskImages::new(transport, &state, Some(&state_root)),
             secrets: SecretStore::of(&state),
             state_root,
             user,
-            host_home: None,
             config_file: None,
             runner_args: Vec::new(),
             automation_secrets: None,

@@ -144,59 +144,7 @@ narsor-cli image build --runtime runner --push registry.example.com/team
 the check and the proposal are described in
 [The runtime images](../user/task-image.md).
 
-## 5. Optional: run the tasks on another computer
-
-By default the server's own controller runs the tasks on the VM. To run
-them on another computer (a laptop, a workstation) instead, make that
-computer's controller the server's one controller. Read
-[An external local controller](../operations/server.md#an-external-local-controller)
-first: there tasks run as the computer's user, without a container.
-
-1. Set `server.controller: external` in the server's configuration file and
-   restart the server. It now starts no controller of its own, and tasks
-   show `controller offline` until the external one holds the lease.
-2. Create the enrollment code as the owner:
-
-   ```bash
-   NARSOR_SERVER='https://narsor.example.com' \
-     narsor-cli controller enroll-code
-   ```
-
-3. On the computer, set `controller.local.catalog` in its Narsor
-   configuration file to a catalogue directory with `profiles/`, and store
-   each secret that the profiles and the task image declare with
-   `narsor-controller local secret set <name> --runtime runner` (the value comes from
-   standard input; `--state-root` as for the controller below). The
-   controller assembles each task's environment from these and from the
-   task image that the owner published.
-4. With `narsor-controller` and `narsor-runner` in one directory, start the
-   controller. The code goes in the environment or in a file, never on the
-   command line:
-
-   ```bash
-   NARSOR_ENROLLMENT_CODE=<code> narsor-controller local \
-     --control-plane https://narsor.example.com \
-     --work-root ~/narsor-work
-   ```
-
-The controller connects outbound to the HTTPS endpoint. It keeps its task
-storages in `<work root>/narsor-controller-local/` (`--work-root`,
-required) and its credential (`0600`) and records in
-`<state root>/narsor-controller-local/` (`--state-root`, by default
-`$XDG_STATE_HOME/narsor`). The former `--storage` and `--credential-file`
-are refused with the flag that replaces them. At start the controller
-prints the server's address and a warning. Check that it holds the lease:
-
-```bash
-narsor-cli controller list
-```
-
-By default a task waits until you approve, on that computer, each
-repository address it clones (`narsor-cli repository-address approve
-'<address>'`). See
-[Repository addresses](../operations/server.md#repository-addresses).
-
-## 6. Optional: run automations
+## 5. Optional: run automations
 
 Automations of the catalogue need the observer worker, which is off by
 default. Turn it on as [The observer worker](../operations/observer-worker.md)
@@ -210,7 +158,7 @@ narsor-cli image build --runtime automation --push registry.example.com/team
 The scripts wait until this image is published and every secret of its
 components has a value on the VM.
 
-## 7. Connect your other computers
+## 6. Connect your other computers
 
 Give each user the server's HTTPS URL. On each computer with the
 frontend, the user signs in once with

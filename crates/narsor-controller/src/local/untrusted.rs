@@ -24,9 +24,7 @@
 //! * a secret file must be a relative path without `..`, inside the private
 //!   HOME (the runner refuses the others too);
 //! * the same holds for the task image: its secrets and those of its
-//!   components, and the HOME target of every component's `home` copy;
-//! * a component of a published image copies no host file into HOME at all:
-//!   the server picks no file of the user's.
+//!   components.
 //!
 //! The runner program is fixed (`narsor-runner` beside the controller) and
 //! the spec has no unknown fields (the runner reads it with
@@ -38,9 +36,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use narsor_controller_runtime::backend::PreLaunch;
-use narsor_model::domain::{
-    GitIdentity, PinnedImageComponent, SecretDelivery, TaskLaunchSpec, TaskRepositorySource,
-};
+use narsor_model::domain::{GitIdentity, SecretDelivery, TaskLaunchSpec, TaskRepositorySource};
 use narsor_shared::git::{check_git_remote, RemoteWording};
 
 use super::address_approvals::{approval_problem, describe, shell_quoted, AddressApprovals};
@@ -178,30 +174,11 @@ impl UntrustedServer {
         for secret in &environment.secrets {
             self.check_delivery(&secret.name, &secret.delivery)?;
         }
-        let copies = |component: &&PinnedImageComponent| !component.home.is_empty();
-        if let Some(component) = environment.image_components.iter().find(copies) {
-            return Err(format!(
-                "component '{}' copies host files into HOME, which a control plane beyond this \
-                 machine may not ask for",
-                component.name
-            ));
-        }
         let Some(image) = &environment.task_image else {
             return Ok(());
         };
         for secret in image.all_secrets() {
             self.check_delivery(&secret.name, &secret.delivery)?;
-        }
-        for component in &image.components {
-            for home in &component.home {
-                // The target follows the rule of a secret file.
-                if let Some(problem) = SecretDelivery::File(home.to.clone()).problem() {
-                    return Err(format!(
-                        "component '{}' copies '{}' to {problem}",
-                        component.name, home.from
-                    ));
-                }
-            }
         }
         Ok(())
     }
@@ -395,34 +372,6 @@ pub(super) mod tests {
             "{detail}"
         );
         assert_eq!(approvals(&dir).list().unwrap().pending.len(), 2);
-    }
-
-    #[test]
-    fn a_published_image_that_copies_host_files_into_home_is_refused() {
-        use narsor_model::domain::HomeSource;
-        let dir = Dir::new();
-        let with_home = |home: Vec<HomeSource>| {
-            let mut spec = git_spec("https://git.example.com/a.git");
-            let component = PinnedImageComponent {
-                name: "glab".into(),
-                version: None,
-                home,
-            };
-            let environment = spec.pinned_environment().unwrap().clone();
-            spec = spec.with_environment(environment.with_image_components(vec![component]));
-            server(&dir, &[]).check(&spec)
-        };
-
-        assert_eq!(with_home(Vec::new()), Ok(()));
-        let refused = with_home(vec![HomeSource {
-            from: "~/.ssh".into(),
-            to: ".ssh".into(),
-        }])
-        .unwrap_err();
-        assert!(
-            refused.contains("'glab'") && refused.contains("host files"),
-            "{refused}"
-        );
     }
 
     #[test]
@@ -635,26 +584,17 @@ pub(super) mod tests {
 
     #[test]
     fn the_task_image_follows_the_rules_of_the_environments_secrets() {
-        use narsor_model::domain::{
-            ComponentSecret, HomeSource, ImageSpec, TaskImage, TaskImageComponent,
-        };
+        use narsor_model::domain::{ComponentSecret, ImageSpec, TaskImage, TaskImageComponent};
         let dir = Dir::new();
-        let image = |secret: Option<SecretDelivery>, home_to: &str| TaskImage {
+        let image = |delivery: SecretDelivery| TaskImage {
             base: ImageSpec::pinned("debian:trixie-slim"),
             components: vec![TaskImageComponent {
                 name: "glab".into(),
                 install: Some("true\n".into()),
                 version: None,
-                secrets: secret
-                    .map(|delivery| ComponentSecret {
-                        name: "gitlab-token".into(),
-                        delivery,
-                    })
-                    .into_iter()
-                    .collect(),
-                home: vec![HomeSource {
-                    from: "~/.config/glab-cli".into(),
-                    to: home_to.into(),
+                secrets: vec![ComponentSecret {
+                    name: "gitlab-token".into(),
+                    delivery,
                 }],
             }],
             secrets: Vec::new(),
@@ -666,36 +606,16 @@ pub(super) mod tests {
             server(&dir, &[]).check(&spec.with_environment(environment.sealed()))
         };
 
-        assert!(check(image(
-            Some(SecretDelivery::Env("GH_TOKEN".into())),
-            ".config/glab-cli"
-        ))
-        .is_ok());
+        assert!(check(image(SecretDelivery::Env("GH_TOKEN".into()))).is_ok());
         for (case, image, expected) in [
             (
                 "a component secret in a variable not allowed",
-                image(
-                    Some(SecretDelivery::Env("LD_PRELOAD".into())),
-                    ".config/glab-cli",
-                ),
+                image(SecretDelivery::Env("LD_PRELOAD".into())),
                 "--allow-env",
             ),
             (
                 "a component secret file outside the HOME",
-                image(
-                    Some(SecretDelivery::File("../.ssh/id_ed25519".into())),
-                    ".config/glab-cli",
-                ),
-                "relative path",
-            ),
-            (
-                "a home copy outside the HOME",
-                image(None, "../../.ssh/authorized_keys"),
-                "relative path",
-            ),
-            (
-                "an absolute home target",
-                image(None, "/etc/profile.d/x.sh"),
+                image(SecretDelivery::File("../.ssh/id_ed25519".into())),
                 "relative path",
             ),
         ] {

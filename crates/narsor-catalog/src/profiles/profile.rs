@@ -164,6 +164,16 @@ impl ProfileRecord {
         }
     }
 
+    /// The profile `id` from the `text` of its file, not checked yet
+    /// ([`Self::problems`]). The error says what cannot be read.
+    pub fn parse(id: &str, text: &str) -> Result<Self, String> {
+        let record: Self = serde_yaml::from_str(text).map_err(|error| error.to_string())?;
+        Ok(Self {
+            id: id.to_string(),
+            ..record
+        })
+    }
+
     /// Every problem with the profile, empty when it is usable.
     pub fn problems(&self) -> Vec<String> {
         let mut problems = Vec::new();

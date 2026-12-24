@@ -11,7 +11,8 @@
 //! Exactly the endpoints and verbs the controller's RBAC grants
 //! (`deploy/kubernetes/controller-rbac.yaml`): Pods and PVCs get, create
 //! and delete, Pods also list and watch; Secrets create only (a read or
-//! delete of a Secret answers 403, as RBAC would). Creates answer 409
+//! delete of a Secret answers 403, as RBAC would); ConfigMaps list, create
+//! and delete (no get). Creates answer 409
 //! `AlreadyExists` for a taken name, deletes honour a UID precondition
 //! (409 on mismatch), and a missing object is a 404 `Status`. Every request
 //! and every created object is recorded for the tests to inspect.
@@ -34,7 +35,8 @@
 //!
 //! * a Pending Pod whose volumes all exist is "started": its volumes are
 //!   materialized as directories (the PVC as a per-claim directory, the
-//!   launch Secret and projected secrets as files, `emptyDir`s empty), the
+//!   launch Secret, projected secrets and projected ConfigMaps as files,
+//!   `emptyDir`s empty), the
 //!   main container's command and arguments are taken *from the Pod spec*
 //!   with every mount path rewritten to its directory, and the program the
 //!   mock was started with runs them (the contract suite's stub runner). So
@@ -52,6 +54,7 @@
 
 #![allow(dead_code)]
 
+use base64::Engine as _;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -91,6 +94,7 @@ struct ClusterState {
     pods: BTreeMap<String, Value>,
     pvcs: BTreeMap<String, Value>,
     secrets: BTreeMap<String, Value>,
+    config_maps: BTreeMap<String, Value>,
     runners: HashMap<String, Runner>,
     requests: Vec<Request>,
     created: Vec<Value>,
@@ -161,7 +165,7 @@ struct MockWatch<'a> {
     cursor: u64,
     /// The `watch_ends` it started under.
     ends: u64,
-    selector: Option<(String, String)>,
+    selector: Vec<(String, String)>,
     /// Answers 410 Gone first, then ends.
     expired: bool,
     done: bool,
@@ -280,6 +284,44 @@ impl MockCluster {
     /// Names of the current Secrets.
     pub fn secret_names(&self) -> Vec<String> {
         self.lock().secrets.keys().cloned().collect()
+    }
+
+    /// The current ConfigMaps by their names.
+    pub fn config_maps(&self) -> BTreeMap<String, Value> {
+        self.lock().config_maps.clone()
+    }
+
+    /// Adds a ConfigMap that no controller of Narsor made.
+    pub fn seed_config_map(&self, name: &str) {
+        self.lock().config_maps.insert(
+            name.to_string(),
+            json!({ "metadata": { "name": name, "uid": uuid::Uuid::new_v4().to_string() } }),
+        );
+    }
+
+    /// The node reports that the program of the Pod ended with success.
+    pub fn end_pod(&self, name: &str) {
+        let mut state = self.lock();
+        let pod = state.pods.get_mut(name).expect("the Pod");
+        pod["status"]["phase"] = "Succeeded".into();
+        pod_changed(&mut state, "MODIFIED", name);
+        drop(state);
+        self.watch_notify.notify_waiters();
+    }
+
+    /// The directory with the ConfigMaps of the projected volume `volume` of
+    /// `pod`, as a kubelet makes it; `None` while one of them is missing.
+    pub fn project_config_maps(&self, pod: &Value, volume: &str) -> Option<PathBuf> {
+        let state = self.lock();
+        let volumes = pod["spec"]["volumes"].as_array()?;
+        let volume = volumes.iter().find(|found| found["name"] == volume)?;
+        let path = self.scratch.join(uuid::Uuid::new_v4().to_string());
+        for source in volume["projected"]["sources"].as_array()? {
+            for (file, bytes) in config_map_files(&state, &source["configMap"])? {
+                write_file(&path.join(file), &bytes).expect("write the volume");
+            }
+        }
+        Some(path)
     }
 
     /// Names of the current Pods.
@@ -533,11 +575,37 @@ impl MockCluster {
                     }),
                 )
             }
+            // Listed by their labels, made and removed, never read by name.
+            ("configmaps", Method::GET, None) => {
+                let selector = selector(path);
+                let items: Vec<&Value> = state
+                    .config_maps
+                    .values()
+                    .filter(|config_map| selects(&selector, config_map))
+                    .collect();
+                let list = json!({ "kind": "ConfigMapList", "apiVersion": "v1", "items": items });
+                (StatusCode::OK, list)
+            }
+            ("configmaps", Method::DELETE, Some(name)) => {
+                let Some(object) = state.config_maps.get(name) else {
+                    return not_found(name);
+                };
+                let uid = body
+                    .as_ref()
+                    .and_then(|body| body.pointer("/preconditions/uid"));
+                if uid.is_some_and(|uid| *uid != object["metadata"]["uid"]) {
+                    return status(StatusCode::CONFLICT, "Conflict", "uid precondition failed");
+                }
+                (
+                    StatusCode::OK,
+                    state.config_maps.remove(name).unwrap_or_default(),
+                )
+            }
             ("secrets", Method::POST, None) => self.create(state, "secrets", body),
             // The controller may only create Secrets (its Role): it never reads
             // or updates one, the profile Secret included.
             ("secrets", _, _) => forbidden(),
-            ("pods" | "persistentvolumeclaims", Method::POST, None) => {
+            ("pods" | "persistentvolumeclaims" | "configmaps", Method::POST, None) => {
                 self.create(state, plural, body)
             }
             ("pods" | "persistentvolumeclaims", Method::GET, Some(name)) => {
@@ -761,13 +829,13 @@ impl MockCluster {
                 volumes.insert(name, self.scratch.join("volumes").join(claim_uid));
                 continue;
             }
-            let mut files: Vec<(String, String)> = Vec::new();
+            let mut files: Vec<(String, Vec<u8>)> = Vec::new();
             if let Some(secret) = volume.pointer("/secret/secretName") {
                 let Some(secret) = state.secrets.get(secret.as_str().unwrap_or_default()) else {
                     return Ok(None);
                 };
                 for (key, value) in secret["stringData"].as_object().into_iter().flatten() {
-                    files.push((key.clone(), value.as_str().unwrap_or_default().to_string()));
+                    files.push((key.clone(), value.as_str().unwrap_or_default().into()));
                 }
             }
             for source in volume
@@ -776,6 +844,13 @@ impl MockCluster {
                 .into_iter()
                 .flatten()
             {
+                if source["configMap"].is_object() {
+                    let Some(found) = config_map_files(state, &source["configMap"]) else {
+                        return Ok(None);
+                    };
+                    files.extend(found);
+                    continue;
+                }
                 let secret_name = source["secret"]["name"].as_str().unwrap_or_default();
                 let Some(secret) = state.secrets.get(secret_name) else {
                     return Ok(None);
@@ -787,13 +862,13 @@ impl MockCluster {
                     };
                     files.push((
                         item["path"].as_str().unwrap_or_default().to_string(),
-                        value.to_string(),
+                        value.into(),
                     ));
                 }
             }
             fs::create_dir_all(&path).map_err(|e| e.to_string())?;
             for (file, value) in files {
-                fs::write(path.join(file), value).map_err(|e| e.to_string())?;
+                write_file(&path.join(file), &value).map_err(|e| e.to_string())?;
             }
             volumes.insert(name, path);
         }
@@ -852,10 +927,32 @@ impl MockCluster {
     }
 }
 
+/// The files that `source`, a ConfigMap source of a projected volume, puts
+/// into the volume; `None` while the ConfigMap or one of its keys is missing.
+fn config_map_files(state: &ClusterState, source: &Value) -> Option<Vec<(String, Vec<u8>)>> {
+    let data = &state.config_maps.get(source["name"].as_str()?)?["binaryData"];
+    let items = source["items"].as_array()?.iter();
+    items
+        .map(|item| {
+            let content = data[item["key"].as_str()?].as_str()?;
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(content)
+                .ok()?;
+            Some((item["path"].as_str()?.to_string(), bytes))
+        })
+        .collect()
+}
+
+fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    fs::create_dir_all(path.parent().expect("a file has a directory"))?;
+    fs::write(path, bytes)
+}
+
 fn objects<'a>(state: &'a mut ClusterState, plural: &str) -> &'a mut BTreeMap<String, Value> {
     match plural {
         "pods" => &mut state.pods,
         "persistentvolumeclaims" => &mut state.pvcs,
+        "configmaps" => &mut state.config_maps,
         _ => &mut state.secrets,
     }
 }
@@ -899,15 +996,17 @@ fn decode(value: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// The one `key=value` term of the path's label selector.
-fn selector(path: &str) -> Option<(String, String)> {
-    let selector = query(path, "labelSelector")?;
-    let (key, value) = selector.split_once('=')?;
-    Some((key.to_string(), value.to_string()))
+/// The `key=value` terms of the path's label selector.
+fn selector(path: &str) -> Vec<(String, String)> {
+    let selector = query(path, "labelSelector").unwrap_or_default();
+    let terms = selector.split(',').filter_map(|term| term.split_once('='));
+    terms
+        .map(|(key, value)| (key.to_string(), value.to_string()))
+        .collect()
 }
 
-fn selects(selector: &Option<(String, String)>, object: &Value) -> bool {
-    selector.as_ref().is_none_or(|(key, value)| {
+fn selects(selector: &[(String, String)], object: &Value) -> bool {
+    selector.iter().all(|(key, value)| {
         object["metadata"]["labels"][key.as_str()].as_str() == Some(value.as_str())
     })
 }

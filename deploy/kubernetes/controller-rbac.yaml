@@ -13,7 +13,9 @@
 #   mounts it read-only into task Pods, and the user edits it on their own
 #   computer with `narsor-cli harness-profile edit` and their own kube
 #   credentials (R15). The controller never runs a harness;
-# * no other update/patch: a Pod is never modified, only replaced;
+# * ConfigMaps: list, create and delete for the immutable copies of the
+#   component files that task Pods and the automation worker mount;
+# * no update/patch: a Pod or ConfigMap is never modified, only replaced;
 # * pods list and watch: the controller follows its Pods (selected by the
 #   label app.kubernetes.io/managed-by=narsor) only to wake at once when
 #   one changes (R4). Without them it still works, at its periodic pace.
@@ -38,6 +40,12 @@ rules:
   - apiGroups: [""]
     resources: ["secrets"]
     verbs: ["create"]
+  # The files of the components in the catalogue. Kubernetes cannot limit
+  # these rights to a name prefix or a label: the controller itself touches
+  # only ConfigMaps named narsor-component-* that carry its labels.
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["list", "create", "delete"]
   # Diagnostics only (why a Pod does not start); never written.
   - apiGroups: [""]
     resources: ["events"]

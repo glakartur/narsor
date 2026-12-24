@@ -159,7 +159,7 @@ flowchart LR
 
 | Port | Serves | Checks |
 | --- | --- | --- |
-| `public` (8080) | owner routes, `/auth/v1`, and `/controller/v1`, `/runner/v1` for a controller outside the cluster ([an external local controller](server.md#an-external-local-controller)) | the trusted-proxy check (`X-Forwarded-Proto: https` from `server.tls.trusted_proxies`), then each route's own credential |
+| `public` (8080) | owner routes, `/auth/v1`, and `/controller/v1`, `/runner/v1` for a controller outside the cluster | the trusted-proxy check (`X-Forwarded-Proto: https` from `server.tls.trusted_proxies`), then each route's own credential |
 | `internal` (8081) | `/controller/v1`, `/runner/v1`, `/observer/v1`, `GET /internal/v1/ready` | no proxy check; each route checks its own credential (signed controller requests, per-task runner credentials, the observer worker's credential and run tokens) |
 
 The Service `narsor-server` has both ports. The controller, the task Pods and
@@ -225,7 +225,6 @@ trusted at runtime: the controller does not read StorageClasses.
 | `run_as_user`, `run_as_group`, `fs_group` | `1000` | the non-root runner's user and groups |
 | `claude_profile_secret` | none | the dedicated Claude Code profile Secret (see [The Claude Code profile](../user/kubernetes.md#the-claude-code-profile)) |
 | `start_timeout_secs` | `900` | how long a Pod may take to report ready before it counts as lost |
-| `catalog_dir` | `/etc/narsor/catalog` | where the ConfigMap `narsor-catalog` is mounted read-only; the controller reads `profile-<id>.yaml` there to assemble a task's environment. Must be an absolute path |
 | `runtime_bundle` | none | the runtime bundle of the task Pods, by digest, for an install without Helm. `NARSOR_RUNTIME_BUNDLE` of the controller (or `--runtime-bundle`) wins over it |
 | `task_secret` | `narsor-task-secrets` | the Secret of the task namespace that task credentials come from: each key is a secret name (see [The task Secret](#the-task-secret)) |
 | `default_task_resources` | `{cpu_millicores: 1000, memory_mib: 2048}` | what a task gets when its owner asks for no resources |
@@ -233,8 +232,8 @@ trusted at runtime: the controller does not read StorageClasses.
 
 The controller refuses to start when `backend.yaml` has any other key and
 names that key. The settings `allowed_registries`, `allowed_secrets`,
-`harness_home` and `claude_profile_files` no longer exist: delete them
-(see [Updates](updates.md#update-to-the-kubernetes-cluster-contract)). The controller only parses the file; the
+`harness_home`, `claude_profile_files` and `catalog_dir` no longer exist:
+delete them (see [Updates](updates.md)). The controller only parses the file; the
 configuration rules (valid names, non-root ids) run in `narsor-admin
 doctor`. A bad value that bypasses `doctor` fails at the Kubernetes API or
 the kubelet.
@@ -243,12 +242,22 @@ The Claude Code profile Secret (`claude_profile_secret`) and how the user
 edits it are described in
 [Your instance on Kubernetes](../user/kubernetes.md#the-claude-code-profile).
 
-**The controller's mounts.** The controller Deployment mounts two
-ConfigMaps read-only, side by side: its own `narsor-controller-config` at
-`/etc/narsor/controller` (`NARSOR_KUBERNETES_CONFIG=/etc/narsor/controller/backend.yaml`)
-and the catalogue `narsor-catalog` at `/etc/narsor/catalog` (the default
-`catalog_dir`). Neither mount uses `subPath`, so the kubelet brings an edit
-of the catalogue to the controller without a restart.
+**The controller's mounts.** The controller Deployment mounts its settings,
+the ConfigMap `narsor-controller-config`, read-only at
+`/etc/narsor/controller`
+(`NARSOR_KUBERNETES_CONFIG=/etc/narsor/controller/backend.yaml`). It mounts no
+catalogue: the server gives it the profile, the image and the component
+files of the active version.
+
+**The ConfigMaps of the components.** The controller stores the files and
+`start` scripts of each component in one immutable ConfigMap
+`narsor-component-<hash>`, which the task Pods and the automation worker
+mount. It removes one when the active version of the catalogue does not have
+it and no Pod uses it. Do not edit or delete these ConfigMaps. The Role of the
+controller can list, create and delete ConfigMaps. Kubernetes cannot limit
+these rights to a name prefix, so they hold for all ConfigMaps of the
+namespace; the controller itself deletes only those with this prefix and its
+labels.
 
 ### The task Secret
 

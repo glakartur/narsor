@@ -6,8 +6,8 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::controller::{
-    CatalogueFile, ImageCapability, LeaseView, TaskImageHomeSource, TaskImageRecord,
-    TaskImageReference, TaskImageSecret,
+    CatalogueFile, CatalogueVersionId, ImageCapability, LeaseView, PublishedTaskImage, RuntimeKind,
+    TaskImageRecord, TaskImageReference, TaskImageSecret,
 };
 use crate::identifier::TaskId;
 
@@ -84,13 +84,20 @@ pub struct WantedAutomationWorker {
     /// The published image of the automations it runs from.
     pub image: TaskImageReference,
     /// What the worker hands to every script: the components of the
-    /// published runtime that have a secret or a host file. Empty from an
-    /// older server.
+    /// published runtime that have a secret. Empty from an older server.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub components: Vec<AutomationWorkerComponent>,
+    /// What the components bring to the start of the worker, in the order
+    /// their `start` scripts run. Of the same version as the image.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub start: Vec<ComponentStartManifest>,
+    /// The approved catalogue version all of this is from; `None` before the
+    /// first approval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<CatalogueVersionId>,
 }
 
-/// The secrets and host files of one component of the automations' runtime.
+/// The secrets of one component of the automations' runtime.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AutomationWorkerComponent {
     /// The component name.
@@ -98,9 +105,6 @@ pub struct AutomationWorkerComponent {
     /// The secrets every script gets, by name and delivery; never a value.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub secrets: Vec<TaskImageSecret>,
-    /// The host files copied into the scripts' HOME.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub home: Vec<TaskImageHomeSource>,
 }
 
 impl AutomationWorkerComponent {
@@ -109,11 +113,10 @@ impl AutomationWorkerComponent {
         record
             .components
             .iter()
-            .filter(|component| !component.secrets.is_empty() || !component.home.is_empty())
+            .filter(|component| !component.secrets.is_empty())
             .map(|component| Self {
                 name: component.name.clone(),
                 secrets: component.secrets.clone(),
-                home: component.home.clone(),
             })
             .collect()
     }
@@ -132,6 +135,42 @@ pub struct ComponentStartManifest {
     /// The files of its `files/` folder, by the path below it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub files: BTreeMap<String, CatalogueFile>,
+}
+
+/// The refusal of a component file or `start` script that no kept catalogue
+/// version has any more: the controller asks for a new [`ActiveRuntime`].
+pub const COMPONENT_FILE_GONE_CODE: &str = "component_file_gone";
+
+/// `GET /controller/v1/runtime`: which profile the answer must have.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActiveRuntimeQuery {
+    /// The id of the profile; `None` for an answer without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+}
+
+/// `GET /controller/v1/runtime`: what a controller starts tasks from, all of
+/// it from one catalogue version.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActiveRuntime {
+    /// The approved version; `None` before the first approval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<CatalogueVersionId>,
+    /// The text of the file of the profile that was asked for; `None` when
+    /// the catalogue does not define it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    /// The published image of the runner; `None` before the first
+    /// publication.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<PublishedTaskImage>,
+    /// What the components of each runtime bring to the start of a
+    /// container, in the order their `start` scripts run. Each file and
+    /// script is read by its hash from
+    /// `GET /controller/v1/component-files/{sha256}`. Empty before the first
+    /// approval.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub start: BTreeMap<RuntimeKind, Vec<ComponentStartManifest>>,
 }
 
 impl HeartbeatRequest {
@@ -157,6 +196,10 @@ pub struct HeartbeatResponse {
     /// (also from an older server) when it must run none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub automation_worker: Option<WantedAutomationWorker>,
+    /// The active catalogue version; `None` before the first approval. When
+    /// it changes, the controller reads the [`ActiveRuntime`] again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalogue: Option<CatalogueVersionId>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

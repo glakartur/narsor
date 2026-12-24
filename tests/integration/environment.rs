@@ -14,7 +14,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use environment_support::{
-    digest, kubernetes_environment, local_environment, pinned as pinned_spec, publish, published,
+    active, digest, kubernetes_environment, local_environment, pinned as pinned_spec, publish,
     published_record, resolver, seed_catalog, seed_task_image, task_image_base, workflow_yaml,
     KUBERNETES_CAPABILITY, TASK_SECRET,
 };
@@ -71,8 +71,9 @@ impl TempRoot {
         let resolver = resolver(&self.path);
         let spec = resolver.resolve(&resolver.catalogue(), intent)?;
         Ok(pinned_spec(
+            &self.path,
             &spec,
-            &kubernetes_environment(&self.path),
+            &kubernetes_environment(),
             &KUBERNETES_CAPABILITY,
         )?)
     }
@@ -93,8 +94,9 @@ impl TempRoot {
         let resolver = resolver(&self.path);
         let spec = resolver.resolve(&resolver.catalogue(), intent)?;
         Ok(pinned_spec(
+            &self.path,
             &spec,
-            &local_environment(&self.path, roots),
+            &local_environment(roots),
             &ImageCapability::None,
         )?)
     }
@@ -258,9 +260,9 @@ fn a_stored_spec_with_a_repository_image_assembles_with_the_published_task_image
 
     let environment = assemble(
         &spec,
-        &kubernetes_environment(root.path()),
+        &kubernetes_environment(),
         &KUBERNETES_CAPABILITY,
-        published(root.path()).as_ref(),
+        &active(root.path(), &spec),
     )
     .expect("assembles");
 
@@ -476,7 +478,7 @@ fn an_old_backend_file_is_ignored_and_its_harness_list_refuses_nothing() {
 fn resources_default_to_the_controller_and_never_exceed_its_maximum() {
     let root = TempRoot::new();
     seed_task_image(root.path());
-    let config = kubernetes_environment(root.path());
+    let config = kubernetes_environment();
     let launch = root.resolve(&intent("wf")).unwrap();
     assert_eq!(launch.resources, None, "the owner asked for nothing");
     assert_eq!(
@@ -1475,9 +1477,9 @@ fn refresh(
 ) -> Result<ResolvedEnvironment, EnvironmentProblem> {
     assemble(
         launch,
-        &kubernetes_environment(root.path()),
+        &kubernetes_environment(),
         &KUBERNETES_CAPABILITY,
-        published(root.path()).as_ref(),
+        &active(root.path(), launch),
     )
 }
 
@@ -1488,9 +1490,9 @@ fn refresh_on_local(
 ) -> Result<ResolvedEnvironment, EnvironmentProblem> {
     assemble(
         launch,
-        &local_environment(root.path(), vec![root.path().to_path_buf()]),
+        &local_environment(vec![root.path().to_path_buf()]),
         &ImageCapability::None,
-        published(root.path()).as_ref(),
+        &active(root.path(), launch),
     )
 }
 
@@ -1576,7 +1578,7 @@ fn a_refresh_takes_the_newly_published_image_and_the_configured_bundle() {
     }))
     .unwrap();
     publish(root.path(), &record);
-    let mut config = kubernetes_environment(root.path());
+    let mut config = kubernetes_environment();
     let bundle = format!("ghcr.io/narsor/runtime:1.6.0@{}", digest('6'));
     if let ControllerKind::Images { runtime_bundle, .. } = &mut config.kind {
         *runtime_bundle = Some(bundle.clone());
@@ -1585,7 +1587,7 @@ fn a_refresh_takes_the_newly_published_image_and_the_configured_bundle() {
         &launch,
         &config,
         &KUBERNETES_CAPABILITY,
-        published(root.path()).as_ref(),
+        &active(root.path(), &launch),
     )
     .expect("refresh");
 

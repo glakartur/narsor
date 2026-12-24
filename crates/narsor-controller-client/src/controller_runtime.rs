@@ -6,10 +6,10 @@ use narsor_controller_runtime::{
     load_or_enroll_with, ControllerLink, EnrollmentClient, EnrollmentError,
 };
 use narsor_protocol::controller::{
-    AckResponse, CommandAck, CommandsResponse, EnvironmentReport, EnvironmentReportResponse,
-    HeartbeatRequest, HeartbeatResponse, LeaseView, ObserverWorkerCredentialRequest,
-    ObserverWorkerCredentialResponse, PublishedTaskImage, ReportRequest, ReportResponse,
-    RunnerCredentialRequest, RunnerCredentialResponse,
+    AckResponse, ActiveRuntime, ActiveRuntimeQuery, CommandAck, CommandsResponse,
+    EnvironmentReport, EnvironmentReportResponse, HeartbeatRequest, HeartbeatResponse, LeaseView,
+    ObserverWorkerCredentialRequest, ObserverWorkerCredentialResponse, ReportRequest,
+    ReportResponse, RunnerCredentialRequest, RunnerCredentialResponse,
 };
 use narsor_shared::api_error::ClientError;
 
@@ -29,8 +29,16 @@ impl ControllerLink for ControllerClient {
     async fn heartbeat(&self, report: &HeartbeatRequest) -> Result<HeartbeatResponse, ClientError> {
         ControllerClient::heartbeat_reporting(self, report).await
     }
-    async fn task_image(&self) -> Result<Option<PublishedTaskImage>, ClientError> {
-        ControllerClient::task_image(self).await
+    async fn active_runtime(
+        &self,
+        query: &ActiveRuntimeQuery,
+    ) -> Result<ActiveRuntime, ClientError> {
+        ControllerClient::active_runtime(self, query).await
+    }
+    async fn component_file(&self, sha256: &str) -> Result<Vec<u8>, ClientError> {
+        ControllerClient::component_file(self, sha256)
+            .await
+            .map(Into::into)
     }
     async fn commands(
         &self,

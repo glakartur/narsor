@@ -369,41 +369,29 @@ fn a_pushed_build_records_the_prefix_and_the_digest_and_adds_the_task_user() {
 }
 
 #[test]
-fn a_build_is_refused_without_docker_or_with_home_files_for_a_registry() {
-    let home = (
-        "glab-config",
-        "install: { inline: echo install }\n\
-         home: [{ from: ~/.config/glab-cli, to: .config/glab-cli }]\n",
+fn a_build_is_refused_without_docker() {
+    let docker = docker();
+    docker.set_not_installed();
+    let scratch = Scratch::new(&[GLAB]);
+    let sources = scratch.sources();
+
+    let error = run_build(
+        &sources,
+        &docker,
+        &prints_version,
+        &build_request(None),
+        &mut no_wait,
+    )
+    .expect_err("the build is refused");
+
+    assert_eq!(error.code, 1, "{}", error.message);
+    assert!(
+        error.message.contains("Docker is not available"),
+        "{}",
+        error.message
     );
-    let no_docker = docker();
-    no_docker.set_not_installed();
-    let cases = [
-        (GLAB, no_docker, None, "Docker is not available"),
-        (
-            home,
-            docker(),
-            Some("registry.example/team"),
-            "component 'glab-config'",
-        ),
-    ];
-    for (component, docker, push, message) in cases {
-        let scratch = Scratch::new(&[component]);
-        let sources = scratch.sources();
-
-        let error = run_build(
-            &sources,
-            &docker,
-            &prints_version,
-            &build_request(push),
-            &mut no_wait,
-        )
-        .expect_err("the build is refused");
-
-        assert_eq!(error.code, 1, "{}", error.message);
-        assert!(error.message.contains(message), "{}", error.message);
-        assert!(docker.builds().is_empty());
-        assert_eq!(sources.store.read().unwrap().pending_publication, None);
-    }
+    assert!(docker.builds().is_empty());
+    assert_eq!(sources.store.read().unwrap().pending_publication, None);
 }
 
 fn prints_version(_: &str) -> Result<String, ScriptError> {
@@ -715,30 +703,4 @@ fn an_old_runtime_yaml_stops_check_and_build_before_anything_is_written() {
     }
     assert!(docker.calls().is_empty());
     assert!(!sources.store.paths().dir().exists());
-}
-
-/// Host files need an image that is local to this Docker, also when no
-/// component installs anything.
-#[test]
-fn a_local_runtime_with_only_host_files_gets_a_local_image() {
-    let scratch = Scratch::new(&[(
-        "claude",
-        "secrets: [{ name: t, env: T }]\nhome: [{ from: ~/.claude/skills, to: .claude/skills }]\n",
-    )]);
-    let sources = scratch.sources();
-    let docker = docker();
-
-    run_build(
-        &sources,
-        &docker,
-        &prints_version,
-        &build_request(None),
-        &mut no_wait,
-    )
-    .unwrap();
-
-    assert!(matches!(
-        pending(&sources).image,
-        TaskImageReference::Local { .. }
-    ));
 }

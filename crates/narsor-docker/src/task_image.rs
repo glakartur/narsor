@@ -26,8 +26,8 @@ use std::time::Duration;
 use narsor_model::domain::runtime_catalog::component_name_problem;
 use narsor_model::domain::{record_secret, ImageReference, TaskImage, TaskImageComponent};
 use narsor_protocol::controller::{
-    ImageUser, TaskImageBase, TaskImageComponentRecord, TaskImageHomeSource, TaskImageRecord,
-    TaskImageReference, TaskImageSecret, TASK_IMAGE_RECORD_VERSION,
+    ImageUser, TaskImageBase, TaskImageComponentRecord, TaskImageRecord, TaskImageReference,
+    TaskImageSecret, TASK_IMAGE_RECORD_VERSION,
 };
 use narsor_shared::task_image_state::Finding;
 use sha2::{Digest as _, Sha256};
@@ -124,14 +124,8 @@ pub fn installed(components: &[TaskImageComponent]) -> impl Iterator<Item = &Tas
 }
 
 /// Whether `image` is a ready image: its base runs as it is, by digest.
-/// Host files keep a definition from being one, because only an image that
-/// is local to this Docker daemon may have them.
 pub fn is_ready_image(image: &TaskImage) -> bool {
     installed(&image.components).next().is_none()
-        && image
-            .components
-            .iter()
-            .all(|component| component.home.is_empty())
 }
 
 /// Refuses what would change the Dockerfile's structure: a base with
@@ -705,13 +699,7 @@ fn is_in_place(
     docker: &dyn DockerTransport,
     available: &DockerResult<String>,
 ) -> bool {
-    let copies_host_files = image
-        .components
-        .iter()
-        .any(|component| !component.home.is_empty());
     match (reference, place) {
-        // A record with host files is refused for a registry image.
-        (TaskImageReference::Registry { .. }, _) if copies_host_files => false,
         (TaskImageReference::Registry { .. }, _) if is_ready_image(image) => true,
         (TaskImageReference::Registry { reference }, Some(BuildPlace::Registry { prefix })) => {
             prefix
@@ -800,14 +788,6 @@ pub fn published_record(definition: &TaskImage, built: BuiltTaskImage) -> TaskIm
                 .filter(|version| !version.is_empty()),
             script_hash: script_hash(component),
             secrets: record_secrets(component),
-            home: component
-                .home
-                .iter()
-                .map(|home| TaskImageHomeSource {
-                    from: home.from.clone(),
-                    to: home.to.clone(),
-                })
-                .collect(),
         })
         .collect();
     TaskImageRecord {
@@ -851,7 +831,6 @@ mod tests {
             install: Some(format!("echo install {name}\n")),
             version: version.map(str::to_string),
             secrets: Vec::new(),
-            home: Vec::new(),
         }
     }
 

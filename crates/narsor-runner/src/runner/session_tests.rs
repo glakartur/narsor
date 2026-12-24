@@ -348,7 +348,8 @@ fn offline_config(root: &TempRoot, storage: &Path, incarnation: &str) -> RunnerC
         secrets_dir: None,
         secret_grants: Vec::new(),
         harness_home: HarnessHome::default(),
-        home_sources: Vec::new(),
+        component_start: Vec::new(),
+        image_outdated: false,
         agent_args: Default::default(),
         conductor_profile: Default::default(),
         incarnation: incarnation.to_string(),
@@ -1593,6 +1594,81 @@ async fn a_base_image_without_git_fails_before_any_work() {
         "nothing was initialized"
     );
     assert!(storage.store().list_execution_ids().unwrap().is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// The `start` scripts of components (KTD11)
+// ---------------------------------------------------------------------------
+
+/// The mounted directory of the component `name` with only `script`.
+fn component_mount(root: &TempRoot, name: &str, script: &str) -> PathBuf {
+    let mount = root.dir(name);
+    let digest = <sha2::Sha256 as sha2::Digest>::digest(script);
+    let manifest = narsor_protocol::controller::ComponentStartManifest {
+        component: name.to_string(),
+        script: Some(digest.iter().map(|byte| format!("{byte:02x}")).collect()),
+        files: Default::default(),
+    };
+    let manifest = serde_json::to_vec(&manifest).unwrap();
+    std::fs::write(mount.join(component_start::MANIFEST_FILE), manifest).unwrap();
+    std::fs::write(mount.join(component_start::SCRIPT_FILE), script).unwrap();
+    mount
+}
+
+/// A script that fails stops the task before any work. The problem names the
+/// component, shows the end of the output, and says what to do: an image
+/// older than the active version can lack a tool the script needs.
+#[tokio::test]
+async fn a_failed_start_script_stops_the_task_before_its_clone_and_names_the_component() {
+    for (image_outdated, advice) in [
+        (true, "narsor-cli task refresh-env task-1"),
+        (false, "restore the previous version"),
+    ] {
+        let root = TempRoot::new();
+        let storage = root.dir("storage");
+        let spec = spec(ONE_STEP, "claude-code");
+        let plane = SpecPlane::serving(Some(serde_json::to_value(&spec).unwrap()));
+        let script = "echo 'glab: not found' >&2\nexit 127\n";
+        let config = RunnerConfig {
+            component_start: vec![component_mount(&root, "glab", script)],
+            image_outdated,
+            ..pinned_config(&root, &storage, &spec.digest)
+        };
+
+        let exit = run_on(&plane, config).await;
+
+        let RunnerExit::Problem(problem) = exit else {
+            panic!("a problem: {exit:?}");
+        };
+        assert_eq!(problem.code, PROBLEM_COMPONENT_START);
+        for text in ["component 'glab'", "glab: not found", advice] {
+            assert!(problem.message.contains(text), "{}", problem.message);
+        }
+        let storage = TaskStorage::new(&storage);
+        assert!(!storage.workspace_dir().exists(), "nothing was cloned");
+        assert!(storage.store().list_execution_ids().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_read_only_runner_runs_no_start_script() {
+    let root = TempRoot::new();
+    let ran = root.0.join("ran");
+    let script = format!("touch '{}'\n", ran.display());
+    let config = RunnerConfig {
+        component_start: vec![component_mount(&root, "glab", &script)],
+        read_only: true,
+        ..offline_config(&root, &root.dir("storage"), "reader-1")
+    };
+
+    let exit = run(config, |_| panic!("no environment is applied"))
+        .await
+        .expect("the reader ends");
+
+    assert!(
+        matches!(exit, RunnerExit::Problem(problem) if problem.code == PROBLEM_READER_UNAVAILABLE)
+    );
+    assert!(!ran.exists());
 }
 
 // ---------------------------------------------------------------------------

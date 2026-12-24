@@ -35,7 +35,6 @@ pub fn record(image: TaskImageReference, versions: &[(&str, &str)]) -> TaskImage
                 version: Some(version.to_string()),
                 script_hash: format!("sha256:{}", "c".repeat(64)),
                 secrets: Vec::new(),
-                home: Vec::new(),
             })
             .collect(),
         definition_hash: "d".repeat(64),

@@ -25,8 +25,8 @@ that a network server starts uses the Docker work mode by default (see
 - A trusted local daemon only. Do not point `DOCKER_HOST` at a remote or
   shared daemon: Narsor mounts host paths into the container by their host
   paths.
-- The local Narsor daemon as the control plane (trusted mode). A controller
-  that serves a control plane beyond this machine refuses the Docker mode.
+- A server on the same computer as the control plane. A local controller
+  refuses any other server.
 - An image base with **glibc 2.39 or newer** on the host's architecture
   (Debian 13 "trixie", Ubuntu 24.04 or newer). The runner binary of the host
   is mounted into the container and runs there.
@@ -128,12 +128,11 @@ An instance has two runtimes, each with its own file on your computer:
 | `runtime-automation.yaml` | the scripts of the [automations](automations.md); not necessary without automations |
 | `components/<name>/component.yaml` | nothing by itself: a component that one or both files name |
 
-`{catalog}` is `controller.local.catalog`, else `server.catalog`. The
+`{catalog}` is `server.catalog`. The
 clients check and build the images from these files and publish the result
 (see [The runtime images: check, build and publish](task-image.md)). The
 same definitions serve the local Docker mode and Kubernetes. A controller
-runs only what is published. A local controller reads the files for one
-purpose: to confirm the `home` entries.
+runs only what is published and never reads these files.
 
 Both runtime files have the same two keys:
 
@@ -164,18 +163,17 @@ install: install.sh
 version: version.sh
 secrets:
   - { name: gitlab-token, env: GITLAB_TOKEN }
-home:
-  - { from: ~/.config/glab-cli, to: .config/glab-cli }
+start: start.sh
 ```
 
-A component must have `install` or at least one secret.
+A component must have `install`, a secret, `start` or a folder `files`.
 
 | Key | What it is |
 | --- | --- |
 | `install` | A shell script. It runs with `sh` as root during the build, one image layer for each component. |
 | `version` | A script that prints the version to install. It needs `install`. It runs **on the host**, not in the image, with only `PATH`, `HOME` and `LANG`, for at most 60 s. Its output (up to 1 KiB) is `NARSOR_COMPONENT_VERSION` in the `install` script. A new version is a change that the check reports. |
 | `secrets` | The secrets that the component needs. `name` is the stored entry. Each has exactly one delivery: `env: NAME` (an environment variable) or `file: relative/path` (a file under the private HOME). |
-| `home` | Host files or directories (`from`: absolute or starting with `~`) that are copied into the private HOME (`to`: relative). See [Host files](#host-files). |
+| `start` | A shell script that runs in the container before its work. See [The start script and its files](#the-start-script-and-its-files). |
 
 The rules:
 
@@ -192,7 +190,7 @@ The rules:
 - A component without a `version` script is rebuilt only when its script,
   the base or an earlier layer changes.
 - A component of a [catalog set](catalogue.md#components) has the name
-  `<prefix>/<name>` and may not have `home`.
+  `<prefix>/<name>`.
 
 ### A component with only a secret
 
@@ -218,22 +216,36 @@ and all steps. Process-mode tasks do not get it. Secrets for selected
 workflows or steps only are a follow-up
 (`docs/follow-ups/2026-11-21-per-workflow-secrets.md`).
 
-### Host files
+### The start script and its files
 
-`home` works only in the local Docker mode, with a controller on your own
-computer. A build for a registry target, Kubernetes and a control plane
-beyond this machine refuse it.
+A component can bring files, for example an `AGENTS.md` or skills, in its
+folder `files/`, and a `start` script that puts them in their place:
 
-- The files are copied at every start of a task's runner, and before every
-  automation script. A target is replaced as a whole each time.
-- The controller accepts an entry only when the same runtime file on its own
-  computer names it for the same component.
-- A source that does not exist stops the task, or holds the automation
-  scripts. `/`, the Docker socket and Narsor's own directories are refused.
+```sh
+# {catalog}/runtime/components/team-rules/start.sh
+cp -r "$NARSOR_COMPONENT_FILES/." "$HOME/"
+```
 
-> **Warning:** do not deliver a credential through `home`. Narsor does not
-> mask the content of host files in the output of automation scripts.
-> Deliver it as a secret with `file` instead.
+They are not in the image, so a change of them builds no image.
+
+| Question | Answer |
+| --- | --- |
+| Which version? | Always the approved, active version of the catalogue, also for a task that exists already. A catalogue without an approved version gives no `start` scripts and no files. |
+| When does it run? | For a task: at every start, before the clone and any other work. For automations: once, before the first script of a new worker. In the order of `components`. |
+| Where? | Only in a container or a Pod. The process mode and a read-only view of a task run no `start` script. |
+| What does it get? | The private HOME (also the working directory), the `PATH` of the image and `NARSOR_COMPONENT_FILES`: a private copy of `files/` with its folders and executable files. Without files that directory does not exist. No secret is in a variable. |
+| Limits | 60 s for each script; 512 KiB for the script and the files of one component. Every process that the script started is stopped when it ends. |
+
+When a script fails or takes too long, the task stops before any work, or the
+automations wait. The problem names the component, shows the end of the
+output (known secrets are masked) and says what to do:
+
+- **The script is newer than the image of the task:** refresh the
+  environment of the task, so that it gets the current image.
+- **Otherwise:** restore the previous version of the catalogue.
+
+> **Warning:** do not put a credential in `files/`. Every task that uses the
+> component can read it, and Narsor does not mask it. Use `secrets`.
 
 ### The image contract
 
@@ -321,8 +333,8 @@ $ narsor-cli task resume <task>
 ```
 
 The TUI and the web offer the same action as *Refresh environment*. After a
-publication they list the stopped tasks with an older image, other component
-secrets or other host files, and offer it for them. Use it also when you publish a new component or secret and want an
+publication they list the stopped tasks with an older image or other component
+secrets, and offer it for them. Use it also when you publish a new component or secret and want an
 existing task to get it.
 
 **What a refresh changes.** The control plane marks the task's pinned

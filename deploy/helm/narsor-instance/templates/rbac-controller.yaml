@@ -26,6 +26,12 @@ rules:
   - apiGroups: [""]
     resources: ["secrets"]
     verbs: ["create"]
+  # The files of the components in the catalogue. Kubernetes cannot limit
+  # these rights to a name prefix or a label: the controller itself touches
+  # only ConfigMaps named narsor-component-* that carry its labels.
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["list", "create", "delete"]
   # Diagnostics only (why a Pod does not start); never written.
   - apiGroups: [""]
     resources: ["events"]

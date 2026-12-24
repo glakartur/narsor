@@ -35,9 +35,11 @@
 //! - [`docker_fake`]: an in-memory Docker for tests.
 //! - [`image`]: the task images, their pulls and their garbage collection.
 //! - [`secrets`]: the controller's token store (KTD10).
+//! - [`component_copies`]: the files and `start` scripts of components.
 
 pub use narsor_docker::{docker, docker_fake};
 mod automation_worker;
+mod component_copies;
 pub mod image;
 pub mod secrets;
 
@@ -56,9 +58,7 @@ use narsor_controller_runtime::backend::{
     WorkloadPhase, WorkloadState,
 };
 use narsor_controller_runtime::LaunchSpecs;
-use narsor_model::domain::{
-    HomeSource, SecretGrant, TaskImage, TaskLaunchSpec, TaskRepositorySource,
-};
+use narsor_model::domain::{SecretGrant, TaskImage, TaskLaunchSpec, TaskRepositorySource};
 use narsor_protocol::controller::RuntimeKind;
 
 use super::backend::LocalBackendConfig;
@@ -67,6 +67,8 @@ use super::workload::{
     io_error, task_args, write_credential, ContainerRecord, ExitRecord, LastRunner, Look, Role,
     TaskRecord, WorkloadKind, WorkloadRecord, WorkloadStore, WORKLOAD_MARK_ENV,
 };
+use component_copies::ComponentCopies;
+pub(super) use component_copies::StartRecord;
 use docker::{
     ContainerEvent, ContainerState, DockerError, DockerTransport, Mount, RunRequest, UserIds,
 };
@@ -75,9 +77,6 @@ use secrets::{SecretError, SecretStore};
 
 /// Where the runner binary is mounted in a container.
 pub const RUNNER_IN_CONTAINER: &str = "/opt/narsor/bin/narsor-runner";
-
-/// Where the home sources are mounted in a container, one directory each.
-const HOME_SOURCES_IN_CONTAINER: &str = "/run/narsor/home";
 
 /// The label with the workload uid a container belongs to.
 pub const WORKLOAD_LABEL: &str = "io.narsor.workload";
@@ -126,9 +125,6 @@ pub struct ContainerMode {
     pub state_root: PathBuf,
     /// The host user and group the container runs as (KTD5).
     pub user: UserIds,
-    /// The controller user's HOME, which a leading `~` of a home source
-    /// stands for.
-    pub host_home: Option<PathBuf>,
     /// The configuration file the runner reads, mounted read-only.
     pub config_file: Option<PathBuf>,
     /// Extra arguments of every container runner (timing knobs, for
@@ -147,8 +143,6 @@ pub struct ContainerMode {
 struct ContainerInputs {
     /// Local workspace sources, mounted read-only.
     local_sources: Vec<PathBuf>,
-    /// The home sources: the host path, the mount point and the target.
-    home_sources: Vec<(PathBuf, String, String)>,
     /// The token store entries the task needs.
     secret_names: Vec<String>,
     /// The secrets a sealed task image of an older version (itself or its
@@ -173,14 +167,11 @@ pub(super) struct ContainerRunners {
     /// Held while the automation worker's container is created or removed:
     /// a removal waits for a creation nobody listens to any more.
     worker_changes: Arc<Mutex<()>>,
+    /// The files and `start` scripts of components.
+    components: ComponentCopies,
 }
 
 impl ContainerRunners {
-    /// [`protected_dirs`] of this controller.
-    fn protected(&self, mode: &ContainerMode) -> Vec<PathBuf> {
-        protected_dirs(mode, self.store.work_dir())
-    }
-
     /// Containers run as `config` says, recorded in `store`, started from
     /// the launch specs in `specs`; what a start learns of the daemon goes
     /// to `docker_check`.
@@ -191,6 +182,7 @@ impl ContainerRunners {
         docker_check: DockerCheck,
     ) -> Self {
         Self {
+            components: ComponentCopies::new(config.work.components_dir()),
             config,
             store,
             specs,
@@ -348,8 +340,9 @@ impl ContainerRunners {
         }
     }
 
-    /// Writes a container record and asks for the image `image` (see
-    /// [`Self::run_image`]). Never waits for a pull.
+    /// Writes a container record and the files of its components, and asks
+    /// for the image `image` (see [`Self::run_image`]). Never waits for a
+    /// pull.
     pub(super) fn create(
         &self,
         mode: &ContainerMode,
@@ -366,6 +359,9 @@ impl ContainerRunners {
             ImageState::Ready(id) => Some(id),
             ImageState::Failed(problem) => return Err(BackendError::rejected(problem)),
         };
+        let components = &launch.start.components;
+        let changes = self.components.lock();
+        self.components.create(&changes, components)?;
         let dir = self.store.prepare_workload_dir(task, Role::Work, launch)?;
         let uid = format!("narsor-local-{}", uuid::Uuid::new_v4().simple());
         let record = WorkloadRecord {
@@ -379,6 +375,8 @@ impl ContainerRunners {
                     image: image_id,
                     started_at_ms: None,
                     control_plane: launch.control_plane_url.clone(),
+                    start: StartRecord::new(launch.start.version.as_ref(), components),
+                    image_outdated: launch.start.image_outdated,
                     problem: None,
                 },
             },
@@ -388,6 +386,7 @@ impl ContainerRunners {
             let _ = fs::remove_dir_all(&dir);
             return Err(error);
         }
+        drop(changes);
         self.specs
             .insert(&task.task_id, launch.generation, launch.launch_spec.clone());
         Ok(WorkloadState {
@@ -646,14 +645,11 @@ impl ContainerRunners {
         for source in &inputs.local_sources {
             mounts.push(mount(source, true));
         }
-        for (host, target, to) in &inputs.home_sources {
-            mounts.push(Mount {
-                source: host.clone(),
-                target: target.into(),
-                read_only: true,
-            });
-            args.push("--home-source".into());
-            args.push(format!("{target}={to}").into());
+        let (components, component_args) = self.components.mounts(&container.start);
+        mounts.extend(components);
+        args.extend(component_args.into_iter().map(OsString::from));
+        if container.image_outdated {
+            args.push("--image-outdated".into());
         }
         if let Some(keys) = &self.config.ssh_host_keys {
             let ssh = keys
@@ -696,10 +692,6 @@ impl ContainerRunners {
     }
 }
 
-/// What a container of `spec` gets from the host, checked: the local
-/// workspace sources and the home sources (a leading `~` is the
-/// controller's HOME; each must exist), none of which may overlap a
-/// [`protected_dirs`] entry, and the secrets of the store it needs.
 /// Follows the managed containers' events for as long as `wake` is heard,
 /// following again after a pause whenever the stream ends.
 fn follow_managed_events(docker: &dyn DockerTransport, wake: &WakeSignal) {
@@ -744,6 +736,9 @@ fn is_managed(event: &ContainerEvent) -> bool {
         .is_some_and(|value| value == "true")
 }
 
+/// What a container of `spec` gets from the host, checked: the local
+/// workspace sources, none of which may overlap a [`protected_dirs`] entry,
+/// and the secrets of the store it needs.
 fn container_inputs(
     mode: &ContainerMode,
     spec: &TaskLaunchSpec,
@@ -772,32 +767,10 @@ fn container_inputs(
             local_sources.push(path);
         }
     }
-    let mut home_sources = Vec::new();
     let mut secret_names = BTreeSet::new();
     let mut secret_grants = Vec::new();
     let environment = spec.pinned_environment();
     let task_image = environment.and_then(|environment| environment.task_image.as_ref());
-    // The home sources of the published image's components, else those of a
-    // sealed definition of an older version.
-    let components: Vec<(&str, &[HomeSource])> = match environment {
-        Some(environment) if !environment.image_components.is_empty() => environment
-            .image_components
-            .iter()
-            .map(|component| (component.name.as_str(), &component.home[..]))
-            .collect(),
-        _ => task_image
-            .iter()
-            .flat_map(|image| &image.components)
-            .map(|component| (component.name.as_str(), &component.home[..]))
-            .collect(),
-    };
-    for (component, sources) in components {
-        for (index, source) in sources.iter().enumerate() {
-            let host = home_source(mode, &protected, component, source)?;
-            let target = format!("{HOME_SOURCES_IN_CONTAINER}/{component}-{index}");
-            home_sources.push((host, target, source.to.clone()));
-        }
-    }
     for secret in task_image.into_iter().flat_map(TaskImage::all_secrets) {
         secret_names.insert(secret.name.clone());
         secret_grants.push(
@@ -824,50 +797,9 @@ fn container_inputs(
     );
     Ok(ContainerInputs {
         local_sources,
-        home_sources,
         secret_names: secret_names.into_iter().collect(),
         secret_grants,
     })
-}
-
-/// The path on this host of the home source `source` of `component`; an
-/// error when it does not exist or may not reach a container.
-fn home_source(
-    mode: &ContainerMode,
-    protected: &[PathBuf],
-    component: &str,
-    source: &HomeSource,
-) -> Result<PathBuf, String> {
-    let host = expand_home(&source.from, mode.host_home.as_deref()).ok_or_else(|| {
-        format!(
-            "the home source '{}' of component '{component}' must be an absolute path \
-             or start with '~/' (with HOME set)",
-            source.from
-        )
-    })?;
-    if !host.exists() {
-        return Err(format!(
-            "the home source '{}' of component '{component}' does not exist on this \
-             host ({})",
-            source.from,
-            host.display()
-        ));
-    }
-    if let Some(protected) = overlapping(protected, &host) {
-        return Err(format!(
-            "the home source '{}' of component '{component}' overlaps Narsor's \
-             protected directory {}, so no container can get it",
-            source.from,
-            protected.display()
-        ));
-    }
-    if source.to.contains('=') {
-        return Err(format!(
-            "the home source target '{}' of component '{component}' must not contain '='",
-            source.to
-        ));
-    }
-    Ok(host)
 }
 
 /// The directories no host path mounted into a container may overlap: the
@@ -891,19 +823,6 @@ fn overlapping<'a>(protected: &'a [PathBuf], path: &Path) -> Option<&'a PathBuf>
     protected
         .iter()
         .find(|dir| resolved.starts_with(dir) || dir.starts_with(&resolved))
-}
-
-/// `from` with a leading `~` replaced by `home`; `None` when it is neither
-/// absolute nor `~`-prefixed, or `~` cannot be expanded.
-fn expand_home(from: &str, home: Option<&Path>) -> Option<PathBuf> {
-    if from == "~" {
-        return home.map(Path::to_path_buf);
-    }
-    if let Some(rest) = from.strip_prefix("~/") {
-        return home.map(|home| home.join(rest));
-    }
-    let path = PathBuf::from(from);
-    path.is_absolute().then_some(path)
 }
 
 /// The environment of a container (KTD7): the pass-through variables of

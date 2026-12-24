@@ -6,8 +6,8 @@
 //! needs a workflow. This module writes exactly that under a catalogue root
 //! and builds the resolver the control plane uses. The task image a
 //! controller runs comes from the record the owner published: here a file
-//! beside the catalogue ([`publish`]), which [`pinned`] hands to the
-//! controller's assembly as the controller would fetch it.
+//! beside the catalogue ([`publish`]). [`active`] is what the server answers a
+//! controller from both.
 
 #![allow(dead_code)]
 
@@ -15,8 +15,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use narsor_controller_runtime::environment::{
-    assemble, CatalogLayout, ControllerKind, EnvironmentConfig, EnvironmentProblem, ResourceLimits,
-    SecretLocator,
+    assemble, requested_profile, ControllerKind, EnvironmentConfig, EnvironmentProblem,
+    ResourceLimits, SecretLocator,
 };
 use narsor_engine::catalogue::LiveCatalogue;
 use narsor_engine::domain::{ResourceProfile, TaskLaunchSpec};
@@ -25,7 +25,9 @@ use narsor_engine::launch::{
     CatalogLaunchResolver, HarnessDefaults, OwnerDefaults, StaticHarnessDefaults,
 };
 use narsor_engine::workflows::WorkflowResolver;
-use narsor_protocol::controller::{ImageCapability, ImageUser, TaskImageRecord};
+use narsor_protocol::controller::{
+    ActiveRuntime, ImageCapability, ImageUser, PublishedTaskImage, TaskImageRecord,
+};
 
 /// Workflows seeded by [`seed_catalog`], all at version 1.
 pub const WORKFLOWS: [&str; 2] = ["implement-feature", "wf"];
@@ -172,13 +174,10 @@ pub fn seeded_resolver(root: &Path) -> Arc<dyn LaunchResolver> {
 /// The task Secret of [`kubernetes_environment`].
 pub const TASK_SECRET: &str = "narsor-task-secrets";
 
-/// What a Kubernetes controller assembles environments from, over the
-/// catalogue directory at `root`: default task resources of 1 CPU and
+/// What a Kubernetes controller assembles environments with: default task resources of 1 CPU and
 /// 2 GiB, at most 4 CPUs and 8 GiB, secrets in [`TASK_SECRET`].
-pub fn kubernetes_environment(root: &Path) -> EnvironmentConfig {
+pub fn kubernetes_environment() -> EnvironmentConfig {
     EnvironmentConfig {
-        catalog_dir: root.to_path_buf(),
-        catalog_layout: CatalogLayout::Tree,
         kind: ControllerKind::Images {
             resources: ResourceLimits {
                 default: ResourceProfile::new(1000, 2048),
@@ -190,30 +189,42 @@ pub fn kubernetes_environment(root: &Path) -> EnvironmentConfig {
     }
 }
 
-/// What a local controller assembles environments from, over the catalogue
-/// directory at `root`, allowing workspaces below `workspace_roots`.
-pub fn local_environment(root: &Path, workspace_roots: Vec<PathBuf>) -> EnvironmentConfig {
+/// What a local controller assembles environments with, allowing workspaces
+/// below `workspace_roots`.
+pub fn local_environment(workspace_roots: Vec<PathBuf>) -> EnvironmentConfig {
     EnvironmentConfig {
-        catalog_dir: root.to_path_buf(),
-        catalog_layout: CatalogLayout::Tree,
         kind: ControllerKind::Local { workspace_roots },
         secret_locator: SecretLocator::ByName,
     }
 }
 
+/// What the server answers the controller that assembles the environment of
+/// `spec` from the catalogue at `root`: the text of its profile and the
+/// record published for the catalogue.
+pub fn active(root: &Path, spec: &TaskLaunchSpec) -> ActiveRuntime {
+    ActiveRuntime {
+        profile: resolver(root)
+            .catalogue()
+            .profile_text(requested_profile(spec))
+            .expect("the profile file is readable"),
+        image: published(root).map(|record| PublishedTaskImage {
+            generation: 1,
+            published_at: chrono::Utc::now(),
+            record,
+        }),
+        ..ActiveRuntime::default()
+    }
+}
+
 /// `spec` with the environment the controller of `config` and `capability`
-/// assembles for it from the record published for its catalogue, as the
-/// control plane pins it.
+/// assembles for it from the catalogue at `root`, as the control plane pins
+/// it.
 pub fn pinned(
+    root: &Path,
     spec: &TaskLaunchSpec,
     config: &EnvironmentConfig,
     capability: &ImageCapability,
 ) -> Result<TaskLaunchSpec, EnvironmentProblem> {
-    assemble(
-        spec,
-        config,
-        capability,
-        published(&config.catalog_dir).as_ref(),
-    )
-    .map(|environment| spec.clone().with_environment(environment))
+    assemble(spec, config, capability, &active(root, spec))
+        .map(|environment| spec.clone().with_environment(environment))
 }

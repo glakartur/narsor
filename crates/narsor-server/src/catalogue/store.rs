@@ -132,6 +132,23 @@ impl CatalogueHandle for CatalogueStore {
         let active = self.read_state().active.clone();
         active.unwrap_or_else(|| self.unapproved.snapshot())
     }
+
+    fn superseded(&self) -> Vec<CatalogueSnapshot> {
+        let before: Vec<_> = {
+            let state = self.read_state();
+            let recent = state.history.iter().rev().take(KEPT_VERSIONS).skip(1);
+            recent.map(|record| record.id.clone()).collect()
+        };
+        before
+            .iter()
+            // A version whose files went away meanwhile is not kept any more.
+            .filter_map(|id| {
+                let manifest = self.manifest(id).ok()?;
+                let files = self.version_dir(id.number).join(FILES_DIR);
+                Some(CatalogueSnapshot::of_version(files, manifest))
+            })
+            .collect()
+    }
 }
 
 impl CatalogueStore {

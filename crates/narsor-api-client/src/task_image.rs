@@ -613,8 +613,8 @@ fn refresh_offered(task: &TaskSummary) -> bool {
 }
 
 /// The tasks of `tasks` that can refresh their environment now and are
-/// outdated: they run another image than `record`, or get other secrets or
-/// host files because of it ([`TaskImageAccess::is_outdated`]). Tasks without
+/// outdated: they run another image than `record`, or get other secrets
+/// because of it ([`TaskImageAccess::is_outdated`]). Tasks without
 /// an image are not listed.
 ///
 /// [`TaskImageAccess::is_outdated`]: narsor_protocol::controller::TaskImageAccess::is_outdated
@@ -1484,18 +1484,15 @@ mod tests {
         assert!(fx.controller.checks().is_empty());
     }
 
-    /// The access is compared besides the image: a secret or a host file
-    /// that the image no longer brings stays in an open task until its
-    /// refresh. The profile's own secrets do not count.
+    /// The access is compared besides the image: a secret that the image no
+    /// longer brings stays in an open task until its refresh. The profile's
+    /// own secrets do not count.
     #[test]
     fn refreshable_tasks_with_another_image_or_access_are_stale() {
         let secret = |name: &str| serde_json::json!({ "name": name, "env": "VARIABLE" });
-        let home = |from: &str| serde_json::json!({ "from": from, "to": ".config/glab" });
         let mut published = record(registry_image('a'), &[("glab", "1.53.0")]);
         published.components[0].secrets =
             serde_json::from_value(serde_json::json!([secret("gitlab")])).unwrap();
-        published.components[0].home =
-            serde_json::from_value(serde_json::json!([home("~/.glab")])).unwrap();
         let published = PublishedTaskImage {
             generation: 2,
             published_at: chrono::Utc::now(),
@@ -1503,7 +1500,6 @@ mod tests {
         };
         let current = published.record.image.as_str().unwrap().to_string();
         let old = "registry.example/team/narsor-task-image@sha256:old";
-        let glab = home("~/.glab");
         for (case, image, access, refreshable, stale) in [
             ("another image", Some(old), None, true, true),
             ("another image, running", Some(old), None, false, false),
@@ -1512,7 +1508,7 @@ mod tests {
             (
                 "the same access",
                 Some(&*current),
-                Some(serde_json::json!({ "secrets": [secret("gitlab")], "home": [glab] })),
+                Some(serde_json::json!({ "secrets": [secret("gitlab")] })),
                 true,
                 false,
             ),
@@ -1520,7 +1516,7 @@ mod tests {
                 "secrets of the profile, one also of a component",
                 Some(&*current),
                 Some(serde_json::json!({
-                    "other_secrets": [secret("gitlab"), secret("mine")], "home": [glab],
+                    "other_secrets": [secret("gitlab"), secret("mine")],
                 })),
                 true,
                 false,
@@ -1529,7 +1525,7 @@ mod tests {
                 "a removed secret",
                 Some(&*current),
                 Some(serde_json::json!({
-                    "secrets": [secret("gitlab"), secret("jira")], "home": [glab],
+                    "secrets": [secret("gitlab"), secret("jira")],
                 })),
                 true,
                 true,
@@ -1537,16 +1533,7 @@ mod tests {
             (
                 "a new secret",
                 Some(&*current),
-                Some(serde_json::json!({ "home": [glab] })),
-                true,
-                true,
-            ),
-            (
-                "another host file",
-                Some(&*current),
-                Some(serde_json::json!({
-                    "secrets": [secret("gitlab")], "home": [home("~/.other")],
-                })),
+                Some(serde_json::json!({})),
                 true,
                 true,
             ),

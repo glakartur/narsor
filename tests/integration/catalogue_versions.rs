@@ -10,7 +10,9 @@ use std::time::Duration;
 
 use narsor_api_client::api::{ApiClient, CatalogueWriteError, ClientError, TokenSource};
 use narsor_catalog::digest::sha256_hex;
+use narsor_controller_client::client::ControllerClient;
 use narsor_controller_runtime::backend::WorkerSpec;
+use narsor_controller_runtime::component_start::ComponentCopy;
 use narsor_engine::auth::{pop, ControllerCredential, ControllerKey};
 use narsor_engine::catalogue::{CatalogueHandle, CatalogueSnapshot, LiveCatalogue};
 use narsor_engine::controller_protocol::{
@@ -24,13 +26,14 @@ use narsor_engine::orchestration::{
 use narsor_engine::persistence::ServerStatePaths;
 use narsor_engine::workflows::WorkflowResolver;
 use narsor_protocol::controller::{
-    AutomationWorkerReport, CatalogueCommitRequest, CatalogueContent, CatalogueFile,
-    CatalogueFileBytes, CatalogueProblem, CatalogueRefusal, CatalogueVersionId,
+    ActiveRuntimeQuery, AutomationWorkerReport, CatalogueCommitRequest, CatalogueContent,
+    CatalogueFile, CatalogueFileBytes, CatalogueProblem, CatalogueRefusal, CatalogueVersionId,
     CreateEnrollmentRequest, CreateTaskRequest, HeartbeatRequest, HeartbeatResponse,
     ImageCapability, ImageUser, LaunchRequest, ObserverWorkerCredentialRequest,
     RunnerCredentialRequest, RuntimeKind, TaskImageBase, TaskImageRecord, TaskImageReference,
     CATALOGUE_INVALID_CODE, CATALOGUE_NOT_CURRENT_CODE, CATALOGUE_NO_PREVIOUS_CODE,
-    CATALOGUE_TOO_LARGE_CODE, MAX_CATALOGUE_COMMIT_BODY, TASK_IMAGE_RECORD_VERSION,
+    CATALOGUE_TOO_LARGE_CODE, COMPONENT_FILE_GONE_CODE, MAX_CATALOGUE_COMMIT_BODY,
+    TASK_IMAGE_RECORD_VERSION,
 };
 use narsor_server::api::{start_with_services, ApiHandle, ApiServices};
 use narsor_server::catalogue::{
@@ -816,7 +819,25 @@ fn approve_automations(store: &CatalogueStore, automations: Automations) {
         let note = automations.note.to_string();
         files.push(("runtime/components/notes/files/AGENTS.md", note));
     }
-    let mut content = content(automations.workflow);
+    let mut record = image(automations.image);
+    record.components = serde_json::from_value(serde_json::json!([{
+        "name": "notes",
+        "script_hash": format!("sha256:{}", "c".repeat(64)),
+        "secrets": [{ "name": "gitlab-token", "env": "GITLAB_TOKEN" }],
+    }]))
+    .unwrap();
+    approve_files(store, files, (RuntimeKind::Automation, record));
+}
+
+/// Activates the catalogue of `files`, with the image `record` for its
+/// runtime next to that of the tasks.
+fn approve_files(
+    store: &CatalogueStore,
+    files: Vec<(&'static str, String)>,
+    (kind, record): (RuntimeKind, TaskImageRecord),
+) {
+    let mut content = content(1);
+    content.files.clear();
     let staged = store.stage().unwrap();
     for (path, text) in files {
         staged.add_file(path, text.as_bytes(), false).unwrap();
@@ -826,14 +847,7 @@ fn approve_automations(store: &CatalogueStore, automations: Automations) {
         };
         content.files.insert(path.to_string(), file);
     }
-    let mut record = image(automations.image);
-    record.components = serde_json::from_value(serde_json::json!([{
-        "name": "notes",
-        "script_hash": format!("sha256:{}", "c".repeat(64)),
-        "secrets": [{ "name": "gitlab-token", "env": "GITLAB_TOKEN" }],
-    }]))
-    .unwrap();
-    content.images.insert(RuntimeKind::Automation, record);
+    content.images.insert(kind, record);
     let active = store.status().active_id().cloned();
     let verified = staged.verify(content).unwrap();
     store.commit(active.as_ref(), verified).unwrap();
@@ -941,13 +955,7 @@ async fn a_controller_and_the_server_name_a_definition_the_same() {
     let store = server.open();
     let service = Arc::new(server.service(store.clone()));
     let controller = enrolled(&service);
-    // Without files and a `start` script, which this controller does not run.
-    let plain = Automations {
-        start: "",
-        note: "",
-        ..AUTOMATIONS
-    };
-    approve_automations(&store, plain);
+    approve_automations(&store, AUTOMATIONS);
 
     let wanted = heartbeat(&service, &controller).automation_worker.unwrap();
     let identity = WorkerSpec::of(&wanted).unwrap().identity;
@@ -956,4 +964,134 @@ async fn a_controller_and_the_server_name_a_definition_the_same() {
     let credential = worker(&service, &controller, Some(identity));
     service.observer_pass();
     assert!(gets_a_run(&service, &credential).await);
+}
+
+/// Activates a catalogue in which the image of the tasks stays the same and
+/// the component `notes` brings `note`, and the default profile has `profile`.
+fn approve_notes(store: &CatalogueStore, note: &str, profile: &str) {
+    let mut files = files(1);
+    files.retain(|(path, _)| *path != "runtime/runtime-runner.yaml");
+    files.extend([
+        (
+            "runtime/runtime-runner.yaml",
+            "base: debian:trixie-slim\ncomponents: [notes]\n".to_string(),
+        ),
+        (
+            "runtime/components/notes/component.yaml",
+            "start: { inline: cp -r . ~ }\n".to_string(),
+        ),
+        ("runtime/components/notes/files/AGENTS.md", note.to_string()),
+        ("profiles/default.yaml", profile.to_string()),
+    ]);
+    let mut record = image(1);
+    record.components = serde_json::from_value(serde_json::json!([{
+        "name": "notes",
+        "script_hash": format!("sha256:{}", "c".repeat(64)),
+    }]))
+    .unwrap();
+    approve_files(store, files, (RuntimeKind::Runner, record));
+}
+
+/// AE13, KTD8: one answer has the profile, the image and the component files
+/// of the active version. A changed `AGENTS.md` reaches the next start with
+/// the same image. The files of the version before stay for a start that is
+/// under way; those of an older one are gone.
+#[tokio::test]
+async fn a_controller_gets_the_profile_image_and_component_files_of_the_active_version() {
+    let server = Server::new();
+    let api = Api::start(&server).await;
+    let key = ControllerKey::generate();
+    let controller = enroll(&api.service, &key);
+    let client = ControllerClient::new(
+        format!("http://{}", api.http.addr()),
+        ControllerCredential::new(controller.controller_id, key).expose(),
+    );
+    let query = ActiveRuntimeQuery {
+        profile: Some("default".into()),
+    };
+    let mut answers = Vec::new();
+
+    for (number, note) in ["old rules", "new rules", "newest rules"]
+        .iter()
+        .enumerate()
+    {
+        let profile = format!("version: {}\n", number + 1);
+        approve_notes(&api.store, note, &profile);
+        let active = client.active_runtime(&query).await.unwrap();
+
+        assert_eq!(active.version.as_ref(), api.store.status().active_id());
+        assert_eq!(active.profile, Some(profile));
+        let manifest = active.start[&RuntimeKind::Runner][0].clone();
+        let file = &manifest.files["AGENTS.md"];
+        let mut content = std::collections::HashMap::new();
+        for sha256 in [&file.sha256, manifest.script.as_ref().unwrap()] {
+            let bytes = client.component_file(sha256).await.unwrap();
+            content.insert(sha256.clone(), Arc::from(&bytes[..]));
+        }
+        let copy = ComponentCopy::new(manifest.clone(), &content).unwrap();
+        let files: Vec<_> = copy.files().collect();
+        assert_eq!(files, [("AGENTS.md", false, note.as_bytes())]);
+        answers.push((active, file.sha256.clone()));
+    }
+
+    let image = |answer: usize| answers[answer].0.image.as_ref().unwrap().record.clone();
+    assert_eq!(image(0), image(2), "no image was built");
+    let previous = client.component_file(&answers[1].1).await.unwrap();
+    assert_eq!(previous, "new rules");
+    // A workflow is a file of the catalogue, but not of a component.
+    let workflow = sha256_hex(workflow(1).as_bytes());
+    for sha256 in [&answers[0].1, &workflow] {
+        let gone = client.component_file(sha256).await.unwrap_err();
+        assert!(
+            matches!(&gone, narsor_shared::api_error::ClientError::Refused { code, .. }
+                if code == COMPONENT_FILE_GONE_CODE),
+            "{gone:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn only_a_controller_reads_the_active_runtime_and_the_component_files() {
+    let server = Server::new();
+    let api = Api::start(&server).await;
+    let service = &api.service;
+    approve_notes(&api.store, "rules", "version: 1\n");
+    service.observer_pass();
+    let run = service.claim_observer_run().unwrap().expect("a due run");
+    let worker = service.issue_observer_worker_key().expect("a worker key");
+    let key = ControllerKey::generate();
+    let controller = enroll(service, &key);
+    let runner = runner_credential(service, &controller);
+    let controller = ControllerCredential::new(controller.controller_id, key);
+    let file = format!("/controller/v1/component-files/{}", sha256_hex(b"rules"));
+
+    for path in ["/controller/v1/runtime", file.as_str()] {
+        for (name, authorization, status) in [
+            (
+                "controller",
+                controller.authorization("GET", path, b""),
+                200,
+            ),
+            ("runner", format!("Bearer {runner}"), 401),
+            (
+                "observer worker",
+                format!("Bearer {}", worker.expose()),
+                401,
+            ),
+            (
+                "observer run",
+                format!("Bearer {}", run.token.expose()),
+                401,
+            ),
+            ("owner", format!("Bearer {}", api.http.token()), 401),
+        ] {
+            let answer = reqwest::Client::new()
+                .get(format!("http://{}{path}", api.http.addr()))
+                .header("Authorization", authorization)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(answer.status(), status, "{name}: {path}");
+        }
+    }
 }

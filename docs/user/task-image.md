@@ -79,10 +79,6 @@ of this runtime, then the setting `client.image.registry`. The image is
 When the admission policy of your cluster allows images only from some
 registries, use one of them: Narsor has no registry allowlist.
 
-A component with `home` copies host files into HOME. Only a
-local Docker-mode controller on your own Docker daemon accepts it. A build
-for a registry target refuses it before the push.
-
 ## Changes without an image build
 
 A build keeps the published image when nothing in the image changes: the
@@ -90,8 +86,7 @@ same base, task user, install and version scripts, versions and order. Then
 it only publishes a new record. Such changes are:
 
 - a component that has only secrets is added or removed;
-- the `secrets` of a component change;
-- the `home` of a component changes.
+- the `secrets` of a component change.
 
 The change still needs a publication, with the same command or button. It
 needs no `docker` on your computer. When Docker is not available and the
@@ -192,11 +187,11 @@ The options and exit codes of the commands are in
 | Published | What happens |
 | --- | --- |
 | `runtime-runner` | New tasks run on the new image. Tasks that waited for an image start. The automation worker is not touched. |
-| `runtime-automation` | The controller replaces the automation worker, also when only secrets or host files changed. A script that runs at that moment is lost. This is not a failure (see [Runs lost with their worker](automations.md#8-states-failures-and-changes)). No task changes. |
+| `runtime-automation` | The controller replaces the automation worker, also when only the secrets, the files or the `start` scripts of its components changed. A script that runs at that moment is lost. This is not a failure (see [Runs lost with their worker](automations.md#8-states-failures-and-changes)). No task changes. |
 
 - A running task keeps its image and its secrets. A stopped task keeps them
   until you refresh its environment. The CLI lists the stopped tasks that
-  have an older image, or other component secrets or host files than the
+  have an older image, or other component secrets than the
   published ones, with their `narsor-cli task refresh-env` commands. The TUI
   and the web offer **Refresh environment** for them (see
   [Refresh the environment of a task](local-docker.md#refresh-the-environment-of-a-task)).
@@ -237,8 +232,7 @@ it uses it. A task stops at its start with a problem when:
 | --- | --- |
 | The published image is a local image of another Docker daemon (or a Kubernetes controller gets a local image) | Build again with `narsor-cli image build --runtime runner --push <PREFIX>`. |
 | The image was built for another task user than the controller runs | Build again with `narsor-cli image build --runtime runner`: the build takes the user from the controller. |
-| A component has `home`, and the controller runs on Kubernetes | Install the files in the image, or deliver them as a secret file. |
-| A `home` source of the record is not in the `runtime-runner` definition of the local controller's computer | Publish an image built from that definition, then run `narsor-cli task refresh-env <task>`. |
+| The `start` script of a component failed (`component '<name>': …`) | The problem shows the end of its output. When it says that the script is newer than the image of the task, run `narsor-cli task refresh-env <task>`. Otherwise restore the previous version of the catalogue, or correct the script (see [The start script and its files](local-docker.md#the-start-script-and-its-files)). |
 | The local image of the record is not in the Docker daemon any more | Build and publish again, then run `narsor-cli task refresh-env <task>`. |
 | The profile of the task names `tools` | Add each tool as a component of `runtime-runner`, and delete `tools` from the profile. |
 

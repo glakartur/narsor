@@ -4,20 +4,12 @@
 //! {catalog}/profiles/{id}.yaml   -- one user profile per file
 //! ```
 //!
-//! A Kubernetes controller reads the same files from the `narsor-catalog`
-//! ConfigMap, mounted read-only, whose keys are flat
-//! ([`CatalogLayout::Flat`]):
-//!
-//! ```text
-//! {dir}/profile-{id}.yaml  -- one user profile per key
-//! ```
-//!
-//! The task image and its secrets come from the record the owner published,
-//! not from the runtime files in `runtime/`.
+//! Only the server reads the files. A controller gets the text of a profile
+//! ([`CatalogReader::profile_text`]) from it, together with the image of the
+//! same catalogue version.
 //!
 //! One file per entry, the file name is the identifier. Nothing is cached:
-//! every lookup reads the file, so a change made by the operator applies to
-//! the next environment assembled, never to one already pinned (R18).
+//! every lookup reads the file.
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -53,50 +45,33 @@ pub enum CatalogReadError {
     },
 }
 
-/// How the files of a catalogue root are laid out.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum CatalogLayout {
-    /// The catalogue directory: `profiles/{id}.yaml`.
-    #[default]
-    Tree,
-    /// The keys of a ConfigMap mounted as one directory:
-    /// `profile-{id}.yaml`.
-    Flat,
-}
-
 /// Reads the profiles under one catalogue root.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CatalogReader {
     paths: CatalogPaths,
-    layout: CatalogLayout,
 }
 
 impl CatalogReader {
     /// The catalogue under `root`. Nothing is read here.
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self::with_layout(root, CatalogLayout::Tree)
-    }
-
-    /// The catalogue under `root`, laid out as `layout`.
-    pub fn with_layout(root: impl Into<PathBuf>, layout: CatalogLayout) -> Self {
         Self {
             paths: CatalogPaths::new(root),
-            layout,
         }
     }
 
     /// The profile `id`, or `None` when none is defined.
     pub fn profile(&self, id: &str) -> Result<Option<ProfileRecord>, CatalogReadError> {
-        let record = match self.layout {
-            CatalogLayout::Tree => read_entry::<ProfileRecord>(&self.paths.profiles_dir(), id)?,
-            CatalogLayout::Flat => {
-                read_entry::<ProfileRecord>(self.paths.root(), &format!("profile-{id}"))?
-            }
-        };
+        let record = read_entry::<ProfileRecord>(&self.paths.profiles_dir(), id)?;
         Ok(record.map(|mut record| {
             record.id = id.to_string();
             record
         }))
+    }
+
+    /// The text of the file of the profile `id`, not checked; `None` when
+    /// none is defined.
+    pub fn profile_text(&self, id: &str) -> Result<Option<String>, CatalogReadError> {
+        find_entry(&self.paths.profiles_dir(), id, read_text)
     }
 }
 
@@ -106,28 +81,40 @@ pub fn read_entry<T: DeserializeOwned>(
     dir: &Path,
     id: &str,
 ) -> Result<Option<T>, CatalogReadError> {
+    find_entry(dir, id, read_file)
+}
+
+fn find_entry<T>(
+    dir: &Path,
+    id: &str,
+    read: impl Fn(&Path) -> Result<Option<T>, CatalogReadError>,
+) -> Result<Option<T>, CatalogReadError> {
     if !is_reference_name(id) {
         return Ok(None);
     }
     for extension in EXTENSIONS {
-        if let Some(entry) = read_file(&dir.join(format!("{id}.{extension}")))? {
+        if let Some(entry) = read(&dir.join(format!("{id}.{extension}")))? {
             return Ok(Some(entry));
         }
     }
     Ok(None)
 }
 
+fn read_text(path: &Path) -> Result<Option<String>, CatalogReadError> {
+    match std::fs::read_to_string(path) {
+        Ok(contents) => Ok(Some(contents)),
+        Err(source) if source.kind() == ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(CatalogReadError::Storage {
+            path: path.to_path_buf(),
+            source,
+        }),
+    }
+}
+
 /// Reads one YAML file; `None` when it does not exist.
 pub fn read_file<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, CatalogReadError> {
-    let contents = match std::fs::read_to_string(path) {
-        Ok(contents) => contents,
-        Err(source) if source.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(source) => {
-            return Err(CatalogReadError::Storage {
-                path: path.to_path_buf(),
-                source,
-            })
-        }
+    let Some(contents) = read_text(path)? else {
+        return Ok(None);
     };
     serde_yaml::from_str(&contents)
         .map(Some)

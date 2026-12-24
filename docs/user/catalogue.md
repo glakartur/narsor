@@ -24,19 +24,18 @@ A server has exactly one controller (`server.controller`, see
   a digest. It also fetches the registered
   [catalog sets](#catalog-sets) into `{catalog}/sets/` and reads their items
   as it reads the local ones.
-* **The controller** reads the profiles. At the first start of a task it
-  assembles the task's **environment** from them, from the task image that
-  the owner published (with its tools and secrets) and from its own runtime
+* **The controller** reads no catalogue. At the first start of a task it asks
+  the server for the profile and the task image that the owner published
+  (with its tools and secrets), both of the active version of the catalogue,
+  and assembles the task's **environment** from them and from its own runtime
   bundle. It seals the environment with its own digest and reports it to
   the server. The
   server stores this pinned environment and does not interpret it. Later
   starts use the same environment.
 
-The controller reads its own copy of the catalogue: the local controller
-that a server starts reads the server's catalogue directory (or
-`controller.local.catalog`); the Kubernetes controller reads the ConfigMap
-`narsor-catalog`, mounted read-only at `catalog_dir` of its `backend.yaml`
-(default `/etc/narsor/catalog`).
+The files and `start` scripts of the components are not part of the
+environment: every start of a task gets those of the active version (see
+[The start script and its files](local-docker.md#the-start-script-and-its-files)).
 
 Because the controller assembles the environment, a problem with it (an
 image without a digest, a missing secret, an unknown profile) does not
@@ -61,7 +60,7 @@ flowchart LR
     create(["task create"]) --> def["task definition<br/>sealed by the server"]
     wf -- "read at creation" --> def
     def --> ctl["controller<br/>first start"]
-    pr & pub -- "read at the first start" --> ctl
+    pr & pub -- "given by the server<br/>at the first start" --> ctl
     ctl --> env["environment<br/>sealed by the controller,<br/>pinned by the server"]
     refresh(["task refresh-env"]) -. "assemble again<br/>at the next start" .-> ctl
     def & env --> run["runner<br/>verifies both digests"]
@@ -80,8 +79,8 @@ flowchart LR
 | --- | --- | --- |
 | Workflows | `{catalog}/workflows/{name}.yaml` | the server, at creation |
 | Repositories | `{catalog}/repositories/{id}.yaml` | the server, at creation |
-| Profiles | `{catalog}/profiles/{id}.yaml` | the controller, at the first start |
-| The two runtimes (images of tasks and of automation scripts): the definitions | `{catalog}/runtime/runtime-runner.yaml`, `{catalog}/runtime/runtime-automation.yaml` and `{catalog}/runtime/components/{name}/` on your computer | the clients, when they check and build (see [The runtime images](task-image.md)); a local controller, only to confirm [host files](local-docker.md#host-files) |
+| Profiles | `{catalog}/profiles/{id}.yaml` | the server, which gives the profile to the controller at the first start |
+| The two runtimes (images of tasks and of automation scripts): the definitions | `{catalog}/runtime/runtime-runner.yaml`, `{catalog}/runtime/runtime-automation.yaml` and `{catalog}/runtime/components/{name}/` on your computer | the clients, when they check and build (see [The runtime images](task-image.md)) |
 | The two runtimes: what runs | one published record for each on the server | the controller: `runtime-runner` at the first start of a task, `runtime-automation` for the automation worker |
 | Runtime bundle | not in the catalogue: `NARSOR_RUNTIME_BUNDLE` of the Kubernetes controller, set from the Narsor release; a local controller mounts the runner of its host | the controller, at the first start |
 | Default profile | setting `server.defaults.profile` (default `default`) | the server, at creation |
@@ -172,16 +171,10 @@ chart's init container (`deploy/helm/narsor-instance/files/catalog-init.sh`)
 at every start of the Pod. The chart seeds the ConfigMap once; after that it
 belongs to the user, and no upgrade replaces it. Edit it with `kubectl`.
 
-The two readers see an edit at different times:
-
-* **The server** reads its copy, made at the start of its Pod. Apply an
-  edit of a workflow, an automation or a queue with
-  `kubectl rollout restart deploy/narsor-server`.
-* **The Kubernetes controller** mounts the ConfigMap read-only at
-  `catalog_dir` (default `/etc/narsor/catalog`) and reads the
-  `profile-{id}.yaml` keys directly, with no cache. The kubelet updates
-  the mounted files after a short delay, so an edit reaches the next
-  environment the controller assembles without a restart.
+The server reads its copy, made at the start of its Pod. Apply an edit of
+any key, a profile included, with
+`kubectl rollout restart deploy/narsor-server`. The controller does not read
+the ConfigMap: it gets the profile from the server.
 
 A ConfigMap key cannot hold `/`, so the key names the target file:
 
@@ -269,8 +262,7 @@ Rules:
   responsibility.
 * An external local controller of a network server (see
   [An external local controller](../operations/server.md#an-external-local-controller))
-  uses only the secrets in its own token store, and only the profiles in
-  its own catalogue.
+  uses only the secrets in its own token store.
 
 ### Secrets of automations
 
@@ -311,11 +303,6 @@ your private network and this machine.
 
 git reads the text as written: the scheme is case-sensitive (`HTTPS://` is
 refused), and `https:host/x` is the short SSH form to the host `https`.
-
-On a local controller that serves a server on another machine, a task
-clones a repository only after you approve its address, unless you trust
-that server (see
-[Repository addresses](../operations/server.md#repository-addresses)).
 
 ### Git secrets
 
@@ -387,9 +374,9 @@ why it changed; the next connection then records the new key.
 | Git runs on | Recorded in | Forget a key |
 | --- | --- | --- |
 | The server, for a set fetch and for the branch list of a set repository | `{state}/narsor-server/catalog-sets/known_hosts`; on Kubernetes on the server volume | `narsor-cli catalog-set forget-host-key <host>` (owner) |
-| A task of a local controller in the Docker work mode, or of a local controller that serves a server on another machine | `{state_root}/narsor-controller-local/ssh/known_hosts` on the controller's computer | `narsor-cli ssh-host-key forget <host>` on that computer |
+| A task of a local controller in the Docker work mode | `{state_root}/narsor-controller-local/ssh/known_hosts` on the controller's computer | `narsor-cli ssh-host-key forget <host>` on that computer |
 | A task of a Kubernetes controller | `/var/lib/narsor-controller/ssh/known_hosts` on the controller's state volume `narsor-controller-state` | `kubectl -n <namespace> exec deploy/narsor-controller -- narsor-controller kubernetes ssh-host-key forget <host>` |
-| A task of a local controller in the process work mode that serves the server of its own machine | your own SSH setup: `~/.ssh/known_hosts`, your SSH config and agent | your own `ssh-keygen -R <host>` |
+| A task of a local controller in the process work mode | your own SSH setup: `~/.ssh/known_hosts`, your SSH config and agent | your own `ssh-keygen -R <host>` |
 
 `<host>` is the host as the problem names it: `git.example.com`, or
 `'[git.example.com]:2222'` for a port other than 22.
@@ -614,7 +601,6 @@ components:
 | Rule | Why |
 | --- | --- |
 | The folder must have a `component.yaml`. Without it, the check and the build stop with an error that names the set. | The set says how the component is installed and which secrets it needs. |
-| `home` is refused. | A set may not copy files of your computer. |
 | A new secret, or a new variable or file for it, needs your consent. | A set may not ask for a value without your knowledge. |
 
 Only a manual check gives the consent, and accepts a changed `version` script:
@@ -623,7 +609,6 @@ automatic check only warns (see
 [Changes of catalog sets](task-image.md#changes-of-catalog-sets)).
 
 The component is read from `{catalog}/sets/team/components/glab/` of the
-catalogue on your computer (`controller.local.catalog`, else
-`server.catalog`), when a client checks or builds the image. Only a local
+catalogue on your computer (`server.catalog`), when a client checks or builds the image. Only a local
 server writes copies of the sets there: on a computer without a local
 server that fetches the set, the component is not found.

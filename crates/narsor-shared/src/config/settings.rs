@@ -312,10 +312,11 @@ pub const REMOVED_FLAT_KEYS: [&str; 3] =
 
 /// Keys of the tree that were removed: ignored, never refused. Those of
 /// [`REPLACED_KEYS`] also give a startup warning.
-pub const REMOVED_KEYS: [&str; 3] = [
+pub const REMOVED_KEYS: [&str; 4] = [
     "server.defaults.backend",
     "server.bootstrap_enrollment.backend",
     "controller.local.docker.update_interval",
+    "controller.local.catalog",
 ];
 
 /// Removed keys of the tree that another setting replaces, with that
@@ -491,12 +492,6 @@ pub enum SettingKey {
     /// Host directories a task of this local controller may use as its
     /// workspace; not set: `server.local_workspace_roots`.
     LocalControllerWorkspaceRoots,
-    /// The catalogue this local controller reads `profiles/` from when it
-    /// assembles a task's environment, and `runtime/runtime-runner.yaml` and
-    /// `runtime/runtime-automation.yaml` when it confirms the host files of
-    /// tasks and of automation scripts; empty: the catalogue of the server
-    /// that starts it (`server.catalog`).
-    LocalControllerCatalog,
     /// What a local controller serving a control plane beyond this machine
     /// does with a repository address that server sends: `approve` (a new
     /// address waits for an approval on this computer) or `trust` (every
@@ -540,7 +535,7 @@ pub enum SettingKey {
 impl SettingKey {
     /// Every setting, in the order `config show` prints them: grouped by
     /// section, in the order of [`Section::ALL`].
-    pub const ALL: [SettingKey; 61] = [
+    pub const ALL: [SettingKey; 60] = [
         SettingKey::GlobalRoot,
         SettingKey::LogLevel,
         SettingKey::CatalogDir,
@@ -589,7 +584,6 @@ impl SettingKey {
         SettingKey::LocalEngine,
         SettingKey::LocalInsecureProcessMode,
         SettingKey::LocalControllerWorkspaceRoots,
-        SettingKey::LocalControllerCatalog,
         SettingKey::LocalRemoteRepositories,
         SettingKey::AgentArgs,
         SettingKey::ConductorModel,
@@ -666,7 +660,6 @@ impl SettingKey {
             SettingKey::LocalEngine => "controller.local.engine",
             SettingKey::LocalInsecureProcessMode => "controller.local.insecure_process_mode",
             SettingKey::LocalControllerWorkspaceRoots => "controller.local.workspace_roots",
-            SettingKey::LocalControllerCatalog => "controller.local.catalog",
             SettingKey::LocalRemoteRepositories => "controller.local.remote_repositories",
             SettingKey::AgentArgs => "runner.agent_args",
             SettingKey::ConductorModel => "runner.conductor.model",
@@ -707,7 +700,6 @@ impl SettingKey {
             | SettingKey::LocalEngine
             | SettingKey::LocalInsecureProcessMode
             | SettingKey::LocalControllerWorkspaceRoots
-            | SettingKey::LocalControllerCatalog
             | SettingKey::LocalRemoteRepositories
             | SettingKey::SlotReleaseGrace
             | SettingKey::SlotReleaseReadExtension
@@ -846,7 +838,6 @@ impl SettingKey {
             | SettingKey::LocalEngine
             | SettingKey::LocalInsecureProcessMode
             | SettingKey::LocalControllerWorkspaceRoots
-            | SettingKey::LocalControllerCatalog
             | SettingKey::LocalRemoteRepositories
             | SettingKey::AgentArgs
             | SettingKey::ConductorModel
@@ -944,7 +935,6 @@ impl SettingKey {
             | SettingKey::CorsAllowedOrigins
             | SettingKey::LocalWorkspaceRoots
             | SettingKey::LocalControllerWorkspaceRoots
-            | SettingKey::LocalControllerCatalog
             | SettingKey::LocalCodexHome
             | SettingKey::LocalClaudeConfigDir
             | SettingKey::LocalClaudeProfileSource

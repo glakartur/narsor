@@ -6673,7 +6673,6 @@ fn environment_with_task_image(
             install: Some("apt-get install -y glab\n".to_string()),
             version: None,
             secrets: Vec::new(),
-            home: Vec::new(),
         }],
         secrets: Vec::new(),
     });

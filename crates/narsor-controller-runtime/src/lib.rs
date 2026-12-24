@@ -3,6 +3,7 @@
 
 mod automation_worker;
 pub mod backend;
+pub mod component_start;
 pub mod controller;
 pub mod environment;
 pub mod launch_specs;

@@ -15,10 +15,10 @@
 //! and nothing counts as a failure, while
 //!
 //! 1. `runtime-automation` is not published;
-//! 2. the worker is too old to say whether it has the secrets and host files
-//!    the runtime declares: its claim has no body;
+//! 2. the worker is too old to say whether it has the secrets the runtime
+//!    declares: its claim has no body;
 //! 3. the worker says that a secret has no value or that it cannot prepare
-//!    HOME.
+//!    its environment, the `start` scripts of the components included.
 //!
 //! A claim is decided from its own body. The queue views, the schedule and
 //! the sleep verdict use the last claim of the current worker
@@ -43,7 +43,7 @@ use narsor_protocol::display::without_unsafe_chars;
 
 use crate::catalogue::CatalogueSnapshot;
 use crate::controller_protocol::credentials::{BearerToken, ControllerRecord};
-use crate::controller_protocol::error::ProtocolResult;
+use crate::controller_protocol::error::{ProtocolError, ProtocolResult};
 use crate::controller_protocol::service::ProtocolService;
 use crate::domain::is_reference_name;
 
@@ -54,7 +54,7 @@ pub(crate) const AUTOMATION_RUNTIME_MISSING: &str =
 
 /// Why scripts wait for a worker that does not say what it has.
 const WORKER_TOO_OLD: &str = "the automation worker is older than this server and cannot get the \
-     secrets and host files of runtime-automation: automation scripts wait. Update the controller \
+     secrets of runtime-automation: automation scripts wait. Update the controller \
      to the version of the server";
 
 /// The Kubernetes Secret with the values of the automations' secrets.
@@ -74,8 +74,8 @@ const WORKER_OF_OTHER_DEFINITION: &str = "the automation worker does not run fro
      controller has replaced it";
 
 /// Longest problem of the worker kept from a controller's report, in
-/// characters.
-const MAX_WORKER_PROBLEM: usize = 500;
+/// characters. The end of the output of a `start` script must fit.
+const MAX_WORKER_PROBLEM: usize = 1500;
 
 /// Who runs the automation worker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -290,12 +290,18 @@ impl ProtocolService {
         {
             return Ok(None);
         }
-        Ok(self
-            .image_record(&self.catalogue(), RuntimeKind::Automation)?
-            .map(|published| WantedAutomationWorker {
-                components: AutomationWorkerComponent::of_record(&published.record),
-                image: published.record.image,
-            }))
+        let catalogue = self.catalogue();
+        let Some(published) = self.image_record(&catalogue, RuntimeKind::Automation)? else {
+            return Ok(None);
+        };
+        Ok(Some(WantedAutomationWorker {
+            components: AutomationWorkerComponent::of_record(&published.record),
+            image: published.record.image,
+            start: catalogue
+                .start_manifests(RuntimeKind::Automation)
+                .map_err(|error| ProtocolError::Internal(error.to_string()))?,
+            version: catalogue.version().map(|version| version.id().clone()),
+        }))
     }
 
     /// Why no automation script may run now; `None` when scripts may run.
@@ -462,9 +468,7 @@ fn hold_of_worker(
         reasons.push(format!("{more} more secrets have no value"));
     }
     if let Some(problem) = &body.problem {
-        reasons.push(format!(
-            "the secrets or host files of runtime-automation cannot be prepared: {problem}"
-        ));
+        reasons.push(format!("runtime-automation cannot be prepared: {problem}"));
     }
     (!reasons.is_empty()).then(|| format!("automation scripts wait: {}", reasons.join("; ")))
 }

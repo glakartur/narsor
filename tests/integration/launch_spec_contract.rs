@@ -287,7 +287,7 @@ fn a_spec_stored_with_a_repository_or_workflow_image_verifies_and_round_trips() 
 
 /// Specs written before environments pinned the published task image: a
 /// local one with the sealed `task_image` definition (components, scripts,
-/// secrets and `home`) and a Kubernetes one with the built task image as its
+/// secrets) and a Kubernetes one with the built task image as its
 /// base and the runtime bundle of `runtime.yaml`. Both are only read now.
 /// The third one is from before profiles lost their `tools`: a local task of
 /// a published image, with its components, a secret of the image's own and a

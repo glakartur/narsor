@@ -624,7 +624,7 @@ missing value and the precedence are in
 [Secrets of the observer worker](../operations/observer-worker.md#secrets).
 
 - **All scripts share one runtime.** In a container or a Pod, each script,
-  those of catalog sets included, can read all secrets and host files of
+  those of catalog sets included, can read all secrets of
   `runtime-automation` and the secrets of the other automations. Use only
   automations that you trust with all of them.
 - What else is in the environment of a script, and whether it can use a login
@@ -634,8 +634,7 @@ missing value and the precedence are in
   users than its owner (`chmod 700`).
 - The worker replaces each secret value and the run token in stdout and
   stderr with `[masked]` before it reports them. This is a second line of
-  defence: a script must not print a secret. The content of host files
-  (`home`) is not masked (see
+  defence: a script must not print a secret (see
   [What a script gets](../operations/observer-worker.md#what-a-script-gets)).
 - Do not put a secret on a command line, because other users can read it.
   The examples give the token to `curl` on stdin (`--config -`).
