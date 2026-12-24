@@ -579,7 +579,8 @@ pub fn value_from_text(setting: SettingKey, text: &str) -> Result<SettingValue, 
         SettingKey::GlobalRoot
         | SettingKey::CatalogDir
         | SettingKey::StateDir
-        | SettingKey::WorkDir => {
+        | SettingKey::WorkDir
+        | SettingKey::ClientCatalog => {
             if text.trim().is_empty() {
                 return Err("a directory path was expected, but the value is empty".to_string());
             }

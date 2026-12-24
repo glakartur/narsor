@@ -1,0 +1,74 @@
+//! The approval of a catalogue on the owner's computer, for `narsor-cli`,
+//! the TUI and `narsor-web`.
+//!
+//! ```text
+//! folder + fetched sets + approved versions of what is left out
+//!   -> staged directory -> validation -> differences, consents
+//!   -> confirmation of exactly that -> images -> one commit
+//! ```
+//!
+//! [`CatalogueClient`] is the one state machine for the selection, the
+//! conflicts, the consents, the unsent version and the job. A client renders
+//! the [`Overview`] and calls the action the owner chose:
+//!
+//! ```no_run
+//! # use narsor_catalog_client::*;
+//! # async fn approve(client: CatalogueClient) -> Result<(), Error> {
+//! let selection = Selection::default();
+//! let overview = client.refresh(&selection).await?;
+//! let Some(proposal) = overview.proposal else { return Ok(()) };
+//! // Show `proposal.sources`, `images`, `waiting`, `blockers`; ask once.
+//! let agreed: Vec<_> = proposal.waiting.iter().map(|item| item.id.clone()).collect();
+//! client.approve(&proposal.id, &selection, &agreed).await?;
+//! let result = client.wait_job().await;
+//! # Ok(()) }
+//! ```
+//!
+//! | Module | What it does |
+//! | --- | --- |
+//! | `folder` | collects the owner's folder, and is the only code that writes to it |
+//! | `compose` | puts the chosen and the approved sources together |
+//! | `draft` | stages, validates and compares: what an approval would do |
+//! | `facts`, `differences` | what the files mean, and what changes by source |
+//! | `consent` | what may run or be fetched on this computer |
+//! | `merge` | the three-way comparison with another computer's version |
+//! | `images` | the trait of the container engine, and when an image is needed |
+//! | `state` | what this computer remembers of an instance |
+//! | `client`, `job` | the actions and the running approval |
+//! | `shown` | the only type of text that leaves this crate for a display |
+
+mod choice;
+mod client;
+mod compose;
+mod consent;
+mod differences;
+mod draft;
+mod error;
+mod facts;
+mod files;
+mod folder;
+pub mod images;
+mod job;
+mod merge;
+mod overview;
+mod server;
+mod shown;
+mod state;
+
+pub use choice::{Choice, Selection};
+pub use client::{owner_fetcher, CatalogueClient, ClientOptions, FetcherFor};
+pub use consent::{ConsentId, ConsentKind, Waiting, WaitingText};
+pub use differences::{
+    Change, CommitChange, FileDifference, ItemDifference, SecretDifference, SourceDifferences,
+};
+pub use error::Error;
+pub use job::{JobResult, JobStep, JobView};
+pub use narsor_catalog::git::owner::Prompts;
+pub use overview::{
+    BaseView, Conflict, ConflictFile, ImageView, LastCheckView, LeftOut, MergeReport, NewAddress,
+    Overview, ProblemView, Proposal, ProposalId, RestorePreview, UnsentView, UpstreamView,
+    VersionView,
+};
+pub use server::CatalogueServer;
+pub use shown::Shown;
+pub use state::CatalogueStatePaths;

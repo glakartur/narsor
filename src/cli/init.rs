@@ -1051,6 +1051,11 @@ const OPTIONAL_SETTINGS: &[(SettingKey, &str, &str)] = &[
         "HTTPS URL of the server narsor, narsor-cli and narsor-web use when no --server or NARSOR_SERVER is given; empty is the local daemon. narsor-cli auth login --server saves it.",
     ),
     (
+        SettingKey::ClientCatalog,
+        "catalog",
+        "Your catalogue folder on this computer, which narsor, narsor-cli and narsor-web compare with the approved catalogue of the instance, relative to global.root; not set: the folder of server.catalog.",
+    ),
+    (
         SettingKey::ClientImageCheckInterval,
         "24h",
         "How often narsor, narsor-cli and narsor-web check the task image for updates at most; off turns the automatic check off.",

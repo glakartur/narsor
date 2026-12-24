@@ -1,0 +1,371 @@
+//! What an approval would do now: the composed catalogue in a directory of
+//! its own, validated and compared with the active version.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use chrono::{DateTime, Utc};
+use narsor_catalog::manifest::{content_digest, content_of};
+use narsor_catalog::sets::SetStore;
+use narsor_catalog::validate::validate;
+use narsor_docker::task_image::definition_hash;
+use narsor_model::domain::canonical_sha256;
+use narsor_protocol::controller::{
+    docker_does_not_answer, CatalogueContent, CatalogueRefusal, CatalogueStatusResponse,
+    ImageCapability, RuntimeKind, TaskImageRecord, MAX_CATALOGUE_BYTES,
+};
+
+use crate::choice::{Choice, Selection};
+use crate::compose::{compose, registrations, set_prefixes, FetchedSet, Parts};
+use crate::consent::{
+    components_with_scripts, waiting_components, waiting_registrations, ConsentId,
+};
+use crate::differences::{compare, Side};
+use crate::error::Error;
+use crate::facts::Facts;
+use crate::files::{read_tree, set_dir, Files, Version};
+use crate::folder::{Collected, REGISTRATIONS};
+use crate::images::{need, ImageNeed, RuntimeWork};
+use crate::overview::{BaseView, ImageView, ProblemView, Proposal, ProposalId, UpstreamView};
+use crate::shown::Shown;
+use crate::state::{Base, InstanceState, Staged, StateStore, UpstreamState};
+
+/// The active version with its meaning.
+pub(crate) struct Active {
+    pub version: Version,
+    pub facts: Facts,
+}
+
+/// Everything a decision is made from, read at one moment.
+pub(crate) struct Situation {
+    pub store: StateStore,
+    pub status: CatalogueStatusResponse,
+    pub active: Option<std::sync::Arc<Active>>,
+    pub state: InstanceState,
+    /// The base of the present folder.
+    pub base: Option<Base>,
+    /// `None`: there is no folder.
+    pub folder: Option<Collected>,
+    pub now: DateTime<Utc>,
+}
+
+impl Situation {
+    pub fn base_view(&self) -> BaseView {
+        let Some(base) = &self.base else {
+            return BaseView::None;
+        };
+        let number = base.id.number;
+        if self.status.active_id() == Some(&base.id) {
+            BaseView::Current { number }
+        } else if self
+            .status
+            .history
+            .iter()
+            .any(|record| record.id == base.id)
+        {
+            BaseView::Newer { number }
+        } else {
+            BaseView::OtherHistory { number }
+        }
+    }
+
+    pub fn active_files(&self) -> Files {
+        self.active
+            .as_ref()
+            .map(|active| active.version.files.clone())
+            .unwrap_or_default()
+    }
+
+    fn approved_image(&self, kind: RuntimeKind) -> Option<&TaskImageRecord> {
+        let active = self.active.as_ref()?;
+        active.version.manifest.content.images.get(&kind)
+    }
+
+    /// The upstream changes that were found for exactly this definition and
+    /// this record.
+    fn upstream(&self, work: &RuntimeWork) -> Option<&UpstreamState> {
+        let found = self.state.upstream.get(&work.definition.kind)?;
+        (found.definition_hash == definition_hash(&work.definition.image)
+            && found.compared_with == compared_with(work.approved.as_ref()))
+        .then_some(found)
+    }
+
+    /// The copies in the cache of this computer.
+    fn fetched(&self) -> Result<BTreeMap<String, FetchedSet>, Error> {
+        let store = SetStore::new(self.store.paths.fetched_dir());
+        let mut fetched = BTreeMap::new();
+        for (prefix, registration) in &self.state.fetched {
+            let Some(copy) = store.resolve(prefix).map_err(Error::disk)? else {
+                continue;
+            };
+            let files = read_tree(&copy, &set_dir(prefix)).map_err(Error::disk)?;
+            let registration = registration.clone();
+            fetched.insert(
+                prefix.clone(),
+                FetchedSet {
+                    registration,
+                    files,
+                },
+            );
+        }
+        Ok(fetched)
+    }
+}
+
+/// What names a record for [`UpstreamState::compared_with`].
+pub(crate) fn compared_with(record: Option<&TaskImageRecord>) -> Option<String> {
+    let value = serde_json::to_value(record?).expect("a record is always JSON");
+    Some(canonical_sha256(&value))
+}
+
+/// What names a list of upstream changes, to skip exactly these.
+pub(crate) fn upstream_key(changes: &[String]) -> String {
+    canonical_sha256(&serde_json::json!(changes))
+}
+
+/// An approval that is ready to be confirmed.
+pub(crate) struct Draft {
+    pub proposal: Proposal,
+    pub staged: Staged,
+    pub files: Files,
+    /// The files and sets of the staged directory with the images that stay.
+    pub content: CatalogueContent,
+    /// The runtimes that get a new image.
+    pub builds: Vec<RuntimeWork>,
+    /// The runtimes whose image stays: a check looks for new versions of them.
+    pub kept: Vec<RuntimeWork>,
+    /// Every component with a script for this computer.
+    pub scripts: BTreeMap<String, ConsentId>,
+}
+
+/// Composes, stages, validates and compares. It runs no script and no git.
+pub(crate) fn draft(
+    situation: &Situation,
+    folder: &Collected,
+    selection: &Selection,
+) -> Result<Draft, Error> {
+    let active_files = situation.active_files();
+    let fetched = situation.fetched()?;
+    let parts = Parts {
+        folder: &folder.files,
+        active: &active_files,
+        fetched: &fetched,
+    };
+    let prefixes = set_prefixes(&parts);
+    let composed = compose(&parts, selection, situation.now);
+    let staged = situation.store.stage(&composed.files)?;
+
+    // Without the own folder only its registrations are used.
+    let takes_own = selection.includes(&Choice::Own);
+    let mut problems: Vec<_> = folder
+        .problems
+        .iter()
+        .filter(|problem| takes_own || problem.file == REGISTRATIONS)
+        .cloned()
+        .collect();
+    problems.extend(validate(&staged.dir));
+    let mut content = content_of(&staged.dir).map_err(Error::disk)?;
+    let digest = content_digest(&content);
+    let facts = Facts::read(&staged.dir, &composed.files);
+
+    let target = situation.status.target.as_ref();
+    let mut images = Vec::new();
+    let (mut builds, mut kept) = (Vec::new(), Vec::new());
+    let mut upstream = Vec::new();
+    let mut reasons = Vec::new();
+    for (kind, definition) in &facts.runtimes {
+        let approved = situation.approved_image(*kind);
+        let Some(need) = target.and_then(|target| need(definition, approved, target)) else {
+            continue;
+        };
+        let work = RuntimeWork {
+            definition: definition.clone(),
+            approved: approved.cloned(),
+        };
+        let found = situation
+            .upstream(&work)
+            .map(|found| upstream_view(situation, selection, *kind, found));
+        let takes_upstream = found.as_ref().is_some_and(|found| found.is_selected);
+        let build = match need {
+            ImageNeed::Build(reason) => Some(reason),
+            ImageNeed::Keep(_) if takes_upstream => Some("new versions are taken"),
+            ImageNeed::Keep(record) => {
+                content.images.insert(*kind, *record);
+                None
+            }
+        };
+        if let Some(found) = found {
+            if takes_upstream {
+                reasons.push((*kind, found.changes.clone()));
+            }
+            upstream.push(found);
+        }
+        match build {
+            Some(_) => builds.push(work),
+            None => kept.push(work),
+        }
+        images.push(ImageView {
+            runtime: *kind,
+            build: build.map(Shown::line),
+        });
+    }
+
+    let runs_images = !matches!(target, Some(ImageCapability::None));
+    let scripts = if runs_images {
+        components_with_scripts(&composed.files, &facts)
+    } else {
+        BTreeMap::new()
+    };
+    let needed: BTreeSet<String> = components_of(&builds)
+        .filter(|name| scripts.contains_key(*name))
+        .cloned()
+        .collect();
+    let agreed = &situation.state.consents;
+    let mut waiting = waiting_registrations(registrations(&folder.files).usable(), agreed);
+    waiting.extend(waiting_components(
+        &composed.files,
+        &scripts,
+        agreed,
+        &needed,
+    ));
+
+    let has_changes = !builds.is_empty() || !is_active(situation, &content, runs_images);
+    let mut blockers = blockers(situation, !builds.is_empty());
+    blockers.extend(composed.never_fetched.iter().map(|prefix| {
+        format!(
+            "the catalog set '{prefix}' was never fetched: fetch it with `narsor-cli catalog \
+             approve --sets`, or leave it out with `--without {prefix}`"
+        )
+    }));
+    let unknown = selection.without.iter().filter_map(|choice| match choice {
+        Choice::Set(prefix) if !prefixes.contains(prefix) => Some(prefix),
+        _ => None,
+    });
+    blockers.extend(unknown.map(|prefix| format!("there is no catalog set '{prefix}'")));
+    if !problems.is_empty() {
+        blockers.push("the catalogue is not valid: correct the listed problems".to_string());
+    }
+    let bytes: u64 = composed
+        .files
+        .values()
+        .map(|file| file.bytes.0.len() as u64)
+        .sum();
+    if bytes > MAX_CATALOGUE_BYTES {
+        blockers.push(CatalogueRefusal::too_large().message);
+    }
+    if !has_changes {
+        blockers.push("there is nothing to approve: the active version is the same".to_string());
+    }
+
+    let id = canonical_sha256(&serde_json::json!({
+        "content": digest,
+        "expected": situation.status.active_id(),
+        "images": content.images,
+        "builds": images,
+        "upstream": reasons,
+    }));
+    let empty = Facts::default();
+    let before = Side {
+        files: &active_files,
+        facts: situation
+            .active
+            .as_ref()
+            .map_or(&empty, |active| &active.facts),
+    };
+    let after = Side {
+        files: &composed.files,
+        facts: &facts,
+    };
+    let proposal = Proposal {
+        id: ProposalId(id),
+        digest,
+        has_changes,
+        sources: compare(before, after, &prefixes, selection, runs_images),
+        images,
+        upstream,
+        unused_components: facts
+            .unused_components(&composed.files)
+            .iter()
+            .map(Shown::line)
+            .collect(),
+        waiting,
+        problems: problems.into_iter().map(ProblemView::from).collect(),
+        blockers: blockers.into_iter().map(Shown::line).collect(),
+    };
+    Ok(Draft {
+        proposal,
+        staged,
+        files: composed.files,
+        content,
+        builds,
+        kept,
+        scripts,
+    })
+}
+
+/// The names of the components of `works`.
+pub(crate) fn components_of(works: &[RuntimeWork]) -> impl Iterator<Item = &String> {
+    works
+        .iter()
+        .flat_map(|work| &work.definition.image.components)
+        .map(|component| &component.name)
+}
+
+fn upstream_view(
+    situation: &Situation,
+    selection: &Selection,
+    kind: RuntimeKind,
+    found: &UpstreamState,
+) -> UpstreamView {
+    let choice = Choice::Upstream(kind);
+    let is_skipped = situation.state.skipped.get(&kind) == Some(&upstream_key(&found.changes));
+    UpstreamView {
+        is_selected: !found.changes.is_empty() && !is_skipped && selection.includes(&choice),
+        choice,
+        changes: found.changes.iter().map(Shown::line).collect(),
+        unread: found.unread.iter().map(Shown::line).collect(),
+        is_skipped,
+    }
+}
+
+/// Whether `content` is what is active. A controller without images needs no
+/// record, so the records that are there are no difference.
+fn is_active(situation: &Situation, content: &CatalogueContent, runs_images: bool) -> bool {
+    situation.active.as_ref().is_some_and(|active| {
+        let active = &active.version.manifest.content;
+        active.files == content.files
+            && active.sets == content.sets
+            && (!runs_images || active.images == content.images)
+    })
+}
+
+/// The reasons against an approval that are not about its content.
+fn blockers(situation: &Situation, builds: bool) -> Vec<String> {
+    let mut blockers = Vec::new();
+    let merging = situation
+        .base
+        .as_ref()
+        .and_then(|base| base.merging.as_ref());
+    if let Some(merging) = merging {
+        blockers.push(format!(
+            "{} items changed here and on another computer: resolve each conflict first",
+            merging.open.len()
+        ));
+    } else if matches!(situation.base_view(), BaseView::Newer { .. }) {
+        blockers.push("another computer approved a newer version: merge it first".to_string());
+    }
+    match &situation.status.target {
+        None => blockers.push(
+            "no controller has reported to this instance, so it is not known which images it \
+             can run: start the controller and try again"
+                .to_string(),
+        ),
+        Some(ImageCapability::Unrecognized) => blockers.push(
+            "the controller of this instance is newer than this program: update Narsor here"
+                .to_string(),
+        ),
+        Some(_) if builds && docker_does_not_answer(situation.status.docker_answers) => blockers
+            .push("the container engine of the controller does not answer: start it".to_string()),
+        Some(_) => {}
+    }
+    blockers
+}

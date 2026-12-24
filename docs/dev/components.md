@@ -10,13 +10,14 @@ decisions behind this structure, see `architecture.md`.
 |---|---|
 | `narsor` (root, `src/`) | The `narsor` (TUI) and `narsor-cli` binaries and the client library they share. `TuiStatePaths` (`src/tui/paths.rs`): the TUI log in `state/narsor/`. |
 | `narsor-protocol` | Wire types shared by clients and services: REST API, events, controller protocol, panel forms. |
-| `narsor-shared` | Small contracts shared by the processes: API errors, configuration, `RunPaths` (`run_paths.rs`: the rendezvous directory `state/run/`, created `0700` by `RunPaths::prepare`), and the image check state of each runtime (`task_image_state.rs`: `state/narsor-image/` for `runtime-runner` and `state/narsor-image/automation/` for `runtime-automation`, each with `state.json`, the lock and `baseline.json`, shared by the clients and the one-shot controller). |
+| `narsor-shared` | Small contracts shared by the processes: API errors, configuration, `RunPaths` (`run_paths.rs`: the rendezvous directory `state/run/`, created `0700` by `RunPaths::prepare`), private state files with their lock (`private_files.rs`), and the image check state of each runtime (`task_image_state.rs`: `state/narsor-image/` for `runtime-runner` and `state/narsor-image/automation/` for `runtime-automation`, each with `state.json`, the lock and `baseline.json`, shared by the clients and the one-shot controller). |
 | `narsor-api-client` | HTTP/SSE client transport; discovers a running `narsor-server` in `state/run/` or launches one. `task_image.rs`: the image flow of each runtime that `narsor-cli`, the TUI and `narsor-web` share (the publication target, the one-shot controller, the conditional publication); the only code that publishes a record. |
 | `narsor-controller-runtime` | Lifecycle helpers shared by the local and the Kubernetes controller; `WakeSignal`/`WakeListener`, which carry a workload event to the controller loop; `environment/`: the assembly of a task's execution environment from the controller's own profiles (tree layout `{catalog}/profiles/`, or the flat keys of the `narsor-catalog` ConfigMap), the published task image record (checked again before use, against the controller's `ImageCapability`) and, on Kubernetes, the runtime bundle of `NARSOR_RUNTIME_BUNDLE`; image resolution and secret references. The assembly reads no runtime definition; the local controller reads `runtime-runner.yaml` or `runtime-automation.yaml` only to check a `home` source of a record. `automation_worker.rs`: keeps the one automation worker with the wanted identity (image, secrets, host files). |
 | `narsor-controller-client` | The client side of the controller protocol: `ControllerClient`, `RunnerClient`, the wire types, proof-of-possession signing, and the adapter to `narsor-controller-runtime`. |
 | `narsor-model` | The model layer: domain types, workflow definitions (schema, loading, templates, validation) and shared configuration. No I/O beyond reading workflow files. |
 | `narsor-store` | File-backed storage primitives: `ServerStatePaths` (`state/narsor-server/`; engine stores take it as a parameter, only `narsor-server` constructs it), the task-storage `StatePaths` (execution entries only), atomic writes, file locks, the execution store, event logs and conversation records. |
 | `narsor-catalog` | The catalogue: the workflow resolver, the repository registry, the automations and queues (`automations/`), the profiles (`profiles/`), the shared catalog sets (`sets/`: the git fetch, the copy store with its generations and the sync with its schedule and status) and the `git` command that they and the task workspaces run (`git/`); `git/owner.rs` is git with the owner's own access, for a set fetch on the owner's computer. `layout.rs`: the paths a catalogue may hold. `validate.rs`: the strict check of a complete catalogue, with the file and the source of every problem. It also refuses a set copy that does not come from its registration. `manifest.rs`: the content and the digests of a catalogue version. `worker_definition.rs`: the identity of what the automation worker runs from, made by the controller and the server alike. |
+| `narsor-catalog-client` | The approval of a catalogue on the owner's computer, one state machine for `narsor-cli`, the TUI and `narsor-web` (`CatalogueClient`): collects the owner's folder, composes it with the fetched sets and the approved versions of what is left out, validates and compares the staged directory, keeps the consents of this computer, merges the version of another computer, and sends one commit. `CatalogueStatePaths` (`state.rs`): `state/narsor-catalogue/<instance id>/`. `images.rs`: the `ImageEngine` trait behind which images are checked and built. `shown.rs`: `Shown`, the only type of text that it gives to a display; it makes control, bidi and invisible characters visible. |
 | `narsor-exec` | The execution layer: the Engine that runs a workflow, the conductor, task workspaces, task definitions, and the API projections of an execution. Re-exports the workflow sources, the repository registry and the catalog sets of `narsor-catalog` under its old module paths. |
 | `narsor-engine` | The control plane: orchestration, controller protocol service, auth, observers, materials, and launch resolution (the sealed task definition; the environment is the controller's). `catalogue.rs`: the catalogue snapshot that each operation takes once and reads from. Re-exports `narsor-exec`, `narsor-model`, the automations of `narsor-catalog`, `narsor-store` (as `persistence`) and `narsor-controller-client` under its old module paths. |
 | `narsor-server` | The daemon (control plane): the API server, its lifecycle and the child processes it supervises. It passes the state and work roots to the local controller. `catalogue/`: the store of the approved catalogue versions in `state/narsor-server/catalogue/`; the pointer file `active.json` activates one version and holds the history of all. Until the first version, the server reads `server.catalog`. |
@@ -66,6 +67,11 @@ graph TD
   engine --> catalog[narsor-catalog]
   exec --> catalog
   cr --> catalog
+  catclient[narsor-catalog-client] --> api
+  catclient --> catalog
+  catclient --> docker
+  catclient --> model
+  catclient --> shared
   catalog --> store[narsor-store]
   catalog --> model
   catalog --> shared
@@ -100,6 +106,7 @@ graph TD
 | `narsor-engine` | auth, catalog, exec, model, store, controller-client, controller-runtime, protocol |
 | `narsor-exec` | catalog, model, store, protocol, shared |
 | `narsor-catalog` | model, store, protocol, shared |
+| `narsor-catalog-client` | api-client, catalog, docker, model, protocol, shared |
 | `narsor-controller-client` | model, controller-runtime, protocol, shared |
 | `narsor-store` | model, protocol |
 | `narsor-model` | protocol, shared |

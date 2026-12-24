@@ -36,6 +36,8 @@ const CONSTRUCTORS: &[(&str, &[&str])] = &[
         "AutomationSecretsDir",
         &["narsor-server", "narsor-controller"],
     ),
+    // One flow for the CLI, the TUI and the web UI, which hand it the root.
+    ("CatalogueStatePaths", &["narsor-catalog-client"]),
     ("WebStatePaths", &["narsor-web"]),
     ("TuiStatePaths", &["narsor"]),
 ];

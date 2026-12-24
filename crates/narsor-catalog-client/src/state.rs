@@ -1,0 +1,341 @@
+//! What this computer remembers about an instance.
+//!
+//! ```text
+//! {state}/narsor-catalogue/<instance id>/     0700
+//!     state.json      0600  address, consents, last check, skips
+//!     base.json       0600  the version the folder was last in step with
+//!     unsent.json     0600  a finished version that was not sent
+//!     state.lock            held for one change of the files above
+//!     job.lock              held for a check, an approval, a merge…
+//!     fetched/              the copies of catalog sets, as a set store
+//!     status/               when each set was fetched
+//!     staging/<uuid>/       a catalogue under inspection, with <uuid>.lock
+//! ```
+//!
+//! The name of the folder is the id that the server gives itself, because an
+//! address can change and can be used again (KTD6). Nothing here is written
+//! by a server, and nothing of it is sent to one.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use chrono::{DateTime, Utc};
+use narsor_catalog::domain::catalog_set::RegisteredSet;
+use narsor_protocol::controller::{
+    CatalogueCommitRequest, CatalogueVersionId, InstanceId, RuntimeKind,
+};
+use narsor_shared::private_files::{self, PrivateFileError, PrivateFileLock};
+use narsor_shared::run_paths::prepare_private_dir;
+use serde::{Deserialize, Serialize};
+
+use crate::files::{write_tree, Files};
+
+/// The directory of all instances below the state root.
+const CATALOGUE_STATE_DIR: &str = "narsor-catalogue";
+
+/// The paths of one instance.
+#[derive(Debug, Clone)]
+pub struct CatalogueStatePaths {
+    parent: PathBuf,
+    dir: PathBuf,
+}
+
+impl CatalogueStatePaths {
+    pub fn new(state_root: impl AsRef<Path>, instance: &InstanceId) -> Self {
+        let parent = state_root.as_ref().join(CATALOGUE_STATE_DIR);
+        Self {
+            dir: parent.join(instance.as_str()),
+            parent,
+        }
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// The finished version that was not sent, when there is one.
+    pub fn unsent_file(&self) -> PathBuf {
+        self.dir.join("unsent.json")
+    }
+
+    fn state_file(&self) -> PathBuf {
+        self.dir.join("state.json")
+    }
+
+    fn base_file(&self) -> PathBuf {
+        self.dir.join("base.json")
+    }
+
+    fn staging_dir(&self) -> PathBuf {
+        self.dir.join("staging")
+    }
+
+    pub(crate) fn fetched_dir(&self) -> PathBuf {
+        self.dir.join("fetched")
+    }
+
+    pub(crate) fn status_dir(&self) -> PathBuf {
+        self.dir.join("status")
+    }
+}
+
+/// `state.json`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct InstanceState {
+    /// Where the instance was reached, as the client names it.
+    pub address: Option<String>,
+    /// The content hashes the owner agreed to run or to fetch on this
+    /// computer ([`crate::consent`]).
+    pub consents: BTreeSet<String>,
+    pub last_check: Option<LastCheckState>,
+    /// The registration that each copy in `fetched/` was made for.
+    pub fetched: BTreeMap<String, RegisteredSet>,
+    /// What the last check found upstream.
+    pub upstream: BTreeMap<RuntimeKind, UpstreamState>,
+    /// The upstream changes the owner does not want, by their key.
+    pub skipped: BTreeMap<RuntimeKind, String>,
+    /// Where images were pushed last.
+    pub registry_prefix: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct LastCheckState {
+    pub at: DateTime<Utc>,
+    pub problems: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct UpstreamState {
+    /// The definition that was checked. A result for another one says nothing.
+    pub definition_hash: String,
+    /// The record it was compared with, by its own definition and image.
+    pub compared_with: Option<String>,
+    pub changes: Vec<String>,
+    pub unread: Vec<String>,
+}
+
+/// `base.json`: the common ancestor of the folder and the active version.
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct Base {
+    /// The folder it is about. Another folder has no base.
+    pub folder: PathBuf,
+    pub id: CatalogueVersionId,
+    /// The own files and the registrations. While conflicts are open, an item
+    /// without a conflict is already the one of [`Merging::target`].
+    pub files: Files,
+    pub merging: Option<Merging>,
+}
+
+/// A merge with open conflicts.
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct Merging {
+    /// The version that becomes the base when every conflict is closed.
+    pub target: CatalogueVersionId,
+    pub files: Files,
+    /// The items that both sides changed.
+    pub open: BTreeSet<String>,
+}
+
+/// `unsent.json`: a complete approved version.
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct Unsent {
+    pub built_at: DateTime<Utc>,
+    pub request: CatalogueCommitRequest,
+    /// The folder it was approved from.
+    pub folder: PathBuf,
+    /// Whether the own files of the version came from the folder.
+    pub has_own_folder: bool,
+}
+
+/// Reads and writes the files of one instance.
+#[derive(Debug, Clone)]
+pub(crate) struct StateStore {
+    pub paths: CatalogueStatePaths,
+}
+
+type Result<T> = std::result::Result<T, PrivateFileError>;
+
+impl StateStore {
+    pub fn new(state_root: &Path, instance: &InstanceId) -> Self {
+        Self {
+            paths: CatalogueStatePaths::new(state_root, instance),
+        }
+    }
+
+    fn prepare(&self) -> Result<()> {
+        prepare_private_dir(&self.paths.parent)?;
+        prepare_private_dir(&self.paths.dir)?;
+        Ok(())
+    }
+
+    fn lock(&self) -> Result<PrivateFileLock> {
+        self.prepare()?;
+        private_files::lock(&self.paths.dir.join("state.lock"))
+    }
+
+    /// The lock of an operation that changes the folder, the state or the
+    /// server; `None` while another one runs, also in another program.
+    pub fn try_job_lock(&self) -> Result<Option<PrivateFileLock>> {
+        self.prepare()?;
+        private_files::try_lock(&self.paths.dir.join("job.lock"))
+    }
+
+    pub fn read(&self) -> Result<InstanceState> {
+        private_files::read_json_or_default(&self.paths.state_file())
+    }
+
+    /// Changes the state under its lock.
+    pub fn update(&self, change: impl FnOnce(&mut InstanceState)) -> Result<()> {
+        let _lock = self.lock()?;
+        let mut state = self.read()?;
+        change(&mut state);
+        write_json(&self.paths.state_file(), &state)
+    }
+
+    pub fn base(&self) -> Result<Option<Base>> {
+        read_optional(&self.paths.base_file())
+    }
+
+    pub fn write_base(&self, base: &Base) -> Result<()> {
+        self.prepare()?;
+        write_json(&self.paths.base_file(), base)
+    }
+
+    pub fn unsent(&self) -> Result<Option<Unsent>> {
+        read_optional(&self.paths.unsent_file())
+    }
+
+    pub fn write_unsent(&self, unsent: &Unsent) -> Result<()> {
+        self.prepare()?;
+        write_json(&self.paths.unsent_file(), unsent)
+    }
+
+    pub fn remove_unsent(&self) -> Result<()> {
+        match fs::remove_file(self.paths.unsent_file()) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                Err(io(&self.paths.unsent_file(), error))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Writes `files` into a new private directory, which is removed with
+    /// the returned value. What a killed program left is removed first.
+    pub fn stage(&self, files: &Files) -> Result<Staged> {
+        let staging = self.paths.staging_dir();
+        // The lock closes the time between the lock file of a new directory
+        // and its `flock`: a sweep would take it for one that is left.
+        let state_lock = self.lock()?;
+        prepare_private_dir(&staging)?;
+        sweep(&staging);
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let lock_file = staging.join(format!("{id}.lock"));
+        let lock = private_files::lock(&lock_file)?;
+        drop(state_lock);
+        let staged = Staged {
+            dir: staging.join(id),
+            lock_file,
+            _lock: lock,
+        };
+        write_tree(&staged.dir, files).map_err(|error| io(&staged.dir, error))?;
+        Ok(staged)
+    }
+}
+
+/// A complete catalogue in a directory of its own.
+pub(crate) struct Staged {
+    pub dir: PathBuf,
+    lock_file: PathBuf,
+    _lock: PrivateFileLock,
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+        let _ = fs::remove_file(&self.lock_file);
+    }
+}
+
+/// Removes every staged directory that no program holds.
+fn sweep(staging: &Path) {
+    let Ok(entries) = fs::read_dir(staging) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let lock_file = entry.path();
+        if lock_file.extension().is_none_or(|end| end != "lock") {
+            continue;
+        }
+        if let Ok(Some(_lock)) = private_files::try_lock(&lock_file) {
+            let _ = fs::remove_dir_all(lock_file.with_extension(""));
+            let _ = fs::remove_file(&lock_file);
+        }
+    }
+}
+
+fn read_optional<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
+    match private_files::read_json(path) {
+        Ok(value) => Ok(Some(value)),
+        Err(PrivateFileError::Io { source, .. })
+            if source.kind() == std::io::ErrorKind::NotFound =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
+    let bytes = serde_json::to_vec(value).map_err(|source| PrivateFileError::Parse {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    private_files::write(path, &bytes)
+}
+
+fn io(path: &Path, source: std::io::Error) -> PrivateFileError {
+    PrivateFileError::Io {
+        path: path.to_path_buf(),
+        source,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use super::*;
+    use crate::files::FileEntry;
+
+    #[test]
+    fn a_second_client_is_kept_out_and_what_a_killed_one_staged_is_removed() {
+        let root = std::env::temp_dir().join(format!("narsor-cc-{}", uuid::Uuid::new_v4()));
+        let store = StateStore::new(&root, &InstanceId::generate());
+        let job = store.try_job_lock().unwrap().expect("free");
+        assert!(store.try_job_lock().unwrap().is_none());
+        drop(job);
+        assert!(store.try_job_lock().unwrap().is_some());
+
+        let files = Files::from([(
+            "workflows/a.yaml".to_string(),
+            FileEntry::new(b"x".to_vec(), false),
+        )]);
+        let kept = store.stage(&files).unwrap();
+        let abandoned = store.paths.staging_dir().join("old");
+        fs::create_dir(&abandoned).unwrap();
+        fs::write(abandoned.with_extension("lock"), "").unwrap();
+        let _second = store.stage(&files).unwrap();
+        assert!(!abandoned.exists());
+        assert!(kept.dir.join("workflows/a.yaml").exists());
+
+        store
+            .update(|state| state.address = Some("a".to_string()))
+            .unwrap();
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&store.paths.state_file()), 0o600);
+        assert_eq!(mode(store.paths.dir()), 0o700);
+        fs::remove_dir_all(root).unwrap();
+    }
+}
