@@ -126,6 +126,23 @@ spec:
               - key: "{{ length(request.object.spec.volumes[].projected.sources[].serviceAccountToken || `[]`) }}"
                 operator: GreaterThan
                 value: 0
+    # Another type of Secret would give the controller the token of any
+    # service account of the namespace.
+    - name: controller-creates-only-opaque-secrets
+      match:
+        any:
+          - resources:
+              kinds: [Secret]
+              operations: [CREATE, UPDATE]
+      preconditions:
+        all:
+          - key: "{{ request.userInfo.username }}"
+            operator: Equals
+            value: "system:serviceaccount:{{ request.namespace }}:narsor-controller"
+      validate:
+        message: "the controller creates only Secrets of the type Opaque"
+        pattern:
+          type: Opaque
     # RBAC cannot limit the ConfigMaps that the controller creates to a name
     # prefix or a label.
     - name: controller-creates-only-component-files

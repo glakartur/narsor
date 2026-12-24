@@ -376,6 +376,17 @@ EOF
     [[ "$output" == *"narsor-controller-delete-guard"*"denied"* ]] \
         || fail "a delete of narsor-controller-config as the controller: $output"
     ok "$ns: the controller creates and deletes only the ConfigMaps of component files"
+    output="$(as_controller create -f - <<'EOF'
+apiVersion: v1
+kind: Secret
+metadata:
+  name: probe-token
+  annotations: {kubernetes.io/service-account.name: default}
+type: kubernetes.io/service-account-token
+EOF
+)"
+    [[ "$output" == *"narsor-launch-secrets"*"denied"* ]] || fail "a token Secret as the controller: $output"
+    ok "$ns: the controller cannot make a service-account token"
     output="$(kube -n default run probe-default --image=busybox --restart=Never --dry-run=server 2>&1)" \
         || fail "a Pod outside the Narsor namespaces was refused: $output"
     ok "default: a Pod outside the Narsor namespaces is admitted"

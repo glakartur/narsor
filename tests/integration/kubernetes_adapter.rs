@@ -2354,6 +2354,7 @@ fn the_admission_policy_covers_the_pod_contract() {
         "narsor-task-pods",
         "narsor-task-storage",
         "narsor-component-files",
+        "narsor-launch-secrets",
         "narsor-controller-delete-guard",
     ] {
         let conditions = policy(name)["spec"]["matchConditions"]
@@ -2411,6 +2412,8 @@ async fn the_admission_rules_limit_the_controller_to_the_config_maps_it_makes() 
     assert_eq!(pattern["metadata"]["name"], format!("{NAME_PREFIX}*"));
     assert_eq!(pattern["metadata"]["labels"], made["metadata"]["labels"]);
     assert_eq!(pattern["immutable"], made["immutable"]);
+    let secret = &rule("controller-creates-only-opaque-secrets")["pattern"];
+    assert_eq!(*secret, serde_json::json!({ "type": "Opaque" }));
     let conditions = |name: &str| rule(name)["deny"]["conditions"]["any"].clone();
     let own = serde_json::json!([format!("{NAME_PREFIX}*")]);
     let mounts = conditions("pods-mount-only-component-files");

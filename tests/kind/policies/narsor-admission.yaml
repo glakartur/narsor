@@ -190,6 +190,41 @@ spec:
       matchLabels:
         narsor.dev/policy: enforce
 ---
+# The controller creates only the credentials of a launch. Another type of
+# Secret would give it the token of any service account of the namespace.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: narsor-launch-secrets
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["secrets"]
+  matchConditions:
+    - name: controller-created-secrets
+      expression: >-
+        request.userInfo.username ==
+        'system:serviceaccount:' + request.namespace + ':narsor-controller'
+  validations:
+    - expression: "has(object.type) && object.type == 'Opaque'"
+      message: "the controller creates only Secrets of the type Opaque"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: narsor-launch-secrets
+spec:
+  policyName: narsor-launch-secrets
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        narsor.dev/policy: enforce
+---
 # The files of the components: the only ConfigMaps the controller makes.
 # RBAC cannot limit a create to a name prefix or a label.
 apiVersion: admissionregistration.k8s.io/v1

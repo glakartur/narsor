@@ -241,6 +241,19 @@ stays possible:
   its own ones. A Pod checks the files only against the list in the same
   ConfigMap.
 
+### The controller makes only Secrets of the type `Opaque`
+
+Recommended, not checked by `doctor`. The controller creates a Secret with the
+credential of each launch, and its Role has no other right on Secrets.
+Kubernetes writes a token of the named service account into a Secret of the
+type `kubernetes.io/service-account-token`. Without a rule, a compromised
+controller can create such a Secret for any service account of the namespace,
+and read the token in a task Pod. The rule permits only the type `Opaque`.
+
+A task Pod can still mount every Secret of the namespace that no other rule
+protects, because the owner chooses the names of the task Secrets. Put no
+other secret into this namespace.
+
 ### Task egress is limited (`task-egress-limited`)
 
 Task Pods should reach only the server's internal port, DNS and the
@@ -513,6 +526,41 @@ metadata:
   name: narsor-task-storage
 spec:
   policyName: narsor-task-storage
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        narsor.dev/policy: enforce
+---
+# The controller creates only the credentials of a launch. Another type of
+# Secret would give it the token of any service account of the namespace.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: narsor-launch-secrets
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["secrets"]
+  matchConditions:
+    - name: controller-created-secrets
+      expression: >-
+        request.userInfo.username ==
+        'system:serviceaccount:' + request.namespace + ':narsor-controller'
+  validations:
+    - expression: "has(object.type) && object.type == 'Opaque'"
+      message: "the controller creates only Secrets of the type Opaque"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: narsor-launch-secrets
+spec:
+  policyName: narsor-launch-secrets
   validationActions: [Deny]
   matchResources:
     namespaceSelector:
