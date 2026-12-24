@@ -770,7 +770,8 @@ gate. One episode has at most one entry.
 EPISODE` (see [Automations and queues](../user/automations.md)). The control plane checks the answer as it checks
 the answer of a person: the episode is the current episode of the gate, the choice exists, the
 required variables have a value, and every variable is declared by the gate. The first answer of
-the episode exits the gate. A later answer for the same episode is refused. An answer for an
+the episode exits the gate. A later answer for the same episode is refused, except the new choice
+of a person at a stopped task (see "Every exit from the gate ends the entry" above). An answer for an
 earlier episode is refused, so an answer for a wait that the task left never ends a later wait. The
 task history records who answered: the person, or the automation and its run, with the reason
 that the script gave. Each attempt of an `in` or `out` script is an event of the gate step in the

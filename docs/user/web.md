@@ -215,8 +215,8 @@ interface does not know opens *Tasks*.
   *Add* and *Remove* change only your catalogue folder. The instance uses the
   change after an approval on the *Catalogue* page. Without a folder on the
   computer of `narsor-web` they are not offered.
-- **A gate that watches a queue:** while a `human` gate waits, *Actions*
-  offers *Start again*, which closes the wait and asks again in a new
+- **A gate that watches a queue:** while a `human` gate waits or its task is
+  stopped, *Actions* offers *Start again*, which closes the wait and asks again in a new
   episode (the queue's `out` scripts run first, then its `in` scripts; an
   older runner refuses it, and the refusal is shown). When an entry script
   of the queue failed after its last retry, the gate step shows the status

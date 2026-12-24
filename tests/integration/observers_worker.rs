@@ -355,6 +355,33 @@ impl WorkerApi for DueApi {
     }
 }
 
+/// [`DueApi`] on a server that cannot say whether a run ended.
+struct NoEndedApi {
+    due: Arc<DueApi>,
+    ended: fn() -> ClientError,
+}
+
+impl WorkerApi for NoEndedApi {
+    fn claim<'a>(
+        &'a self,
+        request: &'a ObserverClaimRequest,
+    ) -> BoxFuture<'a, Result<Option<ObserverWorkerRun>, ClientError>> {
+        self.due.claim(request)
+    }
+
+    fn report<'a>(
+        &'a self,
+        run_id: &'a str,
+        report: &'a ObserverRunReport,
+    ) -> BoxFuture<'a, Result<ObserverRunResultResponse, ClientError>> {
+        self.due.report(run_id, report)
+    }
+
+    fn ended<'a>(&'a self, _run_id: &'a str) -> BoxFuture<'a, Result<bool, ClientError>> {
+        Box::pin(async { Err((self.ended)()) })
+    }
+}
+
 /// A control plane that refuses the worker's key.
 struct RefusingApi(fn() -> ClientError);
 
@@ -1671,6 +1698,26 @@ async fn a_script_of_a_task_its_owner_stops_is_killed_at_once() {
     assert_eq!(handled, None, "no result is sent");
     assert!(fx.record(&pair).active_run.is_none());
     assert!(wait_until_gone(pid), "the script still runs");
+}
+
+#[tokio::test]
+async fn a_script_finishes_when_the_server_cannot_say_whether_its_run_ended() {
+    // An older server has no such route; one that restarts does not answer.
+    let errors: [fn() -> ClientError; 2] = [
+        || ClientError::NotFound,
+        || ClientError::Server("the server restarts".into()),
+    ];
+    let fx = Fixture::new();
+    for ended in errors {
+        let due = DueApi::new();
+        due.next("sleep 0.3\necho finished\n", &[]);
+        let worker = Worker::new(NoEndedApi { due, ended }, ProcessRunner, fx.options());
+
+        let handled = worker.run_once().await.unwrap();
+
+        let handled = handled.unwrap_or_else(|| panic!("{:?}: the script was killed", ended()));
+        assert_eq!(handled.report.stdout.trim(), "finished", "{:?}", ended());
+    }
 }
 
 /// The pid the script wrote to `path`, once it did.

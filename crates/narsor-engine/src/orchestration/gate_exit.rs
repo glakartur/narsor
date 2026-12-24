@@ -207,8 +207,14 @@ impl ControlPlane {
         let Some(cancelled) = cancelled else {
             return;
         };
+        // After a replacement the new exit holds the gate already.
+        let outlook = if cancelled.detail == CANCELLED_BY_STOP {
+            "; the gate stays open, and its exit scripts, if any, run at the next exit"
+        } else {
+            ""
+        };
         let reason = format!(
-            "{} ({}); the gate is open and the exit scripts run at the next exit",
+            "{} ({}){outlook}",
             cancelled.detail,
             cancelled.exits.join(", ")
         );

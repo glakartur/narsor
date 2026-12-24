@@ -18,6 +18,7 @@ Nothing is converted.
 | A script of the gate that runs at the stop | Ran to its end | Killed by the automation worker, without a failed attempt |
 | A task that is blocked now | Refused every new choice | A new choice at the stopped task replaces the old exit. No other step is necessary. |
 | `out` scripts | Ran once for each exit | Can run again for the same episode, after a stop |
+| An owner command whose idempotency key starts with `stop-pause:` | Accepted | Refused with `400 reserved_idempotency_key` |
 
 ### Update order
 

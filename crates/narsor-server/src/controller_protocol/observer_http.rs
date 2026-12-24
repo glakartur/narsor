@@ -27,6 +27,7 @@
 //! | --- | --- | --- |
 //! | `POST /observer/v1/worker/claim` | [`ObserverClaimRequest`], none from an older worker | `200` [`ObserverClaimResponse`], held up to 25 s while no run is due |
 //! | `POST /observer/v1/worker/runs/{run}/result` | [`ObserverRunReport`] | `200` [`ObserverRunResultResponse`], `404` no such run, `409` ended |
+//! | `GET /observer/v1/worker/runs/{run}/ended` | none | `200` [`ObserverRunEndedResponse`], held up to 25 s while the run is in progress; `404` no such run |
 //!
 //! The owner's read-only queue views (R21), behind the owner gate
 //! ([`observer_owner_routes`]). Queues and automations are catalogue files:

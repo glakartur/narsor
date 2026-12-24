@@ -318,11 +318,13 @@ pub struct GateHookAttemptView {
     pub retry_at: Option<DateTime<Utc>>,
 }
 
-/// The exit a watched gate holds while its exit scripts run (R11).
+/// An exit of a watched gate: the one its exit scripts hold
+/// ([`TaskGateAutomationView::exit`], R11), or the one that was ordered and
+/// that the runner has not taken ([`TaskSummary::ordered_exit`]).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct GateExitView {
-    /// The choice; `None` when the task ended at the gate or the runner
-    /// left it by itself.
+    /// The choice; `None` for a restart of the step, and when the task ended
+    /// at the gate or the runner left it by itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub choice: Option<String>,
     /// Who chose it: `person`, `automation`, `operator`, `task_end`,

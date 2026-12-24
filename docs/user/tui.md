@@ -146,7 +146,7 @@ confirmation (`y` / `n`).
 | *Release slot* | Stops a task that waits for you now, to free its slot. | `task pause` |
 | *Choose exit* | Ends the current step with a declared exit of the workflow. | `task transition` |
 | *Change step* | Moves a stopped task to any step. For an agent step, you can add a comment for the agent. | `task select-step` |
-| *Start again* | Starts again a script step, an interrupted task, a failed provisioning, or a `human` gate that waits or is stopped. | `task start` |
+| *Start again* | Starts again a script step, an interrupted task, a failed provisioning, or a `human` gate that waits or is stopped. | `task start` (an interrupted task, a failed provisioning) or `task restart-step` (a script step, a gate) |
 | *Refresh environment* | Reads the approved image, its secrets and the profile again for the next start. | `task refresh-env` |
 | *Clone* | Opens the new-task form filled from this task. | — |
 | *Archive* `!` | Deletes the workload and storage. The task goes to *History*. Only for a task in a terminal state. | `task archive` |

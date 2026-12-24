@@ -77,7 +77,8 @@
 //! survives a restart. The script's input is built at the claim and handed
 //! to the worker only; it is never stored (D15).
 //!
-//! Every end of a run (result, failure at the claim, lost run) moves
+//! Every end of a run (result, failure at the claim, lost run,
+//! the owner's stop of its task) moves
 //! `run_due_since` to the end when the round goes on: the round's next
 //! entry waits for a claim counted from then.
 //!

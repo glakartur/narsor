@@ -236,8 +236,8 @@ the gate starts to wait ─▶ in (each automation that has one) ─▶ the step
   at a time. `in` of a new episode waits until `out` of the previous
   episode of the task has ended, so a loop back to the same gate never
   finds the old label.
-- **Restart.** The action *Start again* of a gate that waits starts the
-  step again in a new episode: `out` of the old episode runs, then `in` of
+- **Restart.** The action *Start again* of a gate that waits or is stopped
+  starts the step again in a new episode: `out` of the old episode runs, then `in` of
   the new one. A runner of an older version refuses the restart of a
   waiting gate, and the refusal is shown.
 - **Stop and pause.** *Stop* ends the script of the gate that runs now, at
@@ -501,7 +501,8 @@ printf '%s' '{"choice": "revise_plan", "reason": "…", "variables": {"note": "�
   a variable is not declared by the gate. The command then exits with `1`.
 - **The first answer wins.** The first exit of an episode, from a person,
   a script or an operator, wins. A later answer of a script for the same
-  episode is refused. A retry of the same answer in the same run gets the input that
+  episode is refused. Only a person can replace an exit, at a stopped task
+  that has not taken it (see [Pause and Stop](tasks.md#pause-and-stop)). A retry of the same answer in the same run gets the input that
   the first call queued.
 - **Held for `out`.** When the queue has `out` scripts, the answer waits
   until they ended (section 4).

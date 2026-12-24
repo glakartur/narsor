@@ -33,7 +33,7 @@ use narsor_engine::orchestration::{
 };
 use narsor_engine::persistence::ServerStatePaths;
 use narsor_protocol::api::HumanInputDeliveryDto;
-use narsor_protocol::controller::{ObserverDecideRequest, TaskActionId};
+use narsor_protocol::controller::{ObserverDecideRequest, TaskActionId, UsageLimitWait};
 use serde_json::{json, Value};
 
 use crate::automation_support::{always_queue, automation, on_episodes_queue, write, CHECK_SCRIPT};
@@ -1495,6 +1495,91 @@ fn nothing_but_a_person_continues_a_stopped_task() {
     command(&fx, &task, OwnerCommand::Resume, "resume-1");
     let next = fx.next_tick_run().expect("check runs again");
     assert_eq!(next.phase, HookPhase::Check);
+}
+
+#[test]
+fn an_answer_before_the_stop_reaches_its_safe_point_is_refused_and_can_be_sent_again() {
+    let fx = Fixture::new(&[(LABEL, IN_OUT)]);
+    let task = ready_gate(&fx);
+    stop(&fx, &task);
+
+    let refused = fx
+        .person_answers(&task, "check_feedback", json!({}))
+        .expect_err("the task is stopping");
+
+    assert!(
+        format!("{refused:?}").contains("the task is stopping"),
+        "{refused:?}"
+    );
+    let stopped = reaches_safe_point(&fx, &task);
+    assert!(stopped.inputs.is_empty(), "nothing was stored");
+    fx.person_answers(&task, "check_feedback", json!({}))
+        .expect("the stopped task takes the choice");
+}
+
+#[test]
+fn a_check_run_that_the_stop_has_not_ended_yet_cannot_answer_the_gate() {
+    // The stop is written, but the server did not end the run yet: its
+    // token still works.
+    let fx = Fixture::new(&[(LABEL, IN_OUT)]);
+    let task = ready_gate(&fx);
+    let check = fx.next_tick_run().expect("a check run");
+    wait_at(&fx.service, &task, EPISODE, &review_gate(QUEUE));
+    command(&fx, &task, OwnerCommand::Pause, "pause-1");
+    fx.service
+        .control_plane()
+        .queue_operator_command(
+            &task,
+            OperatorCommandRequest {
+                command: OperatorCommand::StopStep,
+                idempotency_key: "stop-1".into(),
+                expected_generation: None,
+                requested_by: owner(),
+            },
+        )
+        .unwrap();
+    let refusal = || {
+        let answer = ObserverDecideRequest {
+            task_id: task.to_string(),
+            episode: EPISODE.into(),
+            choice: "check_feedback".into(),
+            reason: None,
+            variables: serde_json::Map::new(),
+        };
+        let refused = fx.service.observer_decide(&check.run_id, answer);
+        format!("{:?}", refused.expect_err("the owner stopped the task"))
+    };
+
+    let while_stopping = refusal();
+    reaches_safe_point(&fx, &task);
+
+    for reason in [while_stopping, refusal()] {
+        assert!(reason.contains("the owner stopped the task"), "{reason}");
+    }
+}
+
+#[test]
+fn a_stop_over_a_policy_pause_plans_no_resume_at_the_usage_limit() {
+    let fx = Fixture::new(&[(LABEL, IN_OUT)]);
+    let task = ready_gate(&fx);
+    fx.service
+        .control_plane()
+        .request_limit_stop(&task, record(&fx, &task).generation)
+        .unwrap();
+    stop(&fx, &task);
+
+    let gate = review_gate(QUEUE);
+    let waiting = Some((EPISODE, Some(&gate)));
+    let mut limited = snapshot(&fx.service, &task, FIRST_RUNNER, true, waiting);
+    limited.usage_wait = Some(UsageLimitWait {
+        harness: "claude-code".into(),
+        resets_at: None,
+    });
+    fx.service
+        .record_runner_snapshot(&task, FIRST_RUNNER, 1, limited, Duration::hours(1))
+        .unwrap();
+
+    assert_eq!(record(&fx, &task).usage_wait, None);
 }
 
 #[test]
