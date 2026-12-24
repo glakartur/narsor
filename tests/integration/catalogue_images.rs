@@ -235,6 +235,34 @@ async fn only_a_runtime_whose_definition_changed_gets_a_new_image() {
 }
 
 #[tokio::test]
+async fn an_approved_image_that_was_deleted_is_built_again() {
+    let root = TempDir::new();
+    let instance = Instance::start(root.0.join("server")).await;
+    let docker_fake = Arc::new(FakeDocker::new());
+    let owner = Computer::with_docker(root.0.join("a"), instance.clone(), &docker_fake);
+    owner.fill();
+    instance.set_target(Some(docker()));
+    owner.is_approved().await;
+    let images = instance.active().await.content.images;
+    let runner = images[&RuntimeKind::Runner].image.as_str().unwrap();
+    let has_changes = || async { owner.overview().await.proposal.unwrap().has_changes };
+    assert!(!has_changes().await);
+
+    docker_fake.remove_image(runner).unwrap();
+    // An engine that cannot tell gives no reason for a build.
+    docker_fake.set_unreachable(true);
+    assert!(!has_changes().await);
+    docker_fake.set_unreachable(false);
+    docker_fake.set_daemon_id("other");
+    assert!(!has_changes().await);
+    docker_fake.set_daemon_id("D");
+
+    owner.is_approved().await;
+    assert_eq!(docker_fake.builds().len(), 3, "only the deleted one");
+    assert!(!has_changes().await);
+}
+
+#[tokio::test]
 async fn a_finished_build_is_sent_again_without_a_new_one_and_its_images_are_known() {
     let root = TempDir::new();
     let instance = Instance::start(root.0.join("server")).await;

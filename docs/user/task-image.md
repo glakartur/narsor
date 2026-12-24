@@ -115,7 +115,7 @@ task stops at its start with a problem when:
 | The image is a local image of another Docker daemon (or a Kubernetes controller gets a local image) | Set `client.image.registry` and run `narsor-cli catalog approve`. |
 | The image was built for another task user than the controller runs | Run `narsor-cli catalog approve`: the build takes the user from the controller. |
 | The `start` script of a component failed (`component '<name>': …`) | The problem shows the end of its output. When it says that the script is newer than the image of the task, run `narsor-cli task refresh-env <task>`. Otherwise restore the previous version of the catalogue, or correct the script (see [The start script and its files](local-docker.md#the-start-script-and-its-files)). |
-| The local image is not in the Docker daemon any more | Change the definition so that an approval builds the image again, for example the text of an `install` script. Approve, then run `narsor-cli task refresh-env <task>`. |
+| The local image is not in the Docker daemon any more | Run `narsor-cli catalog approve` on the computer of that Docker daemon: it sees that the image is gone and builds it again. Then run `narsor-cli task refresh-env <task>`. |
 | The profile of the task names `tools` | Add each tool as a component of `runtime-runner`, and delete `tools` from the profile. |
 
 Every secret that a component of `runtime-runner` names must have a value

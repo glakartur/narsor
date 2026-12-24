@@ -48,6 +48,9 @@ pub(crate) struct Situation {
     pub folder: Option<Collected>,
     pub now: DateTime<Utc>,
     pub local_secrets: Option<LocalSecrets>,
+    /// The runtimes whose approved image is no longer in the container engine
+    /// of this computer, which the controller uses.
+    pub gone_images: BTreeSet<RuntimeKind>,
 }
 
 impl Situation {
@@ -189,6 +192,9 @@ pub(crate) fn draft(
         let takes_upstream = found.as_ref().is_some_and(|found| found.is_selected);
         let build = match need {
             ImageNeed::Build(reason) => Some(reason),
+            ImageNeed::Keep(_) if situation.gone_images.contains(kind) => {
+                Some("the present image is no longer in the container engine")
+            }
             ImageNeed::Keep(_) if takes_upstream => Some("new versions are taken"),
             ImageNeed::Keep(record) => {
                 content.images.insert(*kind, *record);

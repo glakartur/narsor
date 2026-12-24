@@ -130,6 +130,17 @@ impl LocalEngine {
 }
 
 impl ImageEngine for LocalEngine {
+    fn is_gone(&self, record: &TaskImageRecord, cancel: &CancelToken) -> bool {
+        let TaskImageReference::Local { id, daemon_id } = &record.image else {
+            return false;
+        };
+        let engine = ContainerEngine::of_daemon_id(daemon_id);
+        // The calls below write no output.
+        let docker = (self.connect)(engine, cancel.clone(), mpsc::channel().0);
+        docker.daemon_id().is_ok_and(|here| here == *daemon_id)
+            && matches!(docker.inspect_image(id), Ok(None))
+    }
+
     fn upstream(&self, work: &Work<'_>) -> Result<BTreeMap<RuntimeKind, Upstream>, EngineError> {
         self.session(work, |session| {
             work.runtimes

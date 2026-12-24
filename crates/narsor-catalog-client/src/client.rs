@@ -342,6 +342,19 @@ impl CatalogueClient {
                 .transpose()
         })
         .await?;
+        let images = active.as_ref().map(|active: &Arc<Active>| {
+            let images = &active.version.manifest.content.images;
+            images.clone()
+        });
+        let (engine, cancel) = (self.inner.options.engine.clone(), self.stop_token());
+        let gone_images = blocking(move || {
+            let images = images.into_iter().flatten();
+            Ok(images
+                .filter(|(_, record)| engine.is_gone(record, &cancel))
+                .map(|(kind, _)| kind)
+                .collect())
+        })
+        .await?;
         Ok(Situation {
             store,
             status,
@@ -351,6 +364,7 @@ impl CatalogueClient {
             folder,
             now: Utc::now(),
             local_secrets: self.inner.options.local_secrets.clone(),
+            gone_images,
         })
     }
 

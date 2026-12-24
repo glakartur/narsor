@@ -18,7 +18,9 @@ use narsor_api_client::api::{ApiClient, CatalogueWriteError, ClientError, TokenS
 use narsor_catalog::digest::sha256_hex;
 use narsor_catalog::manifest::{content_digest, version_id};
 use narsor_catalog::sets::{FetchError, GitSetFetcher, SetFetcher};
-use narsor_catalog_client::images::{Built, EngineError, ImageEngine, RuntimeWork, Upstream, Work};
+use narsor_catalog_client::images::{
+    Built, CancelToken, EngineError, ImageEngine, RuntimeWork, Upstream, Work,
+};
 use narsor_catalog_client::{
     BaseView, CatalogueClient, CatalogueServer, Choice, ClientOptions, ConsentId, ConsentKind,
     Error, ItemDifference, JobResult, Overview, Prompts, Proposal, Selection,
@@ -32,7 +34,7 @@ use narsor_protocol::controller::{
     CatalogueCommitRequest, CatalogueCommitResponse, CatalogueContent, CatalogueFile,
     CatalogueFileBytes, CatalogueManifest, CatalogueStatusResponse, CatalogueVersionId,
     CatalogueVersionRecord, CatalogueVersionResponse, ImageCapability, ImageUser, InstanceId,
-    RuntimeKind, TaskImageReference, CATALOGUE_MANIFEST_FORMAT,
+    RuntimeKind, TaskImageRecord, TaskImageReference, CATALOGUE_MANIFEST_FORMAT,
 };
 use narsor_server::api::{start_with_services, ApiHandle, ApiServices};
 use narsor_server::catalogue::CatalogueStore;
@@ -235,6 +237,10 @@ pub(crate) struct Engine {
 }
 
 impl ImageEngine for Engine {
+    fn is_gone(&self, _: &TaskImageRecord, _: &CancelToken) -> bool {
+        false
+    }
+
     fn upstream(&self, work: &Work<'_>) -> Result<BTreeMap<RuntimeKind, Upstream>, EngineError> {
         self.checked.lock().unwrap().push(work.may_run.clone());
         let news = |work: &RuntimeWork| {

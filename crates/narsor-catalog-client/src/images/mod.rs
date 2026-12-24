@@ -25,9 +25,14 @@ pub use local::{Connect, EngineSettings, LocalEngine};
 
 /// Reads versions, builds and pushes the images of the runtimes.
 ///
-/// Both calls block. They check [`Work::cancel`] while they wait and return
+/// All calls block. The two with a [`Work`] check [`Work::cancel`] while they wait and return
 /// [`EngineError::Cancelled`] only after every process they started has ended.
 pub trait ImageEngine: Send + Sync {
+    /// Whether the image of `record` is a local one that is certainly not in
+    /// the engine of this computer that it was built in. An engine that does
+    /// not answer, or is not the one of the image, says `false`.
+    fn is_gone(&self, record: &TaskImageRecord, cancel: &CancelToken) -> bool;
+
     /// Compares each runtime with its approved record: new versions of its
     /// tools and of its base. It builds nothing.
     fn upstream(&self, work: &Work<'_>) -> Result<BTreeMap<RuntimeKind, Upstream>, EngineError>;
