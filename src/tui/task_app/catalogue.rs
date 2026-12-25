@@ -34,7 +34,7 @@ use narsor_catalog_client::{
     JobResult, JobStep, JobView, LastCheckView, NewAddress, Overview, Prompts, Proposal,
     ProposalId, RestorePreview, Selection, UnsentView, VersionView,
 };
-use narsor_protocol::controller::{CatalogueVersionId, RuntimeKind};
+use narsor_protocol::controller::{CatalogueVersionId, RuntimeKey};
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph};
@@ -163,7 +163,7 @@ enum Entry {
     /// Takes the part into the approval, or leaves it out.
     Take(Choice, bool),
     /// Skips the new versions for a runtime, as this proposal shows them.
-    SkipUpstream(ProposalId, RuntimeKind),
+    SkipUpstream(ProposalId, RuntimeKey),
     Check,
     Restore,
 }
@@ -698,7 +698,7 @@ fn proposal_entries(
             format!("new versions for {}", news.choice),
         ));
         out.push((
-            Entry::SkipUpstream(proposal.id.clone(), *runtime),
+            Entry::SkipUpstream(proposal.id.clone(), runtime.clone()),
             ChooserItem::new(
                 format!("Skip these versions for {}", news.choice),
                 "Hides exactly these versions until others come.",
@@ -1153,7 +1153,9 @@ impl TaskApp {
                 )
             }),
             Entry::SkipUpstream(seen, runtime) => self.start_change(async move {
-                client.skip_upstream(&seen, &selection, &[runtime]).await?;
+                client
+                    .skip_upstream(&seen, &selection, std::slice::from_ref(&runtime))
+                    .await?;
                 Ok(Done::new(format!(
                     "skipped these versions for {}",
                     Choice::Upstream(runtime)

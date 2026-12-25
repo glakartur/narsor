@@ -789,7 +789,9 @@ fn the_reason_a_controllers_worker_does_not_run_is_shown_on_its_queues() {
 /// active version.
 fn active_definition(fx: &Fixture) -> Option<String> {
     let catalogue = fx.service.catalogue();
-    let definition = catalogue.automation_worker_definition().unwrap();
+    let definition = catalogue
+        .automation_worker_definition(&RuntimeKind::Automation.into())
+        .unwrap();
     definition.map(str::to_string)
 }
 

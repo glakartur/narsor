@@ -61,18 +61,19 @@ pub trait CatalogueHandle: Send + Sync {
 pub struct CatalogueVersion {
     id: CatalogueVersionId,
     manifest: CatalogueManifest,
-    /// [`CatalogueSnapshot::automation_worker_definition`], made at its first
-    /// use: every claim compares with it, and the files never change.
-    automation_worker: OnceLock<String>,
+    /// [`CatalogueSnapshot::automation_worker_definition`] of each automation
+    /// runtime with an image, made at its first use: every claim compares
+    /// with it, and the files never change.
+    automation_workers: OnceLock<BTreeMap<RuntimeKey, String>>,
     /// What the components bring to a start, read at its first use.
     start: OnceLock<VersionStart>,
 }
 
-/// What the components of both runtimes of a version bring to the start of a
-/// container.
+/// What the components of every runtime of a version (the owner's and
+/// those of the sets) bring to the start of a container.
 #[derive(Debug, Clone, Default)]
 struct VersionStart {
-    manifests: BTreeMap<RuntimeKind, Vec<ComponentStartManifest>>,
+    manifests: BTreeMap<RuntimeKey, Vec<ComponentStartManifest>>,
     /// The files and the scripts by the hash of their content.
     content: HashMap<String, Arc<[u8]>>,
 }
@@ -80,14 +81,17 @@ struct VersionStart {
 impl VersionStart {
     fn read(directory: &Path) -> Result<Self, RuntimeError> {
         let mut read = Self::default();
-        for kind in [RuntimeKind::Runner, RuntimeKind::Automation] {
-            let runtime = match load_runtime(directory, kind) {
+        let sets = set_prefixes(&CatalogPaths::new(directory).sets_dir());
+        let sets = std::iter::once(None).chain(sets.iter().map(|prefix| Some(prefix.as_str())));
+        let keys = sets.flat_map(|set| RuntimeKind::ALL.map(|kind| RuntimeKey::new(set, kind)));
+        for key in keys {
+            let runtime = match load_runtime(directory, &key) {
                 Ok(runtime) => runtime,
                 Err(RuntimeError::NotDefined { .. }) => continue,
                 Err(error) => return Err(error),
             };
             let manifests = runtime.start.iter().map(start_manifest).collect();
-            read.manifests.insert(kind, manifests);
+            read.manifests.insert(key, manifests);
             for start in runtime.start {
                 let script = start.script.map(String::into_bytes);
                 let files = start.files.into_iter().map(|file| file.content);
@@ -109,15 +113,32 @@ impl CatalogueVersion {
         &self.manifest
     }
 
-    /// The image record of `kind`. Its generation is the number of the
-    /// version: the two runtimes have no generations of their own.
-    pub fn image(&self, kind: RuntimeKind) -> Option<PublishedTaskImage> {
-        let record = self.manifest.content.images.get(&RuntimeKey::owner(kind))?;
+    /// The image record of the runtime `key`. Its generation is the number
+    /// of the version: the runtimes have no generations of their own.
+    pub fn image(&self, key: &RuntimeKey) -> Option<PublishedTaskImage> {
+        let record = self.manifest.content.images.get(key)?;
         Some(PublishedTaskImage {
             generation: self.manifest.number,
             published_at: self.manifest.activated_at,
             record: record.clone(),
         })
+    }
+
+    /// The runtime of `kind` that an item of the set `set` uses: the set's
+    /// own when this version has an image for it, else the owner's. An item
+    /// of the local catalogue and a request without a set (`None`) use the
+    /// owner's.
+    pub fn runtime_for(&self, kind: RuntimeKind, set: Option<&str>) -> RuntimeKey {
+        set.map(|prefix| RuntimeKey::of_set(prefix, kind))
+            .filter(|key| self.manifest.content.images.contains_key(key))
+            .unwrap_or_else(|| RuntimeKey::owner(kind))
+    }
+
+    /// The runtimes of `kind` that have an image in this version: the
+    /// owner's first, then those of the sets by prefix.
+    pub fn runtimes_with_image(&self, kind: RuntimeKind) -> Vec<RuntimeKey> {
+        let images = self.manifest.content.images.keys();
+        images.filter(|key| key.kind() == kind).cloned().collect()
     }
 }
 
@@ -136,7 +157,7 @@ impl CatalogueSnapshot {
         let version = CatalogueVersion {
             id: manifest::version_id(&manifest),
             manifest,
-            automation_worker: OnceLock::new(),
+            automation_workers: OnceLock::new(),
             start: OnceLock::new(),
         };
         Self::over(directory, Some(version))
@@ -174,30 +195,47 @@ impl CatalogueSnapshot {
         self.version().ok_or(LaunchError::NoCatalogue)
     }
 
-    /// The image record of `kind`; `None` without a version, and for one that
-    /// has no image for this runtime.
-    pub fn image(&self, kind: RuntimeKind) -> Option<PublishedTaskImage> {
-        self.version()?.image(kind)
+    /// The image record of the runtime `key`; `None` without a version, and
+    /// for one that has no image for this runtime.
+    pub fn image(&self, key: &RuntimeKey) -> Option<PublishedTaskImage> {
+        self.version()?.image(key)
     }
 
-    /// The identity of what a worker must run from to get the scripts of this
-    /// approved version ([`worker_definition`]). `None` without a version, and
-    /// for one that has no image for the automations.
-    pub fn automation_worker_definition(&self) -> Result<Option<&str>, RuntimeError> {
+    /// [`CatalogueVersion::runtime_for`]; the owner's runtime without a
+    /// version.
+    pub fn runtime_for(&self, kind: RuntimeKind, set: Option<&str>) -> RuntimeKey {
+        match self.version() {
+            Some(version) => version.runtime_for(kind, set),
+            None => RuntimeKey::owner(kind),
+        }
+    }
+
+    /// The identity of what a worker of the automation runtime `key` must
+    /// run from to get the scripts of this approved version
+    /// ([`worker_definition`]). `None` without a version, and for one that
+    /// has no image for that runtime.
+    pub fn automation_worker_definition(
+        &self,
+        key: &RuntimeKey,
+    ) -> Result<Option<&str>, RuntimeError> {
         let Some(version) = &self.version else {
             return Ok(None);
         };
-        let images = &version.manifest.content.images;
-        let Some(record) = images.get(&RuntimeKey::owner(RuntimeKind::Automation)) else {
-            return Ok(None);
+        let all = match version.automation_workers.get() {
+            Some(all) => all,
+            None => {
+                let mut read = BTreeMap::new();
+                for key in version.runtimes_with_image(RuntimeKind::Automation) {
+                    let record = &version.manifest.content.images[&key];
+                    let start = self.start_manifests(&key)?;
+                    let components = AutomationWorkerComponent::of_record(record);
+                    let definition = worker_definition(&record.image, &components, &start);
+                    read.insert(key, definition);
+                }
+                version.automation_workers.get_or_init(|| read)
+            }
         };
-        if let Some(known) = version.automation_worker.get() {
-            return Ok(Some(known));
-        }
-        let start = self.start_manifests(RuntimeKind::Automation)?;
-        let components = AutomationWorkerComponent::of_record(record);
-        let definition = worker_definition(&record.image, &components, &start);
-        Ok(Some(version.automation_worker.get_or_init(|| definition)))
+        Ok(all.get(key).map(String::as_str))
     }
 
     fn version_start(&self) -> Result<Option<&VersionStart>, RuntimeError> {
@@ -211,16 +249,16 @@ impl CatalogueSnapshot {
         Ok(Some(version.start.get_or_init(|| read)))
     }
 
-    /// What the components of the runtime `kind` bring to the start of a
+    /// What the components of the runtime `key` bring to the start of a
     /// container, in the order their scripts run. Empty without a version:
     /// only what the owner approved runs in every task.
     pub fn start_manifests(
         &self,
-        kind: RuntimeKind,
+        key: &RuntimeKey,
     ) -> Result<Vec<ComponentStartManifest>, RuntimeError> {
         let start = self.version_start()?;
         Ok(start
-            .and_then(|start| start.manifests.get(&kind).cloned())
+            .and_then(|start| start.manifests.get(key).cloned())
             .unwrap_or_default())
     }
 
@@ -317,5 +355,62 @@ impl CatalogueSnapshot {
         phase: HookPhase,
     ) -> Result<AutomationScript, AutomationCatalogError> {
         AutomationCatalog::new(&self.directory).script(automation, phase)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::DateTime;
+    use narsor_protocol::controller::{
+        CatalogueContent, TaskImageRecord, CATALOGUE_MANIFEST_FORMAT,
+    };
+
+    use super::*;
+
+    fn record() -> TaskImageRecord {
+        serde_json::from_value(serde_json::json!({
+            "version": 1,
+            "image": { "kind": "registry", "reference": format!("r.test/t@sha256:{:064}", 1) },
+            "user": "1000:1000",
+            "base": { "reference": "debian:trixie-slim" },
+            "definition_hash": "ab".repeat(32),
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn the_runtime_of_a_set_context_is_the_sets_own_else_the_owners() {
+        use RuntimeKind::{Automation, Runner};
+        let images = [
+            RuntimeKey::owner(Runner),
+            RuntimeKey::owner(Automation),
+            RuntimeKey::of_set("team", Runner),
+        ];
+        let manifest = CatalogueManifest {
+            format: CATALOGUE_MANIFEST_FORMAT,
+            number: 1,
+            base: None,
+            activated_at: DateTime::UNIX_EPOCH,
+            content: CatalogueContent {
+                images: images.into_iter().map(|key| (key, record())).collect(),
+                ..CatalogueContent::default()
+            },
+        };
+        let snapshot = CatalogueSnapshot::of_version(PathBuf::from("/nonexistent"), manifest);
+
+        for (kind, set, expected) in [
+            (Runner, Some("team"), RuntimeKey::of_set("team", Runner)),
+            (Automation, Some("team"), RuntimeKey::owner(Automation)),
+            (Runner, Some("plain"), RuntimeKey::owner(Runner)),
+            (Automation, Some("plain"), RuntimeKey::owner(Automation)),
+            (Runner, None, RuntimeKey::owner(Runner)),
+        ] {
+            assert_eq!(snapshot.runtime_for(kind, set), expected, "{kind} {set:?}");
+        }
+        let unapproved = CatalogueSnapshot::unapproved(PathBuf::from("/nonexistent"));
+        assert_eq!(
+            unapproved.runtime_for(Runner, Some("team")),
+            RuntimeKey::owner(Runner)
+        );
     }
 }

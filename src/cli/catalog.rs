@@ -44,7 +44,8 @@ pub enum CatalogCommand {
     Diff {
         /// Leave out a part: `own` (your folder), the prefix of a catalog
         /// set, or `runtime-runner` / `runtime-automation` (new versions for
-        /// that image). May be given more than once.
+        /// that image; `<prefix>/runtime-runner` for the runtime of a set).
+        /// May be given more than once.
         #[arg(long, value_name = "SOURCE|ITEM")]
         without: Vec<Choice>,
     },
@@ -62,7 +63,8 @@ pub enum CatalogCommand {
         sets: bool,
         /// Leave out a part: `own` (your folder), the prefix of a catalog
         /// set, or `runtime-runner` / `runtime-automation` (new versions for
-        /// that image). May be given more than once.
+        /// that image; `<prefix>/runtime-runner` for the runtime of a set).
+        /// May be given more than once.
         #[arg(long, value_name = "SOURCE|ITEM")]
         without: Vec<Choice>,
     },
@@ -534,7 +536,7 @@ impl Owner<'_> {
         let selected = proposal.upstream.iter().filter(|item| item.is_selected);
         let runtimes: Vec<_> = selected
             .filter_map(|item| match &item.choice {
-                Choice::Upstream(runtime) => Some(*runtime),
+                Choice::Upstream(runtime) => Some(runtime.clone()),
                 _ => None,
             })
             .collect();

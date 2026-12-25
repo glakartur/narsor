@@ -336,7 +336,7 @@ fn an_operation_reads_only_the_version_it_started_with() {
     assert_eq!(
         slow.version()
             .unwrap()
-            .image(RuntimeKind::Runner)
+            .image(&RuntimeKind::Runner.into())
             .unwrap()
             .record,
         image(3)
@@ -953,7 +953,9 @@ fn worker(
 
 fn active_definition(store: &CatalogueStore) -> Option<String> {
     let snapshot = store.snapshot();
-    let definition = snapshot.automation_worker_definition().unwrap();
+    let definition = snapshot
+        .automation_worker_definition(&RuntimeKind::Automation.into())
+        .unwrap();
     definition.map(str::to_string)
 }
 

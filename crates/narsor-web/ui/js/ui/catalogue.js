@@ -301,7 +301,7 @@ function Proposal({ catalogue, locked, confirming, actions }) {
         <button class="small" disabled=${locked || isOld} aria-label=${`Skip these versions for ${view.choice}`} onClick=${() => actions.skip(view)}>Skip these versions</button></div>`}
     </section>`)}
     ${proposal.images.length > 0 && html`<section class="card" aria-label="Images"><strong>Images</strong>
-      <ul class="entry-observers">${proposal.images.map((image) => html`<li key=${image.runtime}>${image.runtime}: ${image.build ? `a new image: ${image.build}` : 'the approved image stays'}</li>`)}</ul></section>`}
+      <ul class="entry-observers">${proposal.images.map((image) => html`<li key=${image.runtime}>${image.name}: ${image.build ? `a new image: ${image.build}` : 'the approved image stays'}</li>`)}</ul></section>`}
     <${Secrets} secrets=${proposal.secrets} />
     <${Lines} title="Components that no runtime names, without an effect" lines=${proposal.unused_components} />
     <${Lines} title="Not a part of the catalogue" lines=${overview.left_out.map((entry) => `${entry.path}: ${entry.reason}`)} />

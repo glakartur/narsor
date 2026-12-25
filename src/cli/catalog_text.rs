@@ -120,7 +120,7 @@ pub fn status(overview: &Overview) -> String {
         for image in proposal.images.iter() {
             if let Some(reason) = &image.build {
                 is_empty = false;
-                let _ = writeln!(out, "  new image for {}: {reason}", image.runtime);
+                let _ = writeln!(out, "  new image for {}: {reason}", image.name);
             }
         }
         if is_empty {
@@ -200,8 +200,8 @@ pub fn proposal(overview: &Overview, proposal: &Proposal, with_consent: bool) ->
         out.push_str("\nImages:\n");
         for image in &proposal.images {
             let _ = match &image.build {
-                Some(reason) => writeln!(out, "  {}: a new image: {reason}", image.runtime),
-                None => writeln!(out, "  {}: the approved image stays", image.runtime),
+                Some(reason) => writeln!(out, "  {}: a new image: {reason}", image.name),
+                None => writeln!(out, "  {}: the approved image stays", image.name),
             };
         }
     }

@@ -421,7 +421,9 @@ mod tests {
         /// the active version.
         fn active_definition(&self) -> Option<String> {
             let catalogue = self.service.catalogue();
-            let definition = catalogue.automation_worker_definition().unwrap();
+            let definition = catalogue
+                .automation_worker_definition(&RuntimeKind::Automation.into())
+                .unwrap();
             definition.map(str::to_string)
         }
 

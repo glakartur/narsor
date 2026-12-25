@@ -1,8 +1,10 @@
-//! The two runtimes of an instance: `{catalog}/runtime/runtime-runner.yaml`
-//! (tasks) and `{catalog}/runtime/runtime-automation.yaml` (automation
-//! scripts). Each names a base image and the components installed on it, in
-//! order. A client checks, builds and publishes them; no controller runs
-//! from them.
+//! The runtimes of an instance: the owner's
+//! `{catalog}/runtime/runtime-runner.yaml` (tasks) and
+//! `{catalog}/runtime/runtime-automation.yaml` (automation scripts), and the
+//! same two kinds that a catalog set may bring,
+//! `{catalog}/sets/<prefix>/runtime/runner.yaml` and `…/automations.yaml`.
+//! Each names a base image and the components installed on it, in order. A
+//! client checks, builds and publishes them; no controller runs from them.
 //!
 //! ```yaml
 //! base: debian:trixie-slim
@@ -27,19 +29,30 @@
 //! names them. They and the `start` script are not part of the image
 //! ([`RuntimeDefinition::start`]): a change of them builds nothing.
 //!
+//! The owner's runtime takes each component name as written, so it names a
+//! component of a set by its qualified name. A set's runtime names
+//! components by their plain names, looked up as every item of a set looks
+//! up another one: the component of its own set if the set has it, else the
+//! local one. A qualified name is refused there: the set does not know the
+//! prefix the instance gave it.
+//!
 //! [`load_runtime`] reads a runtime with everything it names. The one
 //! `runtime.yaml` of older versions is refused with the steps of the
-//! migration ([`old_format_problem`]).
+//! migration ([`old_format_problem`]); a set has no such older file.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use narsor_protocol::controller::{is_automation_secret_env, ComponentStartManifest, RuntimeKind};
-use narsor_shared::catalog_paths::{CatalogPaths, COMPONENT_FILE, OLD_RUNTIME_FILES};
+use narsor_protocol::controller::{
+    is_automation_secret_env, ComponentStartManifest, RuntimeKey, RuntimeKind,
+};
+use narsor_shared::catalog_paths::{
+    runtime_definition_path, CatalogPaths, COMPONENTS_DIR, COMPONENT_FILE, OLD_RUNTIME_FILES,
+};
 use serde::{Deserialize, Deserializer};
 
-use crate::domain::catalog_set::{set_prefix_problem, split_qualified};
+use crate::domain::catalog_set::{resolve_reference, set_prefix_problem, split_qualified, Lookup};
 use crate::domain::{
     is_reference_name, ComponentSecret, ImageReference, ImageSpec, SecretDelivery, TaskImage,
     TaskImageComponent,
@@ -63,7 +76,8 @@ pub const MAX_COMPONENT_START_BYTES: u64 = 512 * 1024;
 /// A runtime with everything it names, read and checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuntimeDefinition {
-    pub kind: RuntimeKind,
+    /// Whose runtime of which kind it is.
+    pub key: RuntimeKey,
     /// The base and the components with the text of their scripts. Its
     /// image-level `secrets` are always empty.
     pub image: TaskImage,
@@ -114,7 +128,7 @@ pub struct ComponentDefinition {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RuntimeError {
     /// The runtime has no definition file.
-    NotDefined { kind: RuntimeKind, file: PathBuf },
+    NotDefined { key: RuntimeKey, file: PathBuf },
     /// Every problem with the definition and the components it names.
     Unusable {
         file: PathBuf,
@@ -125,12 +139,9 @@ pub enum RuntimeError {
 impl fmt::Display for RuntimeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NotDefined { kind, file } => write!(
-                f,
-                "{} is not defined: there is no {}",
-                kind.definition_name(),
-                file.display()
-            ),
+            Self::NotDefined { key, file } => {
+                write!(f, "{key} is not defined: there is no {}", file.display())
+            }
             Self::Unusable { file, problems } => write!(
                 f,
                 "{} is not usable:\n  {}",
@@ -143,39 +154,32 @@ impl fmt::Display for RuntimeError {
 
 impl std::error::Error for RuntimeError {}
 
-/// Loads the runtime `kind` of the catalogue at `catalog`.
-pub fn load_runtime(catalog: &Path, kind: RuntimeKind) -> Result<RuntimeDefinition, RuntimeError> {
-    load_runtime_file(
-        catalog,
-        kind,
-        &CatalogPaths::new(catalog).runtime_file(kind),
-    )
-}
-
-/// [`load_runtime`] from the definition `file`. Its components are those of
-/// the catalogue at `catalog`.
-pub fn load_runtime_file(
-    catalog: &Path,
-    kind: RuntimeKind,
-    file: &Path,
-) -> Result<RuntimeDefinition, RuntimeError> {
-    check_runtime_file(catalog, kind, file)?.map_err(|problems| {
+/// Loads the runtime `key` of the catalogue at `catalog`.
+pub fn load_runtime(catalog: &Path, key: &RuntimeKey) -> Result<RuntimeDefinition, RuntimeError> {
+    let file = runtime_file(catalog, key);
+    check_runtime(catalog, key)?.map_err(|problems| {
         unusable(
-            file,
+            &file,
             problems.into_iter().map(|problem| problem.text).collect(),
         )
     })
 }
 
-/// [`load_runtime_file`] with the file of each problem of the definition and
-/// of the components it names. The outer error is a definition file that
+/// The definition file of the runtime `key` of the catalogue at `catalog`.
+pub fn runtime_file(catalog: &Path, key: &RuntimeKey) -> PathBuf {
+    catalog.join(runtime_definition_path(key))
+}
+
+/// [`load_runtime`] with the file of each problem of the definition and of
+/// the components it names. The outer error is a definition file that
 /// cannot be read at all.
-pub fn check_runtime_file(
+pub fn check_runtime(
     catalog: &Path,
-    kind: RuntimeKind,
-    file: &Path,
+    key: &RuntimeKey,
 ) -> Result<Result<RuntimeDefinition, Vec<RuntimeProblem>>, RuntimeError> {
-    let runtime = read_runtime_file(kind, file)?;
+    let file = &runtime_file(catalog, key);
+    let kind = key.kind();
+    let runtime = read_runtime_file(key, file)?;
     let mut problems = Vec::new();
     let mut refuse = |text: String| {
         problems.push(RuntimeProblem {
@@ -186,18 +190,41 @@ pub fn check_runtime_file(
     if let Err(error) = ImageReference::parse(&runtime.base.reference) {
         refuse(format!("base: {error}"));
     }
+    let paths = CatalogPaths::new(catalog);
     let mut names = BTreeSet::new();
     let mut listed = Vec::new();
-    for ComponentName(name) in runtime.components {
-        if let Some(problem) = component_name_problem(&name) {
-            refuse(format!("components: {problem}"));
-        } else if !names.insert(name.clone()) {
-            refuse(format!("components: '{name}' is listed twice"));
-        } else {
-            listed.push(name);
+    for ComponentName(written) in runtime.components {
+        let name = match key.set() {
+            None => Ok(written),
+            Some(prefix) => resolve_reference(
+                "component",
+                &written,
+                Lookup::InSet(prefix),
+                |set, plain| match set {
+                    Some(set) => paths
+                        .sets_dir()
+                        .join(set)
+                        .join(COMPONENTS_DIR)
+                        .join(plain)
+                        .is_dir(),
+                    None => paths.runtime_components_dir().join(plain).is_dir(),
+                },
+                Vec::new,
+            ),
+        };
+        match name {
+            Err(problem) => refuse(format!("components: {problem}")),
+            Ok(name) => {
+                if let Some(problem) = component_name_problem(&name) {
+                    refuse(format!("components: {problem}"));
+                } else if !names.insert(name.clone()) {
+                    refuse(format!("components: '{name}' is listed twice"));
+                } else {
+                    listed.push(name);
+                }
+            }
         }
     }
-    let paths = CatalogPaths::new(catalog);
     let mut targets = BTreeMap::new();
     let mut components = Vec::new();
     let mut start = Vec::new();
@@ -228,7 +255,7 @@ pub fn check_runtime_file(
         return Ok(Err(problems));
     }
     Ok(Ok(RuntimeDefinition {
-        kind,
+        key: key.clone(),
         image: TaskImage {
             base: runtime.base,
             components,
@@ -372,16 +399,18 @@ fn runtime_dir_of(file: &Path) -> &Path {
     file.parent().unwrap_or(Path::new("."))
 }
 
-/// Reads the definition `file` of the runtime `kind`, without its
-/// components. The `runtime.yaml` of an older version, also next to it, is
-/// refused.
-fn read_runtime_file(kind: RuntimeKind, file: &Path) -> Result<RuntimeFile, RuntimeError> {
-    if let Some(problem) = old_format_problem(runtime_dir_of(file)) {
-        return Err(unusable(file, vec![problem]));
+/// Reads the definition `file` of the runtime `key`, without its
+/// components. For the owner's runtime, the `runtime.yaml` of an older
+/// version, also next to it, is refused.
+fn read_runtime_file(key: &RuntimeKey, file: &Path) -> Result<RuntimeFile, RuntimeError> {
+    if key.is_owner() {
+        if let Some(problem) = old_format_problem(runtime_dir_of(file)) {
+            return Err(unusable(file, vec![problem]));
+        }
     }
     let text = std::fs::read_to_string(file).map_err(|error| match error.kind() {
         std::io::ErrorKind::NotFound => RuntimeError::NotDefined {
-            kind,
+            key: key.clone(),
             file: file.to_path_buf(),
         },
         _ => unusable(file, vec![format!("it cannot be read: {error}")]),
@@ -815,7 +844,7 @@ mod tests {
         }
 
         fn load(&self, kind: RuntimeKind) -> Result<RuntimeDefinition, RuntimeError> {
-            load_runtime(&self.0, kind)
+            load_runtime(&self.0, &kind.into())
         }
 
         fn problems(&self, kind: RuntimeKind) -> Vec<String> {
@@ -875,6 +904,86 @@ mod tests {
         let component = &runtime.image.components[0];
         assert_eq!(component.name, "team/glab");
         assert_eq!(component.install.as_deref(), Some("from the set\n"));
+    }
+
+    fn team_runner() -> RuntimeKey {
+        RuntimeKey::of_set("team", RuntimeKind::Runner)
+    }
+
+    #[test]
+    fn a_set_runtime_resolves_a_plain_component_to_its_set_first_then_local() {
+        let component = "install: install.sh\n";
+        for (set_has, local_has, expected) in [
+            (true, true, Some("team/rust")),
+            (false, true, Some("rust")),
+            (false, false, None),
+        ] {
+            let catalog = Catalog::with_components("");
+            catalog.write(
+                "sets/team/runtime/runner.yaml",
+                "base: debian:trixie-slim\ncomponents: [rust]\n",
+            );
+            for (has, dir) in [
+                (set_has, "sets/team/components/rust"),
+                (local_has, "runtime/components/rust"),
+            ] {
+                if has {
+                    catalog
+                        .write(&format!("{dir}/component.yaml"), component)
+                        .write(&format!("{dir}/install.sh"), dir);
+                }
+            }
+
+            let loaded = load_runtime(&catalog.0, &team_runner());
+
+            match expected {
+                Some(name) => {
+                    let runtime = loaded.unwrap();
+                    assert_eq!(runtime.key, team_runner());
+                    assert_eq!(runtime.image.components[0].name, name);
+                }
+                None => {
+                    let Err(RuntimeError::Unusable { file, problems }) = loaded else {
+                        panic!("not refused: {loaded:?}");
+                    };
+                    assert!(file.ends_with("sets/team/runtime/runner.yaml"), "{file:?}");
+                    assert!(problems[0].contains("component 'rust'"), "{problems:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_set_runtime_refuses_a_qualified_component_name() {
+        for written in ["other/rust", "team/rust"] {
+            let catalog = Catalog::with_components("");
+            catalog
+                .write(
+                    "sets/team/runtime/runner.yaml",
+                    &format!("base: debian:trixie-slim\ncomponents: [{written}]\n"),
+                )
+                .write(
+                    "sets/team/components/rust/component.yaml",
+                    "install: i.sh\n",
+                )
+                .write("sets/team/components/rust/i.sh", "x\n")
+                .write(
+                    "sets/other/components/rust/component.yaml",
+                    "install: i.sh\n",
+                )
+                .write("sets/other/components/rust/i.sh", "x\n");
+
+            let Err(RuntimeError::Unusable { problems, .. }) =
+                load_runtime(&catalog.0, &team_runner())
+            else {
+                panic!("{written} is not refused");
+            };
+
+            assert!(
+                problems[0].contains("the prefix is chosen by the instance"),
+                "{written}: {problems:?}"
+            );
+        }
     }
 
     #[test]

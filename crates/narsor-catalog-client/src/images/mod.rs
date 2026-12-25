@@ -17,7 +17,7 @@ use narsor_docker::task_image::{
 };
 use narsor_model::domain::runtime_catalog::RuntimeDefinition;
 use narsor_protocol::controller::{
-    ImageCapability, InstanceId, RuntimeKind, TaskImageRecord, TaskImageReference,
+    ImageCapability, InstanceId, RuntimeKey, TaskImageRecord, TaskImageReference,
 };
 pub use narsor_shared::cancel::CancelToken;
 
@@ -35,7 +35,7 @@ pub trait ImageEngine: Send + Sync {
 
     /// Compares each runtime with its approved record: new versions of its
     /// tools and of its base. It builds nothing.
-    fn upstream(&self, work: &Work<'_>) -> Result<BTreeMap<RuntimeKind, Upstream>, EngineError>;
+    fn upstream(&self, work: &Work<'_>) -> Result<BTreeMap<RuntimeKey, Upstream>, EngineError>;
 
     /// Makes an image for each runtime and pushes it when the target needs a
     /// registry. The result has a record for every runtime of `work`.
@@ -86,7 +86,7 @@ pub struct Upstream {
 /// The result of a build.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Built {
-    pub images: BTreeMap<RuntimeKind, TaskImageRecord>,
+    pub images: BTreeMap<RuntimeKey, TaskImageRecord>,
     /// The registry prefix that was used, to use it again.
     pub registry_prefix: Option<String>,
 }

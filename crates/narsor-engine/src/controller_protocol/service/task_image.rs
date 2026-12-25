@@ -45,7 +45,7 @@ impl ProtocolService {
         let mut start = BTreeMap::new();
         for kind in [RuntimeKind::Runner, RuntimeKind::Automation] {
             let manifests = catalogue
-                .start_manifests(kind)
+                .start_manifests(&kind.into())
                 .map_err(catalogue_unreadable)?;
             if !manifests.is_empty() {
                 start.insert(kind, manifests);
@@ -54,7 +54,7 @@ impl ProtocolService {
         Ok(ActiveRuntime {
             version: Some(version),
             profile,
-            image: catalogue.image(RuntimeKind::Runner),
+            image: catalogue.image(&RuntimeKind::Runner.into()),
             start,
             // After the snapshot: what an activation meanwhile adds is kept
             // too.
@@ -96,7 +96,7 @@ impl ProtocolService {
     /// The image record of `kind` that is active now; `None` when there is
     /// none.
     pub fn published_task_image(&self, kind: RuntimeKind) -> Option<PublishedTaskImage> {
-        self.catalogue().image(kind)
+        self.catalogue().image(&kind.into())
     }
 
     /// What image the controller of the instance runs, from its last

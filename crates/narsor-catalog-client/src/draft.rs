@@ -12,7 +12,7 @@ use narsor_docker::task_image::definition_hash;
 use narsor_model::domain::canonical_sha256;
 use narsor_protocol::controller::{
     docker_does_not_answer, CatalogueContent, CatalogueRefusal, CatalogueStatusResponse,
-    ImageCapability, RuntimeKind, TaskImageRecord, MAX_CATALOGUE_BYTES,
+    ImageCapability, RuntimeKey, TaskImageRecord, MAX_CATALOGUE_BYTES,
 };
 
 use crate::choice::{Choice, Selection};
@@ -51,7 +51,7 @@ pub(crate) struct Situation {
     pub local_secrets: Option<LocalSecrets>,
     /// The runtimes whose approved image is no longer in the container engine
     /// of this computer, which the controller uses.
-    pub gone_images: BTreeSet<RuntimeKind>,
+    pub gone_images: BTreeSet<RuntimeKey>,
 }
 
 impl Situation {
@@ -121,16 +121,15 @@ impl Situation {
         self.differences(files, facts, &prefixes, &Selection::default())
     }
 
-    fn approved_image(&self, kind: RuntimeKind) -> Option<&TaskImageRecord> {
+    fn approved_image(&self, key: &RuntimeKey) -> Option<&TaskImageRecord> {
         let active = self.active.as_ref()?;
-        let key = narsor_protocol::controller::RuntimeKey::owner(kind);
-        active.version.manifest.content.images.get(&key)
+        active.version.manifest.content.images.get(key)
     }
 
     /// The upstream changes that were found for exactly this definition and
     /// this record.
     fn upstream(&self, work: &RuntimeWork) -> Option<&UpstreamState> {
-        let found = self.state.upstream.get(&work.definition.kind)?;
+        let found = self.state.upstream.get(&work.definition.key)?;
         (found.definition_hash == definition_hash(&work.definition.image)
             && found.compared_with == compared_with(work.approved.as_ref()))
         .then_some(found)
@@ -222,8 +221,8 @@ pub(crate) fn draft(
     let (mut builds, mut kept) = (Vec::new(), Vec::new());
     let mut upstream = Vec::new();
     let mut reasons = Vec::new();
-    for (kind, definition) in &facts.runtimes {
-        let approved = situation.approved_image(*kind);
+    for (key, definition) in &facts.runtimes {
+        let approved = situation.approved_image(key);
         let Some(need) = target.and_then(|target| need(definition, approved, target)) else {
             continue;
         };
@@ -233,23 +232,22 @@ pub(crate) fn draft(
         };
         let found = situation
             .upstream(&work)
-            .map(|found| upstream_view(situation, selection, *kind, found));
+            .map(|found| upstream_view(situation, selection, key, found));
         let takes_upstream = found.as_ref().is_some_and(|found| found.is_selected);
         let build = match need {
             ImageNeed::Build(reason) => Some(reason),
-            ImageNeed::Keep(_) if situation.gone_images.contains(kind) => {
+            ImageNeed::Keep(_) if situation.gone_images.contains(key) => {
                 Some("the present image is no longer in the container engine")
             }
             ImageNeed::Keep(_) if takes_upstream => Some("new versions are taken"),
             ImageNeed::Keep(record) => {
-                let key = narsor_protocol::controller::RuntimeKey::owner(*kind);
-                content.images.insert(key, *record);
+                content.images.insert(key.clone(), *record);
                 None
             }
         };
         if let Some(found) = found {
             if takes_upstream {
-                reasons.push((*kind, found.changes.clone()));
+                reasons.push((key.clone(), found.changes.clone()));
             }
             upstream.push(found);
         }
@@ -258,7 +256,8 @@ pub(crate) fn draft(
             None => kept.push(work),
         }
         images.push(ImageView {
-            runtime: *kind,
+            runtime: key.clone(),
+            name: key.to_string(),
             build: build.map(Shown::line),
         });
     }
@@ -354,11 +353,11 @@ pub(crate) fn draft(
 fn upstream_view(
     situation: &Situation,
     selection: &Selection,
-    kind: RuntimeKind,
+    key: &RuntimeKey,
     found: &UpstreamState,
 ) -> UpstreamView {
-    let choice = Choice::Upstream(kind);
-    let is_skipped = situation.state.skipped.get(&kind) == Some(&upstream_key(&found.changes));
+    let choice = Choice::Upstream(key.clone());
+    let is_skipped = situation.state.skipped.get(key) == Some(&upstream_key(&found.changes));
     UpstreamView {
         is_selected: !found.changes.is_empty() && !is_skipped && selection.includes(&choice),
         choice,

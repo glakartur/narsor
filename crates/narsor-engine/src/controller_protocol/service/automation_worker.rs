@@ -291,14 +291,14 @@ impl ProtocolService {
             return Ok(None);
         }
         let catalogue = self.catalogue();
-        let Some(published) = catalogue.image(RuntimeKind::Automation) else {
+        let Some(published) = catalogue.image(&RuntimeKind::Automation.into()) else {
             return Ok(None);
         };
         Ok(Some(WantedAutomationWorker {
             components: AutomationWorkerComponent::of_record(&published.record),
             image: published.record.image,
             start: catalogue
-                .start_manifests(RuntimeKind::Automation)
+                .start_manifests(&RuntimeKind::Automation.into())
                 .map_err(|error| ProtocolError::Internal(error.to_string()))?,
             version: catalogue.version().map(|version| version.id().clone()),
         }))
@@ -344,7 +344,7 @@ impl ProtocolService {
         if self.observer_worker_key.is_active() {
             return None;
         }
-        let other = match catalogue.automation_worker_definition() {
+        let other = match catalogue.automation_worker_definition(&RuntimeKind::Automation.into()) {
             Ok(None) => false,
             Ok(Some(definition)) => self
                 .credentials
@@ -422,7 +422,7 @@ impl ProtocolService {
             WorkerSite::Server => self.automation_worker.server_problem.clone(),
             WorkerSite::Nowhere => Some(NO_CAPABLE_CONTROLLER.to_string()),
             WorkerSite::Controller(controller) => {
-                let Some(published) = catalogue.image(RuntimeKind::Automation) else {
+                let Some(published) = catalogue.image(&RuntimeKind::Automation.into()) else {
                     return Some(AUTOMATION_RUNTIME_MISSING.to_string());
                 };
                 hold_of_worker(&published.record, claim?.body.as_ref(), controller)

@@ -8,9 +8,11 @@ use narsor_catalog::automations::AutomationCatalog;
 use narsor_catalog::layout::{place_of, CatalogItem, CatalogSource, ItemKind};
 use narsor_catalog::profiles::CatalogReader;
 use narsor_catalog::registry::RepositoryRegistry;
+use narsor_catalog::sets::set_prefixes;
 use narsor_model::domain::runtime_catalog::{check_component, load_runtime, RuntimeDefinition};
 use narsor_model::domain::ComponentSecret;
-use narsor_protocol::controller::RuntimeKind;
+use narsor_protocol::controller::{RuntimeKey, RuntimeKind};
+use narsor_shared::catalog_paths::CatalogPaths;
 use narsor_shared::qualified_name::split_qualified;
 
 use crate::compose::registrations;
@@ -48,7 +50,8 @@ pub(crate) type Secrets = BTreeMap<String, String>;
 /// The facts of one catalogue.
 #[derive(Default)]
 pub(crate) struct Facts {
-    pub runtimes: BTreeMap<RuntimeKind, RuntimeDefinition>,
+    /// The owner's runtimes and those of the sets that bring their own.
+    pub runtimes: BTreeMap<RuntimeKey, RuntimeDefinition>,
     /// The text of the `start` script of each component that has one.
     pub starts: BTreeMap<String, String>,
     pub secrets: BTreeMap<ItemRef, Secrets>,
@@ -59,18 +62,18 @@ impl Facts {
     /// cannot be read has no facts: the validation names it.
     pub fn read(dir: &Path, files: &Files) -> Self {
         let mut facts = Self::default();
-        for kind in RuntimeKind::ALL {
-            let Ok(runtime) = load_runtime(dir, kind) else {
+        for key in runtime_keys(dir) {
+            let Ok(runtime) = load_runtime(dir, &key) else {
                 continue;
             };
-            let holder = named(ItemKind::Runtime, kind.definition_name());
+            let holder = named(ItemKind::Runtime, &key.to_string());
             for component in &runtime.image.components {
                 for secret in &component.secrets {
                     let how = format!("{} (component {})", secret.delivery, component.name);
                     facts.add(holder.clone(), &secret.name, how);
                 }
             }
-            facts.runtimes.insert(kind, runtime);
+            facts.runtimes.insert(key, runtime);
         }
         facts.read_items(dir, files);
         for automation in AutomationCatalog::new(dir).load().automations.values() {
@@ -153,9 +156,9 @@ impl Facts {
     pub fn starts_of(&self, item: &ItemRef) -> BTreeMap<&str, &str> {
         let is_of_item = |component: &str| {
             named(ItemKind::Component, component) == *item
-                || self.runtimes.iter().any(|(kind, runtime)| {
+                || self.runtimes.iter().any(|(key, runtime)| {
                     let components = &runtime.image.components;
-                    named(ItemKind::Runtime, kind.definition_name()) == *item
+                    named(ItemKind::Runtime, &key.to_string()) == *item
                         && components.iter().any(|named| named.name == component)
                 })
         };
@@ -184,6 +187,15 @@ impl Facts {
         unused.dedup();
         unused
     }
+}
+
+/// Every runtime the catalogue in `dir` may define: the owner's two and the
+/// two of each set copy.
+fn runtime_keys(dir: &Path) -> Vec<RuntimeKey> {
+    let sets = set_prefixes(&CatalogPaths::new(dir).sets_dir());
+    let sets = std::iter::once(None).chain(sets.iter().map(|prefix| Some(prefix.as_str())));
+    sets.flat_map(|set| RuntimeKind::ALL.map(|kind| RuntimeKey::new(set, kind)))
+        .collect()
 }
 
 fn named(kind: ItemKind, name: &str) -> ItemRef {
