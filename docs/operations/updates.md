@@ -4,6 +4,41 @@ This page tells you what to do before and after an update that changes the
 protocol between the processes or the stored data. Updates that are not
 listed here need no special order.
 
+## Update to the runtimes of catalog sets
+
+A catalog set can bring `runtime/runner.yaml` and `runtime/automations.yaml`
+(see [Runtimes of a set](../user/catalogue.md#runtimes-of-a-set)). A task
+record has a new optional field, `runtime`: the set whose runner runtime the
+task uses. The messages between server, controller and workers have new
+optional fields. A message without them reads as before. Nothing is converted.
+
+### What changes
+
+| Area | Before | After |
+| --- | --- | --- |
+| A set with runtime files | The files are not copied | The files are copied, checked, and built at an approval |
+| Image of a task | The owner's task image | The image of the runtime chosen for the task |
+| Automation workers | One | One for the owner and one for each set with an automation runtime |
+
+### Update order
+
+1. Update the server.
+2. Update the controllers and the clients. An older controller runs every task
+   and script with the owner's runtime and starts no worker for a set.
+   An older client cannot publish a set runtime.
+
+### After the update
+
+A set without runtime files behaves as before. Add the files to a set, then
+run `narsor-cli catalog approve --sets`. Tasks of that set that exist already
+are outdated: `narsor-cli task refresh-env <task>` moves them to the new image.
+
+### Rollback
+
+Install the previous version. It ignores the field `runtime`: every task and
+script uses the owner's runtime again. Delete the Pods or containers
+`narsor-automation-worker-set-<prefix>-w` that are left.
+
 ## Update to catalog sets keyed by their prefix
 
 In `{catalog}/catalog-sets.yaml`, `sets` is now a map. The key of an entry is

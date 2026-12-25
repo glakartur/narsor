@@ -1,7 +1,8 @@
 # The runtime images
 
 An instance has two **runtimes**. Each is a base image and a list of
-components, and has its own image and secrets:
+components, and has its own image and secrets. A [catalog set](catalogue.md#runtimes-of-a-set)
+can bring its own two (`team/runtime-runner`, `team/runtime-automation`):
 
 | Runtime | `--runtime` | Definition in your catalogue folder | Who uses the image |
 | --- | --- | --- | --- |
@@ -18,6 +19,10 @@ instance builds no image.
 | The keys of the definitions and the components | [The runtime definitions](local-docker.md#the-runtime-definitions) |
 | Approve, look for new versions, skip them | [`narsor-cli catalog`](cli.md#catalog), [*Catalogue*](tui.md#the-catalogue) in the TUI, [the Catalogue page](web.md#the-catalogue-page) |
 | The question before a script runs on your computer | [Consent](cli.md#consent) |
+
+A task and a script use the runtime of their set, else the owner's: see
+[Runtimes of a set](catalogue.md#runtimes-of-a-set). An approval builds or
+keeps one image for each runtime that has a definition.
 
 An instance without automations does not need `runtime-automation`. In the local
 process mode nothing runs in an image, and an approval builds none.
@@ -84,11 +89,12 @@ An approval keeps the present image when the change is not in the image:
 
 | Changed | What happens |
 | --- | --- |
-| The image of `runtime-runner` | New tasks run on it. Tasks that waited for an image start. |
-| `runtime-automation`: the image, or the secrets, the files or a `start` script of a component | The controller replaces the automation worker. A script that runs at that moment is lost, which is not a failure (see [Runs lost with their worker](automations.md#8-states-failures-and-changes)). |
+| The image of `runtime-runner` (also `team/runtime-runner`) | New tasks of that runtime run on it. Tasks that waited for an image start. |
+| `runtime-automation` (also `team/runtime-automation`): the image, or the secrets, the files or a `start` script of a component | The controller replaces the automation worker of that runtime. A script that runs at that moment is lost, which is not a failure (see [Runs lost with their worker](automations.md#8-states-failures-and-changes)). |
 
-A task that exists already keeps its image until you refresh its environment
-(see
+A task that exists already keeps its image until you refresh its environment.
+It is outdated when its runtime has a newer image, and the refresh moves it to
+that image (see
 [Refresh the environment of a task](local-docker.md#refresh-the-environment-of-a-task)).
 
 ## A new instance

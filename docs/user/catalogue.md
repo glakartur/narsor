@@ -378,7 +378,8 @@ OpenSSH (see
 
 A **catalog set** is a group of catalogue items that a team keeps in a git
 repository. Many instances can use one set. A set can hold workflows,
-automations, queues, repositories and runtime components. The items of a set
+automations, queues, repositories, runtime components and its own
+[runtimes](#runtimes-of-a-set). The items of a set
 have the names `<prefix>/<name>`, for example `team/review`. A new state of a
 set reaches the instance only with an approval.
 
@@ -467,6 +468,67 @@ holds `/`, so a set item never replaces a local item.
 | Automation | `team/ci-green` | the queue lists, the run input `automation` |
 | Queue | `team/merge-requests` | `watch.queue`, `narsor-cli queue list` |
 | Component | `team/glab` | the `components` list of `runtime-runner.yaml` or `runtime-automation.yaml` |
+| Runtime | `team/runtime-runner`, `team/runtime-automation` | `narsor-cli catalog status`, `--without` (see [Runtimes of a set](#runtimes-of-a-set)) |
+
+### Runtimes of a set
+
+A set can bring its own [runtimes](task-image.md): the set repository holds
+the files at fixed paths. The set file does not list them. A set that has no
+runtime file uses the runtimes of the owner.
+
+| File in the set repository | Runtime | Image of | Name in `catalog status` |
+| --- | --- | --- | --- |
+| `runtime/runner.yaml` | runner | the tasks of the set | `team/runtime-runner` |
+| `runtime/automations.yaml` | automation | the scripts of the set's automations and queues | `team/runtime-automation` |
+
+The format is the one of the owner's
+[runtime files](local-docker.md#the-runtime-definitions). The runtime names
+its components by their plain name: the component of its own set if the set
+has it, else a local component. A qualified name (`other/rust`) is refused.
+
+```yaml
+# runtime/runner.yaml in the set repository
+base: debian:trixie-slim
+components: [rust]          # team/rust if the set has it, else the local rust
+```
+
+Each kind is chosen on its own:
+
+```mermaid
+flowchart TD
+    q0{"Which task or script?"}
+    q0 -- "a task: its workflow, or<br/>the automation that created it,<br/>comes from set P" --> q1{"Has P a<br/>runner runtime?"}
+    q0 -- "a script of an automation<br/>or queue of set P" --> q2{"Has P an<br/>automation runtime?"}
+    q0 -- "any other case" --> o0["the owner's runtime"]
+    q1 -- yes --> s0["the runtime of P"]
+    q1 -- no --> o0
+    q2 -- yes --> s0
+    q2 -- no --> o0
+    class s0 focal
+    class o0 narsor
+    class q0,q1,q2 ext
+    classDef narsor fill:#c7d2fe,stroke:#3730a3,color:#111827
+    classDef focal fill:#fde68a,stroke:#ea580c,color:#111827
+    classDef ext fill:#e5e7eb,stroke:#6b7280,color:#111827
+```
+
+| Case | Runtime of the task |
+| --- | --- |
+| A person or a client creates a task for `team/review` | `team` |
+| A person or a client creates a task for the local workflow `fix` | the owner's |
+| A run of the automation `team/triage` creates a task, also for a local workflow | `team` |
+| A local automation creates a task for `team/review` | the owner's |
+
+A task records its runtime when it is created. Its image, its outdated check
+and `task refresh-env` use the current image of that runtime. A task gets
+exactly the [secrets](#secrets) of its runtime and of its profile, and a
+script exactly those of its runtime. If a set loses its runtime file, its
+tasks and scripts use the owner's runtime after the next approval.
+
+A problem in a set runtime blocks the approval. The message names the set and
+the file, for example `team` and `runtime/runner.yaml`. An approval builds one
+image for each runtime that has a definition, and keeps the image of a runtime
+that did not change.
 
 A reference to a workflow, repository, automation or queue is either
 qualified (`team/api`) or plain (`api`). The server looks it up by where it
