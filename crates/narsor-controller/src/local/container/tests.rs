@@ -128,7 +128,7 @@ fn only_a_loader_failure_reads_as_a_runner_that_cannot_run_in_the_image() {
 mod containers {
     use crate::local::backend::LocalBackendConfig;
     use narsor_controller_runtime::backend::{
-        RunnerCredential, WorkerLaunch, WorkerPhase, WorkerSpec,
+        RunnerCredential, WorkerInstance, WorkerLaunch, WorkerPhase, WorkerSpec,
     };
     use narsor_controller_runtime::component_start::{ComponentCopy, LaunchStart};
     use std::collections::HashMap;
@@ -145,7 +145,7 @@ mod containers {
         ResolvedEnvironment, ResolvedImage, ResourceProfile, SecretDelivery, SecretReference,
         TaskImageComponent, TaskRepository, TaskWorkspace,
     };
-    use narsor_protocol::controller::{InstanceId, KeptImages};
+    use narsor_protocol::controller::{InstanceId, KeptImages, RuntimeKey};
 
     const USER: UserIds = UserIds {
         uid: 1000,
@@ -438,7 +438,22 @@ mod containers {
             start: Vec::new(),
             version: None,
             identity: "sha256:definition".into(),
+            visible_secrets: None,
         }
+    }
+
+    /// The owner's automation runtime.
+    fn owner() -> RuntimeKey {
+        RuntimeKey::owner(RuntimeKind::Automation)
+    }
+
+    /// What the controller sees of the owner's worker.
+    async fn owner_worker(backend: &LocalBackend) -> Option<WorkerInstance> {
+        backend
+            .observe_automation_workers()
+            .await
+            .unwrap()
+            .remove(&owner())
     }
 
     fn worker_launch(fixture: &Fixture, incarnation: &str) -> WorkerLaunch {
@@ -470,11 +485,11 @@ mod containers {
         assert!(backend.runs_automation_worker());
 
         backend
-            .create_automation_worker(&worker_launch(&fixture, "worker-1"))
+            .create_automation_worker(&owner(), &worker_launch(&fixture, "worker-1"))
             .await
             .unwrap();
 
-        let seen = backend.observe_automation_worker().await.unwrap().unwrap();
+        let seen = owner_worker(backend).await.unwrap();
         assert_eq!(seen.incarnation, "worker-1");
         assert_eq!(seen.image, fixture.published);
         assert_eq!(seen.phase, WorkerPhase::Running);
@@ -546,7 +561,7 @@ mod containers {
             &fixture,
             &[("jira-token", "jira-2"), ("git-token", "git-1")],
         );
-        backend.observe_automation_worker().await.unwrap();
+        backend.observe_automation_workers().await.unwrap();
         assert_eq!(
             copied(),
             BTreeMap::from([
@@ -562,7 +577,7 @@ mod containers {
             fixture.root().join("automation-secrets/dangling"),
         )
         .unwrap();
-        backend.observe_automation_worker().await.unwrap();
+        backend.observe_automation_workers().await.unwrap();
         assert_eq!(
             copied(),
             BTreeMap::from([("git-token".into(), "git-1".into())])
@@ -570,12 +585,97 @@ mod containers {
 
         // Its credential and secrets go with it.
         assert!(backend
-            .remove_automation_worker()
+            .remove_automation_worker(&owner())
             .await
             .unwrap()
             .is_complete());
-        assert_eq!(backend.observe_automation_worker().await.unwrap(), None);
+        assert!(backend
+            .observe_automation_workers()
+            .await
+            .unwrap()
+            .is_empty());
         assert!(!given.exists());
+    }
+
+    /// The secrets in the copy that the worker of `run` mounts.
+    fn copied_secrets(run: &RunRequest) -> BTreeMap<String, String> {
+        let credential = Path::new(arg_after(run, "--credential-file")[0]);
+        let mount = run
+            .mounts
+            .iter()
+            .find(|mount| mount.target.join("credential") == credential)
+            .expect("the credential's mount");
+        fs::read_dir(mount.source.join("secrets"))
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .map(|entry| {
+                (
+                    entry.file_name().into_string().unwrap(),
+                    fs::read_to_string(entry.path()).unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    /// A set's worker is a container of its own beside the owner's, and sees
+    /// only the secrets of its runtime, also after they change.
+    #[tokio::test]
+    async fn a_set_worker_runs_beside_the_owners_with_only_the_secrets_of_its_runtime() {
+        let mut fixture = Fixture::new();
+        automation_secrets(&fixture, &[("owner-token", "o-1"), ("team-token", "t-1")]);
+        let backend = fixture.backend_ref();
+        let team = RuntimeKey::of_set("team", RuntimeKind::Automation);
+        let mut of_team = worker_launch(&fixture, "team-1");
+        of_team.worker.visible_secrets = Some(BTreeSet::from(["team-token".into()]));
+        let mut of_owner = worker_launch(&fixture, "owner-1");
+        of_owner.worker.visible_secrets = Some(BTreeSet::from(["owner-token".into()]));
+
+        backend
+            .create_automation_worker(&owner(), &of_owner)
+            .await
+            .unwrap();
+        let owner_run = worker_run(&fixture).unwrap();
+        backend
+            .create_automation_worker(&team, &of_team)
+            .await
+            .unwrap();
+        let team_run = worker_run(&fixture).unwrap();
+
+        assert_ne!(owner_run.name, team_run.name);
+        assert!(team_run.name.ends_with("-set-team-w"), "{}", team_run.name);
+        let incarnations =
+            |seen: BTreeMap<RuntimeKey, WorkerInstance>| -> Vec<(RuntimeKey, String)> {
+                seen.into_iter()
+                    .map(|(key, worker)| (key, worker.incarnation))
+                    .collect()
+            };
+        let both = backend.observe_automation_workers().await.unwrap();
+        assert_eq!(
+            incarnations(both),
+            [(owner(), "owner-1".into()), (team.clone(), "team-1".into())]
+        );
+        assert_eq!(
+            copied_secrets(&team_run),
+            BTreeMap::from([("team-token".into(), "t-1".into())])
+        );
+        assert_eq!(
+            copied_secrets(&owner_run),
+            BTreeMap::from([("owner-token".into(), "o-1".into())])
+        );
+
+        // Also a new process of the controller keeps the copy to the list.
+        automation_secrets(&fixture, &[("owner-token", "o-2"), ("team-token", "t-2")]);
+        fixture.use_backend(true);
+        let backend = fixture.backend_ref();
+        backend.observe_automation_workers().await.unwrap();
+        assert_eq!(
+            copied_secrets(&team_run),
+            BTreeMap::from([("team-token".into(), "t-2".into())])
+        );
+
+        backend.remove_automation_worker(&team).await.unwrap();
+        let left = backend.observe_automation_workers().await.unwrap();
+        assert_eq!(incarnations(left), [(owner(), "owner-1".into())]);
     }
 
     /// A component with a `start` script, `AGENTS.md` with the text `agents`
@@ -713,7 +813,10 @@ mod containers {
         let task_copy = component_mounts(&fixture.docker.runs()[0])[0].clone();
         let mut worker = worker_launch(&fixture, "worker-1");
         worker.components = vec![of_worker];
-        backend.create_automation_worker(&worker).await.unwrap();
+        backend
+            .create_automation_worker(&owner(), &worker)
+            .await
+            .unwrap();
         let run = worker_run(&fixture).unwrap();
         let worker_copy = component_mounts(&run)[0].clone();
 
@@ -724,7 +827,7 @@ mod containers {
         backend.keep_component_copies(&[]).await.unwrap();
         assert!(!task_copy.exists() && worker_copy.is_dir());
 
-        backend.remove_automation_worker().await.unwrap();
+        backend.remove_automation_worker(&owner()).await.unwrap();
         backend.keep_component_copies(&[]).await.unwrap();
         assert!(!worker_copy.exists());
     }
@@ -737,7 +840,7 @@ mod containers {
 
         let refused = fixture
             .backend_ref()
-            .prepare_automation_worker(&worker_launch(&fixture, "worker-1").worker)
+            .prepare_automation_worker(&owner(), &worker_launch(&fixture, "worker-1").worker)
             .await
             .unwrap_err()
             .to_string();
@@ -765,8 +868,13 @@ mod containers {
             ..present.clone()
         };
 
-        let missing_image = fixture.backend_ref().prepare_automation_worker(&gone).await;
-        let no_directory = without_directory.prepare_automation_worker(&present).await;
+        let missing_image = fixture
+            .backend_ref()
+            .prepare_automation_worker(&owner(), &gone)
+            .await;
+        let no_directory = without_directory
+            .prepare_automation_worker(&owner(), &present)
+            .await;
 
         for (refused, step) in [
             (missing_image, "narsor-cli catalog approve"),
@@ -777,7 +885,7 @@ mod containers {
             assert!(!refused.contains("refresh-env"), "{refused}");
         }
         without_directory
-            .prepare_automation_worker(&without_secrets)
+            .prepare_automation_worker(&owner(), &without_secrets)
             .await
             .expect("needs no directory");
     }
@@ -788,21 +896,25 @@ mod containers {
         automation_secrets(&fixture, &[("jira-token", "jira-1")]);
         fixture
             .backend_ref()
-            .create_automation_worker(&worker_launch(&fixture, "left-behind"))
+            .create_automation_worker(&owner(), &worker_launch(&fixture, "left-behind"))
             .await
             .unwrap();
         fixture.use_backend(false);
         let backend = fixture.backend_ref();
         assert!(!backend.runs_automation_worker());
 
-        let left = backend.observe_automation_worker().await.unwrap();
+        let left = owner_worker(backend).await;
         assert_eq!(left.unwrap().incarnation, "left-behind");
-        backend.remove_automation_worker().await.unwrap();
+        backend.remove_automation_worker(&owner()).await.unwrap();
 
         assert!(!fixture.state().automation_worker_dir().exists());
         // Later it asks Docker, which may be gone, nothing.
         fixture.docker.set_unreachable(true);
-        assert_eq!(backend.observe_automation_worker().await.unwrap(), None);
+        assert!(backend
+            .observe_automation_workers()
+            .await
+            .unwrap()
+            .is_empty());
     }
 
     #[tokio::test]
@@ -811,7 +923,7 @@ mod containers {
         automation_secrets(&fixture, &[]);
         fixture
             .backend_ref()
-            .create_automation_worker(&worker_launch(&fixture, "left-behind"))
+            .create_automation_worker(&owner(), &worker_launch(&fixture, "left-behind"))
             .await
             .unwrap();
         let name = worker_run(&fixture).unwrap().name;
@@ -835,12 +947,7 @@ mod containers {
                 .set_container_state(&name, ContainerState::Exited(code));
             fixture.docker.set_container_logs(&name, logs);
 
-            let seen = fixture
-                .backend_ref()
-                .observe_automation_worker()
-                .await
-                .unwrap()
-                .unwrap();
+            let seen = owner_worker(fixture.backend_ref()).await.unwrap();
 
             assert_eq!(seen.incarnation, "left-behind");
             let WorkerPhase::Ended { problem } = seen.phase else {

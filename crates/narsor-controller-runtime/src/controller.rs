@@ -119,7 +119,7 @@ use std::time::Duration;
 use chrono::Utc;
 use tokio::time::Instant;
 
-use crate::automation_worker::AutomationWorker;
+use crate::automation_worker::AutomationWorkers;
 use crate::backend::{
     BackendError, BackendErrorKind, ExecutionBackend, PreLaunch, Removal, RunnerCredential,
     TaskObservation, TaskResources, WorkloadLaunch, WorkloadPhase, WorkloadState,
@@ -541,8 +541,8 @@ pub struct Controller<B, L> {
     /// The report the last heartbeat sent: a different one is sent at
     /// once, without waiting for the heartbeat interval.
     last_report: Option<HeartbeatRequest>,
-    /// The instance's automation worker, for a backend that runs it.
-    automation_worker: AutomationWorker,
+    /// The instance's automation workers, for a backend that runs them.
+    automation_workers: AutomationWorkers,
     /// The component files fetched so far.
     component_files: ComponentFiles,
     /// The active catalogue version, as the last heartbeat said.
@@ -629,7 +629,7 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
             launch_specs,
             desired: DesiredCache::default(),
             last_report: None,
-            automation_worker: AutomationWorker::default(),
+            automation_workers: AutomationWorkers::default(),
             component_files: ComponentFiles::default(),
             catalogue: None,
             copies_kept: None,
@@ -667,10 +667,10 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
         }
         let stopped = tokio::time::timeout(
             WORKER_STOP_TIMEOUT,
-            self.automation_worker.stop(&self.backend, &self.link),
+            self.automation_workers.stop(&self.backend, &self.link),
         );
         if stopped.await.is_err() {
-            tracing::warn!("controller: removing the automation worker took too long");
+            tracing::warn!("controller: removing the automation workers took too long");
         }
         if let Some(lease) = self.lease.take() {
             if let Err(error) = self.link.release_lease(lease.epoch).await {
@@ -813,7 +813,7 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
         // Also for a backend that runs none: an earlier run of this
         // controller, in another mode, may have left one.
         let worker = self
-            .automation_worker
+            .automation_workers
             .reconcile(
                 &self.backend,
                 &self.link,
@@ -948,15 +948,19 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
     fn heartbeat_report(&self) -> HeartbeatRequest {
         let mut report = self.backend.heartbeat_report();
         if report.automation_worker.is_some() {
-            report.automation_worker = Some(self.automation_worker.report());
+            let (owner, sets) = self.automation_workers.report();
+            report.automation_worker = Some(owner);
+            report.set_automation_workers = sets;
         }
         report
     }
 
-    /// Sends `report` and takes in which automation worker the server wants.
+    /// Sends `report` and takes in which automation workers the server
+    /// wants.
     async fn heartbeat(&mut self, report: HeartbeatRequest) -> Result<(), Interrupt> {
         if let Ok(answer) = self.call(self.link.heartbeat(&report)).await? {
-            self.automation_worker.want(answer.automation_worker);
+            self.automation_workers
+                .want(answer.automation_worker, answer.set_automation_workers);
             self.catalogue = answer.catalogue;
         }
         self.last_report = Some(report);
@@ -2256,7 +2260,7 @@ mod tests {
     };
     use narsor_protocol::controller::{
         AutomationWorkerComponent, AutomationWorkerReport, ComponentStartManifest, ImageCapability,
-        InstanceId, KeptImages, PublishedTaskImage, ReportResponse, RunnerProgress,
+        InstanceId, KeptImages, PublishedTaskImage, ReportResponse, RunnerProgress, RuntimeKey,
         TaskImageReference, WantedAutomationWorker,
     };
     use std::collections::{BTreeSet, VecDeque};
@@ -2275,6 +2279,15 @@ mod tests {
 
     fn count(log: &Log, entry: &str) -> usize {
         said(log).iter().filter(|line| *line == entry).count()
+    }
+
+    /// What the log says of `step` of the worker of `key`: the step alone
+    /// for the owner's worker, the step and the set for a set's.
+    fn worker_line(step: &str, key: &RuntimeKey) -> String {
+        match key.set() {
+            None => step.to_string(),
+            Some(prefix) => format!("{step} {prefix}"),
+        }
     }
 
     fn workload(launch_generation: u64, phase: WorkloadPhase) -> WorkloadState {
@@ -2329,8 +2342,10 @@ mod tests {
         provision_error: Option<BackendError>,
         /// Whether the platform runs the automation worker.
         runs_worker: bool,
-        /// The automation worker on the platform.
+        /// The owner's automation worker on the platform.
         worker: Option<WorkerInstance>,
+        /// The automation worker of each set on the platform, by prefix.
+        set_workers: BTreeMap<String, WorkerInstance>,
         /// What each creation of an automation worker fails with.
         worker_error: Option<BackendError>,
         /// Whether the platform cannot tell about the worker.
@@ -2364,6 +2379,7 @@ mod tests {
                     provision_error: None,
                     runs_worker: false,
                     worker: None,
+                    set_workers: BTreeMap::new(),
                     worker_error: None,
                     worker_unknown: false,
                     worker_creation_hangs: false,
@@ -2427,31 +2443,55 @@ mod tests {
         fn runs_automation_worker(&self) -> bool {
             self.state().runs_worker
         }
-        async fn observe_automation_worker(&self) -> BackendResult<Option<WorkerInstance>> {
-            if self.state().worker_unknown {
+        async fn observe_automation_workers(
+            &self,
+        ) -> BackendResult<BTreeMap<RuntimeKey, WorkerInstance>> {
+            let state = self.state();
+            if state.worker_unknown {
                 return Err(BackendError::transient("no answer"));
             }
-            Ok(self.state().worker.clone())
+            let owner = state
+                .worker
+                .clone()
+                .map(|worker| (RuntimeKey::owner(RuntimeKind::Automation), worker));
+            let sets = state.set_workers.iter().map(|(prefix, worker)| {
+                let key = RuntimeKey::of_set(prefix.clone(), RuntimeKind::Automation);
+                (key, worker.clone())
+            });
+            Ok(owner.into_iter().chain(sets).collect())
         }
-        async fn create_automation_worker(&self, launch: &WorkerLaunch) -> BackendResult<()> {
-            self.say("create_worker");
+        async fn create_automation_worker(
+            &self,
+            key: &RuntimeKey,
+            launch: &WorkerLaunch,
+        ) -> BackendResult<()> {
+            self.say(&worker_line("create_worker", key));
             if self.state().worker_creation_hangs {
                 std::future::pending::<()>().await;
             }
             let mut state = self.state();
-            assert_eq!(state.worker, None, "never two workers");
-            state.worker = Some(WorkerInstance {
+            let instance = WorkerInstance {
                 identity: launch.worker.identity.clone(),
                 incarnation: launch.incarnation.clone(),
                 image: launch.worker.image.clone(),
                 phase: WorkerPhase::Starting,
-            });
+            };
+            let before = match key.set() {
+                None => state.worker.replace(instance),
+                Some(prefix) => state.set_workers.insert(prefix.to_string(), instance),
+            };
+            assert_eq!(before, None, "never two workers of one runtime");
             state.worker_error.clone().map_or(Ok(()), Err)
         }
         /// Like a Pod: deletion is asked for, and the test ends it.
-        async fn remove_automation_worker(&self) -> BackendResult<Removal> {
-            self.say("remove_worker");
-            if let Some(worker) = &mut self.state().worker {
+        async fn remove_automation_worker(&self, key: &RuntimeKey) -> BackendResult<Removal> {
+            self.say(&worker_line("remove_worker", key));
+            let mut state = self.state();
+            let worker = match key.set() {
+                None => state.worker.as_mut(),
+                Some(prefix) => state.set_workers.get_mut(prefix),
+            };
+            if let Some(worker) = worker {
                 worker.phase = WorkerPhase::Removing;
             }
             Ok(Removal::Initiated)
@@ -2595,8 +2635,11 @@ mod tests {
         task_answers: Arc<Mutex<BTreeMap<TaskId, ActiveRuntime>>>,
         /// The component files it serves, by the hash asked for.
         component_files: Arc<Mutex<HashMap<String, Vec<u8>>>>,
-        /// The automation worker the control plane wants of this controller.
+        /// The owner's automation worker the control plane wants of this
+        /// controller.
         wanted_worker: Arc<Mutex<Option<WantedAutomationWorker>>>,
+        /// The automation worker of each set it wants, by prefix.
+        wanted_set_workers: Arc<Mutex<BTreeMap<String, WantedAutomationWorker>>>,
         /// Whether it refuses the credential of an automation worker.
         refuse_worker: Arc<Mutex<bool>>,
         /// The definition the last credential of a worker was asked for.
@@ -2672,7 +2715,7 @@ mod tests {
             self.heartbeats.lock().unwrap().push(report.clone());
             Ok(HeartbeatResponse {
                 automation_worker: self.wanted_worker.lock().unwrap().clone(),
-                set_automation_workers: Default::default(),
+                set_automation_workers: self.wanted_set_workers.lock().unwrap().clone(),
                 catalogue: self.active.lock().unwrap().version.clone(),
                 controller_id: "c".into(),
                 server_time: Utc::now(),
@@ -2820,7 +2863,10 @@ mod tests {
                     message: "no worker of yours".into(),
                 });
             }
-            self.say("issue_worker_credential");
+            self.say(&match &request.set {
+                None => "issue_worker_credential".to_string(),
+                Some(prefix) => format!("issue_worker_credential {prefix}"),
+            });
             self.worker_definition
                 .lock()
                 .unwrap()
@@ -2832,9 +2878,12 @@ mod tests {
         }
         async fn revoke_observer_worker_credential(
             &self,
-            _request: &ObserverWorkerCredentialRequest,
+            request: &ObserverWorkerCredentialRequest,
         ) -> Result<(), ClientError> {
-            self.say("revoke_worker_credential");
+            self.say(&match &request.set {
+                None => "revoke_worker_credential".to_string(),
+                Some(prefix) => format!("revoke_worker_credential {prefix}"),
+            });
             Ok(())
         }
     }
@@ -2947,6 +2996,7 @@ mod tests {
                 task_answers: Arc::default(),
                 component_files: Arc::default(),
                 wanted_worker: Arc::default(),
+                wanted_set_workers: Arc::default(),
                 refuse_worker: Arc::default(),
                 worker_definition: Arc::default(),
             };
@@ -2983,6 +3033,22 @@ mod tests {
         }
     }
 
+    /// The automation worker of the image `digit` with `components`.
+    fn wanted_worker(
+        digit: char,
+        components: Vec<AutomationWorkerComponent>,
+    ) -> WantedAutomationWorker {
+        WantedAutomationWorker {
+            image: TaskImageReference::Registry {
+                reference: format!("registry.test/task@sha256:{}", digit.to_string().repeat(64)),
+            },
+            components,
+            start: Vec::new(),
+            script_secrets: None,
+            version: None,
+        }
+    }
+
     /// The rig of a platform that runs the automation worker, wanted from
     /// the image `digit`; nothing else to do.
     fn worker_rig(digit: char) -> Rig {
@@ -2998,17 +3064,27 @@ mod tests {
         }
 
         fn want_worker_with(&self, digit: char, components: Vec<AutomationWorkerComponent>) {
-            *self.link.wanted_worker.lock().unwrap() = Some(WantedAutomationWorker {
-                image: TaskImageReference::Registry {
-                    reference: format!(
-                        "registry.test/task@sha256:{}",
-                        digit.to_string().repeat(64)
-                    ),
-                },
-                components,
-                start: Vec::new(),
-                version: None,
-            });
+            *self.link.wanted_worker.lock().unwrap() = Some(wanted_worker(digit, components));
+        }
+
+        /// Wants the worker of the set `prefix` from the image `digit`;
+        /// `None` wants it no more.
+        fn want_set_worker(&self, prefix: &str, digit: Option<char>) {
+            let mut wanted = self.link.wanted_set_workers.lock().unwrap();
+            match digit {
+                Some(digit) => wanted.insert(prefix.to_string(), wanted_worker(digit, Vec::new())),
+                None => wanted.remove(prefix),
+            };
+        }
+
+        fn set_worker_image(&self, prefix: &str) -> Option<String> {
+            let state = self.backend.state();
+            state.set_workers.get(prefix).map(|w| w.image.clone())
+        }
+
+        fn reported_set_workers(&self) -> BTreeMap<String, AutomationWorkerReport> {
+            let heartbeats = self.link.heartbeats.lock().unwrap();
+            heartbeats.last().unwrap().set_automation_workers.clone()
         }
 
         /// Steps through `duration`, a second at a time.
@@ -3092,6 +3168,64 @@ mod tests {
             rig.worker_said()[6..],
             ["remove_worker", "revoke_worker_credential"]
         );
+
+        // A new image of a set's runtime replaces only that set's worker.
+        rig.want_worker('b');
+        rig.want_set_worker("team", Some('c'));
+        rig.steps_for(Duration::from_secs(30)).await;
+        assert!(rig.set_worker_image("team").unwrap().contains("ccc"));
+        rig.want_set_worker("team", Some('d'));
+        rig.steps_for(Duration::from_secs(30)).await;
+        assert!(
+            rig.set_worker_image("team").unwrap().contains("ccc"),
+            "still going"
+        );
+        rig.backend.state().set_workers.clear();
+        rig.steps_for(Duration::from_secs(1)).await;
+        assert!(rig.set_worker_image("team").unwrap().contains("ddd"));
+        assert!(rig.worker_image().unwrap().contains("bbb"));
+        assert_eq!(count(&rig.log, "create_worker"), 3, "the owner's: a, b, b");
+        assert_eq!(count(&rig.log, "remove_worker"), 2);
+        assert_eq!(count(&rig.log, "create_worker team"), 2);
+        assert_eq!(count(&rig.log, "remove_worker team"), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_worker_per_runtime_is_created_and_one_no_longer_wanted_is_removed() {
+        let mut rig = worker_rig('a');
+        rig.want_set_worker("team", Some('c'));
+        rig.steps_for(Duration::from_secs(2)).await;
+        rig.worker_phase(WorkerPhase::Running);
+        rig.steps_for(Duration::from_secs(30)).await;
+        assert!(rig.worker_image().unwrap().contains("aaa"));
+        assert!(rig.set_worker_image("team").unwrap().contains("ccc"));
+        assert_eq!(
+            rig.reported_set_workers(),
+            BTreeMap::from([("team".to_string(), AutomationWorkerReport::default())])
+        );
+
+        rig.want_set_worker("team", None);
+        rig.steps_for(Duration::from_secs(30)).await;
+        rig.backend.state().set_workers.clear();
+        rig.steps_for(Duration::from_secs(30)).await;
+
+        assert_eq!(rig.set_worker_image("team"), None);
+        let mut said = rig.worker_said();
+        said.sort();
+        assert_eq!(
+            said,
+            [
+                "create_worker",
+                "create_worker team",
+                "issue_worker_credential",
+                "issue_worker_credential team",
+                "remove_worker team",
+                "revoke_worker_credential team",
+            ],
+            "the owner's worker is left alone"
+        );
+        assert!(rig.worker_image().unwrap().contains("aaa"));
+        assert_eq!(rig.reported_set_workers(), BTreeMap::new());
     }
 
     #[tokio::test(start_paused = true)]

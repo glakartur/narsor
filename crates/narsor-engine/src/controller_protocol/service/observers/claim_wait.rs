@@ -44,6 +44,7 @@ use narsor_protocol::controller::ObserverClaimRequest;
 
 use super::schedule::ClaimedObserverRun;
 use crate::controller_protocol::error::{ProtocolError, ProtocolResult};
+use crate::controller_protocol::service::automation_worker::WorkerScope;
 use crate::controller_protocol::service::ProtocolService;
 use crate::observers::RunId;
 
@@ -72,13 +73,16 @@ impl ProtocolService {
     /// owner stopped its task, it was lost), waiting for that up to
     /// [`ProtocolConfig::observer_claim_wait`]; at once for a run not in
     /// progress. `false` when it goes on, or when the server stops: a worker
-    /// never ends a script for that.
+    /// never ends a script for that. A run that is not the worker of
+    /// `scope`'s to run is not found.
     ///
     /// [`ProtocolConfig::observer_claim_wait`]: crate::controller_protocol::service::ProtocolConfig::observer_claim_wait
     pub async fn observer_run_ended_waiting(
         self: Arc<Self>,
+        scope: WorkerScope,
         run_id: RunId,
     ) -> ProtocolResult<bool> {
+        self.refuse_other_runtime(&scope, &run_id)?;
         let ended = self
             .wait_on_claims(move |service| {
                 let record = service.observers.load(&run_id.key)?;

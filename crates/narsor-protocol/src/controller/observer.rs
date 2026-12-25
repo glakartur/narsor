@@ -100,6 +100,11 @@ pub struct ObserverWorkerCredentialRequest {
     /// an approved version when this is `None`. A revocation ignores it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub definition: Option<String>,
+    /// The catalog set whose automation runtime the worker runs from;
+    /// `None` for the owner's runtime. A server older than set runtimes
+    /// refuses the field, and none but a set's worker sends it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub set: Option<String>,
 }
 
 /// A credential returned only to the controller creating the worker.

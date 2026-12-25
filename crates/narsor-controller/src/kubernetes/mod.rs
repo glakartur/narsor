@@ -113,6 +113,7 @@ use narsor_controller_runtime::backend::{
 };
 use narsor_controller_runtime::component_start::ComponentCopy;
 use narsor_model::domain::TaskId;
+use narsor_protocol::controller::RuntimeKey;
 
 /// The Kubernetes adapter. Cloning shares the HTTP client and the Pod
 /// watch; each clone is woken by it on its own.
@@ -664,20 +665,30 @@ impl ExecutionBackend for KubernetesBackend {
     }
 
     /// The node pulls the image.
-    async fn prepare_automation_worker(&self, _worker: &WorkerSpec) -> BackendResult<()> {
+    async fn prepare_automation_worker(
+        &self,
+        _key: &RuntimeKey,
+        _worker: &WorkerSpec,
+    ) -> BackendResult<()> {
         Ok(())
     }
 
-    async fn observe_automation_worker(&self) -> BackendResult<Option<WorkerInstance>> {
-        self.observe_worker().await
+    async fn observe_automation_workers(
+        &self,
+    ) -> BackendResult<std::collections::BTreeMap<RuntimeKey, WorkerInstance>> {
+        self.observe_workers().await
     }
 
-    async fn create_automation_worker(&self, launch: &WorkerLaunch) -> BackendResult<()> {
-        self.create_worker(launch).await
+    async fn create_automation_worker(
+        &self,
+        key: &RuntimeKey,
+        launch: &WorkerLaunch,
+    ) -> BackendResult<()> {
+        self.create_worker(key, launch).await
     }
 
-    async fn remove_automation_worker(&self) -> BackendResult<Removal> {
-        self.remove_worker().await
+    async fn remove_automation_worker(&self, key: &RuntimeKey) -> BackendResult<Removal> {
+        self.remove_worker(key).await
     }
 }
 

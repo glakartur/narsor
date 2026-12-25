@@ -6,8 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use chrono::DateTime;
 use narsor_protocol::controller::{
-    CatalogueContent, CatalogueManifest, RuntimeKey, RuntimeKind, TaskImageRecord,
-    CATALOGUE_MANIFEST_FORMAT,
+    CatalogueContent, CatalogueManifest, RuntimeKey, TaskImageRecord, CATALOGUE_MANIFEST_FORMAT,
 };
 
 use crate::catalogue::CatalogueSnapshot;
@@ -35,12 +34,9 @@ impl NoLaunches {
         Self::over(PathBuf::from("/nonexistent/narsor-test-catalogue"))
     }
 
-    /// Makes `record` the image of `kind` in the active version.
-    pub(crate) fn set_image(&self, kind: RuntimeKind, record: TaskImageRecord) {
-        self.images
-            .lock()
-            .unwrap()
-            .insert(RuntimeKey::owner(kind), record);
+    /// Makes `record` the image of the runtime `key` in the active version.
+    pub(crate) fn set_image(&self, key: impl Into<RuntimeKey>, record: TaskImageRecord) {
+        self.images.lock().unwrap().insert(key.into(), record);
     }
 }
 

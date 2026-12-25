@@ -243,7 +243,7 @@ impl KubernetesBackend {
 
     /// The objects of the kind `plural` with the managed-by label and `more`
     /// of a label selector.
-    async fn list_managed<T: serde::de::DeserializeOwned>(
+    pub(super) async fn list_managed<T: serde::de::DeserializeOwned>(
         &self,
         plural: &str,
         more: &str,

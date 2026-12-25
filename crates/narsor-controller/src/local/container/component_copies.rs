@@ -209,7 +209,7 @@ impl ContainerRunners {
                 WorkloadKind::Process { .. } => None,
             });
         let used = workloads
-            .chain(self.worker_start())
+            .chain(self.worker_starts())
             .flat_map(|start| {
                 start
                     .digests()

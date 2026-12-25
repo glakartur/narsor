@@ -42,7 +42,7 @@ use tower_http::cors::{AllowOrigin, CorsLayer};
 
 use narsor_engine::controller_protocol::credentials::constant_time_eq;
 use narsor_engine::controller_protocol::service::ProtocolService;
-use narsor_engine::controller_protocol::LOCAL_OWNER;
+use narsor_engine::controller_protocol::{WorkerScope, LOCAL_OWNER};
 use narsor_engine::observers::RunId;
 use narsor_engine::orchestration::OwnerRef;
 
@@ -83,11 +83,15 @@ pub enum Principal {
         /// The run the token belongs to.
         run_id: RunId,
     },
-    /// The server's observer worker, by the key the server gave it: only
-    /// the claim of a run and its result ([`require_observer_worker`]), for
-    /// the observers of every owner. Neither the owner gate nor the run gate
-    /// lets it through.
-    ObserverWorker,
+    /// An automation worker, by its credential: only the claim of a run,
+    /// its result and its end ([`require_observer_worker`]), for the
+    /// automations of every owner whose scripts it runs (`scope`). Neither
+    /// the owner gate nor the run gate lets it through.
+    ObserverWorker {
+        /// Which runs it runs: every one for the server's worker, those of
+        /// its automation runtime for a controller's.
+        scope: WorkerScope,
+    },
 }
 
 /// Network mode's user authentication: the token verifier and the owner.
@@ -257,17 +261,21 @@ pub async fn require_observer_run(
 }
 
 /// The observer worker gate, in front of the worker routes
-/// (`/observer/v1/worker/…`): a bare `401` for anything but the key the
-/// server gave its worker at the worker's last start
+/// (`/observer/v1/worker/…`): a bare `401` for anything but the current
+/// credential of a worker: the key the server gave its own worker at its
+/// last start, or a controller's worker's
 /// ([`ProtocolService::authenticate_observer_worker`]). An accepted request
-/// carries [`Principal::ObserverWorker`].
+/// carries [`Principal::ObserverWorker`] with the worker's scope.
 pub async fn require_observer_worker(
     State(service): State<Arc<ProtocolService>>,
     mut request: Request,
     next: Next,
 ) -> Response {
-    if bearer(&request).is_some_and(|token| service.authenticate_observer_worker(token)) {
-        request.extensions_mut().insert(Principal::ObserverWorker);
+    let scope = bearer(&request).and_then(|token| service.authenticate_observer_worker(token));
+    if let Some(scope) = scope {
+        request
+            .extensions_mut()
+            .insert(Principal::ObserverWorker { scope });
         next.run(request).await
     } else {
         StatusCode::UNAUTHORIZED.into_response()

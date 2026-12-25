@@ -944,6 +944,7 @@ fn worker(
     let request = ObserverWorkerCredentialRequest {
         incarnation: uuid::Uuid::new_v4().to_string(),
         definition,
+        set: None,
     };
     service
         .issue_controller_observer_worker_credential(controller, request)

@@ -41,6 +41,10 @@ fn absolute(root: &Path) -> PathBuf {
     std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf())
 }
 
+/// What the directory of a catalog set's automation worker is named, before
+/// the set prefix ([`ControllerStatePaths::set_automation_worker_dir`]).
+pub const SET_AUTOMATION_WORKER_DIR_START: &str = "automation-worker-set-";
+
 /// The controller's state: `{state}/narsor-controller-local/`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ControllerStatePaths {
@@ -97,6 +101,13 @@ impl ControllerStatePaths {
     /// and no task's does.
     pub fn automation_worker_dir(&self) -> PathBuf {
         self.dir.join("automation-worker")
+    }
+
+    /// `automation-worker-set-<prefix>/`: the same for the worker of the
+    /// automation runtime of the catalog set `prefix`.
+    pub fn set_automation_worker_dir(&self, prefix: &str) -> PathBuf {
+        self.dir
+            .join(format!("{SET_AUTOMATION_WORKER_DIR_START}{prefix}"))
     }
 }
 

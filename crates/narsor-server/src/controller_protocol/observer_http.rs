@@ -19,15 +19,16 @@
 //!
 //! The worker routes (U6), behind the observer worker gate
 //! ([`crate::auth_gate::require_observer_worker`]). The process-mode worker
-//! uses an in-memory server key; a controller-managed worker uses its
-//! persisted per-incarnation credential. Both claim every
-//! (queue, automation) pair:
+//! uses an in-memory server key and claims every (queue, automation) pair; a
+//! controller-managed worker uses its persisted per-incarnation credential
+//! and claims, reports and waits for only the runs of its automation
+//! runtime ([`WorkerScope`]): another run is not found for it.
 //!
 //! | route | body | answer |
 //! | --- | --- | --- |
 //! | `POST /observer/v1/worker/claim` | [`ObserverClaimRequest`], none from an older worker | `200` [`ObserverClaimResponse`], held up to 25 s while no run is due |
-//! | `POST /observer/v1/worker/runs/{run}/result` | [`ObserverRunReport`] | `200` [`ObserverRunResultResponse`], `404` no such run, `409` ended |
-//! | `GET /observer/v1/worker/runs/{run}/ended` | none | `200` [`ObserverRunEndedResponse`], held up to 25 s while the run is in progress; `404` no such run |
+//! | `POST /observer/v1/worker/runs/{run}/result` | [`ObserverRunReport`] | `200` [`ObserverRunResultResponse`], `404` no such run or not the worker's, `409` ended |
+//! | `GET /observer/v1/worker/runs/{run}/ended` | none | `200` [`ObserverRunEndedResponse`], held up to 25 s while the run is in progress; `404` no such run or not the worker's |
 //!
 //! The owner's read-only queue views (R21), behind the owner gate
 //! ([`observer_owner_routes`]). Queues and automations are catalogue files:
@@ -64,7 +65,7 @@ use crate::auth_gate::{
 };
 use narsor_engine::controller_protocol::error::ProtocolError;
 use narsor_engine::controller_protocol::service::{
-    ProtocolService, MAX_EFFECT_DATA_BYTES, MAX_STORED_LOG_BYTES,
+    ProtocolService, WorkerScope, MAX_EFFECT_DATA_BYTES, MAX_STORED_LOG_BYTES,
 };
 use narsor_engine::controller_protocol::wire::{
     CreateTaskRequest, ObserverClaimRequest, ObserverClaimResponse, ObserverDecideRequest,
@@ -205,11 +206,11 @@ async fn post_decide(
     Ok(Json(response))
 }
 
-/// The worker gate's principal (a bare `401` for any other, which the gate
-/// never lets through anyway).
-fn require_worker(principal: &Principal) -> ProtocolResult<()> {
+/// The scope of the worker gate's principal (a bare `401` for any other,
+/// which the gate never lets through anyway).
+fn require_worker(principal: &Principal) -> ProtocolResult<WorkerScope> {
     match principal {
-        Principal::ObserverWorker => Ok(()),
+        Principal::ObserverWorker { scope } => Ok(scope.clone()),
         _ => Err(HttpProtocolError(ProtocolError::Unauthorized)),
     }
 }
@@ -244,10 +245,10 @@ async fn get_ended(
     Extension(principal): Extension<Principal>,
     Path(run): Path<String>,
 ) -> ProtocolResult<Json<ObserverRunEndedResponse>> {
-    require_worker(&principal)?;
+    let scope = require_worker(&principal)?;
     let run_id = RunId::parse(&run).map_err(|_| HttpProtocolError(ProtocolError::NotFound))?;
     let ended = Arc::clone(&service)
-        .observer_run_ended_waiting(run_id)
+        .observer_run_ended_waiting(scope, run_id)
         .await?;
     Ok(Json(ObserverRunEndedResponse { ended }))
 }
@@ -258,11 +259,14 @@ async fn post_result(
     Path(run): Path<String>,
     body: Bytes,
 ) -> ProtocolResult<Json<ObserverRunResultResponse>> {
-    require_worker(&principal)?;
+    let scope = require_worker(&principal)?;
     let run_id = RunId::parse(&run).map_err(|_| HttpProtocolError(ProtocolError::NotFound))?;
     let report: ObserverRunReport = parse_json(&body, MAX_RESULT_BODY, "run result")?;
     let finished_run = run_id.to_string();
-    let run = blocking(&service, move |s| s.finish_observer_run(&run_id, report)).await?;
+    let run = blocking(&service, move |s| {
+        s.finish_observer_run_as(&scope, &run_id, report)
+    })
+    .await?;
     let status = serde_json::to_value(run.status)
         .ok()
         .and_then(|value| value.as_str().map(str::to_string))
@@ -332,7 +336,7 @@ mod tests {
     use narsor_engine::observers::AutomationKey;
     use narsor_engine::orchestration::{Clock, ControlPlane, OwnerRef};
     use narsor_engine::persistence::ServerStatePaths;
-    use narsor_protocol::controller::{AutomationWorkerReport, RuntimeKind};
+    use narsor_protocol::controller::{AutomationWorkerReport, RuntimeKey, RuntimeKind};
     use serde_json::{json, Value};
     use tower::ServiceExt;
 
@@ -533,6 +537,7 @@ mod tests {
                 ObserverWorkerCredentialRequest {
                     incarnation: "http-worker-1".into(),
                     definition: fx.active_definition(),
+                    set: None,
                 },
             )
             .unwrap();
@@ -812,6 +817,61 @@ mod tests {
         assert_eq!(json_body(ended).await, json!({"ended": true}));
     }
 
+    /// The worker of one automation runtime can neither report the result
+    /// of a run of another nor wait for its end: such a run is not found
+    /// for it, and it stays in progress for its own worker.
+    #[tokio::test]
+    async fn a_worker_cannot_report_the_result_of_another_runtimes_run() {
+        let fx = Fixture::new();
+        let (identity, owner_worker) = controller_worker_key(&fx);
+        let team = RuntimeKey::of_set("team", RuntimeKind::Automation);
+        let owner_record = fx.service.published_task_image(RuntimeKind::Automation);
+        fx.launches
+            .set_image(team.clone(), owner_record.unwrap().record);
+        let catalogue = fx.service.catalogue();
+        let definition = catalogue.automation_worker_definition(&team).unwrap();
+        let team_request = ObserverWorkerCredentialRequest {
+            incarnation: "http-worker-team".into(),
+            definition: definition.map(str::to_string),
+            set: Some("team".into()),
+        };
+        let issued = fx
+            .service
+            .issue_controller_observer_worker_credential(&identity, team_request);
+        let team_worker = issued.unwrap().credential;
+        fx.jira_queue();
+        fx.service.observer_pass();
+        let claimed = fx
+            .send(
+                "POST",
+                "/observer/v1/worker/claim",
+                &owner_worker,
+                json!({}),
+            )
+            .await;
+        let run_id = json_body(claimed).await["run"]["run_id"]
+            .as_str()
+            .expect("the owner's worker gets the run")
+            .to_string();
+        let result_uri = format!("/observer/v1/worker/runs/{run_id}/result");
+        let ended_uri = format!("/observer/v1/worker/runs/{run_id}/ended");
+        let report =
+            json!({"outcome": {"kind": "exited", "exit_code": 0}, "stdout": "{\"state\": {}}"});
+
+        let refused = fx
+            .send("POST", &result_uri, &team_worker, report.clone())
+            .await;
+        let unseen = fx.send("GET", &ended_uri, &team_worker, Value::Null).await;
+
+        assert_eq!(refused.status(), StatusCode::NOT_FOUND);
+        assert_eq!(unseen.status(), StatusCode::NOT_FOUND);
+        let key = AutomationKey::new("jira-intake", "jira-new").unwrap();
+        let record = fx.service.observers().load(&key).unwrap().unwrap();
+        assert!(record.active_run.is_some(), "the run stays in progress");
+        let accepted = fx.send("POST", &result_uri, &owner_worker, report).await;
+        assert_eq!(accepted.status(), StatusCode::OK);
+    }
+
     #[tokio::test]
     async fn a_claim_that_names_a_missing_secret_gets_no_run_until_it_has_it() {
         let fx = Fixture::new();
@@ -828,6 +888,7 @@ mod tests {
         let worker = ObserverWorkerCredentialRequest {
             incarnation: "http-worker-2".into(),
             definition: fx.active_definition(),
+            set: None,
         };
         let issued = fx
             .service
@@ -1006,6 +1067,7 @@ mod tests {
                 ObserverWorkerCredentialRequest {
                     incarnation: "http-worker-2".into(),
                     definition: None,
+                    set: None,
                 },
             )
             .unwrap();

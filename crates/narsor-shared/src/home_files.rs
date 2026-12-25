@@ -5,7 +5,7 @@
 //! written through a symbolic link at a target or at a temporary file;
 //! [`clear_target`] removes what may be on the way to one.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Write as _};
 use std::os::unix::fs::{
@@ -88,6 +88,24 @@ fn open_to_owner(path: &Path) {
 ///
 /// Returns the secrets that cannot be read, each with the reason.
 pub fn mirror_secrets(source: &Path, copy: &Path) -> Result<Vec<(String, io::Error)>> {
+    mirror_secrets_where(source, copy, |_| true)
+}
+
+/// [`mirror_secrets`] of the secrets named `names` only: `copy` holds no
+/// other file of `source`.
+pub fn mirror_listed_secrets(
+    source: &Path,
+    copy: &Path,
+    names: &BTreeSet<String>,
+) -> Result<Vec<(String, io::Error)>> {
+    mirror_secrets_where(source, copy, |name| names.contains(name))
+}
+
+fn mirror_secrets_where(
+    source: &Path,
+    copy: &Path,
+    listed: impl Fn(&str) -> bool,
+) -> Result<Vec<(String, io::Error)>> {
     create_private_dir(copy)?;
     fs::set_permissions(copy, fs::Permissions::from_mode(0o700)).map_err(FileError::at(copy))?;
     let entries = match fs::read_dir(source).and_then(Iterator::collect::<io::Result<Vec<_>>>) {
@@ -101,7 +119,7 @@ pub fn mirror_secrets(source: &Path, copy: &Path) -> Result<Vec<(String, io::Err
         let Some(name) = entry
             .file_name()
             .to_str()
-            .filter(|name| !name.starts_with('.'))
+            .filter(|name| !name.starts_with('.') && listed(name))
             .map(str::to_string)
         else {
             continue;

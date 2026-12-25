@@ -1,13 +1,18 @@
-//! The automation worker of the instance: one Pod that runs the
-//! automations' scripts from the published image of `runtime-automation`.
+//! The automation workers of the instance: one Pod for each automation
+//! runtime with a published image, the owner's `runtime-automation` and the
+//! automation runtime of each catalog set that brings one. Each runs the
+//! scripts of its runtime's automations from that image.
 //!
-//! It has the shape of a task Pod (non-root, no capabilities, no
+//! A worker Pod has the shape of a task Pod (non-root, no capabilities, no
 //! service-account token, the runtime bundle from an init container) but
-//! belongs to no task: a fixed name, a component label of its own and no
-//! task storage. What only it gets, and no task Pod does:
+//! belongs to no task: a fixed name ([`pod_name`]), a component label of its
+//! own and no task storage. What only it gets, and no task Pod does:
 //!
-//! * the Secret [`SECRETS`] with the automations' secrets, optional: an
-//!   owner without such secrets has none;
+//! * the keys of the Secret [`SECRETS`] that its scripts may read: the
+//!   secrets of its runtime's components and those its automations declare
+//!   ([`WorkerSpec::visible_secrets`]), optional: an owner without such
+//!   secrets has none. Scripts run as the worker's user, so no worker sees
+//!   the secrets of another runtime;
 //! * a Secret with its credential, owned by the Pod like a task's launch
 //!   Secret.
 //!
@@ -20,6 +25,8 @@
 //!
 //! When to create, replace and remove it is the generic controller's
 //! ([`narsor_controller_runtime::Controller`]).
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Value};
 
@@ -36,12 +43,48 @@ use narsor_controller_runtime::backend::{
     BackendError, BackendResult, Removal, WorkerInstance, WorkerLaunch, WorkerPhase, WorkloadPhase,
 };
 use narsor_model::domain::ImageSpec;
+use narsor_protocol::controller::{RuntimeKey, RuntimeKind};
+use narsor_protocol::identifier::set_prefix_problem;
 
 use crate::automation_worker::{self as worker_end, last_line};
 
-/// The worker Pod's name. No task's Pod can have it: a task's name ends
-/// with a hash.
+/// The name of the Pod of the owner's worker. No task's Pod can have it: a
+/// task's name ends with a hash.
 pub const POD: &str = "narsor-automation-worker";
+
+/// What the name of the Pod of a set's worker starts with, before the set
+/// prefix. It keeps the name apart from `narsor-automation-worker-reader`
+/// and from the worker's launch Secrets (`narsor-automation-worker-launch-*`).
+pub const SET_POD_START: &str = "narsor-automation-worker-set-";
+
+/// What the name of the Pod of a set's worker ends with, after the set
+/// prefix: a prefix may end with `-`, a DNS label may not.
+const SET_POD_END: &str = "-w";
+
+/// The name of the Pod of the worker of the automation runtime `key`:
+/// [`POD`] for the owner's, `narsor-automation-worker-set-<prefix>-w` for a
+/// set's. Every valid set prefix gives a DNS label of at most 63
+/// characters.
+pub fn pod_name(key: &RuntimeKey) -> String {
+    match key.set() {
+        None => POD.to_string(),
+        Some(prefix) => format!("{SET_POD_START}{prefix}{SET_POD_END}"),
+    }
+}
+
+/// The automation runtime whose worker has the Pod `name`; `None` for any
+/// other name.
+fn runtime_of_pod(name: &str) -> Option<RuntimeKey> {
+    if name == POD {
+        return Some(RuntimeKey::owner(RuntimeKind::Automation));
+    }
+    let prefix = name
+        .strip_prefix(SET_POD_START)?
+        .strip_suffix(SET_POD_END)?;
+    set_prefix_problem(prefix)
+        .is_none()
+        .then(|| RuntimeKey::of_set(prefix, RuntimeKind::Automation))
+}
 
 /// The component label's value.
 pub const COMPONENT: &str = "automation-worker";
@@ -73,21 +116,24 @@ pub struct OwnerPod {
     pub uid: String,
 }
 
-/// The worker Pod for `launch`, running the static programs of `bundle`.
+/// The Pod of the worker of the automation runtime `key` for `launch`,
+/// running the static programs of `bundle`.
 pub fn pod(
     config: &KubernetesBackendConfig,
     namespace: &str,
     owner: &OwnerPod,
     bundle: &str,
+    key: &RuntimeKey,
     launch: &WorkerLaunch,
 ) -> Value {
+    let name = pod_name(key);
     let size = config.default_task_resources;
     let amounts = json!({
         "cpu": format!("{}m", size.cpu_millicores),
         "memory": format!("{}Mi", size.memory_mib),
     });
     let resources = json!({ "requests": amounts, "limits": amounts });
-    let credential = names::launch_secret(POD, &launch.incarnation);
+    let credential = names::launch_secret(&name, &launch.incarnation);
     let mut args = vec![
         "--server".to_string(),
         launch.control_plane_url.clone(),
@@ -107,7 +153,7 @@ pub fn pod(
         "apiVersion": "v1",
         "kind": "Pod",
         "metadata": {
-            "name": POD,
+            "name": name,
             "namespace": namespace,
             "labels": labels(),
             "annotations": {
@@ -159,13 +205,7 @@ pub fn pod(
                     "name": "narsor-launch",
                     "secret": { "secretName": credential, "defaultMode": 0o440 },
                 },
-                {
-                    "name": "automation-secrets",
-                    "projected": {
-                        "defaultMode": 0o440,
-                        "sources": [{ "secret": { "name": SECRETS, "optional": true } }],
-                    },
-                },
+                secrets_volume(launch.worker.visible_secrets.as_ref()),
                 { "name": "home", "emptyDir": { "medium": "Memory" } },
                 { "name": "private", "emptyDir": { "medium": "Memory" } },
             ],
@@ -175,19 +215,43 @@ pub fn pod(
     pod
 }
 
-/// The Secret with the credential of `launch`, owned by the worker Pod.
-fn credential_secret(namespace: &str, launch: &WorkerLaunch, pod_uid: &str) -> Value {
+/// The volume with the secrets the worker may see: the keys `visible` of
+/// [`SECRETS`], or all of its keys when the server does not say which
+/// (`None`). Without a key it is empty: a Secret source without `items`
+/// would show every key.
+fn secrets_volume(visible: Option<&BTreeSet<String>>) -> Value {
+    let mut source = json!({ "name": SECRETS, "optional": true });
+    if let Some(visible) = visible {
+        // A name that cannot be a key of a Secret has no value in it.
+        let items: Vec<Value> = visible
+            .iter()
+            .filter(|name| names::is_secret_key(name))
+            .map(|name| json!({ "key": name, "path": name }))
+            .collect();
+        if items.is_empty() {
+            return json!({ "name": "automation-secrets", "emptyDir": {} });
+        }
+        source["items"] = json!(items);
+    }
+    json!({
+        "name": "automation-secrets",
+        "projected": { "defaultMode": 0o440, "sources": [{ "secret": source }] },
+    })
+}
+
+/// The Secret with the credential of `launch` of the worker Pod `pod`.
+fn credential_secret(namespace: &str, pod: &str, launch: &WorkerLaunch, pod_uid: &str) -> Value {
     json!({
         "apiVersion": "v1",
         "kind": "Secret",
         "type": "Opaque",
         "immutable": true,
         "metadata": {
-            "name": names::launch_secret(POD, &launch.incarnation),
+            "name": names::launch_secret(pod, &launch.incarnation),
             "namespace": namespace,
             "labels": labels(),
             "annotations": { INCARNATION_ANNOTATION: launch.incarnation },
-            "ownerReferences": [owner_reference(POD, pod_uid)],
+            "ownerReferences": [owner_reference(pod, pod_uid)],
         },
         "stringData": { CREDENTIAL_KEY: launch.credential.expose() },
     })
@@ -217,55 +281,73 @@ impl KubernetesBackend {
         ))
     }
 
-    async fn worker_pod(&self) -> BackendResult<Option<Pod>> {
-        let path = self.client.core_path("pods", Some(POD));
+    /// The Pod of the worker of `key`, refused when a Pod of that name is
+    /// not Narsor's automation worker.
+    async fn worker_pod(&self, key: &RuntimeKey) -> BackendResult<Option<Pod>> {
+        let name = pod_name(key);
+        let path = self.client.core_path("pods", Some(&name));
         let Some(value) = self.client.get(&path).await? else {
             return Ok(None);
         };
         let pod: Pod = parse("Pod", value)?;
         if pod.metadata.labels.get(COMPONENT_LABEL).map(String::as_str) != Some(COMPONENT) {
             return Err(BackendError::rejected(format!(
-                "Pod '{POD}' exists but is not Narsor's automation worker; refusing to touch it"
+                "Pod '{name}' exists but is not Narsor's automation worker; refusing to touch it"
             )));
         }
         Ok(Some(pod))
     }
 
-    pub(super) async fn observe_worker(&self) -> BackendResult<Option<WorkerInstance>> {
-        let Some(pod) = self.worker_pod().await? else {
-            return Ok(None);
-        };
-        let phase = match self.phase(&pod)? {
-            WorkloadPhase::Starting => WorkerPhase::Starting,
-            WorkloadPhase::Running => WorkerPhase::Running,
-            WorkloadPhase::Deleting => WorkerPhase::Removing,
-            WorkloadPhase::Exited { .. } => WorkerPhase::Ended {
-                problem: end_of(&pod, self.config.start_timeout_secs),
-            },
-        };
-        let annotation = |key: &str| {
-            let annotations = &pod.metadata.annotations;
-            annotations.get(key).cloned().unwrap_or_default()
-        };
-        Ok(Some(WorkerInstance {
-            incarnation: annotation(INCARNATION_ANNOTATION),
-            image: annotation(IMAGE_ANNOTATION),
-            identity: annotation(IDENTITY_ANNOTATION),
-            phase,
-        }))
+    pub(super) async fn observe_workers(
+        &self,
+    ) -> BackendResult<BTreeMap<RuntimeKey, WorkerInstance>> {
+        let selector = format!(",{COMPONENT_LABEL}={COMPONENT}");
+        let pods: Vec<Pod> = self.list_managed("pods", &selector).await?;
+        let mut workers = BTreeMap::new();
+        for pod in pods {
+            let Some(key) = runtime_of_pod(&pod.metadata.name) else {
+                tracing::warn!(pod = %pod.metadata.name, "kubernetes: a Pod with the automation worker's label has no worker's name");
+                continue;
+            };
+            let phase = match self.phase(&pod)? {
+                WorkloadPhase::Starting => WorkerPhase::Starting,
+                WorkloadPhase::Running => WorkerPhase::Running,
+                WorkloadPhase::Deleting => WorkerPhase::Removing,
+                WorkloadPhase::Exited { .. } => WorkerPhase::Ended {
+                    problem: end_of(&pod, self.config.start_timeout_secs),
+                },
+            };
+            let annotation = |key: &str| {
+                let annotations = &pod.metadata.annotations;
+                annotations.get(key).cloned().unwrap_or_default()
+            };
+            let worker = WorkerInstance {
+                incarnation: annotation(INCARNATION_ANNOTATION),
+                image: annotation(IMAGE_ANNOTATION),
+                identity: annotation(IDENTITY_ANNOTATION),
+                phase,
+            };
+            workers.insert(key, worker);
+        }
+        Ok(workers)
     }
 
-    pub(super) async fn create_worker(&self, launch: &WorkerLaunch) -> BackendResult<()> {
+    pub(super) async fn create_worker(
+        &self,
+        key: &RuntimeKey,
+        launch: &WorkerLaunch,
+    ) -> BackendResult<()> {
         let (owner, bundle) = self.worker_parts().ok_or_else(|| {
             BackendError::rejected(
                 "the controller knows neither its own Pod nor the runtime bundle, so it cannot \
                  run the automation worker",
             )
         })?;
-        pinned("the image of runtime-automation", &launch.worker.image)?;
+        pinned(&format!("the image of {key}"), &launch.worker.image)?;
         let bundle = pinned("the runtime bundle", bundle)?;
         let namespace = self.client.namespace();
-        let manifest = pod(&self.config, namespace, owner, bundle, launch);
+        let name = pod_name(key);
+        let manifest = pod(&self.config, namespace, owner, bundle, key, launch);
         let pods = self.client.core_path("pods", None);
         // Held until the Pod names the ConfigMaps, so that none is removed.
         let changes = self.component_changes.read().await;
@@ -274,12 +356,12 @@ impl KubernetesBackend {
             Created::Created(value) => parse("Pod", value)?,
             Created::AlreadyExists => {
                 return Err(BackendError::transient(format!(
-                    "Pod '{POD}' already exists"
+                    "Pod '{name}' already exists"
                 )))
             }
         };
         drop(changes);
-        let secret = credential_secret(namespace, launch, &created.metadata.uid);
+        let secret = credential_secret(namespace, &name, launch, &created.metadata.uid);
         let secrets = self.client.core_path("secrets", None);
         match self.client.create(&secrets, &secret).await? {
             Created::Created(_) => Ok(()),
@@ -289,14 +371,14 @@ impl KubernetesBackend {
         }
     }
 
-    pub(super) async fn remove_worker(&self) -> BackendResult<Removal> {
-        let Some(pod) = self.worker_pod().await? else {
+    pub(super) async fn remove_worker(&self, key: &RuntimeKey) -> BackendResult<Removal> {
+        let Some(pod) = self.worker_pod(key).await? else {
             return Ok(Removal::AlreadyAbsent);
         };
         if pod.metadata.deletion_timestamp.is_some() {
             return Ok(Removal::InProgress);
         }
-        let path = self.client.core_path("pods", Some(POD));
+        let path = self.client.core_path("pods", Some(&pod_name(key)));
         if self.client.delete(&path, &pod.metadata.uid).await? {
             Ok(Removal::Initiated)
         } else {
@@ -353,5 +435,101 @@ pub fn end_of(pod: &Pod, timeout_secs: u64) -> String {
     match waits_for {
         Some(said) => format!("its Pod did not start within {timeout_secs} s: {said}"),
         None => format!("its Pod did not start within {timeout_secs} s"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use narsor_controller_runtime::backend::{RunnerCredential, WorkerSpec};
+
+    use super::*;
+
+    fn set(prefix: &str) -> RuntimeKey {
+        RuntimeKey::of_set(prefix, RuntimeKind::Automation)
+    }
+
+    /// The Pod of the worker of `key` that may see `visible`.
+    fn worker_pod(key: &RuntimeKey, visible: &[&str]) -> Value {
+        let launch = WorkerLaunch {
+            incarnation: "worker-1".into(),
+            worker: WorkerSpec {
+                image: format!("registry.test/task@sha256:{}", "c".repeat(64)),
+                secrets: Vec::new(),
+                visible_secrets: Some(visible.iter().map(|name| name.to_string()).collect()),
+                start: Vec::new(),
+                version: None,
+                identity: "sha256:definition".into(),
+            },
+            components: Vec::new(),
+            control_plane_url: "http://narsor-server:8081".into(),
+            credential: RunnerCredential::new("nsw.worker-credential"),
+        };
+        let owner = OwnerPod {
+            name: "narsor-controller-x".into(),
+            uid: "uid-1".into(),
+        };
+        let bundle = format!("registry.test/runtime@sha256:{}", "b".repeat(64));
+        let config = KubernetesBackendConfig::new("narsor-task-delete");
+        pod(&config, "narsor", &owner, &bundle, key, &launch)
+    }
+
+    /// The keys of the Secret of the automations that `pod` mounts.
+    fn projected_keys(pod: &Value) -> Vec<String> {
+        let volumes = pod["spec"]["volumes"].as_array().unwrap();
+        let volume = volumes
+            .iter()
+            .find(|volume| volume["name"] == "automation-secrets")
+            .unwrap();
+        let source = &volume["projected"]["sources"][0]["secret"];
+        assert_eq!(source["name"], SECRETS);
+        let items = source["items"].as_array().expect("only listed keys");
+        items
+            .iter()
+            .map(|item| item["key"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn the_pod_of_a_set_worker_is_named_with_its_set() {
+        let longest = "p".repeat(32);
+        let cases = [
+            (RuntimeKey::owner(RuntimeKind::Automation), POD.to_string()),
+            (
+                set("team"),
+                "narsor-automation-worker-set-team-w".to_string(),
+            ),
+            (
+                set("team-"),
+                "narsor-automation-worker-set-team--w".to_string(),
+            ),
+            (
+                set(&longest),
+                format!("narsor-automation-worker-set-{longest}-w"),
+            ),
+        ];
+        for (key, expected) in cases {
+            let pod = worker_pod(&key, &["a"]);
+            let name = pod["metadata"]["name"].as_str().unwrap();
+            assert_eq!(name, expected);
+            assert!(names::is_dns_label(name) && name.len() <= 63, "{name}");
+            assert_eq!(pod["metadata"]["labels"][COMPONENT_LABEL], COMPONENT);
+            assert_eq!(runtime_of_pod(name), Some(key.clone()), "{name}");
+            let launch = names::launch_secret(name, "worker-1");
+            let volumes = pod["spec"]["volumes"].to_string();
+            assert!(volumes.contains(&launch), "{name}");
+        }
+        assert_eq!(runtime_of_pod("narsor-automation-worker-reader"), None);
+    }
+
+    #[test]
+    fn a_set_worker_pod_projects_only_the_keys_of_its_runtime() {
+        let owner = worker_pod(&RuntimeKey::owner(RuntimeKind::Automation), &["a-token"]);
+        let team = worker_pod(&set("team"), &["b-token"]);
+
+        assert_eq!(projected_keys(&owner), ["a-token"]);
+        assert_eq!(projected_keys(&team), ["b-token"]);
+        let nothing = worker_pod(&set("team"), &[]);
+        let volumes = nothing["spec"]["volumes"].to_string();
+        assert!(!volumes.contains(SECRETS), "no key, no Secret: {volumes}");
     }
 }

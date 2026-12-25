@@ -94,7 +94,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use chrono::{DateTime, Utc};
 use narsor_protocol::controller::{
     ObserverClaimRequest, ObserverSecretRef, ObserverWorkerCredentialRequest,
-    ObserverWorkerCredentialResponse, ObserverWorkerRun,
+    ObserverWorkerCredentialResponse, ObserverWorkerRun, RuntimeKey, RuntimeKind,
 };
 use serde::Serialize;
 
@@ -106,7 +106,9 @@ use crate::controller_protocol::credentials::{
     observer_run_token_id, token_matches_digest, BearerToken, ControllerIdentity,
 };
 use crate::controller_protocol::error::{ProtocolError, ProtocolResult};
+use crate::controller_protocol::service::automation_worker::WorkerScope;
 use crate::controller_protocol::service::ProtocolService;
+use crate::domain::catalog_set::set_prefix_problem;
 use crate::observers::{
     parse_script_output, secs_duration, ActiveRun, AutomationKey, AutomationLock, AutomationRecord,
     AutomationState, LastRun, ObserverError, ObserverMode, QueueEntry, RunEntry, RunFailure, RunId,
@@ -471,6 +473,15 @@ pub(super) struct RunPlan<'a> {
     pub(super) exit: Option<ScriptExit>,
 }
 
+/// The automation runtime of the worker a credential request names: the
+/// owner's without a set. A prefix that no set can have is refused.
+fn worker_runtime(set: Option<&str>) -> ProtocolResult<RuntimeKey> {
+    if let Some(problem) = set.and_then(set_prefix_problem) {
+        return Err(ProtocolError::bad_request("invalid_set", problem));
+    }
+    Ok(RuntimeKey::new(set, RuntimeKind::Automation))
+}
+
 /// The round's next entry waits for a claim from `now`, not from the claim
 /// of the run that just ended (R30).
 pub(super) fn round_waits_from(record: &mut AutomationRecord, now: DateTime<Utc>) {
@@ -520,13 +531,20 @@ impl ProtocolService {
             };
         let now = self.control.now();
         let mut pass = ObserverPass::default();
-        let held = self.automation_hold(&catalogue).is_some();
+        let holds = self.automation_holds(&catalogue);
+        // The scripts of a pair wait while the worker of its runtime cannot
+        // run them.
+        let held = |key: &AutomationKey| {
+            holds
+                .get(&catalogue.automation_runtime_of(&key.automation))
+                .is_some_and(Option::is_some)
+        };
         // The entries of the `on_episodes` queues whose tick came are tidied
         // once per queue, before any pair's lock.
         let ticking: BTreeSet<String> = pairs
             .iter()
             .filter(|(key, queue)| {
-                !held
+                !held(key)
                     && queue.mode == ObserverMode::OnEpisodes
                     && records.get(*key).is_none_or(|record| {
                         !has_lost_run(record, now) && scheduled_run_due(record, now)
@@ -544,6 +562,7 @@ impl ProtocolService {
                 })
         };
         for (key, queue) in &pairs {
+            let held = held(key);
             let result = match records.get(key) {
                 None if held => Ok(()),
                 None => self.mark_run_due(key, queue, &tidied, now, &mut pass),
@@ -601,18 +620,24 @@ impl ProtocolService {
     /// deadline is recorded as lost first. A pair that fails to yield its
     /// run, or whose record cannot be read, is logged and skipped, so it
     /// does not block the rest. Only pairs the catalogue has now are
-    /// claimed.
+    /// claimed, and of those only the ones whose worker may run scripts
+    /// ([`Self::automation_holds`]).
     pub fn claim_observer_run(&self) -> ProtocolResult<Option<ClaimedObserverRun>> {
         let catalogue = self.catalogue();
-        self.claim_unless_held(&catalogue, self.automation_hold(&catalogue))
+        let holds = self.automation_holds(&catalogue);
+        self.claim_where(&catalogue, &|automation| {
+            holds
+                .get(&catalogue.automation_runtime_of(automation))
+                .is_some_and(Option::is_none)
+        })
     }
 
-    /// [`Self::claim_observer_run`]; with `hold`, the reason no script may
-    /// run, only lost runs are recorded.
-    fn claim_unless_held(
+    /// [`Self::claim_observer_run`] of the runs whose automation `may_run`
+    /// accepts; lost runs are recorded whatever it says.
+    fn claim_where(
         &self,
         catalogue: &CatalogueSnapshot,
-        hold: Option<String>,
+        may_run: &dyn Fn(&str) -> bool,
     ) -> ProtocolResult<Option<ClaimedObserverRun>> {
         let now = self.control.now();
         let catalog = self.automation_catalog(catalogue);
@@ -627,14 +652,14 @@ impl ProtocolService {
                 }
             }
             if let Some(since) = claim_candidate(record).filter(|_| schedule.is_some()) {
-                candidates.push((since, record.key.clone()));
+                if may_run(&record.key.automation) {
+                    candidates.push((since, record.key.clone()));
+                }
             }
         }
-        if hold.is_some() {
-            return Ok(None);
-        }
         // Entry scripts first: a gate waits on them (R8).
-        if let Some(claimed) = self.claim_hook_run(catalogue, &catalog, &pairs, &records, now)? {
+        let hooks = self.claim_hook_run(catalogue, &catalog, &pairs, &records, may_run, now)?;
+        if let Some(claimed) = hooks {
             return Ok(Some(claimed));
         }
         candidates.sort();
@@ -658,28 +683,46 @@ impl ProtocolService {
 
     /// [`Self::claim_observer_run`] for the worker that holds `bearer`,
     /// refused once another worker or none took its place: the check and the
-    /// claim are one step. `body` says whether that worker can run scripts;
-    /// it alone decides, not what an earlier claim said. The definition the
-    /// worker runs from is compared with the same snapshot that gives the
-    /// script, so an activation never gives a new script to an old worker.
+    /// claim are one step. A controller's worker gets only the runs of its
+    /// automation runtime ([`WorkerScope`]). `body` says whether that worker
+    /// can run scripts; it alone decides, not what an earlier claim said.
+    /// The definition the worker runs from is compared with the same
+    /// snapshot that gives the script, so an activation never gives a new
+    /// script to an old worker.
     pub(super) fn claim_observer_run_as(
         &self,
         bearer: &str,
         body: Option<&ObserverClaimRequest>,
     ) -> ProtocolResult<Option<ClaimedObserverRun>> {
         let _gate = self.lock_worker_gate();
-        if !self.authenticate_observer_worker(bearer) {
-            return Err(ProtocolError::Unauthorized);
-        }
+        let scope = self
+            .authenticate_observer_worker(bearer)
+            .ok_or(ProtocolError::Unauthorized)?;
         let catalogue = self.catalogue();
-        let hold = self
-            .hold_of_claim(&catalogue, body)
-            .or_else(|| self.hold_of_definition(&catalogue));
-        self.claim_unless_held(&catalogue, hold)
+        match scope {
+            WorkerScope::Every => {
+                // The server's own worker gets nothing of a runtime.
+                self.forget_worker_claims();
+                let holds = self.automation_holds(&catalogue);
+                self.claim_where(&catalogue, &|automation| {
+                    holds
+                        .get(&catalogue.automation_runtime_of(automation))
+                        .is_some_and(Option::is_none)
+                })
+            }
+            WorkerScope::Runtime(key) => {
+                let hold = self
+                    .hold_of_claim(&catalogue, &key, body)
+                    .or_else(|| self.hold_of_definition(&catalogue, &key));
+                self.claim_where(&catalogue, &|automation| {
+                    hold.is_none() && catalogue.automation_runtime_of(automation) == key
+                })
+            }
+        }
     }
 
     /// Clears a queued run while scripts may not run
-    /// ([`Self::automation_hold`]). The schedule remains due and is marked
+    /// ([`Self::automation_holds`]). The schedule remains due and is marked
     /// again as soon as they may; this is not a failed run.
     fn clear_held_run_due(&self, key: &AutomationKey) -> Result<(), ObserverError> {
         let lock = self.observers.lock(key)?;
@@ -715,6 +758,19 @@ impl ProtocolService {
         run_id: &RunId,
         report: RunReport,
     ) -> ProtocolResult<LastRun> {
+        self.finish_observer_run_as(&WorkerScope::Every, run_id, report)
+    }
+
+    /// [`Self::finish_observer_run`] for a worker of `scope`. A run whose
+    /// script is not the worker's to run is not found: the worker of one
+    /// runtime cannot end a run of another, which stays in progress.
+    pub fn finish_observer_run_as(
+        &self,
+        scope: &WorkerScope,
+        run_id: &RunId,
+        report: RunReport,
+    ) -> ProtocolResult<LastRun> {
+        self.refuse_other_runtime(scope, run_id)?;
         let finished = self.record_observer_run_result(run_id, report);
         // The pair is free again: its round's next entry, or the task's
         // next entry or exit script, may be due now.
@@ -802,31 +858,51 @@ impl ProtocolService {
         Ok(last_run)
     }
 
-    /// Whether `bearer` is the observer worker's current key: it may claim
-    /// runs of every pair and report their results, nothing else.
-    pub fn authenticate_observer_worker(&self, bearer: &str) -> bool {
+    /// Not found when the run `run_id` is not a run of the worker of
+    /// `scope`.
+    pub(super) fn refuse_other_runtime(
+        &self,
+        scope: &WorkerScope,
+        run_id: &RunId,
+    ) -> ProtocolResult<()> {
+        if scope.takes(&self.catalogue(), &run_id.key.automation) {
+            Ok(())
+        } else {
+            Err(ProtocolError::NotFound)
+        }
+    }
+
+    /// Which worker `bearer` is the current credential of, `None` for none:
+    /// the server's own worker claims the runs of every pair, a controller's
+    /// worker those of its automation runtime. A worker may claim runs and
+    /// report their results, nothing else.
+    pub fn authenticate_observer_worker(&self, bearer: &str) -> Option<WorkerScope> {
         if self.observer_worker_key.is_active() {
-            return self.observer_worker_key.matches(bearer);
+            return self
+                .observer_worker_key
+                .matches(bearer)
+                .then_some(WorkerScope::Every);
         }
         // The credential outlives neither its controller nor that
-        // controller's right to run the worker.
-        let current = || -> ProtocolResult<bool> {
-            if !self.credentials.authenticate_observer_worker(bearer)? {
-                return Ok(false);
-            }
-            match self.credentials.observer_worker_session_controller()? {
-                Some(controller) => self.controller_runs_automation_worker(&controller),
-                None => Ok(false),
-            }
+        // controller's right to run the workers.
+        let current = || -> ProtocolResult<Option<WorkerScope>> {
+            let Some(session) = self.credentials.authenticate_observer_worker(bearer)? else {
+                return Ok(None);
+            };
+            Ok(self
+                .controller_runs_automation_worker(&session.controller_id)?
+                .then_some(WorkerScope::Runtime(session.runtime)))
         };
         current().unwrap_or_else(|error| {
             tracing::warn!(%error, "automations: cannot check the worker credential");
-            false
+            None
         })
     }
 
-    /// Issues a persistent credential for one worker incarnation to the
-    /// controller that must run the worker; any other is refused.
+    /// Issues a persistent credential for one worker incarnation of the
+    /// automation runtime the request names to the controller that must run
+    /// the workers; any other controller, and a runtime without an image, is
+    /// refused. The runs of the worker it replaces are lost.
     pub fn issue_controller_observer_worker_credential(
         &self,
         identity: &ControllerIdentity,
@@ -849,6 +925,7 @@ impl ProtocolService {
                 "the identity of a definition has at most 256 characters",
             ));
         }
+        let runtime = worker_runtime(request.set.as_deref())?;
         // Until the credential is written: a revocation waits, and then ends
         // it too.
         let mut gate = self.lock_worker_gate();
@@ -856,54 +933,65 @@ impl ProtocolService {
             .controller(&identity.controller_id)?
             .filter(|controller| controller.revoked_at.is_none())
             .ok_or(ProtocolError::Unauthorized)?;
+        let set_without_image = !runtime.is_owner() && self.catalogue().image(&runtime).is_none();
         if self.observer_worker_key.is_active()
+            || set_without_image
             || !self.controller_runs_automation_worker(&identity.controller_id)?
         {
             return Err(ProtocolError::conflict(
                 "automation_worker_not_wanted",
-                "this controller must not run the automation worker",
+                "this controller must not run this automation worker",
             ));
         }
         // The new credential first: the runs lost below may fall due at
         // once, and the old one must not claim them.
         let credential = self.credentials.issue_observer_worker_session(
             &identity.controller_id,
+            &runtime,
             incarnation,
             request.definition,
         )?;
         gate.left_at = None;
-        self.lose_worker_runs()?;
+        self.lose_worker_runs(&WorkerScope::Runtime(runtime))?;
         Ok(ObserverWorkerCredentialResponse {
             incarnation: incarnation.to_string(),
             credential: credential.expose().to_string(),
         })
     }
 
-    /// Revokes this controller's worker credential. A stale teardown cannot
-    /// revoke a newer incarnation.
+    /// Revokes this controller's credential of the worker of the automation
+    /// runtime the request names. A stale teardown cannot revoke a newer
+    /// incarnation.
     pub fn revoke_controller_observer_worker_credential(
         &self,
         identity: &ControllerIdentity,
         request: ObserverWorkerCredentialRequest,
     ) -> ProtocolResult<()> {
+        let runtime = worker_runtime(request.set.as_deref())?;
         let mut gate = self.lock_worker_gate();
-        let revoked = self
-            .credentials
-            .revoke_observer_worker_session(&identity.controller_id, request.incarnation.trim())?;
+        let revoked = self.credentials.revoke_observer_worker_session(
+            &identity.controller_id,
+            &runtime,
+            request.incarnation.trim(),
+        )?;
         if revoked {
             gate.left_at = None;
-            self.lose_worker_runs()?;
+            self.lose_worker_runs(&WorkerScope::Runtime(runtime))?;
         }
         Ok(())
     }
 
-    /// Ends all active runs as infrastructure losses after the previous
-    /// worker is known to be gone.
-    pub(crate) fn lose_worker_runs(&self) -> ProtocolResult<()> {
+    /// Ends the active runs of the worker of `scope` as infrastructure
+    /// losses after that worker is known to be gone.
+    pub(crate) fn lose_worker_runs(&self, scope: &WorkerScope) -> ProtocolResult<()> {
         let records = self.observers.list_readable()?;
-        let catalog = self.automation_catalog(&self.catalogue());
+        let catalogue = self.catalogue();
+        let catalog = self.automation_catalog(&catalogue);
         let now = self.control.now();
         for seen in records {
+            if !scope.takes(&catalogue, &seen.key.automation) {
+                continue;
+            }
             let active_runs: Vec<_> = seen.runs_in_progress().cloned().collect();
             if active_runs.is_empty() {
                 continue;

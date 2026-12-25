@@ -11,7 +11,7 @@
 //! [`CatalogueSnapshot::unapproved`], which holds the built-in workflows and
 //! nothing else, and no task starts ([`CatalogueSnapshot::approved`]).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
@@ -28,7 +28,7 @@ use crate::automations::{
     AutomationCatalog, AutomationCatalogError, AutomationCatalogLoad, AutomationScript, HookPhase,
 };
 use crate::catalog_sets::{has_file_item, set_prefixes};
-use crate::domain::catalog_set::{resolve_reference, Lookup, SetItemKind};
+use crate::domain::catalog_set::{resolve_reference, split_qualified, Lookup, SetItemKind};
 use crate::domain::runtime_catalog::{load_runtime, RuntimeError};
 use crate::domain::WorkflowDefinition;
 use crate::environment::LaunchError;
@@ -210,6 +210,31 @@ impl CatalogueSnapshot {
         }
     }
 
+    /// The automation runtime whose worker runs the scripts of the
+    /// automation `automation`: the runtime of its set when the set has an
+    /// automation image, else the owner's. A queue's entry and exit scripts
+    /// are its automations' scripts, so this is the one rule for every run
+    /// a worker claims, reports or waits for.
+    pub fn automation_runtime_of(&self, automation: &str) -> RuntimeKey {
+        let set = split_qualified(automation).map(|(prefix, _)| prefix);
+        self.runtime_for(RuntimeKind::Automation, set)
+    }
+
+    /// The secrets that the automations run by the worker of `key` declare
+    /// themselves, by name, sorted: with the secrets of the runtime's
+    /// components, the only ones that worker may see.
+    pub fn automation_secrets(&self, key: &RuntimeKey) -> Vec<String> {
+        let names: BTreeSet<String> = self
+            .automations()
+            .automations
+            .iter()
+            .filter(|(name, _)| self.automation_runtime_of(name) == *key)
+            .flat_map(|(_, automation)| automation.secrets.iter())
+            .map(|secret| secret.name.clone())
+            .collect();
+        names.into_iter().collect()
+    }
+
     /// The identity of what a worker of the automation runtime `key` must
     /// run from to get the scripts of this approved version
     /// ([`worker_definition`]). `None` without a version, and for one that
@@ -229,7 +254,9 @@ impl CatalogueSnapshot {
                     let record = &version.manifest.content.images[&key];
                     let start = self.start_manifests(&key)?;
                     let components = AutomationWorkerComponent::of_record(record);
-                    let definition = worker_definition(&record.image, &components, &start);
+                    let secrets = self.automation_secrets(&key);
+                    let definition =
+                        worker_definition(&record.image, &components, &start, &secrets);
                     read.insert(key, definition);
                 }
                 version.automation_workers.get_or_init(|| read)

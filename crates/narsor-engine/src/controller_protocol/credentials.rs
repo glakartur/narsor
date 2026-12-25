@@ -40,7 +40,9 @@ use crate::auth::pop::{self, Proof, ReplayGuard, SignedRequest};
 use crate::domain::TaskId;
 use crate::orchestration::{ControlPlane, OrchestrationError, Result, RunnerState};
 use crate::persistence::{read_json, write_json_atomic_with_mode};
-use narsor_protocol::controller::{AutomationWorkerReport, HeartbeatRequest, ImageCapability};
+use narsor_protocol::controller::{
+    AutomationWorkerReport, HeartbeatRequest, ImageCapability, RuntimeKey, RuntimeKind,
+};
 
 /// Current schema version of [`ControllerRecord`]. Version 1 identities
 /// held a bearer secret; they no longer authenticate and must re-enroll.
@@ -286,6 +288,10 @@ pub struct ControllerRecord {
     /// when it cannot run the worker or is older than the report.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub automation_worker: Option<AutomationWorkerReport>,
+    /// What it said in its last heartbeat of the worker of each catalog
+    /// set's automation runtime, by set prefix.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub set_automation_workers: BTreeMap<String, AutomationWorkerReport>,
 }
 
 /// A one-time enrollment code's record.
@@ -410,6 +416,25 @@ struct ObserverWorkerSession {
     /// What the worker was created from, as its controller said.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     definition: Option<String>,
+    /// The catalog set whose automation runtime the worker runs from;
+    /// `None`, also in a session of an older server, for the owner's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    set: Option<String>,
+}
+
+impl ObserverWorkerSession {
+    fn runtime(&self) -> RuntimeKey {
+        RuntimeKey::new(self.set.as_deref(), RuntimeKind::Automation)
+    }
+}
+
+/// Whose an automation worker's credential is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkerSession {
+    /// The controller that runs the worker.
+    pub controller_id: String,
+    /// The automation runtime the worker runs from.
+    pub runtime: RuntimeKey,
 }
 
 impl CredentialStore {
@@ -607,6 +632,7 @@ impl CredentialStore {
             image_capability: None,
             docker_answers: None,
             automation_worker: None,
+            set_automation_workers: BTreeMap::new(),
         };
         // The identity first, then the redemption mark: a crash in between
         // leaves an identity nobody knows the id of and a code that still
@@ -676,22 +702,30 @@ impl CredentialStore {
         self.control.revoke_lease(&record.controller_id)?;
         // Last: no state of the worker may keep the identity alive. A session
         // that cannot be read may be this controller's.
-        let keep = matches!(
-            self.observer_worker_session(),
-            Ok(Some(session)) if session.controller_id != controller_id
-        );
-        if !keep {
-            self.clear_observer_worker_session()?;
+        let sessions = self.observer_worker_sessions();
+        match sessions {
+            Ok(sessions) => {
+                for session in sessions {
+                    if session.controller_id == controller_id {
+                        self.remove_observer_worker_session(&session.runtime())?;
+                    }
+                }
+            }
+            Err(_) => {
+                self.clear_observer_worker_sessions()?;
+            }
         }
         Ok(Some(record))
     }
 
-    /// Replaces the persisted worker credential with a digest for one
-    /// controller-owned incarnation, created from `definition`. The bearer
-    /// itself is returned once.
+    /// Replaces the persisted credential of the worker of the automation
+    /// runtime `runtime` with a digest for one controller-owned incarnation,
+    /// created from `definition`. The bearer itself is returned once. The
+    /// workers of the other runtimes keep theirs.
     pub fn issue_observer_worker_session(
         &self,
         controller_id: &str,
+        runtime: &RuntimeKey,
         incarnation: &str,
         definition: Option<String>,
     ) -> Result<BearerToken> {
@@ -702,87 +736,115 @@ impl CredentialStore {
             incarnation: incarnation.to_string(),
             credential_digest: credential.digest(),
             definition,
+            set: runtime.set().map(str::to_string),
         };
-        Ok(write_json_atomic_with_mode(
-            &self.paths().observer_worker_session_file(),
-            &session,
-            CREDENTIAL_FILE_MODE,
+        let path = self.observer_worker_session_file(runtime);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|source| crate::persistence::PersistenceError::io(parent, source))?;
+        }
+        Ok(
+            write_json_atomic_with_mode(&path, &session, CREDENTIAL_FILE_MODE)
+                .map(|()| credential)?,
         )
-        .map(|()| credential)?)
     }
 
-    /// Whether a bearer matches the latest persisted worker credential.
-    pub fn authenticate_observer_worker(&self, bearer: &str) -> Result<bool> {
-        let Some(session) = self.observer_worker_session()? else {
-            return Ok(false);
+    /// Whose worker `bearer` is the latest persisted credential of; `None`
+    /// when it is no worker's.
+    pub fn authenticate_observer_worker(&self, bearer: &str) -> Result<Option<WorkerSession>> {
+        let Some(incarnation) = token_id(OBSERVER_WORKER_PREFIX, bearer) else {
+            return Ok(None);
         };
-        Ok(
-            token_id(OBSERVER_WORKER_PREFIX, bearer).is_some_and(|incarnation| {
+        Ok(self
+            .observer_worker_sessions()?
+            .into_iter()
+            .find(|session| {
                 incarnation == session.incarnation
                     && matches_digest(bearer, &session.credential_digest)
-            }),
-        )
+            })
+            .map(|session| WorkerSession {
+                runtime: session.runtime(),
+                controller_id: session.controller_id,
+            }))
     }
 
-    /// Revokes the latest worker credential only when it names `incarnation`.
-    /// This prevents a delayed teardown from revoking a replacement.
+    /// Revokes the latest credential of the worker of `runtime` only when it
+    /// names `incarnation`. This prevents a delayed teardown from revoking
+    /// a replacement.
     pub fn revoke_observer_worker_session(
         &self,
         controller_id: &str,
+        runtime: &RuntimeKey,
         incarnation: &str,
     ) -> Result<bool> {
-        let Some(session) = self.observer_worker_session()? else {
+        let Some(session) = self.observer_worker_session(runtime)? else {
             return Ok(false);
         };
         if session.controller_id != controller_id || session.incarnation != incarnation {
             return Ok(false);
         }
-        self.remove_observer_worker_session()?;
-        Ok(true)
+        self.remove_observer_worker_session(runtime)
     }
 
-    /// Whether `controller_id` still owns the worker credential for
-    /// `incarnation`.
-    pub fn observer_worker_session_matches(
+    /// Revokes every persisted worker credential.
+    pub fn clear_observer_worker_sessions(&self) -> Result<()> {
+        self.remove_observer_worker_session(&RuntimeKey::owner(RuntimeKind::Automation))?;
+        let dir = self.paths().observer_worker_set_sessions_dir();
+        match std::fs::remove_dir_all(&dir) {
+            Ok(()) => Ok(()),
+            Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(source) => Err(crate::persistence::PersistenceError::io(&dir, source).into()),
+        }
+    }
+
+    /// The controllers that hold a persisted worker credential, one per
+    /// credential.
+    pub fn observer_worker_session_controllers(&self) -> Result<Vec<String>> {
+        Ok(self
+            .observer_worker_sessions()?
+            .into_iter()
+            .map(|session| session.controller_id)
+            .collect())
+    }
+
+    /// The incarnation the persisted credential of the worker of `runtime`
+    /// is bound to, if one exists.
+    pub fn observer_worker_session_incarnation(
         &self,
-        controller_id: &str,
-        incarnation: &str,
-    ) -> Result<bool> {
-        Ok(self.observer_worker_session()?.is_some_and(|session| {
-            session.controller_id == controller_id && session.incarnation == incarnation
-        }))
-    }
-
-    /// Revokes any persisted worker credential.
-    pub fn clear_observer_worker_session(&self) -> Result<bool> {
-        self.remove_observer_worker_session()
-    }
-
-    /// The persisted worker session, if one exists.
-    pub fn observer_worker_session_controller(&self) -> Result<Option<String>> {
+        runtime: &RuntimeKey,
+    ) -> Result<Option<String>> {
         Ok(self
-            .observer_worker_session()?
-            .map(|session| session.controller_id))
-    }
-
-    /// The incarnation the persisted worker credential is bound to, if one
-    /// exists.
-    pub fn observer_worker_session_incarnation(&self) -> Result<Option<String>> {
-        Ok(self
-            .observer_worker_session()?
+            .observer_worker_session(runtime)?
             .map(|session| session.incarnation))
     }
 
-    /// Whether there is a persisted worker credential and its worker was not
-    /// created from `definition`, or did not say from what.
-    pub fn observer_worker_session_lacks(&self, definition: &str) -> Result<bool> {
+    /// Whether there is a persisted credential of the worker of `runtime`
+    /// and that worker was not created from `definition`, or did not say
+    /// from what.
+    pub fn observer_worker_session_lacks(
+        &self,
+        runtime: &RuntimeKey,
+        definition: &str,
+    ) -> Result<bool> {
         Ok(self
-            .observer_worker_session()?
+            .observer_worker_session(runtime)?
             .is_some_and(|session| session.definition.as_deref() != Some(definition)))
     }
 
-    fn observer_worker_session(&self) -> Result<Option<ObserverWorkerSession>> {
-        let path = self.paths().observer_worker_session_file();
+    /// Where the credential of the worker of `runtime` is kept: the file of
+    /// the owner's worker has the place it had before sets brought runtimes.
+    fn observer_worker_session_file(&self, runtime: &RuntimeKey) -> PathBuf {
+        match runtime.set() {
+            None => self.paths().observer_worker_session_file(),
+            Some(prefix) => self.paths().observer_worker_set_session_file(prefix),
+        }
+    }
+
+    fn observer_worker_session(
+        &self,
+        runtime: &RuntimeKey,
+    ) -> Result<Option<ObserverWorkerSession>> {
+        let path = self.observer_worker_session_file(runtime);
         match read_json::<ObserverWorkerSession>(&path) {
             Ok(session) => {
                 if session.record_version > OBSERVER_WORKER_SESSION_VERSION {
@@ -790,6 +852,17 @@ impl CredentialStore {
                         what: path.display().to_string(),
                         version: session.record_version,
                     });
+                }
+                if session.runtime() != *runtime {
+                    return Err(OrchestrationError::Persistence(
+                        crate::persistence::PersistenceError::io(
+                            &path,
+                            std::io::Error::new(
+                                std::io::ErrorKind::InvalidData,
+                                "the credential is of another runtime's worker",
+                            ),
+                        ),
+                    ));
                 }
                 Ok(Some(session))
             }
@@ -802,8 +875,40 @@ impl CredentialStore {
         }
     }
 
-    fn remove_observer_worker_session(&self) -> Result<bool> {
-        let path = self.paths().observer_worker_session_file();
+    /// Every persisted worker credential: the owner's worker's first, then
+    /// those of the sets by prefix.
+    fn observer_worker_sessions(&self) -> Result<Vec<ObserverWorkerSession>> {
+        let mut runtimes = vec![RuntimeKey::owner(RuntimeKind::Automation)];
+        let dir = self.paths().observer_worker_set_sessions_dir();
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries.collect::<std::io::Result<Vec<_>>>(),
+            Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(source) => Err(source),
+        }
+        .map_err(|source| crate::persistence::PersistenceError::io(&dir, source))?;
+        let mut prefixes: Vec<String> = entries
+            .iter()
+            .filter_map(|entry| {
+                let name = entry.file_name().into_string().ok()?;
+                let prefix = name.strip_suffix(".json")?;
+                (!prefix.starts_with('.')).then(|| prefix.to_string())
+            })
+            .collect();
+        prefixes.sort();
+        runtimes.extend(
+            prefixes
+                .into_iter()
+                .map(|prefix| RuntimeKey::of_set(prefix, RuntimeKind::Automation)),
+        );
+        let mut sessions = Vec::new();
+        for runtime in runtimes {
+            sessions.extend(self.observer_worker_session(&runtime)?);
+        }
+        Ok(sessions)
+    }
+
+    fn remove_observer_worker_session(&self, runtime: &RuntimeKey) -> Result<bool> {
+        let path = self.observer_worker_session_file(runtime);
         match std::fs::remove_file(&path) {
             Ok(()) => Ok(true),
             Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -855,10 +960,12 @@ impl CredentialStore {
             record.last_heartbeat_at = Some(now);
             changed = record.image_capability != report.image_capability
                 || record.docker_answers != report.docker_answers
-                || record.automation_worker != report.automation_worker;
+                || record.automation_worker != report.automation_worker
+                || record.set_automation_workers != report.set_automation_workers;
             record.image_capability = report.image_capability;
             record.docker_answers = report.docker_answers;
             record.automation_worker = report.automation_worker;
+            record.set_automation_workers = report.set_automation_workers;
         })?;
         Ok(record.map(|_| changed))
     }
@@ -1232,8 +1339,9 @@ mod tests {
     fn controller_worker_digest_survives_restart_and_only_the_latest_incarnation_matches() {
         let root = std::env::temp_dir().join(format!("narsor-worker-key-{}", uuid::Uuid::new_v4()));
         let store = CredentialStore::new(ControlPlane::new(ServerStatePaths::new(&root)));
+        let owner = RuntimeKey::owner(RuntimeKind::Automation);
         let first = store
-            .issue_observer_worker_session("ctl-1", "worker-1", None)
+            .issue_observer_worker_session("ctl-1", &owner, "worker-1", None)
             .unwrap();
         let session_file = store.paths().observer_worker_session_file();
         assert!(!std::fs::read_to_string(&session_file)
@@ -1241,25 +1349,89 @@ mod tests {
             .contains(first.expose()));
 
         let restarted = CredentialStore::new(ControlPlane::new(ServerStatePaths::new(&root)));
-        assert!(restarted
-            .authenticate_observer_worker(first.expose())
-            .unwrap());
+        let worker = |controller: &str| {
+            Some(WorkerSession {
+                controller_id: controller.to_string(),
+                runtime: owner.clone(),
+            })
+        };
+        assert_eq!(
+            restarted
+                .authenticate_observer_worker(first.expose())
+                .unwrap(),
+            worker("ctl-1")
+        );
         let second = restarted
-            .issue_observer_worker_session("ctl-1", "worker-2", None)
+            .issue_observer_worker_session("ctl-1", &owner, "worker-2", None)
             .unwrap();
-        assert!(!restarted
-            .authenticate_observer_worker(first.expose())
-            .unwrap());
-        assert!(restarted
-            .authenticate_observer_worker(second.expose())
-            .unwrap());
+        assert_eq!(
+            restarted
+                .authenticate_observer_worker(first.expose())
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            restarted
+                .authenticate_observer_worker(second.expose())
+                .unwrap(),
+            worker("ctl-1")
+        );
 
         assert!(restarted
-            .revoke_observer_worker_session("ctl-1", "worker-2")
+            .revoke_observer_worker_session("ctl-1", &owner, "worker-2")
             .unwrap());
-        assert!(!restarted
-            .authenticate_observer_worker(second.expose())
+        assert_eq!(
+            restarted
+                .authenticate_observer_worker(second.expose())
+                .unwrap(),
+            None
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A worker's credential names the runtime it runs from. The worker of a
+    /// set has a credential of its own beside the owner's, and a session an
+    /// older server wrote is the owner's worker's.
+    #[test]
+    fn a_worker_credential_names_its_runtime_and_an_old_session_is_the_owners() {
+        let root = std::env::temp_dir().join(format!("narsor-worker-key-{}", uuid::Uuid::new_v4()));
+        let store = CredentialStore::new(ControlPlane::new(ServerStatePaths::new(&root)));
+        let owner = RuntimeKey::owner(RuntimeKind::Automation);
+        let team = RuntimeKey::of_set("team", RuntimeKind::Automation);
+        let old = BearerToken::issue_observer_worker("worker-old");
+        let old_session = serde_json::json!({
+            "record_version": 1,
+            "controller_id": "ctl-1",
+            "incarnation": "worker-old",
+            "credential_digest": old.digest(),
+            "definition": "d1",
+        });
+        let session_file = store.paths().observer_worker_session_file();
+        std::fs::create_dir_all(session_file.parent().unwrap()).unwrap();
+        std::fs::write(&session_file, old_session.to_string()).unwrap();
+
+        let set_worker = store
+            .issue_observer_worker_session("ctl-1", &team, "worker-team", Some("d2".into()))
+            .unwrap();
+
+        let runtime_of = |bearer: &BearerToken| {
+            store
+                .authenticate_observer_worker(bearer.expose())
+                .unwrap()
+                .map(|session| session.runtime)
+        };
+        assert_eq!(runtime_of(&old), Some(owner.clone()));
+        assert_eq!(runtime_of(&set_worker), Some(team.clone()));
+        assert!(!store.observer_worker_session_lacks(&owner, "d1").unwrap());
+        assert!(store.observer_worker_session_lacks(&team, "d1").unwrap());
+        assert!(!store
+            .revoke_observer_worker_session("ctl-1", &owner, "worker-team")
             .unwrap());
+        assert!(store
+            .revoke_observer_worker_session("ctl-1", &team, "worker-team")
+            .unwrap());
+        assert_eq!(runtime_of(&set_worker), None);
+        assert_eq!(runtime_of(&old), Some(owner));
         let _ = std::fs::remove_dir_all(&root);
     }
 

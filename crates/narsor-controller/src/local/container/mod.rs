@@ -28,8 +28,8 @@
 //! followed again after a pause, and meanwhile the periodic observation
 //! notices what it would have.
 //!
-//! The instance's automation worker is one more container of this mode
-//! ([`automation_worker`]).
+//! The instance's automation workers are more containers of this mode, one
+//! for each automation runtime ([`automation_worker`]).
 //!
 //! - [`docker`]: the `docker` CLI behind the [`DockerTransport`] trait.
 //! - [`docker_fake`]: an in-memory Docker for tests.
@@ -239,7 +239,7 @@ impl ContainerRunners {
     /// workload that has not exited was given (it may not have started yet,
     /// so no per-task record names it): what garbage collection keeps.
     fn referenced_images(&self) -> HashSet<String> {
-        let mut images: HashSet<String> = self.worker_image().into_iter().collect();
+        let mut images: HashSet<String> = self.worker_images().collect();
         images.extend(self.store.task_records().filter_map(|record| record.image));
         for record in self.store.work_records() {
             if let (WorkloadKind::Container { container }, None) = (record.kind, record.exited) {

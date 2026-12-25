@@ -104,6 +104,11 @@ pub const AGENT_HARNESS_SELECTION_FILE: &str = "agent-harness.json";
 /// Digest of the latest controller-issued automation worker credential.
 pub const OBSERVER_WORKER_SESSION_FILE: &str = "observer-worker-session.json";
 
+/// Directory with the digest of the latest credential of the automation
+/// worker of each catalog set that brings its own automation runtime, one
+/// file per set prefix.
+pub const OBSERVER_WORKER_SET_SESSIONS_DIR: &str = "observer-worker-sessions";
+
 /// Directory holding every execution, directly under the root.
 pub const EXECUTIONS_DIR: &str = "executions";
 
@@ -647,6 +652,17 @@ impl ServerStatePaths {
     /// `{state}/narsor-server/observer-worker-session.json`
     pub fn observer_worker_session_file(&self) -> PathBuf {
         self.dir.join(OBSERVER_WORKER_SESSION_FILE)
+    }
+
+    /// `{state}/narsor-server/observer-worker-sessions`
+    pub fn observer_worker_set_sessions_dir(&self) -> PathBuf {
+        self.dir.join(OBSERVER_WORKER_SET_SESSIONS_DIR)
+    }
+
+    /// `{state}/narsor-server/observer-worker-sessions/{prefix}.json`
+    pub fn observer_worker_set_session_file(&self, prefix: &str) -> PathBuf {
+        self.observer_worker_set_sessions_dir()
+            .join(format!("{prefix}.json"))
     }
 
     /// `{state}/narsor-server/orchestration`

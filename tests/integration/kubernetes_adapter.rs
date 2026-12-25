@@ -31,7 +31,7 @@ use narsor_controller::kubernetes::{
 };
 use narsor_controller_runtime::backend::{
     BackendErrorKind, ExecutionBackend, Removal, RunnerCredential, StorageState, TaskResources,
-    WorkerLaunch, WorkerPhase, WorkerSpec, WorkloadLaunch, WorkloadPhase,
+    WorkerInstance, WorkerLaunch, WorkerPhase, WorkerSpec, WorkloadLaunch, WorkloadPhase,
 };
 use narsor_controller_runtime::component_start::{ComponentCopy, LaunchStart};
 use narsor_engine::domain::{
@@ -41,7 +41,9 @@ use narsor_engine::domain::{
 };
 use narsor_engine::orchestration::{Observation, OwnerCommand, RunnerState};
 use narsor_engine::runner::HomeMode;
-use narsor_protocol::controller::{ActiveRuntime, CatalogueFile, ComponentStartManifest};
+use narsor_protocol::controller::{
+    ActiveRuntime, CatalogueFile, ComponentStartManifest, RuntimeKey, RuntimeKind,
+};
 use serde_json::Value;
 use sha2::Digest as _;
 
@@ -1007,7 +1009,10 @@ async fn a_pod_gets_the_files_of_its_components_from_projected_config_maps() {
     worker.components = vec![component("agent", "worker rules")];
 
     backend.provision(&task, &launch).await.unwrap();
-    backend.create_automation_worker(&worker).await.unwrap();
+    backend
+        .create_automation_worker(&owner_runtime(), &worker)
+        .await
+        .unwrap();
 
     let work = quiet.cluster.pod(&task.workload).unwrap();
     let automation = quiet.cluster.pod("narsor-automation-worker").unwrap();
@@ -1095,6 +1100,19 @@ fn in_pod(quiet: &Quiet, uid: &str) -> KubernetesBackend {
     })
 }
 
+/// The owner's automation runtime.
+fn owner_runtime() -> RuntimeKey {
+    RuntimeKey::owner(RuntimeKind::Automation)
+}
+
+/// What the controller sees of the owner's worker.
+async fn owner_worker(backend: &KubernetesBackend) -> WorkerInstance {
+    let mut workers = backend.observe_automation_workers().await.unwrap();
+    workers
+        .remove(&owner_runtime())
+        .expect("the owner's worker")
+}
+
 fn worker_launch(incarnation: &str) -> WorkerLaunch {
     WorkerLaunch {
         incarnation: incarnation.into(),
@@ -1104,6 +1122,7 @@ fn worker_launch(incarnation: &str) -> WorkerLaunch {
             start: Vec::new(),
             version: None,
             identity: "sha256:definition".into(),
+            visible_secrets: None,
         },
         components: Vec::new(),
         control_plane_url: "http://narsor-server:8081".into(),
@@ -1141,7 +1160,10 @@ async fn the_automation_worker_is_one_pod_of_the_published_image_owned_by_the_co
     assert!(backend.runs_automation_worker());
     let launch = worker_launch("worker-1");
 
-    backend.create_automation_worker(&launch).await.unwrap();
+    backend
+        .create_automation_worker(&owner_runtime(), &launch)
+        .await
+        .unwrap();
 
     let pod = quiet
         .cluster
@@ -1177,7 +1199,7 @@ async fn the_automation_worker_is_one_pod_of_the_published_image_owned_by_the_co
         "only the Secret holds the credential"
     );
     assert_eq!(quiet.cluster.secret_names(), [credential]);
-    let seen = backend.observe_automation_worker().await.unwrap().unwrap();
+    let seen = owner_worker(&backend).await;
     assert_eq!(seen.incarnation, "worker-1");
     assert_eq!(seen.image, launch.worker.image);
     assert_eq!(seen.identity, launch.worker.identity);
@@ -1185,14 +1207,76 @@ async fn the_automation_worker_is_one_pod_of_the_published_image_owned_by_the_co
 
     // A second one cannot exist, and removal waits for the Pod to go.
     assert!(backend
-        .create_automation_worker(&worker_launch("worker-2"))
+        .create_automation_worker(&owner_runtime(), &worker_launch("worker-2"))
         .await
         .is_err());
     quiet.cluster.hold_pod_deletion(true);
-    let removal = backend.remove_automation_worker().await.unwrap();
+    let removal = backend
+        .remove_automation_worker(&owner_runtime())
+        .await
+        .unwrap();
     assert!(!removal.is_complete());
-    let going = backend.observe_automation_worker().await.unwrap().unwrap();
+    let going = owner_worker(&backend).await;
     assert_eq!(going.phase, WorkerPhase::Removing);
+}
+
+/// A set's worker is a Pod of its own beside the owner's, with its own
+/// launch Secret, and a new controller finds both again by their runtime.
+#[tokio::test]
+async fn a_set_worker_is_a_pod_of_its_own_that_a_new_controller_finds_again() {
+    let quiet = Quiet::with(worker_config());
+    let backend = in_pod(&quiet, "uid-1");
+    let team = RuntimeKey::of_set("team", RuntimeKind::Automation);
+
+    backend
+        .create_automation_worker(&owner_runtime(), &worker_launch("owner-1"))
+        .await
+        .unwrap();
+    backend
+        .create_automation_worker(&team, &worker_launch("team-1"))
+        .await
+        .unwrap();
+
+    let pod = automation_worker::pod_name(&team);
+    let worker = quiet.cluster.pod(&pod).expect("the team's Pod");
+    assert_eq!(
+        worker["metadata"]["labels"]["narsor.dev/component"],
+        automation_worker::COMPONENT
+    );
+    assert_eq!(
+        mounted_secrets(&worker)[0],
+        names::launch_secret(&pod, "team-1")
+    );
+    let again = in_pod(&quiet, "uid-1");
+    let seen: Vec<(RuntimeKey, String)> = again
+        .observe_automation_workers()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|(key, worker)| (key, worker.incarnation))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            (owner_runtime(), "owner-1".into()),
+            (team.clone(), "team-1".into())
+        ]
+    );
+
+    // Removing the team's worker leaves the owner's alone.
+    again.remove_automation_worker(&team).await.unwrap();
+    let phases: Vec<(RuntimeKey, bool)> = again
+        .observe_automation_workers()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|(key, worker)| (key, worker.phase == WorkerPhase::Removing))
+        .collect();
+    assert!(
+        phases == [(owner_runtime(), false), (team.clone(), true)]
+            || phases == [(owner_runtime(), false)],
+        "{phases:?}"
+    );
 }
 
 #[test]
@@ -1257,10 +1341,11 @@ fn the_end_of_a_worker_pod_is_told_by_the_most_specific_reason() {
     }
 }
 
-/// Admission is the second barrier: only the Pod of that exact name is the
-/// automation worker, mounts its Secrets and may be deleted as one.
+/// Admission is the second barrier: only the Pods of the workers' names —
+/// the owner's and each set's — are automation workers, mount their Secrets
+/// and may be deleted as one.
 #[test]
-fn the_admission_policy_knows_the_automation_worker_by_its_exact_name() {
+fn the_admission_policies_know_the_automation_workers_by_their_names() {
     let documents = kind_policy_documents();
     let policies = of_kind(&documents, "ValidatingAdmissionPolicy");
     for name in ["narsor-task-pods", "narsor-controller-delete-guard"] {
@@ -1271,10 +1356,17 @@ fn the_admission_policy_knows_the_automation_worker_by_its_exact_name() {
         let rules = policy["spec"]["validations"].to_string();
         assert!(rules.contains(automation_worker::COMPONENT), "{name}");
         assert!(rules.contains(automation_worker::POD), "{name}");
+        assert!(rules.contains(automation_worker::SET_POD_START), "{name}");
         if name == "narsor-task-pods" {
             assert!(rules.contains(automation_worker::SECRETS), "{name}");
         }
     }
+    let kyverno = yaml_documents_in(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("deploy/site-profiles/rancher-kyverno/manifests"),
+    );
+    let rules = of_kind(&kyverno, "Policy")[0]["spec"]["rules"].to_string();
+    assert!(rules.contains(&format!("{}*-w", automation_worker::SET_POD_START)));
 }
 
 /// The adapter starts, observes and stops the reader as a Pod of its own:

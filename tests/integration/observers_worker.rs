@@ -22,7 +22,9 @@ use futures::future::BoxFuture;
 use narsor::api::ClientError;
 use narsor_engine::controller_protocol::error::ProtocolError;
 use narsor_engine::controller_protocol::service::MAX_STORED_LOG_BYTES;
-use narsor_engine::controller_protocol::{ProtocolService, SubmitOperatorCommandRequest};
+use narsor_engine::controller_protocol::{
+    ProtocolService, SubmitOperatorCommandRequest, WorkerScope,
+};
 use narsor_engine::domain::TaskId;
 use narsor_engine::observers::{
     queue_entry_id, AutomationKey, AutomationRecord, AutomationState, RunId, RunStatus,
@@ -259,7 +261,7 @@ impl WorkerApi for ServiceApi {
         let run_id = RunId::parse(run_id).unwrap();
         Box::pin(async move {
             service
-                .observer_run_ended_waiting(run_id)
+                .observer_run_ended_waiting(WorkerScope::Every, run_id)
                 .await
                 .map_err(client_error)
         })

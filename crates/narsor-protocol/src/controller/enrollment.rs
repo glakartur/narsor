@@ -95,6 +95,12 @@ pub struct WantedAutomationWorker {
     /// their `start` scripts run. Of the same version as the image.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub start: Vec<ComponentStartManifest>,
+    /// The secrets the automations of this runtime declare themselves, by
+    /// name. With the secrets of `components` they are the only secrets the
+    /// worker may see. `None` from an older server: the worker sees every
+    /// secret of the automations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script_secrets: Option<Vec<String>>,
     /// The approved catalogue version all of this is from; `None` before the
     /// first approval.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -360,10 +366,23 @@ mod tests {
             "controller_id": "c1",
             "server_time": "2026-12-25T10:00:00Z",
             "lease": null,
+            "automation_worker": {
+                "image": { "kind": "registry", "reference": "registry.test/a@sha256:00" },
+            },
         });
         let heartbeat: HeartbeatResponse = serde_json::from_value(old.clone()).unwrap();
         assert!(heartbeat.set_automation_workers.is_empty());
+        assert_eq!(
+            heartbeat.automation_worker.as_ref().unwrap().script_secrets,
+            None
+        );
         assert_eq!(serde_json::to_value(&heartbeat).unwrap(), old);
+
+        let old = serde_json::json!({ "incarnation": "w-1", "definition": "d" });
+        let request: crate::controller::ObserverWorkerCredentialRequest =
+            serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(request.set, None);
+        assert_eq!(serde_json::to_value(&request).unwrap(), old);
 
         let report: HeartbeatRequest = serde_json::from_str("{}").unwrap();
         assert!(report.set_automation_workers.is_empty());
