@@ -23,7 +23,7 @@ The main entities of the system and their responsibilities are presented below:
 | `Automation` | Scripts (`check`, optional `in` and `out`) that create tasks or serve decision gates | `{catalog}/automations/{name}/` |
 | `Queue` | The automations that serve a queue of gates or create tasks, with their mode and schedule | `{catalog}/queues/{name}.yaml`; runtime state per (queue, automation) in `{state}/narsor-server/observer-queues/automations/` |
 | `QueueEntry` | One wait episode of a `decision` gate with `watch`, on a queue | `{state}/narsor-server/observer-queues/entries/` in the control plane |
-| `CatalogSet` | A copy of a shared catalog set from git: workflows, automations, queues, repositories and components under the prefix `<prefix>/` | `sets/<prefix>/` of a catalogue version; on the owner's computer also the last fetch |
+| `CatalogSet` | A copy of a shared catalog set from git: workflows, automations, queues, repositories, components and its own runtimes under the prefix `<prefix>/` | `sets/<prefix>/` of a catalogue version; on the owner's computer also the last fetch |
 
 ---
 
@@ -380,6 +380,7 @@ catalog-sets.yaml, sets/<prefix>/                in the folder of the owner (the
 {state}/narsor-catalogue/<instance>/fetched/sets/<prefix>      link to the last fetch, on the owner's computer
 {state}/narsor-catalogue/<instance>/fetched/sets/.generations/<prefix>/<generation>/
     workflows/ automations/ queues/ repositories/ components/
+    runtime/runner.yaml, runtime/automations.yaml   the set's runtimes, when it has them
     set.json                                     name, description, URL, ref, commit, fetch time
 ```
 
@@ -402,6 +403,21 @@ function holds the rule: `narsor_shared::qualified_name::resolve_reference`.
 **Lifecycle of a set item in a task:** a task that uses a set workflow seals
 the content of the copy at creation (D48). A later update of the set does
 not change the task.
+
+**Runtimes of a set** (D114): a set runtime names components by plain names,
+resolved like every other set item (the set's own component, else the local
+one). Each runtime has a `RuntimeKey`: `runner` and `automation` for the
+owner's, `<prefix>/runner` and `<prefix>/automation` for a set's. The
+catalogue version chooses with `runtime_for(kind, set)`: the set's own
+runtime when the version has an image for it, else the owner's.
+
+- A task records the set of its runner runtime in `TaskRecord.runtime`
+  (`None` is the owner's) when it is created: the automation's set for a
+  task that a run creates, else the set of its resolved workflow. The
+  record does not change; at each use `runtime_for` applies again, so a set
+  that lost its runtime gives the owner's.
+- A script of a set automation or of a set queue runs in the worker of the
+  set's automation runtime, else in the owner's worker.
 
 ---
 
