@@ -35,7 +35,7 @@ use narsor_protocol::controller::{
     CatalogueCommitRequest, CatalogueCommitResponse, CatalogueContent, CatalogueFile,
     CatalogueFileBytes, CatalogueManifest, CatalogueStatusResponse, CatalogueVersionId,
     CatalogueVersionRecord, CatalogueVersionResponse, ImageCapability, ImageUser, InstanceId,
-    RuntimeKind, TaskImageRecord, TaskImageReference, CATALOGUE_MANIFEST_FORMAT,
+    RuntimeKey, RuntimeKind, TaskImageRecord, TaskImageReference, CATALOGUE_MANIFEST_FORMAT,
 };
 use narsor_server::api::{start_with_services, ApiHandle, ApiServices};
 use narsor_server::catalogue::CatalogueStore;
@@ -232,9 +232,11 @@ impl CatalogueServer for Instance {
 #[derive(Default)]
 pub(crate) struct Engine {
     /// One entry for each build: the runtimes, and what may run.
-    builds: Mutex<Vec<(Vec<RuntimeKind>, BTreeSet<String>)>>,
+    builds: Mutex<Vec<(Vec<RuntimeKey>, BTreeSet<String>)>>,
     checked: Mutex<Vec<BTreeSet<String>>>,
     waits_for_cancel: Mutex<bool>,
+    /// A check finds no new version.
+    finds_nothing: Mutex<bool>,
 }
 
 impl ImageEngine for Engine {
@@ -242,21 +244,25 @@ impl ImageEngine for Engine {
         false
     }
 
-    fn upstream(&self, work: &Work<'_>) -> Result<BTreeMap<RuntimeKind, Upstream>, EngineError> {
+    fn upstream(&self, work: &Work<'_>) -> Result<BTreeMap<RuntimeKey, Upstream>, EngineError> {
         self.checked.lock().unwrap().push(work.may_run.clone());
+        let finds_nothing = *self.finds_nothing.lock().unwrap();
         let news = |work: &RuntimeWork| {
-            let changes = vec!["tool 1 -> 2".to_string()];
+            let changes = match finds_nothing {
+                true => Vec::new(),
+                false => vec!["tool 1 -> 2".to_string()],
+            };
             let upstream = Upstream {
                 changes,
                 unread: Vec::new(),
             };
-            (work.definition.kind, upstream)
+            (work.definition.key.clone(), upstream)
         };
         Ok(work.runtimes.iter().map(news).collect())
     }
 
     fn build(&self, work: &Work<'_>) -> Result<Built, EngineError> {
-        let kinds = work.runtimes.iter().map(|work| work.definition.kind);
+        let kinds = work.runtimes.iter().map(|work| work.definition.key.clone());
         self.builds
             .lock()
             .unwrap()
@@ -282,7 +288,7 @@ impl ImageEngine for Engine {
                 versions: BTreeMap::new(),
             };
             let record = published_record(&work.definition.image, built);
-            (work.definition.kind, record)
+            (work.definition.key.clone(), record)
         };
         Ok(Built {
             images: work.runtimes.iter().map(image).collect(),
@@ -446,6 +452,20 @@ impl Computer {
         self.engine.builds.lock().unwrap().len()
     }
 
+    /// The runtimes of each build, in order.
+    pub fn built_runtimes(&self) -> Vec<Vec<RuntimeKey>> {
+        let builds = self.engine.builds.lock().unwrap();
+        builds
+            .iter()
+            .map(|(runtimes, _)| runtimes.clone())
+            .collect()
+    }
+
+    /// From now on a check finds no new version of any tool.
+    pub fn upstream_has_nothing_new(&self) {
+        *self.engine.finds_nothing.lock().unwrap() = true;
+    }
+
     /// How often the versions of the tools were read.
     pub fn checks(&self) -> usize {
         self.engine.checked.lock().unwrap().len()
@@ -558,7 +578,7 @@ async fn only_the_chosen_set_is_approved_and_unfinished_own_work_stays_out() {
 
     // A fetch without news is no difference.
     a.client.check(Prompts::Never).await.unwrap();
-    let no_upstream = without(Choice::Upstream(RuntimeKind::Runner));
+    let no_upstream = without(Choice::Upstream(RuntimeKind::Runner.into()));
     let same = a.proposal(&no_upstream).await;
     assert!(!same.has_changes, "{:?}", item_names(&same));
 
@@ -570,7 +590,7 @@ async fn only_the_chosen_set_is_approved_and_unfinished_own_work_stays_out() {
     assert_eq!(all.problems[0].file.as_str(), "workflows/build.yaml");
     refused(a.client.approve(&all.id, &Selection::default(), &[]).await);
 
-    let only_team = Selection::without([Choice::Own, Choice::Upstream(RuntimeKind::Runner)]);
+    let only_team = Selection::without([Choice::Own, Choice::Upstream(RuntimeKind::Runner.into())]);
     let proposal = a.proposal(&only_team).await;
     assert_eq!(item_names(&proposal), ["set.json", "workflow/team/review"]);
     let result = a.approve(&only_team).await;
@@ -652,7 +672,7 @@ async fn on_a_new_computer_nothing_runs_or_is_fetched_before_the_owner_agrees() 
     // A changed script, with the set left out: its approved component is in
     // the same image, and its script runs in the same build.
     b.write("runtime/components/tool/version.sh", "echo 2\n");
-    let selection = Selection::without([team(), Choice::Upstream(RuntimeKind::Runner)]);
+    let selection = Selection::without([team(), Choice::Upstream(RuntimeKind::Runner.into())]);
     let proposal = b.proposal(&selection).await;
     assert_eq!(item_names(&proposal), ["component/tool"]);
     let own_only: Vec<ConsentId> = proposal
@@ -679,7 +699,7 @@ async fn on_a_new_computer_nothing_runs_or_is_fetched_before_the_owner_agrees() 
     let ran = BTreeSet::from(["team/lint".to_string(), "tool".to_string()]);
     assert_eq!(
         *b.engine.builds.lock().unwrap(),
-        [(vec![RuntimeKind::Runner], ran)]
+        [(vec![RuntimeKey::owner(RuntimeKind::Runner)], ran)]
     );
 }
 
@@ -1008,7 +1028,7 @@ async fn the_controller_decides_whether_images_are_needed() {
     a.approve_all().await;
     assert_eq!(a.builds(), 1);
     let images = instance.active().await.content.images;
-    assert!(images.contains_key(&RuntimeKind::Runner));
+    assert!(images.contains_key(&RuntimeKind::Runner.into()));
     let output = a.client.job().unwrap().output;
     assert_eq!(output[0].as_str(), "<U+001B>[1mStep 1<U+001B>[0m");
 
@@ -1022,7 +1042,7 @@ async fn the_controller_decides_whether_images_are_needed() {
         let (client, all) = (a.client.clone(), Selection::default());
         async move {
             client
-                .skip_upstream(&seen, &all, &[RuntimeKind::Runner])
+                .skip_upstream(&seen, &all, &[RuntimeKind::Runner.into()])
                 .await
         }
     };

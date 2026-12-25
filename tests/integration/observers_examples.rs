@@ -67,7 +67,7 @@ fn the_example_catalogue_defines_both_runtimes() {
         ),
         (RuntimeKind::Automation, &["base-tools", "glab"][..]),
     ] {
-        let runtime = load_runtime(&example_catalog(), kind)
+        let runtime = load_runtime(&example_catalog(), &kind.into())
             .unwrap_or_else(|error| panic!("{kind}: {error}"));
 
         let names: Vec<&str> = runtime

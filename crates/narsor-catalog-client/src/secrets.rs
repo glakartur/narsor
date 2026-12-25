@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use narsor_catalog::layout::ItemKind;
 use narsor_model::domain::is_reference_name;
-use narsor_protocol::controller::{ImageCapability, RuntimeKind};
+use narsor_protocol::controller::{ImageCapability, RuntimeKey, RuntimeKind};
 use narsor_shared::automation_secrets::AutomationSecretsDir;
 use narsor_shared::task_secrets::task_secrets_dir;
 use serde::Serialize;
@@ -102,15 +102,14 @@ pub(crate) fn needs(
 }
 
 /// Whose value `item` gets. A component is named by its runtimes, which are
-/// items too, and a registration only permits names to its set.
+/// items too, and a registration only permits names to its set. A set's
+/// runtime reads the same store as the owner's runtime of its kind.
 fn reader_of(item: &ItemRef, target: Option<&ImageCapability>) -> Option<RuntimeKind> {
     let (kind, name) = item.key.split_once('/')?;
     let reader = if kind == ItemKind::Automation.noun() {
         return Some(RuntimeKind::Automation);
     } else if kind == ItemKind::Runtime.noun() {
-        RuntimeKind::ALL
-            .into_iter()
-            .find(|kind| kind.definition_name() == name)?
+        RuntimeKey::from_name(name)?.kind()
     } else if [ItemKind::Profile.noun(), ItemKind::Repository.noun()].contains(&kind) {
         RuntimeKind::Runner
     } else {

@@ -4,15 +4,16 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::str::FromStr;
 
-use narsor_protocol::controller::RuntimeKind;
+use narsor_protocol::controller::RuntimeKey;
 use narsor_shared::qualified_name::set_prefix_problem;
 use serde::{Serialize, Serializer};
 
 /// One part of an approval that can be left out.
 ///
 /// Its text is `own`, the prefix of a set, or the name of a runtime
-/// (`runtime-runner`) for the new upstream versions of its image. A set whose
-/// prefix is one of the other names is `set:<prefix>`.
+/// (`runtime-runner`, or `team/runtime-runner` for the runtime of a set) for
+/// the new upstream versions of its image. A set whose prefix is one of the
+/// other names is `set:<prefix>`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Choice {
     /// The owner's folder.
@@ -20,7 +21,7 @@ pub enum Choice {
     /// A catalog set with its registration.
     Set(String),
     /// New versions of the tools and of the base of one runtime.
-    Upstream(RuntimeKind),
+    Upstream(RuntimeKey),
 }
 
 const OWN: &str = "own";
@@ -30,7 +31,7 @@ impl fmt::Display for Choice {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Own => f.write_str(OWN),
-            Self::Upstream(kind) => f.write_str(kind.definition_name()),
+            Self::Upstream(key) => write!(f, "{key}"),
             Self::Set(prefix) if plain(prefix).is_some() => write!(f, "{SET}{prefix}"),
             Self::Set(prefix) => f.write_str(prefix),
         }
@@ -42,10 +43,7 @@ fn plain(text: &str) -> Option<Choice> {
     if text == OWN {
         return Some(Choice::Own);
     }
-    RuntimeKind::ALL
-        .into_iter()
-        .find(|kind| kind.definition_name() == text)
-        .map(Choice::Upstream)
+    RuntimeKey::from_name(text).map(Choice::Upstream)
 }
 
 impl FromStr for Choice {
@@ -60,7 +58,8 @@ impl FromStr for Choice {
             None => Ok(Self::Set(prefix.to_string())),
             Some(_) => Err(
                 "name the own folder with 'own', a catalog set with its prefix, or new \
-                 versions with 'runtime-runner' or 'runtime-automation'"
+                 versions with 'runtime-runner' or 'runtime-automation', or \
+                 '<prefix>/runtime-runner' or '<prefix>/runtime-automation' for a set's"
                     .to_string(),
             ),
         }
@@ -77,23 +76,37 @@ impl Serialize for Choice {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Selection {
     pub without: BTreeSet<Choice>,
+    /// Leaves out the new versions of every runtime, whichever runtimes
+    /// the catalogue has.
+    no_upstream: bool,
 }
 
 impl Selection {
     pub fn without(choices: impl IntoIterator<Item = Choice>) -> Self {
         Self {
             without: choices.into_iter().collect(),
+            no_upstream: false,
+        }
+    }
+
+    /// Everything except new versions of any runtime.
+    pub(crate) fn without_upstream() -> Self {
+        Self {
+            no_upstream: true,
+            ..Self::default()
         }
     }
 
     pub fn includes(&self, choice: &Choice) -> bool {
-        !self.without.contains(choice)
+        let is_upstream = matches!(choice, Choice::Upstream(_));
+        !(self.without.contains(choice) || self.no_upstream && is_upstream)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use narsor_protocol::controller::RuntimeKind;
 
     #[test]
     fn every_choice_is_read_back_from_its_text_also_a_set_named_like_another_one() {
@@ -101,11 +114,24 @@ mod tests {
             (Choice::Own, "own"),
             (Choice::Set("team".to_string()), "team"),
             (Choice::Set("own".to_string()), "set:own"),
-            (Choice::Upstream(RuntimeKind::Runner), "runtime-runner"),
+            (
+                Choice::Upstream(RuntimeKind::Runner.into()),
+                "runtime-runner",
+            ),
+            (
+                Choice::Upstream(RuntimeKey::of_set("team", RuntimeKind::Runner)),
+                "team/runtime-runner",
+            ),
+            (
+                Choice::Upstream(RuntimeKey::of_set("team", RuntimeKind::Automation)),
+                "team/runtime-automation",
+            ),
         ] {
             assert_eq!(choice.to_string(), text);
             assert_eq!(text.parse(), Ok(choice));
         }
-        assert!("../team".parse::<Choice>().is_err());
+        for refused in ["../team", "team/runner", "Team/runtime-runner"] {
+            assert!(refused.parse::<Choice>().is_err(), "{refused}");
+        }
     }
 }

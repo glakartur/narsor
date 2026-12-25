@@ -5,7 +5,7 @@ use chrono::{DateTime, Utc};
 use narsor_catalog::layout::CatalogItem;
 use narsor_catalog::validate::ValidationProblem;
 use narsor_protocol::controller::{
-    CatalogueProblem, CatalogueVersionId, CatalogueVersionRecord, InstanceId, RuntimeKind,
+    CatalogueProblem, CatalogueVersionId, CatalogueVersionRecord, InstanceId, RuntimeKey,
 };
 use serde::{Deserialize, Serialize};
 
@@ -194,7 +194,10 @@ impl Proposal {
 /// The image of one runtime.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ImageView {
-    pub runtime: RuntimeKind,
+    pub runtime: RuntimeKey,
+    /// The name of the runtime for a person: `runtime-runner`, or
+    /// `team/runtime-runner` for a set's.
+    pub name: String,
     /// Why a new image is built; `None`: the present one stays.
     pub build: Option<Shown>,
 }

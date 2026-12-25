@@ -31,7 +31,7 @@ use narsor_docker::task_image::{
 use narsor_model::domain::task_image_record::record_problems;
 use narsor_model::domain::{ImageReference, TaskImage, TaskImageComponent};
 use narsor_protocol::controller::{
-    reference_credentials_problem, ImageCapability, ImageUser, RuntimeKind, TaskImageRecord,
+    reference_credentials_problem, ImageCapability, ImageUser, RuntimeKey, TaskImageRecord,
     TaskImageReference,
 };
 use narsor_shared::cancel::CancelToken;
@@ -141,11 +141,11 @@ impl ImageEngine for LocalEngine {
             && docker.daemon_id().is_ok_and(|here| here == *daemon_id)
     }
 
-    fn upstream(&self, work: &Work<'_>) -> Result<BTreeMap<RuntimeKind, Upstream>, EngineError> {
+    fn upstream(&self, work: &Work<'_>) -> Result<BTreeMap<RuntimeKey, Upstream>, EngineError> {
         self.session(work, |session| {
             work.runtimes
                 .iter()
-                .map(|runtime| Ok((runtime.definition.kind, session.upstream(runtime)?)))
+                .map(|runtime| Ok((runtime.definition.key.clone(), session.upstream(runtime)?)))
                 .collect()
         })
     }
@@ -165,7 +165,7 @@ impl ImageEngine for LocalEngine {
             let mut images = BTreeMap::new();
             for runtime in &work.runtimes {
                 let record = session.build(runtime, registry_prefix.as_deref())?;
-                images.insert(runtime.definition.kind, record);
+                images.insert(runtime.definition.key.clone(), record);
             }
             Ok(Built {
                 images,
@@ -410,7 +410,7 @@ impl Session<'_> {
         runtime: &RuntimeWork,
         push: Option<&str>,
     ) -> Result<TaskImageRecord, EngineError> {
-        let kind = runtime.definition.kind;
+        let key = &runtime.definition.key;
         let image = &runtime.definition.image;
         let user = self.work.target.image_user().ok_or_else(|| {
             EngineError::Failed("the controller of the instance runs no images".to_string())
@@ -436,8 +436,7 @@ impl Session<'_> {
         let (reference, base_digest) = if is_ready_image(image) {
             let digest = base_digest.map_err(|why| {
                 EngineError::Failed(format!(
-                    "{} is the image {base} as it is, and its digest cannot be read: {why}",
-                    kind.definition_name()
+                    "{key} is the image {base} as it is, and its digest cannot be read: {why}"
                 ))
             })?;
             (ready_image(base, &digest)?, Some(digest))
@@ -447,7 +446,7 @@ impl Session<'_> {
                     "Warning: the digest of the base image {base} cannot be read: {why}"
                 ));
             }
-            let reference = self.build_image(kind, image, user, &versions, push)?;
+            let reference = self.build_image(key, image, user, &versions, push)?;
             (reference, base_digest.ok())
         };
         let record = published_record(
@@ -462,8 +461,7 @@ impl Session<'_> {
         let problems = record_problems(&record);
         if !problems.is_empty() {
             return Err(EngineError::Failed(format!(
-                "the image of {} cannot be approved: {}",
-                kind.definition_name(),
+                "the image of {key} cannot be approved: {}",
                 problems.join("; ")
             )));
         }
@@ -473,7 +471,7 @@ impl Session<'_> {
     /// Builds the image, and pushes it below `push`.
     fn build_image(
         &self,
-        kind: RuntimeKind,
+        key: &RuntimeKey,
         image: &TaskImage,
         user: ImageUser,
         versions: &BTreeMap<String, String>,
@@ -500,9 +498,10 @@ impl Session<'_> {
         // Each build has a tag of its own: a later one that took it would
         // leave the image of a kept version without a name, and a registry
         // may remove such an image.
+        // A set's runtime `team/runner` is `team-runner` in the tag.
         let name = format!(
             "{IMAGE_NAME}:{}-{}-{}",
-            kind.as_str(),
+            key.wire().replace('/', "-"),
             &hash[..12],
             &id[..12]
         );
@@ -517,8 +516,7 @@ impl Session<'_> {
             (INSTANCE_LABEL.to_string(), self.work.instance.to_string()),
         ]);
         self.say(format!(
-            "Building the image of {} with {}",
-            kind.definition_name(),
+            "Building the image of {key} with {}",
             opened.engine.as_str()
         ));
         let context = self.work.scratch.join(id);

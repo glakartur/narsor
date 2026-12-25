@@ -19,12 +19,14 @@ use narsor_engine::orchestration::{Clock, ControlPlane, OwnerRef, TaskEventKind}
 use narsor_engine::persistence::ServerStatePaths;
 use narsor_protocol::controller::{
     CreateTaskRequest, ObserverEffectOutcome, ObserverEffectResponse, OwnerCommand,
-    OwnerCommandRequest,
+    OwnerCommandRequest, RuntimeKey, RuntimeKind,
 };
 use serde_json::{json, Value};
 
 use crate::automation_support::{always_queue, automation, write, CHECK_SCRIPT};
-use crate::environment_support::{approve, register_set};
+use crate::environment_support::{
+    approve, publish_for, publish_runtime, published_record, register_set,
+};
 
 const QUEUE: &str = "jira-intake";
 const AUTOMATION: &str = "jira-new";
@@ -455,4 +457,71 @@ fn a_local_automation_run_names_a_set_workflow_by_its_qualified_name() {
         other => panic!("expected a 400, got {other:?}"),
     }
     assert_eq!(qualified.outcome, ObserverEffectOutcome::Created);
+}
+
+/// A run takes the runtime of its automation's set, a person the runtime of the workflow's set, and a set without a
+/// runtime of its own, like the local catalogue, the owner's.
+#[test]
+fn a_task_records_the_runtime_of_the_set_its_creator_chose() {
+    let fx = Fixture::of_a_set();
+    automation(&fx.root, AUTOMATION, CHECK_SCRIPT, &[]);
+    always_queue(&fx.root, QUEUE, AUTOMATION, "{interval_secs: 300}");
+    let notes = crate::environment_support::workflow_yaml("notes");
+    write(&fx.root, "sets/plain/workflows/notes.yaml", &notes);
+    register_set(&fx.root, "plain");
+    publish_for(&fx.root, RuntimeKind::Runner, &published_record());
+    let team = RuntimeKey::of_set("team", RuntimeKind::Runner);
+    publish_runtime(&fx.root, &team, &published_record());
+    approve(&fx.root);
+    let runs = [fx.claim(), fx.claim()];
+    let run_of = |automation: &str| {
+        let run = runs
+            .iter()
+            .find(|run| run.run_id.key.automation == automation);
+        run.expect("a run of the automation")
+    };
+    let launch = |workflow: &str| {
+        let version = if workflow == "team/review" { 2 } else { 1 };
+        let inputs = json!({"ticket": "T-1"});
+        json!({"launch": {"workflow_id": workflow, "workflow_version": version, "inputs": inputs}})
+    };
+    let runtime_of = |response: ObserverEffectResponse| {
+        let task_id = TaskId::parse(response.task_id.unwrap()).unwrap();
+        fx.service.control_plane().task(&task_id).unwrap().runtime
+    };
+    let by_person = |workflow: &str| {
+        let request = serde_json::from_value(launch(workflow)).unwrap();
+        let summary = fx
+            .service
+            .create_task(&installation_owner(), request)
+            .unwrap();
+        let task_id = TaskId::parse(summary.task_id).unwrap();
+        fx.service.control_plane().task(&task_id).unwrap().runtime
+    };
+
+    let cases = [
+        (
+            "set run, local workflow",
+            runtime_of(
+                fx.create(run_of("team/ci-green"), launch("triage"))
+                    .unwrap(),
+            ),
+        ),
+        (
+            "local run, set workflow",
+            runtime_of(
+                fx.create(run_of(AUTOMATION), launch("team/review"))
+                    .unwrap(),
+            ),
+        ),
+        ("person, set workflow", by_person("team/review")),
+        ("person, local workflow", by_person("triage")),
+        ("person, set without a runtime", by_person("plain/notes")),
+    ];
+
+    let team = Some("team".to_string());
+    let expected = [team.clone(), None, team, None, None];
+    for ((case, runtime), expected) in cases.into_iter().zip(expected) {
+        assert_eq!(runtime, expected, "{case}");
+    }
 }

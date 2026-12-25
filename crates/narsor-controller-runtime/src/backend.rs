@@ -11,12 +11,13 @@ use crate::environment::published_image;
 use crate::launch_specs::LaunchSpecs;
 use narsor_catalog::worker_definition::worker_definition;
 use narsor_model::domain::runtime_catalog::start_manifest_problem;
-use narsor_model::domain::{ResolvedEnvironment, SecretGrant, TaskLaunchSpec};
+use narsor_model::domain::{is_reference_name, ResolvedEnvironment, SecretGrant, TaskLaunchSpec};
 use narsor_protocol::controller::{
     is_automation_secret_env, ActiveRuntime, AutomationWorkerReport, CatalogueVersionId,
-    ComponentStartManifest, HeartbeatRequest, ImageCapability, InstanceId, KeptImages,
+    ComponentStartManifest, HeartbeatRequest, ImageCapability, InstanceId, KeptImages, RuntimeKey,
     WantedAutomationWorker,
 };
+use narsor_protocol::display::without_unsafe_chars;
 use narsor_protocol::identifier::TaskId;
 use narsor_protocol::launch::{unsupported_launch_spec_version, LaunchSpecEnvelope};
 use serde_json::Value;
@@ -224,15 +225,20 @@ impl WorkloadLaunch {
     }
 }
 
-/// The automation worker the server wants: the image of
-/// `runtime-automation`, what the worker hands to every script and what its
-/// components bring to its start.
+/// An automation worker the server wants: the image of its automation
+/// runtime, what the worker hands to every script, which secrets it may see
+/// and what its components bring to its start.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkerSpec {
     /// The published image of the automations, pinned.
     pub image: String,
     /// The secrets of the components, by name; never a value.
     pub secrets: Vec<SecretGrant>,
+    /// The names of all secrets its scripts may read: those of the
+    /// components and those the automations of its runtime declare. No
+    /// other secret reaches the worker. `None` from an older server, which
+    /// does not say: the worker then sees every secret of the automations.
+    pub visible_secrets: Option<BTreeSet<String>>,
     /// The files and `start` scripts of the components, in the order the
     /// scripts run.
     pub start: Vec<ComponentStartManifest>,
@@ -278,10 +284,28 @@ impl WorkerSpec {
         if let Some(problem) = wanted.start.iter().find_map(start_manifest_problem) {
             return Err(format!("runtime-automation cannot be used: {problem}"));
         }
+        let script_secrets = wanted.script_secrets.as_deref().unwrap_or_default();
+        if let Some(name) = script_secrets.iter().find(|name| !is_reference_name(name)) {
+            return Err(format!(
+                "runtime-automation cannot be used: the secret name '{}' is not one plain \
+                 file name",
+                without_unsafe_chars(name)
+            ));
+        }
+        let visible_secrets = wanted.script_secrets.as_ref().map(|names| {
+            let components = secrets.iter().map(|grant: &SecretGrant| grant.name.clone());
+            names.iter().cloned().chain(components).collect()
+        });
         Ok(Self {
             image: image.pinned,
             secrets,
-            identity: worker_definition(&wanted.image, &wanted.components, &wanted.start),
+            visible_secrets,
+            identity: worker_definition(
+                &wanted.image,
+                &wanted.components,
+                &wanted.start,
+                script_secrets,
+            ),
             start: wanted.start.clone(),
             version: wanted.version.clone(),
         })
@@ -303,7 +327,7 @@ pub struct WorkerLaunch {
     pub credential: RunnerCredential,
 }
 
-/// The automation worker as the platform shows it.
+/// An automation worker as the platform shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkerInstance {
     /// The incarnation it was created for.
@@ -317,7 +341,7 @@ pub struct WorkerInstance {
     pub phase: WorkerPhase,
 }
 
-/// Where the automation worker stands.
+/// Where an automation worker stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorkerPhase {
     /// Created; not running yet.
@@ -615,6 +639,7 @@ pub trait ExecutionBackend: Send + Sync + 'static {
             automation_worker: self
                 .runs_automation_worker()
                 .then(AutomationWorkerReport::default),
+            ..HeartbeatRequest::default()
         }
     }
 
@@ -649,35 +674,38 @@ pub trait ExecutionBackend: Send + Sync + 'static {
         async {}
     }
 
-    /// Whether the backend can run the instance's automation worker from
-    /// the published image of `runtime-automation`. False by default.
+    /// Whether the backend can run the instance's automation workers from
+    /// the published images of the automation runtimes. False by default.
     fn runs_automation_worker(&self) -> bool {
         false
     }
 
-    /// Checks that `worker` can run here and makes sure its image is at
-    /// hand, before a credential is issued for it;
-    /// [`BackendErrorKind::Waiting`] while the image is fetched. Nothing to
-    /// do by default.
+    /// Checks that `worker`, the worker of the automation runtime `key`,
+    /// can run here and makes sure its image is at hand, before a
+    /// credential is issued for it; [`BackendErrorKind::Waiting`] while the
+    /// image is fetched. Nothing to do by default.
     fn prepare_automation_worker(
         &self,
+        _key: &RuntimeKey,
         _worker: &WorkerSpec,
     ) -> impl Future<Output = BackendResult<()>> + Send {
         async { Ok(()) }
     }
 
-    /// This instance's automation worker on the platform, one that an
-    /// earlier run of the controller left included.
-    fn observe_automation_worker(
+    /// This instance's automation workers on the platform, by their
+    /// automation runtime, those an earlier run of the controller left
+    /// included.
+    fn observe_automation_workers(
         &self,
-    ) -> impl Future<Output = BackendResult<Option<WorkerInstance>>> + Send {
-        async { Ok(None) }
+    ) -> impl Future<Output = BackendResult<BTreeMap<RuntimeKey, WorkerInstance>>> + Send {
+        async { Ok(BTreeMap::new()) }
     }
 
-    /// Creates the automation worker. Called only after
-    /// [`Self::observe_automation_worker`] found none.
+    /// Creates the automation worker of the runtime `key`. Called only
+    /// after [`Self::observe_automation_workers`] found none of it.
     fn create_automation_worker(
         &self,
+        _key: &RuntimeKey,
         _launch: &WorkerLaunch,
     ) -> impl Future<Output = BackendResult<()>> + Send {
         async {
@@ -687,9 +715,12 @@ pub trait ExecutionBackend: Send + Sync + 'static {
         }
     }
 
-    /// Removes the automation worker with everything only it had, its
-    /// credential included. Idempotent.
-    fn remove_automation_worker(&self) -> impl Future<Output = BackendResult<Removal>> + Send {
+    /// Removes the automation worker of the runtime `key` with everything
+    /// only it had, its credential included. Idempotent.
+    fn remove_automation_worker(
+        &self,
+        _key: &RuntimeKey,
+    ) -> impl Future<Output = BackendResult<Removal>> + Send {
         async { Ok(Removal::AlreadyAbsent) }
     }
 
@@ -811,6 +842,42 @@ mod tests {
             "title": "Poprawa formularza",
             "digest": "sha256:abc",
         })
+    }
+
+    /// A worker sees the secrets of its components and of its runtime's
+    /// automations only; a server that does not name them leaves it every
+    /// secret, and an empty list changes no identity of an older worker.
+    #[test]
+    fn a_worker_sees_only_the_secrets_its_server_names() {
+        use super::WorkerSpec;
+        use narsor_protocol::controller::WantedAutomationWorker;
+        use std::collections::BTreeSet;
+        let wanted = |script_secrets: Value| -> WorkerSpec {
+            let mut wanted = json!({
+                "image": {
+                    "kind": "registry",
+                    "reference": format!("registry.test/task@sha256:{}", "c".repeat(64)),
+                },
+                "components": [{
+                    "name": "glab",
+                    "secrets": [{ "name": "gitlab-token", "env": "GITLAB_TOKEN" }],
+                }],
+            });
+            if !script_secrets.is_null() {
+                wanted["script_secrets"] = script_secrets;
+            }
+            let wanted: WantedAutomationWorker = serde_json::from_value(wanted).unwrap();
+            WorkerSpec::of(&wanted).unwrap()
+        };
+
+        let named = wanted(json!(["jira-token"]));
+        let unnamed = wanted(Value::Null);
+
+        let expected: BTreeSet<String> = ["gitlab-token", "jira-token"].map(String::from).into();
+        assert_eq!(named.visible_secrets, Some(expected));
+        assert_eq!(unnamed.visible_secrets, None);
+        assert_ne!(named.identity, unnamed.identity);
+        assert_eq!(wanted(json!([])).identity, unnamed.identity);
     }
 
     #[test]

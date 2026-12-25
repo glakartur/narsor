@@ -77,6 +77,140 @@ impl FromStr for RuntimeKind {
     }
 }
 
+/// One runtime of an instance: the owner's runtime of a kind, or the
+/// runtime of that kind that a catalog set brings.
+///
+/// On the wire it is one string: the owner's keys are the text of their
+/// [`RuntimeKind`] (`runner`, `automation`), a set's key is
+/// `<prefix>/<kind>` (`team/runner`). For a person ([`fmt::Display`]) it is
+/// the name of its definition, qualified for a set: `runtime-runner`,
+/// `team/runtime-runner`. The owner's keys sort first (runner, then
+/// automation), then the sets by prefix, so a map of owner keys is written
+/// exactly as a map keyed by [`RuntimeKind`] was.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct RuntimeKey {
+    /// The set prefix; `None` for the owner. Declared first for the order.
+    set: Option<String>,
+    kind: RuntimeKind,
+}
+
+impl RuntimeKey {
+    /// The owner's runtime of `kind`.
+    pub fn owner(kind: RuntimeKind) -> Self {
+        Self { set: None, kind }
+    }
+
+    /// The runtime of `kind` of the set `prefix`. The prefix must be valid
+    /// ([`crate::identifier::set_prefix_problem`]): it is not checked here.
+    pub fn of_set(prefix: impl Into<String>, kind: RuntimeKind) -> Self {
+        Self {
+            set: Some(prefix.into()),
+            kind,
+        }
+    }
+
+    /// The runtime of `kind` of the set `set`, or the owner's for `None`.
+    pub fn new(set: Option<&str>, kind: RuntimeKind) -> Self {
+        Self {
+            set: set.map(str::to_owned),
+            kind,
+        }
+    }
+
+    /// The set prefix; `None` for the owner's runtime.
+    pub fn set(&self) -> Option<&str> {
+        self.set.as_deref()
+    }
+
+    pub fn kind(&self) -> RuntimeKind {
+        self.kind
+    }
+
+    /// Whether this is one of the owner's runtimes.
+    pub fn is_owner(&self) -> bool {
+        self.set.is_none()
+    }
+
+    /// The wire text: `runner` or `team/runner`.
+    pub fn wire(&self) -> String {
+        match &self.set {
+            None => self.kind.as_str().to_string(),
+            Some(prefix) => format!("{prefix}/{}", self.kind.as_str()),
+        }
+    }
+
+    /// The key whose name for a person is `name` (`runtime-runner`,
+    /// `team/runtime-automation`), or `None`.
+    pub fn from_name(name: &str) -> Option<Self> {
+        let (set, definition) = match name.split_once('/') {
+            None => (None, name),
+            Some((prefix, definition)) => (Some(valid_prefix(prefix)?), definition),
+        };
+        let kind = RuntimeKind::ALL
+            .into_iter()
+            .find(|kind| kind.definition_name() == definition)?;
+        Some(Self::new(set, kind))
+    }
+}
+
+/// `prefix` when it is a valid set prefix.
+fn valid_prefix(prefix: &str) -> Option<&str> {
+    crate::identifier::set_prefix_problem(prefix)
+        .is_none()
+        .then_some(prefix)
+}
+
+impl fmt::Display for RuntimeKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(prefix) = &self.set {
+            write!(f, "{prefix}/")?;
+        }
+        f.write_str(self.kind.definition_name())
+    }
+}
+
+impl FromStr for RuntimeKey {
+    type Err = String;
+
+    /// Reads the wire text.
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let refused = || {
+            format!(
+                "'{text}' is not a runtime: use 'runner', 'automation' or \
+                 '<set prefix>/runner' or '<set prefix>/automation'"
+            )
+        };
+        let (set, kind) = match text.split_once('/') {
+            None => (None, text),
+            Some((prefix, kind)) => (Some(valid_prefix(prefix).ok_or_else(refused)?), kind),
+        };
+        let kind = kind.parse::<RuntimeKind>().map_err(|_| refused())?;
+        Ok(Self::new(set, kind))
+    }
+}
+
+impl TryFrom<String> for RuntimeKey {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        text.parse()
+    }
+}
+
+/// The owner's runtime of the kind.
+impl From<RuntimeKind> for RuntimeKey {
+    fn from(kind: RuntimeKind) -> Self {
+        Self::owner(kind)
+    }
+}
+
+impl From<RuntimeKey> for String {
+    fn from(key: RuntimeKey) -> Self {
+        key.wire()
+    }
+}
+
 /// The only format of [`TaskImageRecord`] this build reads and writes.
 pub const TASK_IMAGE_RECORD_VERSION: u32 = 1;
 
@@ -412,6 +546,41 @@ mod tests {
             "components": [{ "name": "glab", "version": "1.52.0", "script_hash": DIGEST }],
             "definition_hash": "ab".repeat(32),
         })
+    }
+
+    #[test]
+    fn a_runtime_key_reads_back_from_its_wire_text_and_shows_its_name() {
+        for (key, wire, name) in [
+            (
+                RuntimeKey::owner(RuntimeKind::Runner),
+                "runner",
+                "runtime-runner",
+            ),
+            (
+                RuntimeKey::owner(RuntimeKind::Automation),
+                "automation",
+                "runtime-automation",
+            ),
+            (
+                RuntimeKey::of_set("team", RuntimeKind::Runner),
+                "team/runner",
+                "team/runtime-runner",
+            ),
+        ] {
+            assert_eq!(key.wire(), wire);
+            assert_eq!(key.to_string(), name);
+            assert_eq!(wire.parse::<RuntimeKey>(), Ok(key.clone()));
+            assert_eq!(RuntimeKey::from_name(name), Some(key.clone()));
+            let json = serde_json::to_value(&key).unwrap();
+            assert_eq!(json, serde_json::json!(wire));
+            assert_eq!(serde_json::from_value::<RuntimeKey>(json).unwrap(), key);
+        }
+        for refused in ["other/x", "Team/runner", "a/b/runner", "/runner", "team/"] {
+            assert!(refused.parse::<RuntimeKey>().is_err(), "{refused}");
+        }
+        for refused in ["team/runner", "Team/runtime-runner", "runner"] {
+            assert_eq!(RuntimeKey::from_name(refused), None, "{refused}");
+        }
     }
 
     #[test]

@@ -1,43 +1,53 @@
-//! Where the automation worker — the program that runs the automations'
-//! scripts — runs, and why scripts wait when it cannot.
+//! Where the automation workers — the programs that run the automations'
+//! scripts — run, and why scripts wait when they cannot.
 //!
-//! | The controller that starts tasks | Worker |
+//! | The controller that starts tasks | Workers |
 //! | --- | --- |
-//! | reports that it can run the worker | the controller's, from the published image of `runtime-automation` |
-//! | does not (process mode, an older controller, none yet) | the server's child process |
+//! | reports that it can run workers | the controller's: one for each automation runtime with a published image |
+//! | does not (process mode, an older controller, none yet) | one child process of the server, for every script |
 //!
 //! `server.observer.placement` overrides the table
 //! ([`AutomationWorkerPolicy::placement`]). The answer is read at every use,
-//! so a controller that changes what it reports moves the worker without a
+//! so a controller that changes what it reports moves the workers without a
 //! restart of the server.
 //!
-//! Scripts of a controller's worker wait ([`ProtocolService::automation_hold`]),
+//! A controller runs one worker for the owner's `runtime-automation` and one
+//! for each catalog set whose automation runtime has an image. A script runs
+//! in the worker of [`CatalogueSnapshot::automation_runtime_of`] its
+//! automation: a set without an automation image runs its scripts in the
+//! owner's worker. That one rule decides what a worker claims, which
+//! results and ends it may report ([`WorkerScope`]) and which scripts its
+//! holds keep back.
+//!
+//! Scripts of a controller's worker wait ([`ProtocolService::automation_holds`]),
 //! and nothing counts as a failure, while
 //!
-//! 1. `runtime-automation` is not published;
+//! 1. its runtime is not published;
 //! 2. the worker is too old to say whether it has the secrets the runtime
 //!    declares: its claim has no body;
 //! 3. the worker says that a secret has no value or that it cannot prepare
 //!    its environment, the `start` scripts of the components included.
 //!
 //! A claim is decided from its own body. The queue views, the schedule and
-//! the sleep verdict use the last claim of the current worker
-//! ([`WorkerClaim`]); without one — the worker is new, or the server
-//! started again — they hold nothing back, and the next claim decides.
+//! the sleep verdict use the last claim of the current worker of each
+//! runtime ([`WorkerClaim`]); without one — the worker is new, or the
+//! server started again — they hold nothing back, and the next claim
+//! decides.
 //!
 //! A controller's worker also gets no script of an approved catalogue version
-//! while it runs from another definition than that version has
-//! ([`ProtocolService::hold_of_definition`]): after an activation, the old
-//! worker must not run a new script. Only the claims wait for this. Runs still
-//! fall due and keep the instance awake, because the controller replaces the
-//! worker by itself.
+//! while it runs from another definition than that version has for its
+//! runtime ([`ProtocolService::hold_of_definition`]): after an activation, the
+//! old worker must not run a new script. Only the claims wait for this. Runs
+//! still fall due and keep the instance awake, because the controller
+//! replaces the worker by itself.
 
+use std::collections::BTreeMap;
 use std::sync::{MutexGuard, PoisonError};
 
 use chrono::{DateTime, Duration, Utc};
 use narsor_protocol::controller::{
     AutomationWorkerComponent, AutomationWorkerReport, ImageCapability, ObserverClaimRequest,
-    RuntimeKind, TaskImageRecord, WantedAutomationWorker,
+    RuntimeKey, RuntimeKind, TaskImageRecord, WantedAutomationWorker,
 };
 use narsor_protocol::display::without_unsafe_chars;
 
@@ -46,16 +56,24 @@ use crate::controller_protocol::credentials::{BearerToken, ControllerRecord};
 use crate::controller_protocol::error::{ProtocolError, ProtocolResult};
 use crate::controller_protocol::service::ProtocolService;
 use crate::domain::is_reference_name;
+use crate::observers::ActiveRun;
 
-/// Why scripts wait before the first publication of `runtime-automation`.
-pub(crate) const AUTOMATION_RUNTIME_MISSING: &str =
-    "runtime-automation is not published: automation scripts wait. Approve a \
-     catalogue with it: `narsor-cli catalog approve`";
+/// Why the scripts of the automation runtime `key` wait before its first
+/// publication.
+pub(crate) fn runtime_missing(key: &RuntimeKey) -> String {
+    format!(
+        "{key} is not published: automation scripts wait. Approve a catalogue with it: \
+         `narsor-cli catalog approve`"
+    )
+}
 
-/// Why scripts wait for a worker that does not say what it has.
-const WORKER_TOO_OLD: &str = "the automation worker is older than this server and cannot get the \
-     secrets of runtime-automation: automation scripts wait. Update the controller \
-     to the version of the server";
+/// Why scripts wait for a worker of `key` that does not say what it has.
+fn worker_too_old(key: &RuntimeKey) -> String {
+    format!(
+        "the automation worker is older than this server and cannot get the secrets of \
+         {key}: automation scripts wait. Update the controller to the version of the server"
+    )
+}
 
 /// The Kubernetes Secret with the values of the automations' secrets.
 const KUBERNETES_SECRET: &str = "narsor-observer-secrets";
@@ -68,10 +86,22 @@ const NO_CAPABLE_CONTROLLER: &str = "server.observer.placement is 'task_image', 
      controller cannot run the automation worker: automation scripts wait. Remove the setting, \
      or use a controller that runs task images";
 
-/// Why the worker of a controller gets no script of the active version.
-const WORKER_OF_OTHER_DEFINITION: &str = "the automation worker does not run from the \
-     runtime-automation of the active catalogue version: automation scripts wait until the \
-     controller has replaced it";
+/// Why the worker of `key` of a controller gets no script of the active
+/// version.
+fn worker_of_other_definition(key: &RuntimeKey) -> String {
+    format!(
+        "the automation worker does not run from the {key} of the active catalogue version: \
+         automation scripts wait until the controller has replaced it"
+    )
+}
+
+/// The worker of `key`, as the owner reads of it.
+fn worker_name(key: &RuntimeKey) -> String {
+    match key.set() {
+        None => "the automation worker".to_string(),
+        Some(_) => format!("the automation worker of {key}"),
+    }
+}
 
 /// Longest problem of the worker kept from a controller's report, in
 /// characters. The end of the output of a `start` script must fit.
@@ -113,14 +143,23 @@ impl Default for AutomationWorkerPolicy {
 /// of a script and the margin of a run's deadline.
 const LEFT_WORKER_LIMIT: Duration = Duration::minutes(6);
 
-/// What the hand-over of the worker between the server and a controller
+/// What the hand-over of the workers between the server and a controller
 /// remembers.
 #[derive(Debug, Default)]
 pub(crate) struct WorkerGate {
     /// Since when a controller's worker may outlive its right to run.
     pub(crate) left_at: Option<DateTime<Utc>>,
-    /// The last worker a controller was told to run.
-    last_wanted: Option<(String, WantedAutomationWorker)>,
+    /// The workers a controller was told to run last.
+    last_wanted: Option<(String, WantedWorkers)>,
+}
+
+/// The workers the server wants a controller to run.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct WantedWorkers {
+    /// The worker of the owner's `runtime-automation`.
+    pub(crate) owner: Option<WantedAutomationWorker>,
+    /// The worker of each set's automation runtime, by set prefix.
+    pub(crate) sets: BTreeMap<String, WantedAutomationWorker>,
 }
 
 /// What the worker of a controller said in a claim.
@@ -132,6 +171,38 @@ pub(crate) struct WorkerClaim {
     /// The body of the claim, cleaned; `None` from a worker older than the
     /// body.
     body: Option<ObserverClaimRequest>,
+}
+
+/// Which runs a worker claims, and may report the result and the end of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkerScope {
+    /// The server's own worker: every run.
+    Every,
+    /// A controller's worker of one automation runtime: the runs of that
+    /// runtime only.
+    Runtime(RuntimeKey),
+}
+
+impl WorkerScope {
+    /// Whether this worker runs the scripts of `automation` in `catalogue`.
+    pub fn takes(&self, catalogue: &CatalogueSnapshot, automation: &str) -> bool {
+        match self {
+            Self::Every => true,
+            Self::Runtime(key) => catalogue.automation_runtime_of(automation) == *key,
+        }
+    }
+
+    /// Whether `run`, a run of `automation` in progress, is this worker's
+    /// to report and to lose: the runtime that claimed it decides, not the
+    /// one `catalogue` gives the automation now. A run from before that was
+    /// recorded falls back to [`Self::takes`].
+    pub fn owns(&self, catalogue: &CatalogueSnapshot, automation: &str, run: &ActiveRun) -> bool {
+        match (self, &run.runtime) {
+            (Self::Every, _) => true,
+            (Self::Runtime(key), Some(claimed)) => claimed == key,
+            (Self::Runtime(_), None) => self.takes(catalogue, automation),
+        }
+    }
 }
 
 /// Who runs the worker now.
@@ -190,8 +261,8 @@ impl ProtocolService {
         let now = self.control.now();
         // One that cannot be read may be a live worker's too.
         if !matches!(
-            self.credentials.observer_worker_session_controller(),
-            Ok(None)
+            self.credentials.observer_worker_session_controllers(),
+            Ok(controllers) if controllers.is_empty()
         ) {
             gate.left_at.get_or_insert(now);
         }
@@ -221,8 +292,8 @@ impl ProtocolService {
         }
         gate.left_at = None;
         let key = self.observer_worker_key.issue();
-        if let Err(error) = self.credentials.clear_observer_worker_session() {
-            tracing::warn!(%error, "automations: cannot clear the controller worker credential");
+        if let Err(error) = self.credentials.clear_observer_worker_sessions() {
+            tracing::warn!(%error, "automations: cannot clear the controller worker credentials");
         }
         self.lose_runs_of_ended_worker();
         Some(key)
@@ -238,13 +309,15 @@ impl ProtocolService {
         }
     }
 
+    /// Ends the runs in progress of every worker: the server's worker, or
+    /// all of a controller, is gone.
     pub(crate) fn lose_runs_of_ended_worker(&self) {
-        if let Err(error) = self.lose_worker_runs() {
+        if let Err(error) = self.lose_worker_runs(&WorkerScope::Every) {
             tracing::warn!(%error, "automations: cannot end the runs of the replaced worker");
         }
     }
 
-    /// Whether the worker is the one of the controller `controller_id`.
+    /// Whether the workers are the ones of the controller `controller_id`.
     pub(crate) fn controller_runs_automation_worker(
         &self,
         controller_id: &str,
@@ -255,121 +328,171 @@ impl ProtocolService {
         ))
     }
 
-    /// The worker the controller `controller_id` must keep running: none
-    /// while `runtime-automation` is not published, somebody else runs it, or the
-    /// server's own worker is not gone yet. When the state cannot be read
-    /// the last answer stands, so a passing error ends no healthy worker.
-    pub(crate) fn wanted_automation_worker(
-        &self,
-        controller_id: &str,
-    ) -> Option<WantedAutomationWorker> {
+    /// The workers the controller `controller_id` must keep running: one for
+    /// each automation runtime with a published image; none while somebody
+    /// else runs them, or the server's own worker is not gone yet. When the
+    /// state cannot be read the last answer stands, so a passing error ends
+    /// no healthy worker.
+    pub(crate) fn wanted_automation_workers(&self, controller_id: &str) -> WantedWorkers {
         let mut gate = self.lock_worker_gate();
-        match self.read_wanted_worker(controller_id) {
+        match self.read_wanted_workers(controller_id) {
             Ok(wanted) => {
-                gate.last_wanted = wanted
-                    .clone()
-                    .map(|wanted| (controller_id.to_string(), wanted));
+                gate.last_wanted = Some((controller_id.to_string(), wanted.clone()));
                 wanted
             }
             Err(error) => {
-                tracing::warn!(%error, "automations: cannot tell which worker is wanted");
+                tracing::warn!(%error, "automations: cannot tell which workers are wanted");
                 gate.last_wanted
                     .as_ref()
                     .filter(|(controller, _)| controller == controller_id)
                     .map(|(_, wanted)| wanted.clone())
+                    .unwrap_or_default()
             }
         }
     }
 
-    fn read_wanted_worker(
-        &self,
-        controller_id: &str,
-    ) -> ProtocolResult<Option<WantedAutomationWorker>> {
+    fn read_wanted_workers(&self, controller_id: &str) -> ProtocolResult<WantedWorkers> {
+        let mut wanted = WantedWorkers::default();
         if self.observer_worker_key.is_active()
             || !self.controller_runs_automation_worker(controller_id)?
         {
-            return Ok(None);
+            return Ok(wanted);
         }
         let catalogue = self.catalogue();
-        let Some(published) = catalogue.image(RuntimeKind::Automation) else {
-            return Ok(None);
+        let Some(version) = catalogue.version() else {
+            return Ok(wanted);
         };
-        Ok(Some(WantedAutomationWorker {
-            components: AutomationWorkerComponent::of_record(&published.record),
-            image: published.record.image,
-            start: catalogue
-                .start_manifests(RuntimeKind::Automation)
-                .map_err(|error| ProtocolError::Internal(error.to_string()))?,
-            version: catalogue.version().map(|version| version.id().clone()),
-        }))
+        for key in version.runtimes_with_image(RuntimeKind::Automation) {
+            let Some(published) = catalogue.image(&key) else {
+                continue;
+            };
+            let worker = WantedAutomationWorker {
+                components: AutomationWorkerComponent::of_record(&published.record),
+                image: published.record.image,
+                start: catalogue
+                    .start_manifests(&key)
+                    .map_err(|error| ProtocolError::Internal(error.to_string()))?,
+                script_secrets: Some(catalogue.automation_secrets(&key)),
+                version: Some(version.id().clone()),
+            };
+            match key.set() {
+                None => wanted.owner = Some(worker),
+                Some(prefix) => {
+                    wanted.sets.insert(prefix.to_string(), worker);
+                }
+            }
+        }
+        Ok(wanted)
     }
 
-    /// Why no automation script may run now; `None` when scripts may run.
-    /// While it says something no run falls due, nothing is claimed and
-    /// nothing counts as a failure. A store error is logged and holds
-    /// nothing back.
-    pub(crate) fn automation_hold(&self, catalogue: &CatalogueSnapshot) -> Option<String> {
-        self.logged_worker_site()
-            .and_then(|site| self.hold_at(catalogue, &site, self.last_worker_claim().as_ref()))
+    /// The automation runtimes whose scripts may be run: the owner's and
+    /// each one with an image in `catalogue`.
+    fn automation_runtimes(catalogue: &CatalogueSnapshot) -> Vec<RuntimeKey> {
+        let mut keys = vec![RuntimeKey::owner(RuntimeKind::Automation)];
+        if let Some(version) = catalogue.version() {
+            keys.extend(
+                version
+                    .runtimes_with_image(RuntimeKind::Automation)
+                    .into_iter()
+                    .filter(|key| !key.is_owner()),
+            );
+        }
+        keys
     }
 
-    /// Notes what the worker that holds the current credential says in a
-    /// claim, for the views, and returns why this claim gets no run. The
-    /// caller holds the worker gate, so the credential does not change.
+    /// Why no script of each automation runtime of `catalogue` (the owner's
+    /// and those of the sets with an image) may run now; `None` for a
+    /// runtime whose scripts may run. While it says something none of
+    /// those runs falls due, nothing is claimed and nothing counts as a
+    /// failure. A store error is logged and holds nothing back.
+    pub(crate) fn automation_holds(
+        &self,
+        catalogue: &CatalogueSnapshot,
+    ) -> BTreeMap<RuntimeKey, Option<String>> {
+        let site = self.logged_worker_site();
+        Self::automation_runtimes(catalogue)
+            .into_iter()
+            .map(|key| {
+                let hold = site.as_ref().and_then(|site| {
+                    self.hold_at(catalogue, site, &key, self.last_worker_claim(&key).as_ref())
+                });
+                (key, hold)
+            })
+            .collect()
+    }
+
+    /// Notes what the worker of `key` that holds the current credential says
+    /// in a claim, for the views, and returns why this claim gets no run.
+    /// The caller holds the worker gate, so the credential does not change.
     pub(crate) fn hold_of_claim(
         &self,
         catalogue: &CatalogueSnapshot,
+        key: &RuntimeKey,
         body: Option<&ObserverClaimRequest>,
     ) -> Option<String> {
         let site = self.logged_worker_site()?;
-        // The server's own worker gets nothing of a runtime.
         let claim = self
-            .current_worker_incarnation()
+            .current_worker_incarnation(key)
             .filter(|_| matches!(site, WorkerSite::Controller(_)))
             .map(|incarnation| WorkerClaim {
                 incarnation,
                 body: body.map(cleaned_claim),
             });
-        let hold = self.hold_at(catalogue, &site, claim.as_ref());
-        *self.lock_worker_claim() = claim;
+        let hold = self.hold_at(catalogue, &site, key, claim.as_ref());
+        let mut claims = self.lock_worker_claims();
+        match claim {
+            Some(claim) => claims.insert(key.clone(), claim),
+            None => claims.remove(key),
+        };
         hold
     }
 
-    /// Why the worker that holds the current credential gets no script of
-    /// `catalogue`: it was created from another definition than that version
-    /// has. Without a version, and for the server's own worker, which runs
-    /// from no definition, there is no reason. What cannot be read counts as
-    /// another definition: the next claim looks again.
-    pub(crate) fn hold_of_definition(&self, catalogue: &CatalogueSnapshot) -> Option<String> {
+    /// Forgets what the workers of the controllers said: the server's own
+    /// worker claims.
+    pub(crate) fn forget_worker_claims(&self) {
+        self.lock_worker_claims().clear();
+    }
+
+    /// Why the worker of `key` that holds the current credential gets no
+    /// script of `catalogue`: it was created from another definition than
+    /// that version has for its runtime. Without a version, and for the
+    /// server's own worker, which runs from no definition, there is no
+    /// reason. What cannot be read counts as another definition: the next
+    /// claim looks again.
+    pub(crate) fn hold_of_definition(
+        &self,
+        catalogue: &CatalogueSnapshot,
+        key: &RuntimeKey,
+    ) -> Option<String> {
         if self.observer_worker_key.is_active() {
             return None;
         }
-        let other = match catalogue.automation_worker_definition() {
+        let other = match catalogue.automation_worker_definition(key) {
             Ok(None) => false,
             Ok(Some(definition)) => self
                 .credentials
-                .observer_worker_session_lacks(definition)
+                .observer_worker_session_lacks(key, definition)
                 .unwrap_or_else(|error| {
                     tracing::warn!(%error, "automations: cannot read the worker credential");
                     true
                 }),
             Err(error) => {
-                tracing::warn!(%error, "automations: cannot read runtime-automation of the active version");
+                tracing::warn!(%error, runtime = %key, "automations: cannot read the automation runtime of the active version");
                 true
             }
         };
-        other.then(|| WORKER_OF_OTHER_DEFINITION.to_string())
+        other.then(|| worker_of_other_definition(key))
     }
 
-    /// What the current worker said in its last claim.
-    fn last_worker_claim(&self) -> Option<WorkerClaim> {
-        let claim = self.lock_worker_claim().clone()?;
-        (self.current_worker_incarnation()? == claim.incarnation).then_some(claim)
+    /// What the current worker of `key` said in its last claim.
+    fn last_worker_claim(&self, key: &RuntimeKey) -> Option<WorkerClaim> {
+        let claim = self.lock_worker_claims().get(key).cloned()?;
+        (self.current_worker_incarnation(key)? == claim.incarnation).then_some(claim)
     }
 
-    fn current_worker_incarnation(&self) -> Option<String> {
+    fn current_worker_incarnation(&self, key: &RuntimeKey) -> Option<String> {
         self.credentials
-            .observer_worker_session_incarnation()
+            .observer_worker_session_incarnation(key)
             .inspect_err(|error| {
                 tracing::warn!(%error, "automations: cannot read the worker credential");
             })
@@ -377,28 +500,41 @@ impl ProtocolService {
             .flatten()
     }
 
-    fn lock_worker_claim(&self) -> MutexGuard<'_, Option<WorkerClaim>> {
-        self.worker_claim
+    fn lock_worker_claims(&self) -> MutexGuard<'_, BTreeMap<RuntimeKey, WorkerClaim>> {
+        self.worker_claims
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// What the owner must know of the automation worker: why scripts wait,
-    /// else why the controller's worker does not run, else that it runs from
-    /// another definition than the active one.
+    /// What the owner must know of the workers that run the scripts of
+    /// `automations` (of the owner's worker when there are none): why
+    /// scripts wait, else why the controller's worker does not run, else
+    /// that it runs from another definition than the active one. The first
+    /// worker with a problem tells it.
     pub(crate) fn automation_worker_problem(
         &self,
         catalogue: &CatalogueSnapshot,
+        automations: &[String],
     ) -> Option<String> {
         let site = self.logged_worker_site()?;
-        let hold = self.hold_at(catalogue, &site, self.last_worker_claim().as_ref());
-        hold.or(match site {
-            WorkerSite::Controller(record) => record
-                .automation_worker
-                .and_then(|report| report.problem)
-                .map(|problem| format!("the automation worker does not run: {problem}"))
-                .or_else(|| self.hold_of_definition(catalogue)),
-            _ => None,
+        let mut keys: Vec<RuntimeKey> = automations
+            .iter()
+            .map(|automation| catalogue.automation_runtime_of(automation))
+            .collect();
+        if keys.is_empty() {
+            keys.push(RuntimeKey::owner(RuntimeKind::Automation));
+        }
+        keys.sort();
+        keys.dedup();
+        keys.iter().find_map(|key| {
+            let hold = self.hold_at(catalogue, &site, key, self.last_worker_claim(key).as_ref());
+            hold.or_else(|| match &site {
+                WorkerSite::Controller(record) => worker_report(record, key)
+                    .and_then(|report| report.problem.clone())
+                    .map(|problem| format!("{} does not run: {problem}", worker_name(key)))
+                    .or_else(|| self.hold_of_definition(catalogue, key)),
+                _ => None,
+            })
         })
     }
 
@@ -410,11 +546,13 @@ impl ProtocolService {
             .ok()
     }
 
-    /// Why scripts wait with the worker at `site` that said `claim` last.
+    /// Why the scripts of `key` wait with the worker at `site` that said
+    /// `claim` last.
     fn hold_at(
         &self,
         catalogue: &CatalogueSnapshot,
         site: &WorkerSite,
+        key: &RuntimeKey,
         claim: Option<&WorkerClaim>,
     ) -> Option<String> {
         match site {
@@ -422,25 +560,37 @@ impl ProtocolService {
             WorkerSite::Server => self.automation_worker.server_problem.clone(),
             WorkerSite::Nowhere => Some(NO_CAPABLE_CONTROLLER.to_string()),
             WorkerSite::Controller(controller) => {
-                let Some(published) = catalogue.image(RuntimeKind::Automation) else {
-                    return Some(AUTOMATION_RUNTIME_MISSING.to_string());
+                let Some(published) = catalogue.image(key) else {
+                    return Some(runtime_missing(key));
                 };
-                hold_of_worker(&published.record, claim?.body.as_ref(), controller)
+                hold_of_worker(key, &published.record, claim?.body.as_ref(), controller)
             }
         }
     }
 }
 
-/// Why the worker of `controller`, running `record`, can run no script now,
-/// from the `body` of its claim.
+/// What `controller` said in its last heartbeat of its worker of `key`.
+fn worker_report<'a>(
+    controller: &'a ControllerRecord,
+    key: &RuntimeKey,
+) -> Option<&'a AutomationWorkerReport> {
+    match key.set() {
+        None => controller.automation_worker.as_ref(),
+        Some(prefix) => controller.set_automation_workers.get(prefix),
+    }
+}
+
+/// Why the worker of `key` of `controller`, running `record`, can run no
+/// script now, from the `body` of its claim.
 fn hold_of_worker(
+    key: &RuntimeKey,
     record: &TaskImageRecord,
     body: Option<&ObserverClaimRequest>,
     controller: &ControllerRecord,
 ) -> Option<String> {
     let Some(body) = body else {
         return (!AutomationWorkerComponent::of_record(record).is_empty())
-            .then(|| WORKER_TOO_OLD.to_string());
+            .then(|| worker_too_old(key));
     };
     let kubernetes = matches!(
         controller.image_capability,
@@ -454,7 +604,7 @@ fn hold_of_worker(
             } else {
                 format!("store it with `narsor-cli secret set {name} --runtime automation`")
             };
-            format!("the secret '{name}' of runtime-automation has no value: {step}")
+            format!("the secret '{name}' of {key} has no value: {step}")
         })
         .collect();
     let more = body.missing_secrets.len().saturating_sub(reasons.len());
@@ -462,7 +612,7 @@ fn hold_of_worker(
         reasons.push(format!("{more} more secrets have no value"));
     }
     if let Some(problem) = &body.problem {
-        reasons.push(format!("runtime-automation cannot be prepared: {problem}"));
+        reasons.push(format!("{key} cannot be prepared: {problem}"));
     }
     (!reasons.is_empty()).then(|| format!("automation scripts wait: {}", reasons.join("; ")))
 }

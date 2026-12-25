@@ -55,7 +55,7 @@ use narsor_controller_runtime::environment::{
 use narsor_controller_runtime::LaunchSpecs;
 use narsor_model::domain::{ResolvedEnvironment, TaskId, TaskLaunchSpec};
 use narsor_protocol::controller::{
-    ActiveRuntime, ImageCapability, ImageUser, InstanceId, KeptImages,
+    ActiveRuntime, ImageCapability, ImageUser, InstanceId, KeptImages, RuntimeKey,
 };
 
 use super::container::docker::DockerTransport;
@@ -665,25 +665,36 @@ impl ExecutionBackend for LocalBackend {
         self.config.container_mode.is_some()
     }
 
-    async fn prepare_automation_worker(&self, worker: &WorkerSpec) -> BackendResult<()> {
-        let worker = worker.clone();
-        self.off_thread(move |backend| backend.containers.prepare_worker(&worker))
+    async fn prepare_automation_worker(
+        &self,
+        key: &RuntimeKey,
+        worker: &WorkerSpec,
+    ) -> BackendResult<()> {
+        let (key, worker) = (key.clone(), worker.clone());
+        self.off_thread(move |backend| backend.containers.prepare_worker(&key, &worker))
             .await
     }
 
-    async fn observe_automation_worker(&self) -> BackendResult<Option<WorkerInstance>> {
-        self.off_thread(|backend| backend.containers.observe_worker())
+    async fn observe_automation_workers(
+        &self,
+    ) -> BackendResult<BTreeMap<RuntimeKey, WorkerInstance>> {
+        self.off_thread(|backend| backend.containers.observe_workers())
             .await
     }
 
-    async fn create_automation_worker(&self, launch: &WorkerLaunch) -> BackendResult<()> {
-        let launch = launch.clone();
-        self.off_thread(move |backend| backend.containers.create_worker(&launch))
+    async fn create_automation_worker(
+        &self,
+        key: &RuntimeKey,
+        launch: &WorkerLaunch,
+    ) -> BackendResult<()> {
+        let (key, launch) = (key.clone(), launch.clone());
+        self.off_thread(move |backend| backend.containers.create_worker(&key, &launch))
             .await
     }
 
-    async fn remove_automation_worker(&self) -> BackendResult<Removal> {
-        self.off_thread(|backend| backend.containers.remove_worker())
+    async fn remove_automation_worker(&self, key: &RuntimeKey) -> BackendResult<Removal> {
+        let key = key.clone();
+        self.off_thread(move |backend| backend.containers.remove_worker(&key))
             .await
     }
 }

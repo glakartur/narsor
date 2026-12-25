@@ -10,6 +10,7 @@ use crate::domain::{
 };
 use crate::environment::{LaunchError, LaunchIntent};
 use crate::orchestration::{NewTask, OwnerRef, TaskProvenance};
+use narsor_protocol::controller::RuntimeKind;
 
 impl ProtocolService {
     /// Creates a queued task for `owner`, idempotently by task id.
@@ -64,6 +65,11 @@ impl ProtocolService {
             run_lookup(&provenance.observer_name)
         });
         self.resolve_launch_names(catalogue, lookup, &mut launch)?;
+        let runtime = match lookup {
+            Lookup::InSet(prefix) => task_runtime(catalogue, Some(prefix)),
+            Lookup::LocalCatalog => task_runtime(catalogue, None),
+            Lookup::Request => workflow_runtime(catalogue, &launch.workflow_id),
+        };
         let ticket = normalize_label("ticket", launch.ticket.as_deref(), TICKET_MAX_CHARS)
             .map_err(label_refusal)?;
         let title = normalize_label("title", launch.title.as_deref(), TITLE_MAX_CHARS)
@@ -87,7 +93,11 @@ impl ProtocolService {
                 },
             )
             .map_err(launch_refusal)?;
-        self.create_sealed_task_from(owner, task_id, request_digest, spec, provenance)
+        let new = NewTask::new(task_id, owner.clone(), spec)
+            .with_request_digest(request_digest)
+            .with_provenance(provenance)
+            .with_runtime(runtime);
+        self.create_sealed_task_from(new)
     }
 
     /// Resolves the workflow id and the chosen repository ids of `launch` by
@@ -130,44 +140,39 @@ impl ProtocolService {
         request_digest: String,
         spec: crate::domain::TaskLaunchSpec,
     ) -> ProtocolResult<TaskSummary> {
-        self.create_sealed_task_from(owner, task_id, request_digest, spec, None)
+        // The client resolved the workflow name before it sealed the spec,
+        // so its id names the set of a set workflow.
+        let runtime = workflow_runtime(&self.catalogue(), &spec.workflow_id);
+        let new = NewTask::new(task_id, owner.clone(), spec)
+            .with_request_digest(request_digest)
+            .with_runtime(runtime);
+        self.create_sealed_task_from(new)
     }
 
-    fn create_sealed_task_from(
-        &self,
-        owner: &OwnerRef,
-        task_id: TaskId,
-        request_digest: String,
-        spec: crate::domain::TaskLaunchSpec,
-        provenance: Option<TaskProvenance>,
-    ) -> ProtocolResult<TaskSummary> {
+    fn create_sealed_task_from(&self, new: NewTask) -> ProtocolResult<TaskSummary> {
+        let owner = &new.owner;
+        let task_id = new.task_id.clone();
         match self.control.task(&task_id) {
             Ok(existing) if existing.owner != *owner => return Err(ProtocolError::NotFound),
-            Ok(existing) if existing.request_digest.as_deref() == Some(&request_digest) => {
+            Ok(existing) if existing.request_digest == new.request_digest => {
                 return self.summarize(&existing);
             }
             Ok(_) | Err(crate::orchestration::OrchestrationError::TaskNotFound(_)) => {}
             Err(error) => return Err(error.into()),
         }
-        let record = self
-            .control
-            .create_task(
-                NewTask::new(task_id.clone(), owner.clone(), spec)
-                    .with_request_digest(request_digest)
-                    .with_provenance(provenance),
-            )
-            .map_err(|error| match error {
-                // Created by another owner between the check above and now.
-                crate::orchestration::OrchestrationError::TaskConflict(_)
-                    if self.someone_else_owns(owner, &task_id).unwrap_or(true) =>
-                {
-                    ProtocolError::NotFound
-                }
-                other => other.into(),
-            })?;
+        let owner = owner.clone();
+        let record = self.control.create_task(new).map_err(|error| match error {
+            // Created by another owner between the check above and now.
+            crate::orchestration::OrchestrationError::TaskConflict(_)
+                if self.someone_else_owns(&owner, &task_id).unwrap_or(true) =>
+            {
+                ProtocolError::NotFound
+            }
+            other => other.into(),
+        })?;
         self.notify(&record.task_id);
         self.reschedule();
-        self.owned_summary(owner, &record.task_id)
+        self.owned_summary(&owner, &record.task_id)
     }
 
     /// Returns an existing sealed submission before a local caller performs
@@ -225,6 +230,20 @@ pub(crate) fn run_lookup(automation: &str) -> Lookup<'_> {
         Some((prefix, _)) => Lookup::InSet(prefix),
         None => Lookup::LocalCatalog,
     }
+}
+
+/// The catalog set whose task runtime a task created in an item of `set`
+/// uses: the set's own runtime when it has one, else the owner's (`None`).
+fn task_runtime(catalogue: &CatalogueSnapshot, set: Option<&str>) -> Option<String> {
+    let key = catalogue.runtime_for(RuntimeKind::Runner, set);
+    key.set().map(str::to_string)
+}
+
+/// [`task_runtime`] of a task that a person or a client creates: the set of
+/// its resolved workflow, none for a local workflow.
+fn workflow_runtime(catalogue: &CatalogueSnapshot, workflow_id: &str) -> Option<String> {
+    let set = split_qualified(workflow_id).map(|(prefix, _)| prefix);
+    task_runtime(catalogue, set)
 }
 
 /// A ticket or title that failed validation, as the owner sees it.

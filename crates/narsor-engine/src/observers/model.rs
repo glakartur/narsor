@@ -19,7 +19,9 @@ use crate::domain::TaskId;
 use chrono::{DateTime, Utc};
 use narsor_catalog::digest::sha256_hex;
 pub use narsor_protocol::controller::ObserverMode;
-use narsor_protocol::controller::{GateWatch, GateWatchChoice, GateWatchVariable, OwnerRef};
+use narsor_protocol::controller::{
+    GateWatch, GateWatchChoice, GateWatchVariable, OwnerRef, RuntimeKey,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -184,6 +186,12 @@ pub struct ActiveRun {
     /// exit. `None` for other runs and in a record from before it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_generation: Option<u64>,
+    /// The automation runtime whose worker claimed the run: only that
+    /// worker may report it, and only its loss ends it, even after an
+    /// activation gives the automation to another runtime. `None` in a
+    /// record from before it: the active catalogue decides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<RuntimeKey>,
 }
 
 /// The queue entry one run checks.

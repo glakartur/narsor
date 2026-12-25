@@ -7,6 +7,7 @@
 //! views, and announces every accepted mutation on an in-process channel —
 //! which is what wakes long-polls and live event streams.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use std::time::Duration as StdDuration;
@@ -15,7 +16,7 @@ use chrono::Duration;
 use tokio::sync::{broadcast, watch};
 
 mod automation_worker;
-pub use automation_worker::{AutomationWorkerPolicy, WorkerPlacement};
+pub use automation_worker::{AutomationWorkerPolicy, WorkerPlacement, WorkerScope};
 mod enrollment;
 pub use enrollment::BootstrapOutcome;
 mod lease;
@@ -213,8 +214,10 @@ pub struct ProtocolService {
     /// Held while the worker's credential changes hands and while a claim is
     /// checked and recorded.
     worker_gate: Mutex<automation_worker::WorkerGate>,
-    /// What the controller's worker said in its last claim, in memory only.
-    worker_claim: Mutex<Option<automation_worker::WorkerClaim>>,
+    /// What each worker of the controller said in its last claim, by its
+    /// automation runtime, in memory only.
+    worker_claims:
+        Mutex<BTreeMap<narsor_protocol::controller::RuntimeKey, automation_worker::WorkerClaim>>,
     /// The digest of the observer worker's key, in memory only (D5).
     observer_worker_key: ObserverWorkerKey,
     /// The owner of the tasks the automations of `always` queues create.
@@ -277,7 +280,7 @@ impl ProtocolService {
             observers,
             automation_worker: AutomationWorkerPolicy::default(),
             worker_gate: Mutex::default(),
-            worker_claim: Mutex::default(),
+            worker_claims: Mutex::default(),
             observer_worker_key: ObserverWorkerKey::default(),
             installation_owner: Arc::new(|| Some(OwnerRef::new(LOCAL_OWNER))),
             logged_catalog_problems: Mutex::new(Vec::new()),

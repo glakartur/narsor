@@ -6,6 +6,12 @@
 //!           -> copy into a staging generation -> commit (swap) -> prune
 //! ```
 //!
+//! Besides the listed items, a set may hold its own runtime files at fixed
+//! paths of the repository, `runtime/runner.yaml` and
+//! `runtime/automations.yaml`. A present one is checked like a listed file
+//! and copied to the `runtime/` folder of the copy; an absent one is no
+//! problem.
+//!
 //! A failure at any step is a problem of that set: the staging generation is
 //! dropped and the previous generation stays in use. The temporary fetch
 //! folder is always removed. Only a copy that came from another URL than the
@@ -23,6 +29,8 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
+use narsor_protocol::controller::RuntimeKind;
+use narsor_shared::catalog_paths::{set_runtime_file_name, RUNTIME_DIR};
 use narsor_shared::git::{repository_address, without_credentials};
 
 use super::fetch::SetFetcher;
@@ -287,6 +295,26 @@ impl SetSync {
                 }
             }
         }
+        for kind in RuntimeKind::ALL {
+            let name = set_runtime_file_name(kind);
+            let path = format!("{RUNTIME_DIR}/{name}");
+            if checkout.join(&path).symlink_metadata().is_err() {
+                continue;
+            }
+            let copied = checked_path(checkout, RUNTIME_DIR, false, &path)
+                .map_err(CopyStop::Problem)
+                .and_then(|source| {
+                    copy_file(&source, &staging.join(RUNTIME_DIR).join(name), &mut budget)
+                });
+            match copied {
+                Ok(()) => {}
+                Err(CopyStop::Problem(problem)) => problems.push(problem),
+                Err(CopyStop::Limit(problem)) => {
+                    problems.push(problem);
+                    return Err(problems);
+                }
+            }
+        }
         if problems.is_empty() {
             Ok(())
         } else {
@@ -327,7 +355,18 @@ fn read_set_file(checkout: &Path, file: &str) -> Result<SetFile, Vec<String>> {
 /// The canonical path of a listed path, checked: inside the checkout and
 /// outside `.git`, a folder for a folder kind and a file otherwise.
 fn listed_path(checkout: &Path, kind: SetItemKind, path: &str) -> Result<PathBuf, String> {
-    let key = kind.key();
+    checked_path(checkout, kind.key(), kind.is_folder(), path)
+}
+
+/// The canonical path of `path` of the checkout, checked: inside the
+/// checkout and outside `.git`, a folder when `is_folder` and a file
+/// otherwise. A problem names it as `<key>: '<path>' …`.
+fn checked_path(
+    checkout: &Path,
+    key: &str,
+    is_folder: bool,
+    path: &str,
+) -> Result<PathBuf, String> {
     let source = checkout
         .join(path)
         .canonicalize()
@@ -336,7 +375,7 @@ fn listed_path(checkout: &Path, kind: SetItemKind, path: &str) -> Result<PathBuf
         return Err(format!("{key}: '{path}' leaves the repository"));
     }
     let metadata = fs::metadata(&source).map_err(|error| format!("{key}: '{path}': {error}"))?;
-    match (kind.is_folder(), metadata.is_dir(), metadata.is_file()) {
+    match (is_folder, metadata.is_dir(), metadata.is_file()) {
         (true, true, _) | (false, _, true) => Ok(source),
         (true, _, _) => Err(format!("{key}: '{path}' is not a folder")),
         (false, _, _) => Err(format!("{key}: '{path}' is not a file")),
@@ -602,6 +641,60 @@ mod tests {
         );
         assert_eq!(fx.commit("team").as_deref(), Some("aaaa1111"));
         assert!(fx.fetch_dir_is_empty());
+    }
+
+    #[test]
+    fn a_sync_copies_the_runtime_files_of_a_set_and_needs_none() {
+        let fx = Fixture::new();
+        let mut files = good_files();
+        files.push(("runtime/runner.yaml", "base: debian\n"));
+        files.push(("runtime/automations.yaml", "base: alpine\n"));
+        fx.fetcher.serve(URL, "aaaa1111", &files);
+
+        fx.sync.sync_one(&team(None), now()).unwrap();
+
+        assert_eq!(
+            fx.copy("team/runtime/runner.yaml").as_deref(),
+            Some("base: debian\n")
+        );
+        assert_eq!(
+            fx.copy("team/runtime/automations.yaml").as_deref(),
+            Some("base: alpine\n")
+        );
+
+        fx.fetcher.serve(URL, "bbbb2222", &good_files());
+        fx.sync.sync_one(&team(None), now()).unwrap();
+
+        assert_eq!(fx.commit("team").as_deref(), Some("bbbb2222"));
+        assert_eq!(fx.copy("team/runtime/runner.yaml"), None);
+        assert_eq!(fx.copy("team/runtime/automations.yaml"), None);
+    }
+
+    #[test]
+    fn a_runtime_path_that_is_a_folder_or_leaves_the_repository_is_a_set_problem() {
+        let cases: [(&[(&str, &str)], &str); 2] = [
+            (
+                &[("runtime/runner.yaml/x", "x")],
+                "runtime: 'runtime/runner.yaml' is not a file",
+            ),
+            (
+                &[("runtime/automations.yaml", "->/etc/hostname")],
+                "runtime: 'runtime/automations.yaml' leaves the repository",
+            ),
+        ];
+        for (files, expected) in cases {
+            let fx = Fixture::new();
+            fx.fetcher.serve(URL, "aaaa1111", &good_files());
+            fx.sync.sync_one(&team(None), now()).unwrap();
+            let mut served = good_files();
+            served.extend_from_slice(files);
+            fx.fetcher.serve(URL, "bbbb2222", &served);
+
+            let problems = fx.sync.sync_one(&team(None), now()).unwrap_err();
+
+            assert_eq!(problems, [expected], "{expected}");
+            assert_eq!(fx.commit("team").as_deref(), Some("aaaa1111"));
+        }
     }
 
     #[test]

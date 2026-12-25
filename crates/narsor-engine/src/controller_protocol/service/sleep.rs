@@ -172,18 +172,32 @@ impl ProtocolService {
         };
         // While scripts may not run, no timer of theirs is worth staying
         // awake for.
+        // The scripts of a runtime wait while its worker cannot run them.
         let catalogue = self.catalogue();
-        let held = observers_enabled && self.automation_hold(&catalogue).is_some();
+        let holds = if observers_enabled {
+            self.automation_holds(&catalogue)
+        } else {
+            BTreeMap::new()
+        };
+        let held = |automation: &str| {
+            holds
+                .get(&catalogue.automation_runtime_of(automation))
+                .is_some_and(Option::is_some)
+        };
+        let any_runs = holds.values().any(Option::is_none);
         let mut activities: Vec<Activity> = tasks
             .iter()
-            .map(|task| task_activity(task, now, observers_enabled && !held))
+            .map(|task| task_activity(task, now, observers_enabled && any_runs))
             .collect();
         if observers_enabled {
             match self.automation_activities(&catalogue, now) {
                 Ok(automations) => activities.extend(
                     automations
                         .into_iter()
-                        .filter(|activity| !held || matches!(activity, Activity::Busy(_))),
+                        .filter(|(automation, activity)| {
+                            !held(automation) || matches!(activity, Activity::Busy(_))
+                        })
+                        .map(|(_, activity)| activity),
                 ),
                 Err(error) => return SleepVerdict::Busy(BusyReason::Unreadable(error)),
             }
@@ -191,13 +205,13 @@ impl ProtocolService {
         verdict(activities)
     }
 
-    /// What every automation pair contributes: those of the catalogue and
-    /// the records of pairs that left it.
+    /// What every automation pair contributes, with its automation: those
+    /// of the catalogue and the records of pairs that left it.
     fn automation_activities(
         &self,
         catalogue: &CatalogueSnapshot,
         now: DateTime<Utc>,
-    ) -> Result<Vec<Activity>, String> {
+    ) -> Result<Vec<(String, Activity)>, String> {
         let catalog = self.automation_catalog(catalogue);
         let pairs = catalog_pairs(&catalog);
         let mut records: BTreeMap<AutomationKey, AutomationRecord> = self
@@ -217,15 +231,17 @@ impl ProtocolService {
         let mut activities = Vec::new();
         for (key, queue) in &pairs {
             let record = records.remove(key);
-            activities.push(automation_activity(
+            let activity = automation_activity(
                 record.as_ref(),
                 Some(queue.mode),
                 queues_with_entries.contains(&key.queue),
                 now,
-            ));
+            );
+            activities.push((key.automation.clone(), activity));
         }
         for record in records.values() {
-            activities.push(automation_activity(Some(record), None, false, now));
+            let activity = automation_activity(Some(record), None, false, now);
+            activities.push((record.key.automation.clone(), activity));
         }
         Ok(activities)
     }
@@ -415,6 +431,7 @@ mod tests {
                 token_digest: "sha256:1".into(),
                 entry: None,
                 exit_generation: None,
+                runtime: None,
             })
         });
         let next = record(&|r| r.next_run_at = Some(now + Duration::minutes(20)));

@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 use narsor_catalog::layout::CatalogSource::{self, Own, Set};
 use narsor_catalog::validate::validate;
 
-/// The shipped example with a registered set `team` and a component that has
-/// only files and a `start` script; removed on drop.
+/// The shipped example with a registered set `team` that brings both
+/// runtimes, and a component that has only files and a `start` script;
+/// removed on drop.
 struct Catalogue(PathBuf);
 
 impl Catalogue {
@@ -59,6 +60,15 @@ impl Catalogue {
             (
                 "sets/team/components/lint/component.yaml",
                 "start: { inline: 'true' }\n",
+            ),
+            // Plain names: the set's own component, else the local one.
+            (
+                "sets/team/runtime/runner.yaml",
+                "base: debian:trixie-slim\ncomponents: [lint, notes]\n",
+            ),
+            (
+                "sets/team/runtime/automations.yaml",
+                "base: debian:trixie-slim\n",
             ),
         ] {
             catalogue.write(path, text);
@@ -214,6 +224,34 @@ fn each_problem_names_its_file_and_its_source() {
             "runtime/runtime-automation.yaml",
             Own,
             "component 'gone'",
+        ),
+        (
+            "sets/team/runtime/runner.yaml",
+            "base: debian:trixie-slim\ncomponents: [gone]\n".into(),
+            "sets/team/runtime/runner.yaml",
+            team(),
+            "component 'gone'",
+        ),
+        (
+            "sets/team/runtime/runner.yaml",
+            "base: debian:trixie-slim\ncomponents: [other/lint]\n".into(),
+            "sets/team/runtime/runner.yaml",
+            team(),
+            "the prefix is chosen by the instance",
+        ),
+        (
+            "sets/team/runtime/automations.yaml",
+            "base: debian:trixie-slim\npackages: [jq]\n".into(),
+            "sets/team/runtime/automations.yaml",
+            team(),
+            "unknown field `packages`",
+        ),
+        (
+            "sets/team/runtime/automations.yaml",
+            "base: 'Not An Image!'\n".into(),
+            "sets/team/runtime/automations.yaml",
+            team(),
+            "base:",
         ),
         (
             "runtime/components/notes/component.yaml",

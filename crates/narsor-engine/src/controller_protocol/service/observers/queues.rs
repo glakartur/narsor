@@ -63,7 +63,6 @@ impl ProtocolService {
             .chain(problem_queues(&catalog))
             .chain(entries.iter().map(|entry| entry.queue.clone()))
             .collect();
-        let worker_problem = self.automation_worker_problem(&catalogue);
         let queues = names
             .into_iter()
             .map(|name| {
@@ -78,7 +77,9 @@ impl ProtocolService {
                         .map(|queue| queue.automations.clone())
                         .unwrap_or_default(),
                     problem: match queue {
-                        Some(_) => worker_problem.clone(),
+                        Some(queue) => {
+                            self.automation_worker_problem(&catalogue, &queue.automations)
+                        }
                         None => Some(queue_problems(&catalog, &name).first().map_or_else(
                             || NOT_IN_CATALOGUE.to_string(),
                             |problem| problem.reason.clone(),
@@ -111,7 +112,8 @@ impl ProtocolService {
             .into_iter()
             .map(problem_view)
             .collect();
-        if let Some(reason) = self.automation_worker_problem(&catalogue) {
+        let automations = found.map_or(&[][..], |queue| &queue.automations[..]);
+        if let Some(reason) = self.automation_worker_problem(&catalogue, automations) {
             problems.push(CatalogProblemView {
                 file: AUTOMATION_WORKER.to_string(),
                 reason,

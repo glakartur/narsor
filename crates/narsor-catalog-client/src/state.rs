@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, Utc};
 use narsor_catalog::domain::catalog_set::RegisteredSet;
 use narsor_protocol::controller::{
-    CatalogueCommitRequest, CatalogueVersionId, InstanceId, RuntimeKind, TaskImageRecord,
+    CatalogueCommitRequest, CatalogueVersionId, InstanceId, RuntimeKey, TaskImageRecord,
 };
 use narsor_shared::private_files::{self, PrivateFileError, PrivateFileLock};
 use narsor_shared::run_paths::prepare_private_dir;
@@ -95,9 +95,9 @@ pub(crate) struct InstanceState {
     /// The registration that each copy in `fetched/` was made for.
     pub fetched: BTreeMap<String, RegisteredSet>,
     /// What the last check found upstream.
-    pub upstream: BTreeMap<RuntimeKind, UpstreamState>,
+    pub upstream: BTreeMap<RuntimeKey, UpstreamState>,
     /// The upstream changes the owner does not want, by their key.
-    pub skipped: BTreeMap<RuntimeKind, String>,
+    pub skipped: BTreeMap<RuntimeKey, String>,
     /// Where images were pushed last.
     pub registry_prefix: Option<String>,
 }
@@ -165,7 +165,7 @@ struct RequestImages {
 
 #[derive(Deserialize)]
 struct ContentImages {
-    images: BTreeMap<RuntimeKind, TaskImageRecord>,
+    images: BTreeMap<RuntimeKey, TaskImageRecord>,
 }
 
 /// Reads and writes the files of one instance.
@@ -346,6 +346,30 @@ mod tests {
 
     use super::*;
     use crate::files::FileEntry;
+
+    /// A state file that a client of the previous version wrote reads with
+    /// the owner's runtimes and is written back with the same keys.
+    #[test]
+    fn a_state_file_of_the_previous_version_loads_and_writes_the_same_keys() {
+        let upstream = serde_json::json!({
+            "definition_hash": "h",
+            "compared_with": null,
+            "changes": ["tool 1 -> 2"],
+            "unread": [],
+        });
+        let written = serde_json::json!({
+            "upstream": { "runner": upstream },
+            "skipped": { "automation": "k" },
+        });
+
+        let state: InstanceState = serde_json::from_value(written).unwrap();
+
+        let runner = RuntimeKey::owner(narsor_protocol::controller::RuntimeKind::Runner);
+        assert_eq!(state.upstream[&runner].changes, ["tool 1 -> 2"]);
+        let again = serde_json::to_value(&state).unwrap();
+        assert_eq!(again["upstream"]["runner"], upstream);
+        assert_eq!(again["skipped"], serde_json::json!({ "automation": "k" }));
+    }
 
     #[test]
     fn a_second_client_is_kept_out_and_what_a_killed_one_staged_is_removed() {

@@ -92,6 +92,16 @@ test('each state of the catalogue offers only the actions that are possible in i
   assert.match(textOf(view({ last_check: { at: '2026-12-22T10:00:00Z', problems: ['the git host needs an answer'] } })), /narsor-cli catalog check/);
 });
 
+test('each image is named by its runtime, the runtime of a set with its prefix', () => {
+  const images = [
+    { runtime: 'runner', name: 'runtime-runner', build: null },
+    { runtime: 'team/runner', name: 'team/runtime-runner', build: 'the base image changed' },
+  ];
+  const text = textOf(view({ proposal: proposal({ images }) }));
+  assert.match(text, /runtime-runner: the approved image stays/);
+  assert.match(text, /team\/runtime-runner: a new image: the base image changed/);
+});
+
 test('the passthrough mode shows the active version and has no button', () => {
   const status = { instance_id: 'd41fac05', history: [{ id: { number: 7, manifest_digest: 'sha256:7' }, activated_at: '2026-12-22T09:12:00Z' }] };
   const node = VersionOnly({ status });

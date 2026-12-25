@@ -72,6 +72,7 @@ fn active_run(sequence: u64) -> ActiveRun {
         token_digest: "sha256:abc".into(),
         entry: None,
         exit_generation: None,
+        runtime: None,
     }
 }
 

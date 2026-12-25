@@ -10,6 +10,7 @@
 //! sets/<prefix>/set.json
 //! sets/<prefix>/{workflows,queues,repositories}/<name>.yaml
 //! sets/<prefix>/{automations,components}/<name>/…
+//! sets/<prefix>/runtime/runner.yaml   sets/<prefix>/runtime/automations.yaml
 //! ```
 //!
 //! A path can come from another computer, so the rule names what is
@@ -19,8 +20,8 @@ use std::fmt;
 
 use narsor_protocol::controller::RuntimeKind;
 use narsor_shared::catalog_paths::{
-    AUTOMATIONS_DIR, CATALOG_SETS_FILE, COMPONENTS_DIR, PROFILES_DIR, QUEUES_DIR, REPOSITORIES_DIR,
-    RUNTIME_DIR, SETS_DIR, WORKFLOWS_DIR,
+    set_runtime_kind, AUTOMATIONS_DIR, CATALOG_SETS_FILE, COMPONENTS_DIR, PROFILES_DIR, QUEUES_DIR,
+    REPOSITORIES_DIR, RUNTIME_DIR, SETS_DIR, WORKFLOWS_DIR,
 };
 
 use crate::domain::catalog_set::{qualify, set_prefix_problem};
@@ -129,6 +130,12 @@ pub fn place_of(path: &str) -> Result<CatalogPlace, String> {
             // An instance's own settings: a set has no profiles.
             [PROFILES_DIR, ..] => None,
             [COMPONENTS_DIR, name, _, ..] => folder_item(ItemKind::Component, name),
+            [RUNTIME_DIR, file] => set_runtime_kind(file).map(|kind| {
+                Some(CatalogItem {
+                    kind: ItemKind::Runtime,
+                    name: kind.definition_name().to_string(),
+                })
+            }),
             _ => item_of(rest),
         }
         .map(|item: Option<CatalogItem>| {
@@ -211,6 +218,14 @@ mod tests {
                 "component 'team/glab'",
             ),
             ("sets/team/queues/mr.yaml", "queue 'team/mr'"),
+            (
+                "sets/team/runtime/runner.yaml",
+                "runtime 'team/runtime-runner'",
+            ),
+            (
+                "sets/team/runtime/automations.yaml",
+                "runtime 'team/runtime-automation'",
+            ),
         ] {
             assert_eq!(item(path).as_deref(), Some(expected), "{path}");
         }
@@ -228,6 +243,8 @@ mod tests {
             "runtime/other.yaml",
             "sets/team/profiles/default.yaml",
             "sets/team/runtime/runtime-runner.yaml",
+            "sets/team/runtime/other.yaml",
+            "sets/team/runtime/components/x/install.sh",
             "sets/Team/workflows/a.yaml",
             "sets/.generations/x/workflows/a.yaml",
             "automations/x/.git/config",

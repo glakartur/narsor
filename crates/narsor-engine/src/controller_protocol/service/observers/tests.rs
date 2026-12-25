@@ -32,8 +32,8 @@ use crate::orchestration::{
 use crate::persistence::ServerStatePaths;
 use narsor_protocol::controller::{
     AutomationWorkerReport, HeartbeatRequest, ImageCapability, ImageUser, ObserverClaimRequest,
-    ObserverWorkerCredentialRequest, ReportedGate, RuntimeKind, TaskImageBase, TaskImageRecord,
-    TaskImageReference, TASK_IMAGE_RECORD_VERSION,
+    ObserverWorkerCredentialRequest, ReportedGate, RuntimeKey, RuntimeKind, TaskImageBase,
+    TaskImageRecord, TaskImageReference, TASK_IMAGE_RECORD_VERSION,
 };
 
 /// A clock the test moves by hand.
@@ -136,10 +136,11 @@ impl Fixture {
         controller
     }
 
-    /// Approves an image of `kind` with `components`; returns it.
+    /// Approves an image of the runtime `key` with `components`; returns
+    /// it.
     fn publish_runtime(
         &self,
-        kind: RuntimeKind,
+        key: impl Into<RuntimeKey>,
         components: serde_json::Value,
     ) -> TaskImageReference {
         let digest = format!("sha256:{}", "a".repeat(64));
@@ -147,7 +148,7 @@ impl Fixture {
             reference: format!("registry.test/task@{digest}"),
         };
         self.launches.set_image(
-            kind,
+            key,
             TaskImageRecord {
                 version: TASK_IMAGE_RECORD_VERSION,
                 image: image.clone(),
@@ -789,7 +790,9 @@ fn the_reason_a_controllers_worker_does_not_run_is_shown_on_its_queues() {
 /// active version.
 fn active_definition(fx: &Fixture) -> Option<String> {
     let catalogue = fx.service.catalogue();
-    let definition = catalogue.automation_worker_definition().unwrap();
+    let definition = catalogue
+        .automation_worker_definition(&RuntimeKind::Automation.into())
+        .unwrap();
     definition.map(str::to_string)
 }
 
@@ -804,6 +807,7 @@ fn worker_credential(
             ObserverWorkerCredentialRequest {
                 incarnation: incarnation.into(),
                 definition: active_definition(fx),
+                set: None,
             },
         )
         .map(|issued| issued.credential)
@@ -850,7 +854,10 @@ fn a_revoked_controller_loses_its_identity_and_worker_whatever_the_workers_state
 
     assert!(revoked.revoked_at.is_some());
     assert!(!session.exists());
-    assert!(!fx.service.authenticate_observer_worker(&credential));
+    assert!(fx
+        .service
+        .authenticate_observer_worker(&credential)
+        .is_none());
     assert!(worker_credential(&fx, &controller, "worker-2").is_err());
 }
 
@@ -881,6 +888,7 @@ fn the_server_and_a_controller_never_run_a_worker_at_the_same_time() {
             ObserverWorkerCredentialRequest {
                 incarnation: "worker-1".into(),
                 definition: None,
+                set: None,
             },
         )
         .unwrap();
@@ -981,6 +989,7 @@ fn replacing_a_worker_loses_check_without_counting_a_failure_and_retries_at_the_
             ObserverWorkerCredentialRequest {
                 incarnation: "worker-1".into(),
                 definition: None,
+                set: None,
             },
         )
         .unwrap();
@@ -994,6 +1003,7 @@ fn replacing_a_worker_loses_check_without_counting_a_failure_and_retries_at_the_
             ObserverWorkerCredentialRequest {
                 incarnation: "worker-2".into(),
                 definition: None,
+                set: None,
             },
         )
         .unwrap();
@@ -1006,18 +1016,28 @@ fn replacing_a_worker_loses_check_without_counting_a_failure_and_retries_at_the_
         fx.failures(&pair)[0].error,
         "lost by the worker: its incarnation was replaced"
     );
-    assert!(!fx.service.authenticate_observer_worker(&first.credential));
-    assert!(fx.service.authenticate_observer_worker(&second.credential));
+    assert!(fx
+        .service
+        .authenticate_observer_worker(&first.credential)
+        .is_none());
+    assert!(fx
+        .service
+        .authenticate_observer_worker(&second.credential)
+        .is_some());
     fx.service
         .revoke_controller_observer_worker_credential(
             &controller,
             ObserverWorkerCredentialRequest {
                 incarnation: "worker-1".into(),
                 definition: None,
+                set: None,
             },
         )
         .unwrap();
-    assert!(fx.service.authenticate_observer_worker(&second.credential));
+    assert!(fx
+        .service
+        .authenticate_observer_worker(&second.credential)
+        .is_some());
     assert!(fx
         .service
         .finish_observer_run(&run.run_id, exited(0, r#"{"state": {}}"#))
@@ -1029,7 +1049,10 @@ fn replacing_a_worker_loses_check_without_counting_a_failure_and_retries_at_the_
     fx.service
         .revoke_controller(&controller.controller_id)
         .unwrap();
-    assert!(!fx.service.authenticate_observer_worker(&second.credential));
+    assert!(fx
+        .service
+        .authenticate_observer_worker(&second.credential)
+        .is_none());
 }
 
 #[test]
@@ -1051,6 +1074,7 @@ fn a_replaced_worker_hook_retries_without_consuming_an_attempt() {
             ObserverWorkerCredentialRequest {
                 incarnation: "worker-hook-replacement".into(),
                 definition: None,
+                set: None,
             },
         )
         .unwrap();
@@ -1058,7 +1082,8 @@ fn a_replaced_worker_hook_retries_without_consuming_an_attempt() {
     assert!(fx.claim().is_some_and(|retry| retry.phase == HookPhase::In));
     assert!(fx
         .service
-        .authenticate_observer_worker(&credential.credential));
+        .authenticate_observer_worker(&credential.credential)
+        .is_some());
 }
 
 #[test]
@@ -1384,4 +1409,225 @@ fn the_queue_views_list_catalogue_queues_bad_files_and_pair_state() {
         fx.service.observer_queue(&owner(), "nothing"),
         Err(ProtocolError::NotFound)
     ));
+}
+
+/// The automation `name` of the set `prefix`, with a `check` and an `in`
+/// script and the secret `secret`.
+fn set_automation(fx: &Fixture, prefix: &str, name: &str, secret: &str) {
+    let dir = format!("sets/{prefix}/automations/{name}");
+    fx.write(
+        &format!("{dir}/automation.yaml"),
+        &format!("description: set automation\nsecrets:\n  - {{name: {secret}, env: SET_TOKEN}}\n"),
+    );
+    fx.write(&format!("{dir}/check.sh"), "echo '{\"state\": {}}'\n");
+    fx.write(&format!("{dir}/in.sh"), "true\n");
+}
+
+/// The `always` queue `queue` of the set `prefix`, served by `automation`.
+fn set_queue(fx: &Fixture, prefix: &str, queue: &str, automation: &str) {
+    fx.write(
+        &format!("sets/{prefix}/queues/{queue}.yaml"),
+        &format!(
+            "automations: [{automation}]\nmode: always\nschedule: {{interval_secs: {INTERVAL}}}\n"
+        ),
+    );
+}
+
+/// The automation runtime of the set `prefix`.
+fn set_runtime(prefix: &str) -> RuntimeKey {
+    RuntimeKey::of_set(prefix, RuntimeKind::Automation)
+}
+
+/// A credential of the worker of the set `prefix`'s automation runtime for
+/// `controller`, created from the active definition.
+fn set_worker_credential(fx: &Fixture, controller: &ControllerIdentity, prefix: &str) -> String {
+    let definition = fx
+        .service
+        .catalogue()
+        .automation_worker_definition(&set_runtime(prefix))
+        .unwrap()
+        .map(str::to_string);
+    fx.service
+        .issue_controller_observer_worker_credential(
+            controller,
+            ObserverWorkerCredentialRequest {
+                incarnation: format!("worker-{prefix}"),
+                definition,
+                set: Some(prefix.to_string()),
+            },
+        )
+        .unwrap()
+        .credential
+}
+
+/// Every run `worker` claims until none is left, as `queue automation
+/// phase`, sorted; each one succeeds.
+fn claims_of(fx: &Fixture, worker: &str) -> Vec<String> {
+    let ready = ObserverClaimRequest::default();
+    let mut claimed = Vec::new();
+    while let Some(run) = fx
+        .service
+        .claim_observer_run_as(worker, Some(&ready))
+        .unwrap()
+    {
+        let key = &run.run_id.key;
+        claimed.push(format!("{} {} {}", key.queue, key.automation, run.phase));
+        fx.finish(&run, exited(0, r#"{"state": {}}"#));
+    }
+    claimed.sort();
+    claimed
+}
+
+/// The local queue `jira-intake`, the set `team` with an automation image,
+/// its queue `inbox` and its automation `triage`, which also serves the
+/// local queue `mr-review` where a task waits: a controller that runs the
+/// workers, and the credential of the owner's worker and of `team`'s.
+fn owner_and_team_workers(fx: &Fixture) -> (String, String) {
+    fx.queue("jira-intake", "jira-new", ObserverMode::Always);
+    set_automation(fx, "team", "triage", "team-token");
+    set_queue(fx, "team", "inbox", "triage");
+    fx.write(
+        "queues/mr-review.yaml",
+        &format!("automations: [team/triage]\nmode: on_episodes\nschedule: {{interval_secs: {INTERVAL}}}\n"),
+    );
+    fx.publish_runtime(set_runtime("team"), json!([]));
+    let controller = fx.worker_controller();
+    let owner_worker = worker_credential(fx, &controller, "worker-owner").unwrap();
+    let team_worker = set_worker_credential(fx, &controller, "team");
+    let task = fx.task("task-1");
+    fx.entry(&task, "input-1");
+    fx.service.observer_pass();
+    (owner_worker, team_worker)
+}
+
+#[test]
+fn a_worker_claims_only_the_runs_of_its_own_runtime() {
+    let fx = Fixture::new();
+    let (owner_worker, team_worker) = owner_and_team_workers(&fx);
+    let cases = [
+        (
+            "the owner's worker",
+            &owner_worker,
+            vec!["jira-intake jira-new check"],
+        ),
+        (
+            "the worker of team",
+            &team_worker,
+            vec![
+                "mr-review team/triage check",
+                "mr-review team/triage in",
+                "team/inbox team/triage check",
+            ],
+        ),
+    ];
+    for (case, worker, expected) in cases {
+        assert_eq!(claims_of(&fx, worker), expected, "{case}");
+    }
+}
+
+#[test]
+fn a_hold_of_one_worker_does_not_hold_the_scripts_of_another() {
+    let fx = Fixture::new();
+    fx.publish_runtime(set_runtime("team"), glab());
+    let (owner_worker, team_worker) = owner_and_team_workers(&fx);
+    let lacking = ObserverClaimRequest {
+        missing_secrets: vec!["gitlab-token".into()],
+        problem: None,
+    };
+
+    let held = fx
+        .service
+        .claim_observer_run_as(&team_worker, Some(&lacking))
+        .unwrap();
+    fx.service.observer_pass();
+
+    assert!(held.is_none());
+    assert_eq!(
+        claims_of(&fx, &owner_worker),
+        ["jira-intake jira-new check"]
+    );
+    let queues = fx.service.observer_queues_of(&owner()).unwrap().queues;
+    let problem = |queue: &str| {
+        let found = queues
+            .iter()
+            .find(|summary| summary.queue == queue)
+            .unwrap();
+        found.problem.clone()
+    };
+    assert_eq!(problem("jira-intake"), None);
+    let shown = problem("team/inbox").expect("team's scripts wait");
+    assert!(
+        shown.contains("'gitlab-token' of team/runtime-automation"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn a_set_without_an_automation_runtime_runs_its_scripts_in_the_owners_worker() {
+    let fx = Fixture::new();
+    set_automation(&fx, "plain", "sweep", "plain-token");
+    set_queue(&fx, "plain", "nightly", "sweep");
+    fx.publish_runtime(RuntimeKey::of_set("plain", RuntimeKind::Runner), json!([]));
+    let controller = fx.worker_controller();
+
+    let answer = fx
+        .service
+        .heartbeat(
+            &controller,
+            reporting(Some(AutomationWorkerReport::default())),
+        )
+        .unwrap();
+    let owner_worker = worker_credential(&fx, &controller, "worker-owner").unwrap();
+    fx.service.observer_pass();
+
+    assert!(
+        answer.set_automation_workers.is_empty(),
+        "no worker of its own"
+    );
+    let wanted = answer.automation_worker.expect("the owner's worker");
+    assert_eq!(wanted.script_secrets, Some(vec!["plain-token".to_string()]));
+    assert_eq!(
+        claims_of(&fx, &owner_worker),
+        ["plain/nightly plain/sweep check"]
+    );
+}
+
+/// An activation gives a set its own automation runtime while the owner's
+/// worker runs a script of that set: the run stays the owner worker's to
+/// report, and the set's new worker neither loses it nor reports it.
+#[test]
+fn a_run_stays_with_its_worker_when_an_activation_moves_its_automation() {
+    use crate::controller_protocol::service::automation_worker::WorkerScope;
+    let fx = Fixture::new();
+    set_automation(&fx, "team", "triage", "team-token");
+    set_queue(&fx, "team", "inbox", "triage");
+    let controller = fx.worker_controller();
+    let owner_worker = worker_credential(&fx, &controller, "worker-owner").unwrap();
+    fx.service.observer_pass();
+    let ready = ObserverClaimRequest::default();
+    let run = fx
+        .service
+        .claim_observer_run_as(&owner_worker, Some(&ready))
+        .unwrap()
+        .expect("the owner's worker runs the set's script");
+
+    fx.publish_runtime(set_runtime("team"), json!([]));
+    set_worker_credential(&fx, &controller, "team");
+    let report = || exited(0, r#"{"state": {}}"#);
+    let by_team = fx.service.finish_observer_run_as(
+        &WorkerScope::Runtime(set_runtime("team")),
+        &run.run_id,
+        report(),
+    );
+    let by_owner = fx.service.finish_observer_run_as(
+        &WorkerScope::Runtime(RuntimeKey::owner(RuntimeKind::Automation)),
+        &run.run_id,
+        report(),
+    );
+
+    assert!(
+        matches!(by_team, Err(ProtocolError::NotFound)),
+        "{by_team:?}"
+    );
+    assert_eq!(by_owner.unwrap().status, RunStatus::Succeeded);
 }

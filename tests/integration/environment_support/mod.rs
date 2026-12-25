@@ -34,13 +34,13 @@ use narsor_engine::launch::{
 use narsor_engine::persistence::ServerStatePaths;
 use narsor_protocol::controller::{
     ActiveRuntime, CatalogueCommitResponse, CatalogueContent, CatalogueFile, CatalogueFileBytes,
-    CatalogueSetOrigin, ImageCapability, ImageUser, PublishedTaskImage, RuntimeKind,
+    CatalogueSetOrigin, ImageCapability, ImageUser, PublishedTaskImage, RuntimeKey, RuntimeKind,
     TaskImageRecord,
 };
 use narsor_server::catalogue::CatalogueStore;
 use narsor_shared::catalog_paths::{
-    AUTOMATIONS_DIR, CATALOG_SETS_FILE, PROFILES_DIR, QUEUES_DIR, REPOSITORIES_DIR, RUNTIME_DIR,
-    SETS_DIR, WORKFLOWS_DIR,
+    runtime_definition_path, AUTOMATIONS_DIR, CATALOG_SETS_FILE, PROFILES_DIR, QUEUES_DIR,
+    REPOSITORIES_DIR, RUNTIME_DIR, SETS_DIR, WORKFLOWS_DIR,
 };
 
 /// Workflows seeded by [`seed_catalog`], all at version 1.
@@ -83,10 +83,15 @@ pub fn published_record() -> TaskImageRecord {
     .expect("a record")
 }
 
-/// The file with the image record of `kind` that an approval of the
-/// catalogue at `root` takes.
-fn record_file(root: &Path, kind: RuntimeKind) -> PathBuf {
-    root.join(format!("record-of-{}.json", kind.definition_name()))
+/// The prefix of the files with the image records an approval takes.
+const RECORD_FILE_PREFIX: &str = "record-of-";
+
+/// The file with the image record of the runtime `key` that an approval of
+/// the catalogue at `root` takes: `record-of-runtime-runner.json` for the
+/// owner's, `record-of-team--runtime-runner.json` for the set `team`'s.
+fn record_file(root: &Path, key: &RuntimeKey) -> PathBuf {
+    let name = key.to_string().replace('/', "--");
+    root.join(format!("{RECORD_FILE_PREFIX}{name}.json"))
 }
 
 /// Gives the catalogue at `root` the task image `record`.
@@ -94,30 +99,59 @@ pub fn publish(root: &Path, record: &TaskImageRecord) {
     publish_for(root, RuntimeKind::Runner, record);
 }
 
-/// Gives the catalogue at `root` the image `record` of `kind`, with a
-/// definition of that runtime when it has none, and approves both when a
-/// server is over the catalogue ([`resolver`]).
+/// Gives the catalogue at `root` the owner's image `record` of `kind`
+/// ([`publish_runtime`]).
 pub fn publish_for(root: &Path, kind: RuntimeKind, record: &TaskImageRecord) {
+    publish_runtime(root, &kind.into(), record);
+}
+
+/// Gives the catalogue at `root` the image `record` of the runtime `key`,
+/// with a definition of that runtime when it has none, and approves both
+/// when a server is over the catalogue ([`resolver`]).
+pub fn publish_runtime(root: &Path, key: &RuntimeKey, record: &TaskImageRecord) {
     let record = serde_json::to_vec(record).expect("a record serializes");
-    fs::write(record_file(root, kind), record).expect("write the record");
-    let definition = root
-        .join(RUNTIME_DIR)
-        .join(format!("{}.yaml", kind.definition_name()));
+    fs::write(record_file(root, key), record).expect("write the record");
+    let definition = root.join(runtime_definition_path(key));
     if !definition.exists() {
-        fs::create_dir_all(root.join(RUNTIME_DIR)).expect("runtime dir");
+        fs::create_dir_all(definition.parent().expect("a parent")).expect("runtime dir");
         fs::write(definition, "base: debian:trixie-slim\n").expect("write the definition");
     }
     approve_served(root);
 }
 
-/// The task image of the catalogue at `root`, `None` before [`publish`].
-pub fn published(root: &Path) -> Option<TaskImageRecord> {
-    record_of(root, RuntimeKind::Runner)
+/// Takes the runtime `key` out of the catalogue at `root`: its definition
+/// and its image record, and approves that when a server is over the
+/// catalogue.
+pub fn unpublish_runtime(root: &Path, key: &RuntimeKey) {
+    fs::remove_file(record_file(root, key)).expect("remove the record");
+    fs::remove_file(root.join(runtime_definition_path(key))).expect("remove the definition");
+    approve_served(root);
 }
 
-fn record_of(root: &Path, kind: RuntimeKind) -> Option<TaskImageRecord> {
-    let bytes = fs::read(record_file(root, kind)).ok()?;
+/// The task image of the catalogue at `root`, `None` before [`publish`].
+pub fn published(root: &Path) -> Option<TaskImageRecord> {
+    let bytes = fs::read(record_file(root, &RuntimeKind::Runner.into())).ok()?;
     Some(serde_json::from_slice(&bytes).expect("an image record"))
+}
+
+/// Every image record given by [`publish_runtime`], by its runtime.
+fn records_of(root: &Path) -> BTreeMap<RuntimeKey, TaskImageRecord> {
+    let mut records = BTreeMap::new();
+    for name in names_in(root) {
+        let Some(runtime) = name
+            .strip_prefix(RECORD_FILE_PREFIX)
+            .and_then(|rest| rest.strip_suffix(".json"))
+        else {
+            continue;
+        };
+        let key = RuntimeKey::from_name(&runtime.replace("--", "/")).expect("a runtime name");
+        let bytes = fs::read(root.join(&name)).expect("an image record file");
+        records.insert(
+            key,
+            serde_json::from_slice(&bytes).expect("an image record"),
+        );
+    }
+    records
 }
 
 /// The version stores that servers of this process use, by the root of the
@@ -250,11 +284,7 @@ pub fn catalogue_of(root: &Path) -> (CatalogueContent, BTreeMap<String, Catalogu
         content.files.insert(path.clone(), file);
         files.insert(path, CatalogueFileBytes(bytes));
     }
-    for kind in [RuntimeKind::Runner, RuntimeKind::Automation] {
-        if let Some(record) = record_of(root, kind) {
-            content.images.insert(kind, record);
-        }
-    }
+    content.images = records_of(root);
     (content, files)
 }
 

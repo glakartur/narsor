@@ -691,6 +691,7 @@ There is no option that answers the question of `approve` or `restore`.
 | `own` | Your folder |
 | the prefix of a catalog set, such as `team` | That set with its registration |
 | `runtime-runner`, `runtime-automation` | New versions of tools and of the base for that image |
+| `team/runtime-runner`, `team/runtime-automation` | The same for the image of a [set runtime](catalogue.md#runtimes-of-a-set) |
 
 A part that is left out stays as it is approved. At the question of
 `approve`, the answer `s` skips the new versions: they stay hidden until

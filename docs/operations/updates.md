@@ -4,6 +4,55 @@ This page tells you what to do before and after an update that changes the
 protocol between the processes or the stored data. Updates that are not
 listed here need no special order.
 
+## Update to the runtimes of catalog sets
+
+A catalog set can bring `runtime/runner.yaml` and `runtime/automations.yaml`
+(see [Runtimes of a set](../user/catalogue.md#runtimes-of-a-set)). A task
+record has a new optional field, `runtime`: the set whose runner runtime the
+task uses. The run in progress of an automation has a new optional field,
+`runtime`: the automation runtime whose worker claimed the run. The messages
+between server, controller and workers have new optional fields. A message
+without them reads as before. Nothing is converted.
+
+### What changes
+
+| Area | Before | After |
+| --- | --- | --- |
+| A set with runtime files | The files are not copied | The files are copied, checked, and built at an approval |
+| Image of a task | The owner's task image | The image of the runtime chosen for the task |
+| Automation workers | One | One for the owner and one for each set with an automation runtime |
+
+### Update order
+
+1. Update the server.
+2. Update the controllers and the clients. An older controller runs every task
+   and script with the owner's runtime and starts no worker for a set. When
+   an automation of the owner's worker declares `secrets:`, every script of
+   that worker waits until you update its controller.
+3. Approve a set runtime only after you update every client. An older client
+   cannot read a catalogue version whose images include a set runtime:
+   `narsor-cli catalog` commands of that client fail on such a version.
+
+### After the update
+
+A set without runtime files behaves as before. Add the files to a set, then
+run `narsor-cli catalog approve --sets`. Tasks of that set that exist already
+are outdated: `narsor-cli task refresh-env <task>` moves them to the new image.
+
+### Rollback
+
+The previous server and client cannot read a catalogue version whose images
+include a set runtime: the previous server does not start when the active
+version has one. Before you install the previous version:
+
+1. Remove `runtime/runner.yaml` and `runtime/automations.yaml` from every set.
+2. Run `narsor-cli catalog approve --sets`. The active version then has only
+   the owner's images.
+
+Then install the previous version. It ignores the field `runtime`: every task
+and script uses the owner's runtime again. Delete the Pods or containers
+`narsor-automation-worker-set-<prefix>-w` that are left.
+
 ## Update to catalog sets keyed by their prefix
 
 In `{catalog}/catalog-sets.yaml`, `sets` is now a map. The key of an entry is

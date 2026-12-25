@@ -58,24 +58,29 @@ spec:
       message: "the controller's Pods carry app.kubernetes.io/managed-by: narsor and narsor.dev/component workload, reader or automation-worker (the egress NetworkPolicy selects task Pods by these labels)"
     - expression: >-
         (object.metadata.labels['narsor.dev/component'] == 'automation-worker') ==
-        (object.metadata.name == 'narsor-automation-worker')
-      message: "only the Pod narsor-automation-worker is the automation worker"
+        (object.metadata.name == 'narsor-automation-worker' ||
+        object.metadata.name.matches('^narsor-automation-worker-set-.+-w$'))
+      message: "only the Pods narsor-automation-worker and narsor-automation-worker-set-<prefix>-w are automation workers"
     # Its own storage, or a reader of one, would carry the secrets on.
     - expression: >-
         object.metadata.name != 'narsor-automation-worker-reader' &&
-        (object.metadata.name != 'narsor-automation-worker' ||
+        ((object.metadata.name != 'narsor-automation-worker' &&
+        !object.metadata.name.matches('^narsor-automation-worker-set-.+-w$')) ||
         variables.volumes.all(v, !has(v.persistentVolumeClaim)))
       message: "the automation worker has no task storage and no reader"
     - expression: >-
         object.metadata.name == 'narsor-automation-worker' ||
+        object.metadata.name.matches('^narsor-automation-worker-set-.+-w$') ||
         variables.volumes.all(v,
         (!has(v.secret) || !has(v.secret.secretName) ||
         (v.secret.secretName != 'narsor-observer-secrets' &&
-        !v.secret.secretName.startsWith('narsor-automation-worker-launch-'))) &&
+        !v.secret.secretName.startsWith('narsor-automation-worker-launch-') &&
+        !v.secret.secretName.matches('^narsor-automation-worker-set-.+-w-launch-'))) &&
         (!has(v.projected) || !has(v.projected.sources) ||
         v.projected.sources.all(s, !has(s.secret) || !has(s.secret.name) ||
         (s.secret.name != 'narsor-observer-secrets' &&
-        !s.secret.name.startsWith('narsor-automation-worker-launch-')))))
+        !s.secret.name.startsWith('narsor-automation-worker-launch-') &&
+        !s.secret.name.matches('^narsor-automation-worker-set-.+-w-launch-')))))
       message: "only the automation worker mounts the automations' secrets and its own credential"
     - expression: >-
         has(object.spec.securityContext) &&
@@ -298,7 +303,8 @@ spec:
         'narsor.dev/component' in oldObject.metadata.labels &&
         (oldObject.metadata.labels['narsor.dev/component'] in ['workload', 'reader'] ||
         (oldObject.metadata.labels['narsor.dev/component'] == 'automation-worker' &&
-        oldObject.metadata.name == 'narsor-automation-worker'))) ||
+        (oldObject.metadata.name == 'narsor-automation-worker' ||
+        oldObject.metadata.name.matches('^narsor-automation-worker-set-.+-w$'))))) ||
         (request.resource.resource == 'persistentvolumeclaims' &&
         has(oldObject.metadata.labels) &&
         'narsor.dev/component' in oldObject.metadata.labels &&

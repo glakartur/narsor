@@ -1,35 +1,42 @@
-//! The automation worker in the Docker work mode: one container that runs
-//! the automations' scripts from the published image of
-//! `runtime-automation`.
+//! The automation workers in the Docker work mode: one container for each
+//! automation runtime with a published image — the owner's
+//! `runtime-automation` and the automation runtime of each catalog set that
+//! brings one — that runs the scripts of that runtime's automations.
 //!
 //! The worker and `narsor-cli` are the host's, installed next to the
 //! controller and mounted read-only, as the runner is for a task. The
 //! container reaches the server at the controller's own loopback URL: it
 //! uses the host network, like a task's.
 //!
-//! What it needs is one directory of the controller's state
-//! ([`ControllerStatePaths::automation_worker_dir`]), which no task's
-//! container can mount:
+//! What a worker needs is one directory of the controller's state
+//! ([`ControllerStatePaths::automation_worker_dir`] for the owner's worker,
+//! [`ControllerStatePaths::set_automation_worker_dir`] for a set's), which no
+//! task's container can mount:
 //!
 //! ```text
-//! automation-worker/
-//!     worker.json         the incarnation, the image, the identity and the
-//!                         components of the container
+//! automation-worker/      automation-worker-set-<prefix>/ for a set's
+//!     worker.json         the incarnation, the image, the identity, the
+//!                         secrets it may see and the components of the
+//!                         container
 //!     mount/credential    its credential (0600)
-//!     mount/secrets/      a copy of the server's secrets directory (0700)
+//!     mount/secrets/      a copy of the server's secrets directory (0700):
+//!                         of the secrets its scripts may read only
 //! ```
 //!
 //! The copy of the secrets follows the originals while the worker runs, so a
 //! changed secret reaches the next script. A bind mount would not: a program
-//! that replaces a file leaves the mount with the old one. The files and
-//! `start` scripts of the components are mounted beside it, like in a task's
-//! container ([`super::component_copies`]). When to create, replace and
-//! remove the worker is the generic controller's
+//! that replaces a file leaves the mount with the old one. Scripts run as
+//! the worker's user, so a worker that got every secret would give a set's
+//! script the owner's. The files and `start` scripts of the components are
+//! mounted beside it, like in a task's container
+//! ([`super::component_copies`]). When to create, replace and remove the
+//! workers is the generic controller's
 //! ([`narsor_controller_runtime::Controller`]).
 //!
 //! [`ControllerStatePaths::automation_worker_dir`]: crate::local::paths::ControllerStatePaths::automation_worker_dir
+//! [`ControllerStatePaths::set_automation_worker_dir`]: crate::local::paths::ControllerStatePaths::set_automation_worker_dir
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -38,8 +45,9 @@ use std::sync::{MutexGuard, PoisonError};
 use narsor_controller_runtime::backend::{
     BackendError, BackendResult, Removal, WorkerInstance, WorkerLaunch, WorkerPhase, WorkerSpec,
 };
-use narsor_protocol::controller::RuntimeKind;
-use narsor_shared::home_files::mirror_secrets;
+use narsor_protocol::controller::{RuntimeKey, RuntimeKind};
+use narsor_protocol::identifier::set_prefix_problem;
+use narsor_shared::home_files::{mirror_listed_secrets, mirror_secrets};
 use serde::{Deserialize, Serialize};
 
 use super::docker::{ContainerState, Mount, RunRequest};
@@ -50,6 +58,7 @@ use super::{
     StartRecord, LOG_TAIL,
 };
 use crate::automation_worker as worker_end;
+use crate::local::paths::SET_AUTOMATION_WORKER_DIR_START;
 use crate::local::workload::{io_error, write_credential};
 
 /// The program of the worker, next to the runner on the host.
@@ -79,6 +88,10 @@ struct WorkerRecord {
     /// [`WorkerSpec::identity`]; empty from an older controller.
     #[serde(default)]
     identity: String,
+    /// [`WorkerSpec::visible_secrets`]; `None`, also from an older
+    /// controller, for every secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    visible_secrets: Option<BTreeSet<String>>,
     #[serde(default)]
     start: StartRecord,
 }
@@ -128,51 +141,96 @@ impl ContainerRunners {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn worker_files(&self) -> WorkerFiles {
+    /// The files of the worker of the automation runtime `key`.
+    fn worker_files(&self, key: &RuntimeKey) -> WorkerFiles {
+        let state = &self.config.state;
         WorkerFiles {
-            dir: self.config.state.automation_worker_dir(),
+            dir: match key.set() {
+                None => state.automation_worker_dir(),
+                Some(prefix) => state.set_automation_worker_dir(prefix),
+            },
         }
     }
 
-    /// The container's name: one per controller, as two controllers can
-    /// share a Docker daemon.
-    fn worker_name(&self) -> String {
-        format!(
+    /// The container's name of the worker of `key`: one per controller, as
+    /// two controllers can share a Docker daemon, with the set of a set's
+    /// worker.
+    fn worker_name(&self, key: &RuntimeKey) -> String {
+        let name = format!(
             "narsor-automation-worker-{}",
             controller_id(&self.config.state)
-        )
+        );
+        match key.set() {
+            None => name,
+            Some(prefix) => format!("{name}-set-{prefix}-w"),
+        }
     }
 
-    /// The image of the worker this controller created last, which garbage
-    /// collection keeps.
-    pub(super) fn worker_image(&self) -> Option<String> {
-        self.worker_files().read_record().map(|record| record.image)
+    /// The runtimes whose worker this controller may have created: the
+    /// owner's, and each set with a directory of a worker.
+    fn worker_runtimes(&self) -> Vec<RuntimeKey> {
+        let mut keys = vec![RuntimeKey::owner(RuntimeKind::Automation)];
+        let entries = fs::read_dir(self.config.state.dir()).into_iter().flatten();
+        let mut sets: Vec<String> = entries
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .filter_map(|name| {
+                let prefix = name.strip_prefix(SET_AUTOMATION_WORKER_DIR_START)?;
+                set_prefix_problem(prefix)
+                    .is_none()
+                    .then(|| prefix.to_string())
+            })
+            .collect();
+        sets.sort();
+        keys.extend(
+            sets.into_iter()
+                .map(|prefix| RuntimeKey::of_set(prefix, RuntimeKind::Automation)),
+        );
+        keys
     }
 
-    /// The components of the worker this controller created last, whose files
-    /// it mounts.
-    pub(super) fn worker_start(&self) -> Option<StartRecord> {
-        self.worker_files().read_record().map(|record| record.start)
+    /// The records of the workers this controller created last.
+    fn worker_records(&self) -> impl Iterator<Item = WorkerRecord> {
+        let files: Vec<WorkerFiles> = self
+            .worker_runtimes()
+            .iter()
+            .map(|key| self.worker_files(key))
+            .collect();
+        files.into_iter().filter_map(|files| files.read_record())
     }
 
-    pub(in crate::local) fn prepare_worker(&self, worker: &WorkerSpec) -> BackendResult<()> {
+    /// The images of the workers this controller created last, which
+    /// garbage collection keeps.
+    pub(super) fn worker_images(&self) -> impl Iterator<Item = String> {
+        self.worker_records().map(|record| record.image)
+    }
+
+    /// The components of the workers this controller created last, whose
+    /// files they mount.
+    pub(super) fn worker_starts(&self) -> impl Iterator<Item = StartRecord> {
+        self.worker_records().map(|record| record.start)
+    }
+
+    pub(in crate::local) fn prepare_worker(
+        &self,
+        key: &RuntimeKey,
+        worker: &WorkerSpec,
+    ) -> BackendResult<()> {
         let mode = self.worker_mode()?;
         self.check_programs()?;
         // A controller that the server starts always has the directory.
         if mode.automation_secrets.is_none() && !worker.secrets.is_empty() {
-            return Err(BackendError::rejected(
-                "runtime-automation has secrets, and this controller does not know their \
-                 directory: start `narsor-controller local` with `--automation-secrets-dir \
-                 <directory>`",
-            ));
+            return Err(BackendError::rejected(format!(
+                "{key} has secrets, and this controller does not know their directory: start \
+                 `narsor-controller local` with `--automation-secrets-dir <directory>`"
+            )));
         }
         let images = &mode.images;
         let image = &worker.image;
         match images.prepare(RuntimeKind::Automation, image, ImageRequest::Waiting) {
             ImageState::Ready(_) => Ok(()),
-            ImageState::Pending => Err(BackendError::waiting(
-                "the image of runtime-automation is being pulled",
-            )),
+            ImageState::Pending => Err(BackendError::waiting(format!(
+                "the image of {key} is being pulled"
+            ))),
             ImageState::Failed(problem) => {
                 // A failed pull is remembered until somebody asks anew.
                 images.prepare(RuntimeKind::Automation, image, ImageRequest::Launch);
@@ -197,15 +255,28 @@ impl ContainerRunners {
         Ok(())
     }
 
-    pub(in crate::local) fn observe_worker(&self) -> BackendResult<Option<WorkerInstance>> {
-        let files = self.worker_files();
+    /// Every worker of this controller, by its runtime.
+    pub(in crate::local) fn observe_workers(
+        &self,
+    ) -> BackendResult<BTreeMap<RuntimeKey, WorkerInstance>> {
+        let mut workers = BTreeMap::new();
+        for key in self.worker_runtimes() {
+            if let Some(worker) = self.observe_worker(&key)? {
+                workers.insert(key, worker);
+            }
+        }
+        Ok(workers)
+    }
+
+    fn observe_worker(&self, key: &RuntimeKey) -> BackendResult<Option<WorkerInstance>> {
+        let files = self.worker_files(key);
         // The process mode runs no worker, and looks only for one that the
         // Docker mode left.
         if self.config.container_mode.is_none() && !files.dir.exists() {
             return Ok(None);
         }
         let docker = self.docker()?;
-        let name = self.worker_name();
+        let name = self.worker_name(key);
         let state = docker
             .inspect_container(&name)
             .map_err(|error| docker_error(&error))?;
@@ -219,7 +290,7 @@ impl ContainerRunners {
             ContainerState::Unreachable(message) => return Err(unreachable(&message)),
             ContainerState::Starting => WorkerPhase::Starting,
             ContainerState::Running => {
-                self.follow_secrets(&files);
+                self.follow_secrets(&files, record.visible_secrets.as_ref());
                 WorkerPhase::Running
             }
             ContainerState::Exited(code) => WorkerPhase::Ended {
@@ -234,7 +305,11 @@ impl ContainerRunners {
         }))
     }
 
-    pub(in crate::local) fn create_worker(&self, launch: &WorkerLaunch) -> BackendResult<()> {
+    pub(in crate::local) fn create_worker(
+        &self,
+        key: &RuntimeKey,
+        launch: &WorkerLaunch,
+    ) -> BackendResult<()> {
         let _changes = self.lock_worker();
         let mode = self.worker_mode()?;
         let worker = &launch.worker;
@@ -246,12 +321,12 @@ impl ContainerRunners {
         ) {
             ImageState::Ready(id) => id,
             ImageState::Pending | ImageState::Failed(_) => {
-                return Err(BackendError::transient(
-                    "the image of runtime-automation is gone again",
-                ))
+                return Err(BackendError::transient(format!(
+                    "the image of {key} is gone again"
+                )))
             }
         };
-        let files = self.worker_files();
+        let files = self.worker_files(key);
         files.remove()?;
         let written = |error: io::Error| io_error("write the automation worker's files", error);
         for dir in [files.dir.clone(), files.mount()] {
@@ -259,7 +334,8 @@ impl ContainerRunners {
         }
         write_credential(&files.mount(), &launch.credential).map_err(written)?;
         if let Some(source) = &mode.automation_secrets {
-            let unreadable = mirror_secrets(source, &files.secrets()).map_err(|error| {
+            let visible = worker.visible_secrets.as_ref();
+            let unreadable = copy_secrets(source, &files, visible).map_err(|error| {
                 BackendError::transient(format!(
                     "cannot copy the automations' secrets of {}: {error}",
                     source.display()
@@ -271,6 +347,7 @@ impl ContainerRunners {
             incarnation: launch.incarnation.clone(),
             image: worker.image.clone(),
             identity: worker.identity.clone(),
+            visible_secrets: worker.visible_secrets.clone(),
             start: StartRecord::new(worker.version.as_ref(), &launch.components),
         };
         let text = serde_json::to_vec(&record).map_err(|error| written(error.into()))?;
@@ -279,24 +356,25 @@ impl ContainerRunners {
             self.components.create(&changes, &launch.components)?;
             fs::write(files.record(), text).map_err(written)?;
         }
-        let request = self.worker_request(mode, launch, &files, &record.start, image);
+        let request = self.worker_request(key, mode, launch, &files, &record.start, image);
         self.docker()?
             .run_container(&request)
             .map_err(|error| BackendError::transient(format!("cannot start it: {error}")))?;
         Ok(())
     }
 
-    pub(in crate::local) fn remove_worker(&self) -> BackendResult<Removal> {
+    pub(in crate::local) fn remove_worker(&self, key: &RuntimeKey) -> BackendResult<Removal> {
         let _changes = self.lock_worker();
         self.docker()?
-            .remove_container(&self.worker_name())
+            .remove_container(&self.worker_name(key))
             .map_err(|error| docker_error(&error))?;
-        self.worker_files().remove()?;
+        self.worker_files(key).remove()?;
         Ok(Removal::Removed)
     }
 
     fn worker_request(
         &self,
+        key: &RuntimeKey,
         mode: &ContainerMode,
         launch: &WorkerLaunch,
         files: &WorkerFiles,
@@ -338,7 +416,7 @@ impl ContainerRunners {
         ];
         mounts.extend(components);
         RunRequest {
-            name: self.worker_name(),
+            name: self.worker_name(key),
             image,
             labels: BTreeMap::from([
                 (MANAGED_LABEL.to_string(), "true".to_string()),
@@ -354,9 +432,9 @@ impl ContainerRunners {
         }
     }
 
-    /// Brings the running worker's copy of the secrets up to date. A
-    /// failure leaves the worker with what it has.
-    fn follow_secrets(&self, files: &WorkerFiles) {
+    /// Brings the running worker's copy of the secrets it may see
+    /// (`visible`) up to date. A failure leaves the worker with what it has.
+    fn follow_secrets(&self, files: &WorkerFiles, visible: Option<&BTreeSet<String>>) {
         let Some(source) = self
             .config
             .container_mode
@@ -365,12 +443,25 @@ impl ContainerRunners {
         else {
             return;
         };
-        match mirror_secrets(source, &files.secrets()) {
+        match copy_secrets(source, files, visible) {
             Ok(unreadable) => warn_unreadable(&unreadable),
             Err(error) => {
                 tracing::warn!(%error, dir = %source.display(), "local backend: cannot copy the automations' secrets");
             }
         }
+    }
+}
+
+/// Makes the copy of the secrets of the worker of `files` those of
+/// `source` that it may see: `visible`, or all of them for `None`.
+fn copy_secrets(
+    source: &Path,
+    files: &WorkerFiles,
+    visible: Option<&BTreeSet<String>>,
+) -> Result<Vec<(String, io::Error)>, narsor_shared::home_files::FileError> {
+    match visible {
+        Some(names) => mirror_listed_secrets(source, &files.secrets(), names),
+        None => mirror_secrets(source, &files.secrets()),
     }
 }
 

@@ -22,9 +22,10 @@ use narsor_engine::orchestration::{ControlPlane, QueueReason};
 use narsor_engine::persistence::ServerStatePaths;
 use narsor_protocol::controller::{
     ActiveRuntime, ActiveRuntimeQuery, CatalogueCommitRequest, CreateTaskRequest, LaunchRequest,
-    RuntimeKind,
+    RuntimeKey, RuntimeKind,
 };
 use narsor_server::api::{start_with_services, ApiHandle, ApiServices};
+use narsor_shared::catalog_paths::runtime_definition_path;
 
 use crate::automation_support::write;
 use crate::environment_support::catalogue_of;
@@ -56,6 +57,23 @@ impl Fixture {
     async fn active(&self) -> ActiveRuntime {
         let query = ActiveRuntimeQuery::default();
         self.controller.active_runtime(&query).await.unwrap()
+    }
+
+    /// What the server answers the controller for the task `task`.
+    async fn active_for(&self, task: &str) -> ActiveRuntime {
+        let query = ActiveRuntimeQuery {
+            task: Some(TaskId::parse(task).unwrap()),
+            ..ActiveRuntimeQuery::default()
+        };
+        self.controller.active_runtime(&query).await.unwrap()
+    }
+
+    /// Gives the catalogue the set `team` with its copy of the workflow
+    /// `wf`, so that a task of `team/wf` is in the set.
+    fn add_team(&self) {
+        let workflow = crate::environment_support::workflow_yaml("wf");
+        write(&self.state, "sets/team/workflows/wf.yaml", &workflow);
+        crate::environment_support::register_set(&self.state, "team");
     }
 
     async fn new() -> Self {
@@ -107,16 +125,25 @@ impl Fixture {
         }
     }
 
-    /// The owner approves the catalogue with the image `record` of `kind`.
+    /// The owner approves the catalogue with the owner's image `record` of
+    /// `kind`.
     async fn approve_image(&self, kind: RuntimeKind, record: &TaskImageRecord) {
-        let definition = format!("runtime/{}.yaml", kind.definition_name());
-        write(&self.state, &definition, "base: debian:trixie-slim\n");
+        self.approve_runtime(kind.into(), record).await;
+    }
+
+    /// The owner approves the catalogue with the image `record` of the
+    /// runtime `key`.
+    async fn approve_runtime(&self, key: RuntimeKey, record: &TaskImageRecord) {
+        let definition = runtime_definition_path(&key);
+        if !self.state.join(&definition).exists() {
+            write(&self.state, &definition, "base: debian:trixie-slim\n");
+        }
         let (mut content, files) = catalogue_of(&self.state);
         let status = self.owner.catalogue_status().await.unwrap();
         if let Some(active) = &status.active {
             content.images = active.content.images.clone();
         }
-        content.images.insert(kind, record.clone());
+        content.images.insert(key, record.clone());
         let request = CatalogueCommitRequest {
             expected: status.active_id().cloned(),
             content,
@@ -136,11 +163,16 @@ impl Fixture {
     }
 
     async fn create(&self, task: &str) {
+        self.create_of(task, "wf").await;
+    }
+
+    /// Creates the task `task` of the workflow `workflow`, as a person does.
+    async fn create_of(&self, task: &str, workflow: &str) {
         self.owner
             .create_control_task(&CreateTaskRequest {
                 task_id: Some(task.to_string()),
                 launch: LaunchRequest {
-                    workflow_id: "wf".to_string(),
+                    workflow_id: workflow.to_string(),
                     workflow_version: 1,
                     inputs: serde_json::json!({}),
                     workspaces: Default::default(),
@@ -287,5 +319,161 @@ async fn a_task_gets_no_secret_of_the_automations_components() {
         secrets,
         [("gitlab-token", "narsor-task-secrets/gitlab-token")]
     );
+    fixture.server.shutdown().await;
+}
+
+/// A record of a runner image whose one component brings the secret
+/// `secret`, and whose reference ends in `tag`.
+fn record_with_secret(tag: &str, secret: &str) -> TaskImageRecord {
+    let mut record = record();
+    record.image = serde_json::from_value(serde_json::json!({
+        "kind": "registry",
+        "reference": format!("ghcr.io/acme/{tag}@{DIGEST}"),
+    }))
+    .unwrap();
+    record.components = serde_json::from_value(serde_json::json!([{
+        "name": format!("tool-{secret}"),
+        "script_hash": DIGEST,
+        "secrets": [{ "name": secret, "env": "TOKEN" }],
+    }]))
+    .unwrap();
+    record
+}
+
+/// A task of the set `team` runs in the set's task image with the secrets
+/// of the set's runtime only, and a task of the owner's workflow in the
+/// owner's image with the owner's secrets only.
+#[tokio::test]
+async fn a_task_runs_in_the_image_and_with_the_secrets_of_its_own_runtime() {
+    use narsor_controller_runtime::environment::assemble;
+
+    let fixture = Fixture::new().await;
+    fixture.add_team();
+    let owner = record_with_secret("owner", "secret-a");
+    let team = record_with_secret("team", "secret-b");
+    fixture.approve_image(RuntimeKind::Runner, &owner).await;
+    let team_key = RuntimeKey::of_set("team", RuntimeKind::Runner);
+    fixture.approve_runtime(team_key, &team).await;
+    fixture.create_of("task-team", "team/wf").await;
+    fixture.create_of("task-owner", "wf").await;
+
+    let mut seen = Vec::new();
+    for task in ["task-team", "task-owner"] {
+        let active = fixture.active_for(task).await;
+        let spec = fixture
+            .service
+            .control_plane()
+            .task(&TaskId::parse(task).unwrap())
+            .unwrap()
+            .launch_spec;
+        let environment = assemble(
+            &spec,
+            &crate::environment_support::kubernetes_environment(),
+            &crate::environment_support::KUBERNETES_CAPABILITY,
+            &active,
+        )
+        .expect("the environment");
+        let secrets: Vec<_> = environment.secrets.iter().map(|s| s.name.clone()).collect();
+        let image = active.image.map(|image| image.record);
+        seen.push((task, active.runtime, image, secrets));
+    }
+
+    assert_eq!(
+        seen,
+        [
+            (
+                "task-team",
+                Some("team".to_string()),
+                Some(team),
+                vec!["secret-b".to_string()]
+            ),
+            (
+                "task-owner",
+                None,
+                Some(owner),
+                vec!["secret-a".to_string()]
+            ),
+        ]
+    );
+    fixture.server.shutdown().await;
+}
+
+/// Admission tests each task against the image of its own runtime: a set
+/// task starts when only its set has a task image, and an owner task waits.
+#[tokio::test]
+async fn a_set_task_starts_when_only_its_set_has_a_task_image() {
+    let fixture = Fixture::new().await;
+    fixture.add_team();
+    let user = ImageUser {
+        uid: 1000,
+        gid: 1000,
+    };
+    fixture.report(ImageCapability::Registry { user }).await;
+    let team_key = RuntimeKey::of_set("team", RuntimeKind::Runner);
+    fixture.approve_runtime(team_key, &record()).await;
+
+    fixture.create_of("task-team", "team/wf").await;
+    fixture.create_of("task-owner", "wf").await;
+
+    assert_eq!(fixture.reason("task-team"), Some(QueueReason::Admitted));
+    assert_eq!(
+        fixture.reason("task-owner"),
+        Some(QueueReason::TaskImageMissing)
+    );
+    fixture.server.shutdown().await;
+}
+
+/// The controller keeps the component copies of every runtime: a question
+/// without a task has the start manifests of the set runtimes too, and one
+/// for a set task has those of its set as the runner's.
+#[tokio::test]
+async fn the_start_of_a_set_runtime_reaches_the_controller() {
+    let fixture = Fixture::new().await;
+    fixture.add_team();
+    let notes = "sets/team/components/notes";
+    write(
+        &fixture.state,
+        &format!("{notes}/component.yaml"),
+        "start: { inline: cp -r . ~ }\n",
+    );
+    write(
+        &fixture.state,
+        &format!("{notes}/files/AGENTS.md"),
+        "rules\n",
+    );
+    let definition = "base: debian:trixie-slim\ncomponents: [notes]\n";
+    write(&fixture.state, "sets/team/runtime/runner.yaml", definition);
+    let mut team = record();
+    team.components = serde_json::from_value(serde_json::json!([{
+        "name": "team/notes",
+        "script_hash": DIGEST,
+    }]))
+    .unwrap();
+    let team_key = RuntimeKey::of_set("team", RuntimeKind::Runner);
+    fixture.approve_runtime(team_key, &team).await;
+    fixture.create_of("task-team", "team/wf").await;
+
+    let components = |manifests: Option<&Vec<_>>| -> Vec<String> {
+        let manifests = manifests.cloned().unwrap_or_default();
+        manifests
+            .into_iter()
+            .map(|m: narsor_protocol::controller::ComponentStartManifest| m.component)
+            .collect()
+    };
+    let without_task = fixture.active().await;
+    let for_task = fixture.active_for("task-team").await;
+
+    let of_team = without_task.set_start.get("team");
+    let of_team = of_team.and_then(|start| start.get(&RuntimeKind::Runner));
+    assert_eq!(components(of_team), ["team/notes"]);
+    assert_eq!(
+        components(without_task.start.get(&RuntimeKind::Runner)),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        components(for_task.start.get(&RuntimeKind::Runner)),
+        ["team/notes"]
+    );
+    assert!(for_task.set_start.is_empty());
     fixture.server.shutdown().await;
 }

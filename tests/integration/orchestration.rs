@@ -7521,3 +7521,29 @@ mod docker_not_answering {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// The runtime a task was created with
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_task_keeps_the_runtime_of_its_set_and_an_older_record_has_the_owners() {
+    let fx = Fixture::new();
+    fx.control
+        .create_task(new_task("in-set").with_runtime(Some("team".to_string())))
+        .expect("create task");
+    fx.create("local");
+    let path = fx.root.paths().orchestration_task_file("local");
+    let written = fs::read_to_string(&path).unwrap();
+
+    let reopened = fx.reopen();
+    assert_eq!(
+        reopened.task(&task("in-set")).unwrap().runtime.as_deref(),
+        Some("team")
+    );
+    assert_eq!(reopened.task(&task("local")).unwrap().runtime, None);
+    assert!(
+        !written.contains("\"runtime\""),
+        "a task of the owner's runtime writes its record as before: {written}"
+    );
+}

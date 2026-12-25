@@ -37,8 +37,19 @@ public port: with `server.internal.bind`, the routes of the worker are only on
 the internal port. A worker that finds no routes stops, and the queue views
 show this reason.
 
-The instance has one worker at most. The controller starts a new one, with a
-new credential:
+The instance has one worker for the owner's `runtime-automation` and one more
+for each catalog set that brings
+[its own automation runtime](../user/catalogue.md#runtimes-of-a-set) with an
+image. A set worker runs the scripts of the automations and queues of that
+set. It sees only the secrets of its runtime and of those automations. Each set
+worker costs one more container or Pod:
+
+| Work mode | Worker of the set `team` |
+| --- | --- |
+| Local, Docker mode | the container `narsor-automation-worker-<controller id>-set-team-w` |
+| Kubernetes | the Pod `narsor-automation-worker-set-team-w` |
+
+The controller starts a new worker of a runtime, with a new credential:
 
 - when an approval changes the image or the secrets of `runtime-automation`;
 - when the active version of the catalogue changes the files or the `start`
@@ -49,14 +60,15 @@ new credential:
 
 Runs that were in progress are recorded as lost, not as failed (see
 [Runs lost with their worker](../user/automations.md#8-states-failures-and-changes)).
-A new image of `runtime-runner` does not touch the worker.
+A new image of `runtime-runner` does not touch the worker. A change of a set's
+automation runtime replaces only the worker of that set.
 
 While scripts wait, no run is due and nothing counts as a failure. The queue
 views show the reason:
 
 | Reason | What to do |
 | --- | --- |
-| `runtime-automation is not published: automation scripts wait. …` | Approve a catalogue with `runtime-automation`: [`narsor-cli catalog approve`](../user/cli.md#catalog). |
+| `runtime-automation is not published: automation scripts wait. …` (for a set: `team/runtime-automation …`) | Approve a catalogue with `runtime-automation`: [`narsor-cli catalog approve`](../user/cli.md#catalog). |
 | `automation scripts wait: the secret 'X' of runtime-automation has no value: …` | Store the value as the text says (see [Secrets](#secrets)). |
 | `runtime-automation cannot be prepared: …` | Correct the cause in the text. For a failed `start` script the text names the component and shows the end of its output: restore the previous version of the catalogue, or correct the script. The worker tries again every minute. |
 | `the automation worker is older than this server and cannot get the secrets of runtime-automation: …` | Update the controller to the version of the server. |

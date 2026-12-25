@@ -15,7 +15,7 @@ use std::fmt;
 use std::path::Path;
 
 use narsor_protocol::controller::{
-    CatalogueProblem, CatalogueProblemItem, RuntimeKind, MAX_CATALOGUE_BYTES,
+    CatalogueProblem, CatalogueProblemItem, RuntimeKey, MAX_CATALOGUE_BYTES,
 };
 use narsor_shared::catalog_paths::{
     CatalogPaths, CATALOG_SETS_FILE, COMPONENTS_DIR, COMPONENT_FILE, REPOSITORIES_DIR, RUNTIME_DIR,
@@ -26,7 +26,7 @@ use narsor_shared::git::{has_login, repository_address};
 use crate::automations::{set_secret_problem, AutomationCatalog};
 use crate::domain::catalog_set::{split_qualified, RegisteredSet, SetItemKind};
 use crate::domain::runtime_catalog::{
-    check_component, check_runtime_file, component_name_problem, old_format_problem, RuntimeError,
+    check_component, check_runtime, component_name_problem, old_format_problem, RuntimeError,
 };
 use crate::domain::{ActionConfig, RepositorySource, WorkflowDefinition};
 use crate::layout::{place_of, CatalogItem, CatalogSource, ItemKind};
@@ -535,18 +535,25 @@ impl Check<'_> {
         }
     }
 
-    /// The two runtimes. One that is not defined is no problem: the instance
-    /// then has no image for it.
+    /// The owner's runtimes and those of the sets, each from its file. One
+    /// that is not defined is no problem: the instance then has no image for
+    /// it, and a set's items use the owner's.
     fn runtimes(&mut self) {
         let paths = CatalogPaths::new(self.root);
-        if let Some(steps) = old_format_problem(&paths.runtime_dir()) {
+        let old_format = old_format_problem(&paths.runtime_dir());
+        if let Some(steps) = &old_format {
             // The walk refused the old file; the steps help more. Without
             // them, each runtime would repeat them.
-            return self.add(RUNTIME_DIR, CatalogSource::Own, steps);
+            self.add(RUNTIME_DIR, CatalogSource::Own, steps);
         }
-        for kind in RuntimeKind::ALL {
-            let file = paths.runtime_file(kind);
-            match check_runtime_file(self.root, kind, &file) {
+        let keys: Vec<RuntimeKey> = self
+            .items_of(ItemKind::Runtime)
+            .iter()
+            .filter_map(|(name, _)| RuntimeKey::from_name(name))
+            .filter(|key| !key.is_owner() || old_format.is_none())
+            .collect();
+        for key in keys {
+            match check_runtime(self.root, &key) {
                 Ok(Ok(_)) | Err(RuntimeError::NotDefined { .. }) => {}
                 Ok(Err(problems)) => {
                     for problem in problems {

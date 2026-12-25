@@ -30,7 +30,7 @@ use narsor_protocol::controller::{
     AckResponse, ActiveRuntime, ActiveRuntimeQuery, CommandAck, CommandsResponse,
     EnvironmentReport, EnvironmentReportResponse, HeartbeatResponse, InstanceId, KeptImages,
     LeaseView, ObserverWorkerCredentialRequest, ObserverWorkerCredentialResponse, ReportRequest,
-    ReportResponse, RunnerCredentialRequest, RunnerCredentialResponse,
+    ReportResponse, RunnerCredentialRequest, RunnerCredentialResponse, RuntimeKey,
 };
 use narsor_protocol::identifier::TaskId;
 use narsor_shared::api_error::ClientError;
@@ -347,20 +347,30 @@ impl<B: ExecutionBackend> ExecutionBackend for Probed<B> {
         self.inner.runs_automation_worker()
     }
 
-    async fn prepare_automation_worker(&self, worker: &WorkerSpec) -> BackendResult<()> {
-        self.inner.prepare_automation_worker(worker).await
+    async fn prepare_automation_worker(
+        &self,
+        key: &RuntimeKey,
+        worker: &WorkerSpec,
+    ) -> BackendResult<()> {
+        self.inner.prepare_automation_worker(key, worker).await
     }
 
-    async fn observe_automation_worker(&self) -> BackendResult<Option<WorkerInstance>> {
-        self.inner.observe_automation_worker().await
+    async fn observe_automation_workers(
+        &self,
+    ) -> BackendResult<BTreeMap<RuntimeKey, WorkerInstance>> {
+        self.inner.observe_automation_workers().await
     }
 
-    async fn create_automation_worker(&self, launch: &WorkerLaunch) -> BackendResult<()> {
-        self.inner.create_automation_worker(launch).await
+    async fn create_automation_worker(
+        &self,
+        key: &RuntimeKey,
+        launch: &WorkerLaunch,
+    ) -> BackendResult<()> {
+        self.inner.create_automation_worker(key, launch).await
     }
 
-    async fn remove_automation_worker(&self) -> BackendResult<Removal> {
-        self.inner.remove_automation_worker().await
+    async fn remove_automation_worker(&self, key: &RuntimeKey) -> BackendResult<Removal> {
+        self.inner.remove_automation_worker(key).await
     }
 
     fn launch_specs(&self) -> Option<crate::launch_specs::LaunchSpecs> {

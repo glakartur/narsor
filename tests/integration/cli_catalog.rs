@@ -161,6 +161,72 @@ async fn an_approval_shows_the_differences_asks_once_and_does_not_fetch() {
 }
 
 #[tokio::test]
+async fn catalog_status_names_a_new_set_image_with_its_set() {
+    let root = TempDir::new();
+    let instance = Instance::start(root.0.join("server")).await;
+    let repository = SetRepository::new(&root.0);
+    let set_runner = "base: debian:trixie-slim\ncomponents: [lint]\n";
+    write(&repository.dir, "runtime/runner.yaml", set_runner);
+    write(
+        &repository.dir,
+        "runtime/automations.yaml",
+        "base: debian:trixie-slim\n",
+    );
+    repository.commit();
+    let a = Computer::at(
+        &root.0,
+        "a",
+        "x",
+        instance.clone(),
+        Some(repository.clone()),
+    );
+    fill_with_set(&a);
+    a.write(
+        "runtime/runtime-automation.yaml",
+        "base: debian:trixie-slim\n",
+    );
+    let first = run(&a.client, "approve --sets", &["y", "y"]).await;
+    assert_eq!(first.exit_code, 0, "{}{}", first.screen, first.message);
+    let before = instance.active().await.content.images;
+    let keys: Vec<String> = before.keys().map(|key| key.wire()).collect();
+    assert_eq!(
+        keys,
+        ["runner", "automation", "team/runner", "team/automation"]
+    );
+
+    a.upstream_has_nothing_new();
+    write(
+        &repository.dir,
+        "runtime/runner.yaml",
+        "base: debian:bookworm-slim\ncomponents: [lint]\n",
+    );
+    repository.commit();
+    run(&a.client, "check", &[]).await;
+    let status = run(&a.client, "status", &[]).await;
+
+    let new_images: Vec<&str> = status
+        .screen
+        .lines()
+        .filter(|line| line.contains("new image for"))
+        .collect();
+    assert_eq!(new_images.len(), 1, "{}", status.screen);
+    assert!(
+        new_images[0].starts_with("  new image for team/runtime-runner: "),
+        "{}",
+        status.screen
+    );
+    let second = run(&a.client, "approve", &["y"]).await;
+    assert_eq!(second.exit_code, 0, "{}{}", second.screen, second.message);
+    let built = a.built_runtimes();
+    assert_eq!(built.last().unwrap(), &["team/runner".parse().unwrap()]);
+    let after = instance.active().await.content.images;
+    for (key, record) in &before {
+        let unchanged = after[key] == *record;
+        assert_eq!(unchanged, key.wire() != "team/runner", "{key}");
+    }
+}
+
+#[tokio::test]
 async fn a_secret_without_a_value_is_named_with_the_place_to_store_it() {
     let root = TempDir::new();
     let instance = Instance::start(root.0.join("server")).await;

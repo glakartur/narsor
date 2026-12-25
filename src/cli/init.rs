@@ -2263,7 +2263,7 @@ mod tests {
                 (RuntimeKind::Runner, &["base-tools", "claude-code"][..]),
                 (RuntimeKind::Automation, &["base-tools"][..]),
             ] {
-                let runtime = load_runtime(&catalog, kind)
+                let runtime = load_runtime(&catalog, &kind.into())
                     .unwrap_or_else(|error| panic!("{case}, {kind}: {error}"));
                 let names: Vec<&str> = runtime
                     .image

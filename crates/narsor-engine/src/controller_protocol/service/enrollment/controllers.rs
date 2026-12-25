@@ -26,8 +26,8 @@ impl ProtocolService {
         let record = {
             let mut gate = self.lock_worker_gate();
             let owns_worker = !matches!(
-                self.credentials.observer_worker_session_controller(),
-                Ok(owner) if owner.as_deref() != Some(controller_id)
+                self.credentials.observer_worker_session_controllers(),
+                Ok(controllers) if !controllers.iter().any(|owner| owner == controller_id)
             );
             let record = self
                 .credentials
@@ -76,7 +76,7 @@ impl ProtocolService {
     /// What it reports is kept with the controller. A change of it re-runs
     /// admission: tasks may now wait for, or no longer wait for, a published
     /// task image or the controller's Docker. The answer names the
-    /// automation worker this controller must keep running.
+    /// automation workers this controller must keep running.
     pub fn heartbeat(
         &self,
         identity: &ControllerIdentity,
@@ -88,6 +88,11 @@ impl ProtocolService {
                 &identity.controller_id,
                 HeartbeatRequest {
                     automation_worker: request.automation_worker.map(stored_worker_report),
+                    set_automation_workers: request
+                        .set_automation_workers
+                        .into_iter()
+                        .map(|(prefix, report)| (prefix, stored_worker_report(report)))
+                        .collect(),
                     ..request
                 },
             )?
@@ -96,12 +101,13 @@ impl ProtocolService {
             self.reschedule();
         }
         let lease = self.control.held_lease(&identity.controller_id)?;
-        let automation_worker = self.wanted_automation_worker(&identity.controller_id);
+        let workers = self.wanted_automation_workers(&identity.controller_id);
         Ok(HeartbeatResponse {
             controller_id: identity.controller_id.clone(),
             server_time: self.control.now(),
             lease: lease.map(lease_view),
-            automation_worker,
+            automation_worker: workers.owner,
+            set_automation_workers: workers.sets,
             catalogue: self
                 .catalogue()
                 .version()

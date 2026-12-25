@@ -113,15 +113,17 @@ struct HookCandidate {
 }
 
 impl ProtocolService {
-    /// Claims the entry script run due the longest, `None` when none is
-    /// due. `records` are the pairs' records as the claim listed them: their
-    /// hook runs in progress keep their task and their pair busy.
+    /// Claims the entry script run due the longest whose automation
+    /// `may_run` accepts, `None` when none is due. `records` are the pairs'
+    /// records as the claim listed them: their hook runs in progress keep
+    /// their task and their pair busy.
     pub(super) fn claim_hook_run(
         &self,
         catalogue: &CatalogueSnapshot,
         catalog: &AutomationCatalogLoad,
         pairs: &BTreeMap<AutomationKey, &Queue>,
         records: &[AutomationRecord],
+        may_run: &dyn Fn(&str) -> bool,
         now: DateTime<Utc>,
     ) -> Result<Option<ClaimedObserverRun>, ObserverError> {
         let live_hooks: Vec<(&AutomationKey, &ActiveRun)> = records
@@ -146,7 +148,8 @@ impl ProtocolService {
             if busy_tasks.contains(&entry.task_id) {
                 continue;
             }
-            if let Some(candidate) = self.hook_candidate(catalog, pairs, &busy_pairs, entry, now) {
+            let candidate = self.hook_candidate(catalog, pairs, &busy_pairs, may_run, entry, now);
+            if let Some(candidate) = candidate {
                 candidates.push(candidate);
             }
         }
@@ -178,6 +181,7 @@ impl ProtocolService {
         catalog: &AutomationCatalogLoad,
         pairs: &BTreeMap<AutomationKey, &Queue>,
         busy_pairs: &HashSet<&AutomationKey>,
+        may_run: &dyn Fn(&str) -> bool,
         entry: QueueEntry,
         now: DateTime<Utc>,
     ) -> Option<HookCandidate> {
@@ -238,7 +242,8 @@ impl ProtocolService {
                 continue;
             }
             let due = script.next_attempt_at().or(since).unwrap_or(now);
-            if due > now || busy_pairs.contains(&key) {
+            // Another worker runs it, or its worker cannot run it now.
+            if due > now || busy_pairs.contains(&key) || !may_run(&key.automation) {
                 continue;
             }
             return Some(HookCandidate {

@@ -14,7 +14,7 @@ use narsor_catalog::sets::{GitSetFetcher, SetFetcher, SetSync};
 use narsor_docker::task_image::definition_hash;
 use narsor_protocol::controller::{
     CatalogueCommitRequest, CatalogueContent, CatalogueFileBytes, CatalogueStatusResponse,
-    CatalogueVersionId, CatalogueVersionRecord, InstanceId, RuntimeKind, CATALOGUE_INVALID_CODE,
+    CatalogueVersionId, CatalogueVersionRecord, InstanceId, RuntimeKey, CATALOGUE_INVALID_CODE,
     CATALOGUE_TOO_LARGE_CODE,
 };
 use narsor_shared::config::Resolved;
@@ -362,7 +362,7 @@ impl CatalogueClient {
             let images = images.into_iter().flatten();
             Ok(images
                 .filter(|(_, record)| engine.is_gone(record, &cancel))
-                .map(|(kind, _)| kind)
+                .map(|(key, _)| key)
                 .collect())
         })
         .await?;
@@ -463,7 +463,7 @@ impl CatalogueClient {
         &self,
         seen: &ProposalId,
         selection: &Selection,
-        runtimes: &[RuntimeKind],
+        runtimes: &[RuntimeKey],
     ) -> Result<(), Error> {
         let situation = self.present().await?;
         let (seen, selection) = (seen.clone(), selection.clone());
@@ -473,7 +473,7 @@ impl CatalogueClient {
             if draft.proposal.id != seen {
                 return Err(Error::Changed);
             }
-            let key_in = |state: &InstanceState, runtime: &RuntimeKind| {
+            let key_in = |state: &InstanceState, runtime: &RuntimeKey| {
                 let found = state.upstream.get(runtime)?;
                 Some(upstream_key(&found.changes))
             };
@@ -488,7 +488,7 @@ impl CatalogueClient {
                 }
                 for runtime in &runtimes {
                     if let Some(key) = key_in(state, runtime) {
-                        state.skipped.insert(*runtime, key);
+                        state.skipped.insert(runtime.clone(), key);
                     }
                 }
             })?;
@@ -1008,11 +1008,11 @@ fn read_upstream(
     engine: &dyn ImageEngine,
     cancel: CancelToken,
     problems: &mut Vec<String>,
-) -> Result<BTreeMap<RuntimeKind, UpstreamState>, Error> {
+) -> Result<BTreeMap<RuntimeKey, UpstreamState>, Error> {
     let (Some(folder), Some(target)) = (&situation.folder, &situation.status.target) else {
         return Ok(BTreeMap::new());
     };
-    let without_upstream = Selection::without(RuntimeKind::ALL.map(Choice::Upstream));
+    let without_upstream = Selection::without_upstream();
     let draft = draft(situation, folder, &without_upstream)?;
     if draft.kept.is_empty() || !draft.proposal.problems.is_empty() {
         return Ok(BTreeMap::new());
@@ -1047,8 +1047,8 @@ fn read_upstream(
         .kept
         .iter()
         .map(|work| {
-            let kind = work.definition.kind;
-            let mut upstream = found.remove(&kind).unwrap_or_default();
+            let key = work.definition.key.clone();
+            let mut upstream = found.remove(&key).unwrap_or_default();
             let components = &work.definition.image.components;
             upstream.unread.extend(
                 components
@@ -1069,7 +1069,7 @@ fn read_upstream(
                 changes: upstream.changes,
                 unread: upstream.unread,
             };
-            (kind, state)
+            (key, state)
         })
         .collect())
 }
@@ -1208,9 +1208,9 @@ fn unsent_facts(
     let staged = situation.store.stage(files)?;
     let facts = Facts::read(&staged.dir, files);
     let images = &unsent.request.content.images;
-    let cannot_run = facts.runtimes.iter().any(|(kind, definition)| {
+    let cannot_run = facts.runtimes.iter().any(|(key, definition)| {
         matches!(
-            need(definition, images.get(kind), target),
+            need(definition, images.get(key), target),
             Some(ImageNeed::Build(_))
         )
     });
@@ -1421,20 +1421,14 @@ impl Approval {
             Err(_) => return Err(failed("the image build stopped unexpectedly", false)),
         };
         for RuntimeWork { definition, .. } in &builds {
-            let kind = definition.kind;
-            let Some(record) = built.images.get(&kind) else {
-                return Err(failed(
-                    format!("the build made no image for {}", kind.definition_name()),
-                    false,
-                ));
+            let key = &definition.key;
+            let Some(record) = built.images.get(key) else {
+                return Err(failed(format!("the build made no image for {key}"), false));
             };
             if let Some(problem) = record_problem(definition, record, target) {
-                return Err(failed(
-                    format!("{}: {problem}", kind.definition_name()),
-                    false,
-                ));
+                return Err(failed(format!("{key}: {problem}"), false));
             }
-            content.images.insert(kind, record.clone());
+            content.images.insert(key.clone(), record.clone());
         }
         if let Some(prefix) = built.registry_prefix {
             let store = &self.situation.store;
