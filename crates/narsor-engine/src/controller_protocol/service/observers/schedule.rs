@@ -859,13 +859,25 @@ impl ProtocolService {
     }
 
     /// Not found when the run `run_id` is not a run of the worker of
-    /// `scope`.
+    /// `scope`: the runtime that claimed a run in progress decides
+    /// ([`WorkerScope::owns`]), and the active catalogue for a run that is
+    /// not in progress.
     pub(super) fn refuse_other_runtime(
         &self,
         scope: &WorkerScope,
         run_id: &RunId,
     ) -> ProtocolResult<()> {
-        if scope.takes(&self.catalogue(), &run_id.key.automation) {
+        let catalogue = self.catalogue();
+        let automation = &run_id.key.automation;
+        let record = self.observers.load(&run_id.key)?;
+        let owned = match record
+            .as_ref()
+            .and_then(|record| record.run_in_progress(run_id.sequence))
+        {
+            Some(active) => scope.owns(&catalogue, automation, active),
+            None => scope.takes(&catalogue, automation),
+        };
+        if owned {
             Ok(())
         } else {
             Err(ProtocolError::NotFound)
@@ -989,10 +1001,11 @@ impl ProtocolService {
         let catalog = self.automation_catalog(&catalogue);
         let now = self.control.now();
         for seen in records {
-            if !scope.takes(&catalogue, &seen.key.automation) {
-                continue;
-            }
-            let active_runs: Vec<_> = seen.runs_in_progress().cloned().collect();
+            let active_runs: Vec<_> = seen
+                .runs_in_progress()
+                .filter(|active| scope.owns(&catalogue, &seen.key.automation, active))
+                .cloned()
+                .collect();
             if active_runs.is_empty() {
                 continue;
             }
@@ -1402,6 +1415,7 @@ impl ProtocolService {
             token_digest: token.digest(),
             entry: run_entry,
             exit_generation: None,
+            runtime: Some(catalogue.automation_runtime_of(&key.automation)),
         };
         let claimed = ClaimedObserverRun {
             run_id,

@@ -56,6 +56,7 @@ use crate::controller_protocol::credentials::{BearerToken, ControllerRecord};
 use crate::controller_protocol::error::{ProtocolError, ProtocolResult};
 use crate::controller_protocol::service::ProtocolService;
 use crate::domain::is_reference_name;
+use crate::observers::ActiveRun;
 
 /// Why the scripts of the automation runtime `key` wait before its first
 /// publication.
@@ -188,6 +189,18 @@ impl WorkerScope {
         match self {
             Self::Every => true,
             Self::Runtime(key) => catalogue.automation_runtime_of(automation) == *key,
+        }
+    }
+
+    /// Whether `run`, a run of `automation` in progress, is this worker's
+    /// to report and to lose: the runtime that claimed it decides, not the
+    /// one `catalogue` gives the automation now. A run from before that was
+    /// recorded falls back to [`Self::takes`].
+    pub fn owns(&self, catalogue: &CatalogueSnapshot, automation: &str, run: &ActiveRun) -> bool {
+        match (self, &run.runtime) {
+            (Self::Every, _) => true,
+            (Self::Runtime(key), Some(claimed)) => claimed == key,
+            (Self::Runtime(_), None) => self.takes(catalogue, automation),
         }
     }
 }

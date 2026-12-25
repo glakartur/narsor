@@ -431,6 +431,7 @@ mod tests {
                 token_digest: "sha256:1".into(),
                 entry: None,
                 exit_generation: None,
+                runtime: None,
             })
         });
         let next = record(&|r| r.next_run_at = Some(now + Duration::minutes(20)));

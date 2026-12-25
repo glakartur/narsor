@@ -1591,3 +1591,43 @@ fn a_set_without_an_automation_runtime_runs_its_scripts_in_the_owners_worker() {
         ["plain/nightly plain/sweep check"]
     );
 }
+
+/// An activation gives a set its own automation runtime while the owner's
+/// worker runs a script of that set: the run stays the owner worker's to
+/// report, and the set's new worker neither loses it nor reports it.
+#[test]
+fn a_run_stays_with_its_worker_when_an_activation_moves_its_automation() {
+    use crate::controller_protocol::service::automation_worker::WorkerScope;
+    let fx = Fixture::new();
+    set_automation(&fx, "team", "triage", "team-token");
+    set_queue(&fx, "team", "inbox", "triage");
+    let controller = fx.worker_controller();
+    let owner_worker = worker_credential(&fx, &controller, "worker-owner").unwrap();
+    fx.service.observer_pass();
+    let ready = ObserverClaimRequest::default();
+    let run = fx
+        .service
+        .claim_observer_run_as(&owner_worker, Some(&ready))
+        .unwrap()
+        .expect("the owner's worker runs the set's script");
+
+    fx.publish_runtime(set_runtime("team"), json!([]));
+    set_worker_credential(&fx, &controller, "team");
+    let report = || exited(0, r#"{"state": {}}"#);
+    let by_team = fx.service.finish_observer_run_as(
+        &WorkerScope::Runtime(set_runtime("team")),
+        &run.run_id,
+        report(),
+    );
+    let by_owner = fx.service.finish_observer_run_as(
+        &WorkerScope::Runtime(RuntimeKey::owner(RuntimeKind::Automation)),
+        &run.run_id,
+        report(),
+    );
+
+    assert!(
+        matches!(by_team, Err(ProtocolError::NotFound)),
+        "{by_team:?}"
+    );
+    assert_eq!(by_owner.unwrap().status, RunStatus::Succeeded);
+}
