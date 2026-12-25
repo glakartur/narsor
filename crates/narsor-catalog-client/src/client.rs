@@ -14,8 +14,8 @@ use narsor_catalog::sets::{GitSetFetcher, SetFetcher, SetSync};
 use narsor_docker::task_image::definition_hash;
 use narsor_protocol::controller::{
     CatalogueCommitRequest, CatalogueContent, CatalogueFileBytes, CatalogueStatusResponse,
-    CatalogueVersionId, CatalogueVersionRecord, InstanceId, RuntimeKind, CATALOGUE_INVALID_CODE,
-    CATALOGUE_TOO_LARGE_CODE,
+    CatalogueVersionId, CatalogueVersionRecord, InstanceId, RuntimeKey, RuntimeKind,
+    CATALOGUE_INVALID_CODE, CATALOGUE_TOO_LARGE_CODE,
 };
 use narsor_shared::config::Resolved;
 use narsor_shared::private_files::PrivateFileLock;
@@ -362,7 +362,8 @@ impl CatalogueClient {
             let images = images.into_iter().flatten();
             Ok(images
                 .filter(|(_, record)| engine.is_gone(record, &cancel))
-                .map(|(kind, _)| kind)
+                .filter(|(key, _)| key.is_owner())
+                .map(|(key, _)| key.kind())
                 .collect())
         })
         .await?;
@@ -1210,7 +1211,7 @@ fn unsent_facts(
     let images = &unsent.request.content.images;
     let cannot_run = facts.runtimes.iter().any(|(kind, definition)| {
         matches!(
-            need(definition, images.get(kind), target),
+            need(definition, images.get(&RuntimeKey::owner(*kind)), target),
             Some(ImageNeed::Build(_))
         )
     });
@@ -1434,7 +1435,9 @@ impl Approval {
                     false,
                 ));
             }
-            content.images.insert(kind, record.clone());
+            content
+                .images
+                .insert(RuntimeKey::owner(kind), record.clone());
         }
         if let Some(prefix) = built.registry_prefix {
             let store = &self.situation.store;

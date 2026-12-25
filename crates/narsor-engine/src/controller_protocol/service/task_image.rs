@@ -59,6 +59,7 @@ impl ProtocolService {
             // After the snapshot: what an activation meanwhile adds is kept
             // too.
             kept_images: self.launch.kept_images(),
+            ..ActiveRuntime::default()
         })
     }
 
@@ -327,6 +328,7 @@ mod tests {
                         image_capability: reporter.capability,
                         docker_answers: reporter.docker_answers,
                         automation_worker: None,
+                        ..HeartbeatRequest::default()
                     },
                 )
                 .unwrap();

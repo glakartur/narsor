@@ -900,6 +900,7 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
     ) -> Result<Result<ActiveStart, String>, Interrupt> {
         let query = ActiveRuntimeQuery {
             profile: profile.map(str::to_string),
+            ..ActiveRuntimeQuery::default()
         };
         for _ in 0..MAX_ANSWERS {
             let runtime = match self.call(self.link.active_runtime(&query)).await? {
@@ -2651,6 +2652,7 @@ mod tests {
             self.heartbeats.lock().unwrap().push(report.clone());
             Ok(HeartbeatResponse {
                 automation_worker: self.wanted_worker.lock().unwrap().clone(),
+                set_automation_workers: Default::default(),
                 catalogue: self.active.lock().unwrap().version.clone(),
                 controller_id: "c".into(),
                 server_time: Utc::now(),

@@ -116,7 +116,7 @@ impl Fixture {
         if let Some(active) = &status.active {
             content.images = active.content.images.clone();
         }
-        content.images.insert(kind, record.clone());
+        content.images.insert(kind.into(), record.clone());
         let request = CatalogueCommitRequest {
             expected: status.active_id().cloned(),
             content,

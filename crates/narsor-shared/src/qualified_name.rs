@@ -3,33 +3,14 @@
 //!
 //! Shared by the model (which checks names in definitions), the server
 //! (which resolves set items) and the API client (which encodes a
-//! qualified name as one path segment).
+//! qualified name as one path segment). The prefix rule itself lives in
+//! `narsor_protocol::identifier`, so the wire key of a set runtime checks
+//! it too.
 
-/// Longest set prefix.
-pub const MAX_SET_PREFIX_LEN: usize = 32;
+pub use narsor_protocol::identifier::{set_prefix_problem, MAX_SET_PREFIX_LEN};
 
 /// The separator of a qualified name `<prefix>/<name>`.
 pub const QUALIFIED_SEPARATOR: char = '/';
-
-/// Why `value` is not a valid set prefix, if it is not:
-/// 1–[`MAX_SET_PREFIX_LEN`] characters of `[a-z0-9-]`, starting with a
-/// letter or a digit.
-pub fn set_prefix_problem(value: &str) -> Option<String> {
-    let valid = value.len() <= MAX_SET_PREFIX_LEN
-        && value
-            .bytes()
-            .next()
-            .is_some_and(|first| first.is_ascii_lowercase() || first.is_ascii_digit())
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-');
-    (!valid).then(|| {
-        format!(
-            "'{value}' is not valid: use 1-{MAX_SET_PREFIX_LEN} characters of [a-z0-9-], \
-             starting with a letter or a digit"
-        )
-    })
-}
 
 /// The prefix and the plain name of a qualified name `<prefix>/<name>`:
 /// exactly one `/`, with both parts non-empty. `None` for a plain name or

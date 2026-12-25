@@ -12,8 +12,8 @@ use narsor_catalog::validate::{validate, ValidationProblem};
 use narsor_engine::automations::AutomationCatalog;
 use narsor_engine::controller_protocol::image_problems;
 use narsor_engine::persistence::PersistenceError;
-use narsor_protocol::controller::{CatalogueContent, CatalogueFile, RuntimeKind};
-use narsor_shared::catalog_paths::{RUNTIME_DIR, SETS_DIR};
+use narsor_protocol::controller::{CatalogueContent, CatalogueFile};
+use narsor_shared::catalog_paths::{runtime_definition_path, SETS_DIR};
 
 use super::store::CatalogueError;
 use super::{DIR_MODE, EXECUTABLE_MODE, FILES_DIR, FILE_MODE};
@@ -194,15 +194,15 @@ fn difference(
 /// Why an image of `content` cannot be the one of its runtime.
 fn problems_of_images(files: &Path, content: &CatalogueContent) -> Vec<ValidationProblem> {
     let mut problems = Vec::new();
-    for (kind, record) in &content.images {
-        let file = definition_file(*kind);
+    for (key, record) in &content.images {
+        let file = runtime_definition_path(key);
         if !content.files.contains_key(&file) {
             problems.push(ValidationProblem::of_file(
                 &file,
-                format!("{} has an image but no definition", kind.definition_name()),
+                format!("{key} has an image but no definition"),
             ));
         }
-        let of_record = image_problems(*kind, record, || {
+        let of_record = image_problems(key.kind(), record, || {
             AutomationCatalog::new(files).fetch_secrets()
         });
         problems.extend(of_record.into_iter().map(|reason| {
@@ -210,9 +210,4 @@ fn problems_of_images(files: &Path, content: &CatalogueContent) -> Vec<Validatio
         }));
     }
     problems
-}
-
-/// The definition of the runtime `kind`, relative to the catalogue.
-fn definition_file(kind: RuntimeKind) -> String {
-    format!("{RUNTIME_DIR}/{}.yaml", kind.definition_name())
 }

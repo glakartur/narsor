@@ -214,9 +214,12 @@ async fn only_a_runtime_whose_definition_changed_gets_a_new_image() {
     owner.is_approved().await;
     assert_eq!(docker_fake.builds().len(), 3);
     let images = instance.active().await.content.images;
-    assert_eq!(images[&RuntimeKind::Runner], both[&RuntimeKind::Runner]);
-    let new = &images[&RuntimeKind::Automation].image;
-    assert_ne!(new, &both[&RuntimeKind::Automation].image);
+    assert_eq!(
+        images[&RuntimeKind::Runner.into()],
+        both[&RuntimeKind::Runner.into()]
+    );
+    let new = &images[&RuntimeKind::Automation.into()].image;
+    assert_ne!(new, &both[&RuntimeKind::Automation.into()].image);
 
     // A build that fails sends nothing and leaves nothing.
     let before = instance.active().await;
@@ -244,7 +247,7 @@ async fn an_approved_image_that_was_deleted_is_built_again() {
     instance.set_target(Some(docker()));
     owner.is_approved().await;
     let images = instance.active().await.content.images;
-    let runner = images[&RuntimeKind::Runner].image.as_str().unwrap();
+    let runner = images[&RuntimeKind::Runner.into()].image.as_str().unwrap();
     let has_changes = || async { owner.overview().await.proposal.unwrap().has_changes };
     assert!(!has_changes().await);
 
@@ -359,7 +362,7 @@ async fn an_image_for_another_computer_is_pushed_where_the_owner_says() {
         owner.is_approved().await;
         let images = instance.active().await.content.images;
         assert_eq!(
-            prefix(&images[&RuntimeKind::Runner].image),
+            prefix(&images[&RuntimeKind::Runner.into()].image),
             "registry.example/team/narsor-task-image"
         );
     }
@@ -388,7 +391,7 @@ async fn a_runtime_without_components_is_its_base_image_and_needs_no_build_or_re
     let images = instance.active().await.content.images;
     let reference = format!("debian@{digest}");
     assert_eq!(
-        images[&RuntimeKind::Runner].image,
+        images[&RuntimeKind::Runner.into()].image,
         TaskImageReference::Registry { reference }
     );
 }

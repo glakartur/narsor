@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use narsor_protocol::controller::RuntimeKind;
+use narsor_protocol::controller::{RuntimeKey, RuntimeKind};
 
 use crate::qualified_name::split_qualified;
 
@@ -41,6 +41,36 @@ pub const COMPONENTS_DIR: &str = "components";
 
 /// The definition of a component, inside its own directory.
 pub const COMPONENT_FILE: &str = "component.yaml";
+
+/// The runtime file of `kind` that a catalog set may bring, inside the
+/// [`RUNTIME_DIR`] of the set: `runner.yaml` or `automations.yaml`.
+pub fn set_runtime_file_name(kind: RuntimeKind) -> &'static str {
+    match kind {
+        RuntimeKind::Runner => "runner.yaml",
+        RuntimeKind::Automation => "automations.yaml",
+    }
+}
+
+/// The kind of the runtime that the file `name` inside the [`RUNTIME_DIR`]
+/// of a catalog set defines; `None` for any other file.
+pub fn set_runtime_kind(name: &str) -> Option<RuntimeKind> {
+    RuntimeKind::ALL
+        .into_iter()
+        .find(|kind| set_runtime_file_name(*kind) == name)
+}
+
+/// The definition file of the runtime `key`, relative to the catalogue:
+/// `runtime/runtime-runner.yaml` for the owner's, `sets/team/runtime/runner.yaml`
+/// for a set's.
+pub fn runtime_definition_path(key: &RuntimeKey) -> String {
+    match key.set() {
+        None => format!("{RUNTIME_DIR}/{}.yaml", key.kind().definition_name()),
+        Some(prefix) => format!(
+            "{SETS_DIR}/{prefix}/{RUNTIME_DIR}/{}",
+            set_runtime_file_name(key.kind())
+        ),
+    }
+}
 
 /// Directory holding the local copies of the shared catalog sets (one
 /// entry per registered prefix), under the catalogue root.

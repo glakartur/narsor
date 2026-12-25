@@ -252,7 +252,7 @@ pub fn catalogue_of(root: &Path) -> (CatalogueContent, BTreeMap<String, Catalogu
     }
     for kind in [RuntimeKind::Runner, RuntimeKind::Automation] {
         if let Some(record) = record_of(root, kind) {
-            content.images.insert(kind, record);
+            content.images.insert(kind.into(), record);
         }
     }
     (content, files)

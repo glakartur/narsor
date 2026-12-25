@@ -1008,7 +1008,7 @@ async fn the_controller_decides_whether_images_are_needed() {
     a.approve_all().await;
     assert_eq!(a.builds(), 1);
     let images = instance.active().await.content.images;
-    assert!(images.contains_key(&RuntimeKind::Runner));
+    assert!(images.contains_key(&RuntimeKind::Runner.into()));
     let output = a.client.job().unwrap().output;
     assert_eq!(output[0].as_str(), "<U+001B>[1mStep 1<U+001B>[0m");
 

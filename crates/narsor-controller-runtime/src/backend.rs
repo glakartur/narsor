@@ -615,6 +615,7 @@ pub trait ExecutionBackend: Send + Sync + 'static {
             automation_worker: self
                 .runs_automation_worker()
                 .then(AutomationWorkerReport::default),
+            ..HeartbeatRequest::default()
         }
     }
 

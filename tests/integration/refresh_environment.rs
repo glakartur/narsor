@@ -167,6 +167,7 @@ impl Fixture {
             .service
             .active_runtime(&ActiveRuntimeQuery {
                 profile: Some(requested_profile(&spec).to_string()),
+                ..ActiveRuntimeQuery::default()
             })
             .expect("the active catalogue");
         let environment =

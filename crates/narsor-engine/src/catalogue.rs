@@ -21,7 +21,7 @@ use narsor_catalog::profiles::{CatalogReadError, CatalogReader};
 use narsor_catalog::worker_definition::{start_manifest, worker_definition};
 use narsor_protocol::controller::{
     AutomationWorkerComponent, CatalogueManifest, CatalogueVersionId, ComponentStartManifest,
-    KeptImages, PublishedTaskImage, RuntimeKind,
+    KeptImages, PublishedTaskImage, RuntimeKey, RuntimeKind,
 };
 
 use crate::automations::{
@@ -112,7 +112,7 @@ impl CatalogueVersion {
     /// The image record of `kind`. Its generation is the number of the
     /// version: the two runtimes have no generations of their own.
     pub fn image(&self, kind: RuntimeKind) -> Option<PublishedTaskImage> {
-        let record = self.manifest.content.images.get(&kind)?;
+        let record = self.manifest.content.images.get(&RuntimeKey::owner(kind))?;
         Some(PublishedTaskImage {
             generation: self.manifest.number,
             published_at: self.manifest.activated_at,
@@ -188,7 +188,7 @@ impl CatalogueSnapshot {
             return Ok(None);
         };
         let images = &version.manifest.content.images;
-        let Some(record) = images.get(&RuntimeKind::Automation) else {
+        let Some(record) = images.get(&RuntimeKey::owner(RuntimeKind::Automation)) else {
             return Ok(None);
         };
         if let Some(known) = version.automation_worker.get() {

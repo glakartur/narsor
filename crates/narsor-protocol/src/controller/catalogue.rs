@@ -25,7 +25,7 @@ use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use super::{ImageCapability, RuntimeKind, TaskImageRecord};
+use super::{ImageCapability, RuntimeKey, TaskImageRecord};
 
 /// The only format of [`CatalogueManifest`] this build reads and writes.
 pub const CATALOGUE_MANIFEST_FORMAT: u32 = 1;
@@ -87,9 +87,10 @@ pub struct CatalogueContent {
     pub files: BTreeMap<String, CatalogueFile>,
     /// The origin of each set copy, by prefix.
     pub sets: BTreeMap<String, CatalogueSetOrigin>,
-    /// The image of each runtime. A runtime has none when the catalogue does
-    /// not define it, or when the controller runs no images.
-    pub images: BTreeMap<RuntimeKind, TaskImageRecord>,
+    /// The image of each runtime: the owner's and those of the catalog
+    /// sets. A runtime has none when the catalogue does not define it, or
+    /// when the controller runs no images.
+    pub images: BTreeMap<RuntimeKey, TaskImageRecord>,
 }
 
 /// A version by its number and the digest of its manifest. The number alone
@@ -372,4 +373,52 @@ pub struct CatalogueProblemItem {
     pub kind: String,
     /// The name, `<prefix>/<name>` for an item of a set.
     pub name: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::controller::RuntimeKind;
+
+    const DIGEST: &str = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    fn record(image: &str) -> String {
+        format!(
+            r#"{{"version":1,"image":{{"kind":"registry","reference":"ghcr.io/acme/{image}@{DIGEST}"}},"user":"1000:1000","base":{{"reference":"debian:trixie-slim"}},"definition_hash":"{hash}"}}"#,
+            hash = "ab".repeat(32)
+        )
+    }
+
+    /// The digest of a stored version is taken over these bytes: a manifest
+    /// of the previous version must read and write back unchanged.
+    #[test]
+    fn a_manifest_of_two_owner_images_serializes_as_before() {
+        let written = format!(
+            r#"{{"files":{{}},"sets":{{}},"images":{{"runner":{},"automation":{}}}}}"#,
+            record("task"),
+            record("automation")
+        );
+        let content: CatalogueContent = serde_json::from_str(&written).unwrap();
+        assert_eq!(serde_json::to_string(&content).unwrap(), written);
+    }
+
+    #[test]
+    fn owner_images_come_before_set_images_in_the_written_map() {
+        let record: TaskImageRecord = serde_json::from_str(&record("task")).unwrap();
+        let content = CatalogueContent {
+            images: [
+                RuntimeKey::of_set("team", RuntimeKind::Runner),
+                RuntimeKey::owner(RuntimeKind::Automation),
+                RuntimeKey::owner(RuntimeKind::Runner),
+            ]
+            .into_iter()
+            .map(|key| (key, record.clone()))
+            .collect(),
+            ..CatalogueContent::default()
+        };
+        let text = serde_json::to_string(&content).unwrap();
+        let at = |key: &str| text.find(&format!("\"{key}\":{{")).unwrap();
+        assert!(at("runner") < at("automation"), "{text}");
+        assert!(at("automation") < at("team/runner"), "{text}");
+    }
 }

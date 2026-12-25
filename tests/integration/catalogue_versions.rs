@@ -149,7 +149,7 @@ fn content(version: u32) -> CatalogueContent {
                 (path.to_string(), file)
             })
             .collect(),
-        images: [(RuntimeKind::Runner, image(version))].into(),
+        images: [(RuntimeKind::Runner.into(), image(version))].into(),
         ..CatalogueContent::default()
     }
 }
@@ -457,14 +457,16 @@ fn a_refused_commit_leaves_the_active_version() {
         ),
         (
             |content| {
-                content.images.insert(RuntimeKind::Automation, image(3));
+                content
+                    .images
+                    .insert(RuntimeKind::Automation.into(), image(3));
             },
             "no definition",
         ),
         (
             |content| {
                 let tool = format!("registry.test/gh@sha256:{:064}", 1);
-                let runner = content.images.get_mut(&RuntimeKind::Runner).unwrap();
+                let runner = content.images.get_mut(&RuntimeKind::Runner.into()).unwrap();
                 runner.tools.insert("gh".into(), tool);
             },
             "the image record: tools",
@@ -927,7 +929,7 @@ fn approve_files(
         };
         content.files.insert(path.to_string(), file);
     }
-    content.images.insert(kind, record);
+    content.images.insert(kind.into(), record);
     let active = store.status().active_id().cloned();
     let verified = staged.verify(content).unwrap();
     store.commit(active.as_ref(), verified).unwrap();
@@ -1099,6 +1101,7 @@ async fn a_controller_gets_the_profile_image_and_component_files_of_the_active_v
     );
     let query = ActiveRuntimeQuery {
         profile: Some("default".into()),
+        ..ActiveRuntimeQuery::default()
     };
     let mut answers = Vec::new();
 

@@ -102,6 +102,7 @@ impl ProtocolService {
             server_time: self.control.now(),
             lease: lease.map(lease_view),
             automation_worker,
+            set_automation_workers: Default::default(),
             catalogue: self
                 .catalogue()
                 .version()

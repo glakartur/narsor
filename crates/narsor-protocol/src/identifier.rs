@@ -38,6 +38,29 @@ fn validate_identifier(kind: &'static str, value: &str) -> Result<(), InvalidIde
     }
 }
 
+/// Longest set prefix.
+pub const MAX_SET_PREFIX_LEN: usize = 32;
+
+/// Why `value` is not a valid prefix of a catalog set, if it is not:
+/// 1–[`MAX_SET_PREFIX_LEN`] characters of `[a-z0-9-]`, starting with a
+/// letter or a digit.
+pub fn set_prefix_problem(value: &str) -> Option<String> {
+    let valid = value.len() <= MAX_SET_PREFIX_LEN
+        && value
+            .bytes()
+            .next()
+            .is_some_and(|first| first.is_ascii_lowercase() || first.is_ascii_digit())
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-');
+    (!valid).then(|| {
+        format!(
+            "'{value}' is not valid: use 1-{MAX_SET_PREFIX_LEN} characters of [a-z0-9-], \
+             starting with a letter or a digit"
+        )
+    })
+}
+
 macro_rules! identifier {
     ($(#[$meta:meta])* $name:ident, $kind:literal) => {
         $(#[$meta])*

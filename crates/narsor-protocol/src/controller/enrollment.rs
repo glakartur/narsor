@@ -67,6 +67,10 @@ pub struct HeartbeatRequest {
     /// older than the report.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub automation_worker: Option<AutomationWorkerReport>,
+    /// The same report for the automation worker of each catalog set that
+    /// brings its own automation runtime, by set prefix.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub set_automation_workers: BTreeMap<String, AutomationWorkerReport>,
 }
 
 /// What a controller that can run the automation worker says of it.
@@ -141,12 +145,18 @@ pub struct ComponentStartManifest {
 /// version has any more: the controller asks for a new [`ActiveRuntime`].
 pub const COMPONENT_FILE_GONE_CODE: &str = "component_file_gone";
 
-/// `GET /controller/v1/runtime`: which profile the answer must have.
+/// `GET /controller/v1/runtime`: which profile and which task the answer
+/// is for.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActiveRuntimeQuery {
     /// The id of the profile; `None` for an answer without one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
+    /// The task whose runner runtime the answer must have: the image and
+    /// the runner's start manifests are of the runtime chosen for it.
+    /// `None` (also from an older controller): the owner's runner runtime.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<TaskId>,
 }
 
 /// `GET /controller/v1/runtime`: what a controller starts tasks from, all of
@@ -160,10 +170,14 @@ pub struct ActiveRuntime {
     /// the catalogue does not define it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
-    /// The published image of the runner; `None` before the first
-    /// publication.
+    /// The published image of the runner runtime of the task that was
+    /// asked for, else the owner's; `None` when that runtime has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<PublishedTaskImage>,
+    /// The catalog set whose runner runtime `image` and the runner's
+    /// `start` are of; `None` for the owner's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<String>,
     /// What the components of each runtime bring to the start of a
     /// container, in the order their `start` scripts run. Each file and
     /// script is read by its hash from
@@ -171,6 +185,11 @@ pub struct ActiveRuntime {
     /// approval.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub start: BTreeMap<RuntimeKind, Vec<ComponentStartManifest>>,
+    /// The same for the runtimes of each catalog set that brings its own, by
+    /// set prefix. Only in an answer without a task: a controller keeps the
+    /// copies of every runtime's components.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub set_start: BTreeMap<String, BTreeMap<RuntimeKind, Vec<ComponentStartManifest>>>,
     /// The images that the server can still name to a controller. `None`
     /// when it cannot tell: then no image may be removed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -217,6 +236,11 @@ pub struct HeartbeatResponse {
     /// (also from an older server) when it must run none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub automation_worker: Option<WantedAutomationWorker>,
+    /// The automation worker of each catalog set that brings its own
+    /// automation runtime with an image, by set prefix. Empty from an older
+    /// server.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub set_automation_workers: BTreeMap<String, WantedAutomationWorker>,
     /// The active catalogue version; `None` before the first approval. When
     /// it changes, the controller reads the [`ActiveRuntime`] again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -286,6 +310,7 @@ mod tests {
         HeartbeatRequest {
             docker_answers: None,
             automation_worker: None,
+            set_automation_workers: BTreeMap::new(),
             image_capability: Some(ImageCapability::Docker {
                 daemon_id: daemon_id.to_string(),
                 user: ImageUser {
@@ -307,6 +332,42 @@ mod tests {
             assert!(docker(invalid).problem().is_some(), "{invalid:?}");
         }
         assert_eq!(HeartbeatRequest::default().problem(), None);
+    }
+
+    /// A controller or a server of the previous version neither sends nor
+    /// reads the fields of set runtimes: their messages read as before and
+    /// are written without them.
+    #[test]
+    fn a_runtime_query_and_answer_without_the_new_fields_read_as_before() {
+        let query: ActiveRuntimeQuery =
+            serde_json::from_value(serde_json::json!({ "profile": "default" })).unwrap();
+        assert_eq!(query.task, None);
+        assert_eq!(
+            serde_json::to_value(&query).unwrap(),
+            serde_json::json!({ "profile": "default" })
+        );
+
+        let answer: ActiveRuntime =
+            serde_json::from_value(serde_json::json!({ "profile": "text" })).unwrap();
+        assert_eq!(answer.runtime, None);
+        assert!(answer.set_start.is_empty());
+        assert_eq!(
+            serde_json::to_value(&answer).unwrap(),
+            serde_json::json!({ "profile": "text" })
+        );
+
+        let old = serde_json::json!({
+            "controller_id": "c1",
+            "server_time": "2026-12-25T10:00:00Z",
+            "lease": null,
+        });
+        let heartbeat: HeartbeatResponse = serde_json::from_value(old.clone()).unwrap();
+        assert!(heartbeat.set_automation_workers.is_empty());
+        assert_eq!(serde_json::to_value(&heartbeat).unwrap(), old);
+
+        let report: HeartbeatRequest = serde_json::from_str("{}").unwrap();
+        assert!(report.set_automation_workers.is_empty());
+        assert_eq!(serde_json::to_string(&report).unwrap(), "{}");
     }
 
     /// An older controller sends neither field, and an older server

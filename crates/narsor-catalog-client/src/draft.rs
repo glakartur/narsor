@@ -123,7 +123,8 @@ impl Situation {
 
     fn approved_image(&self, kind: RuntimeKind) -> Option<&TaskImageRecord> {
         let active = self.active.as_ref()?;
-        active.version.manifest.content.images.get(&kind)
+        let key = narsor_protocol::controller::RuntimeKey::owner(kind);
+        active.version.manifest.content.images.get(&key)
     }
 
     /// The upstream changes that were found for exactly this definition and
@@ -241,7 +242,8 @@ pub(crate) fn draft(
             }
             ImageNeed::Keep(_) if takes_upstream => Some("new versions are taken"),
             ImageNeed::Keep(record) => {
-                content.images.insert(*kind, *record);
+                let key = narsor_protocol::controller::RuntimeKey::owner(*kind);
+                content.images.insert(key, *record);
                 None
             }
         };
