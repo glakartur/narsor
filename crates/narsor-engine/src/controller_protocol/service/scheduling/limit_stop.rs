@@ -109,6 +109,7 @@ impl ProtocolService {
             max_concurrent_tasks: self.shared_limit(),
             catalogue_missing: self.catalogue_missing(),
             task_image_missing: self.task_image_missing(),
+            set_task_images: self.set_task_images(),
             docker_down: self.controller_docker_down(),
         }
     }

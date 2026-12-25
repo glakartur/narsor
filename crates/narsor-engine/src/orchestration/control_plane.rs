@@ -246,6 +246,7 @@ impl ControlPlane {
             exiting_gates: Vec::new(),
             owner_stop: false,
             provenance: request.provenance,
+            runtime: request.runtime,
             archived_run: None,
             outcome: None,
             history: None,

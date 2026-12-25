@@ -17,6 +17,7 @@ use chrono::{DateTime, Utc};
 use narsor_protocol::api::{ConversationState, Timeline};
 use narsor_protocol::controller::{MoveTaskTarget, STORAGE_DELETED_AT_ARCHIVE};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 pub use narsor_protocol::controller::{
     ArchiveTombstone, AttentionItem, AttentionKind, CommandActor, CommandReceipt,
@@ -480,6 +481,13 @@ pub struct TaskRecord {
     /// `None` for a task its owner created.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provenance: Option<TaskProvenance>,
+    /// The prefix of the catalog set whose task runtime the task was
+    /// created with; `None` for the owner's runtime and for records written
+    /// before it was kept. Chosen once, from the set context of its
+    /// workflow, and never changed: a refreshed environment uses the newest
+    /// image of the same runtime.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<String>,
     /// The run as the runner last reported it when the owner archived the
     /// task, trimmed to its step headers ([`archived_timeline`]). Set once,
     /// in the mutation that sets [`Self::archive`], so a runner report
@@ -1097,10 +1105,15 @@ pub struct SchedulingPolicy {
     /// that nothing started on is taken back. All wait with
     /// [`QueueReason::CatalogueMissing`].
     pub catalogue_missing: bool,
-    /// The controller runs task images and the catalogue has none: a task that
-    /// needs one ([`TaskRecord::needs_task_image`]) is not admitted and
-    /// waits with [`QueueReason::TaskImageMissing`] (KTD3).
+    /// The controller runs task images and the catalogue has none for the
+    /// owner's runner runtime: a task of that runtime that needs one
+    /// ([`TaskRecord::needs_task_image`]) is not admitted and waits with
+    /// [`QueueReason::TaskImageMissing`].
     pub task_image_missing: bool,
+    /// The catalog sets whose own runner runtime has a task image: their
+    /// tasks ([`TaskRecord::runtime`]) run in it and never wait for the
+    /// owner's. A set without one falls back to the owner's runtime.
+    pub set_task_images: BTreeSet<String>,
     /// The controller that holds the lease reports that its Docker does
     /// not answer: no task is admitted and a new one waits with
     /// [`QueueReason::DockerNotAnswering`]. Reservations already granted
@@ -1111,13 +1124,20 @@ pub struct SchedulingPolicy {
 impl SchedulingPolicy {
     /// Why `task` must wait whatever the capacity, while the controller is
     /// online: its Docker does not answer, else no catalogue is
-    /// approved, else the task needs a task image and the catalogue has none. `None` when only capacity decides.
+    /// approved, else the task needs a task image and the catalogue has none
+    /// for its runtime. `None` when only capacity decides.
     pub fn hold_reason(&self, task: &TaskRecord) -> Option<QueueReason> {
         if self.docker_down {
             Some(QueueReason::DockerNotAnswering)
         } else if self.catalogue_missing {
             Some(QueueReason::CatalogueMissing)
-        } else if self.task_image_missing && task.needs_task_image() {
+        } else if self.task_image_missing
+            && task.needs_task_image()
+            && !task
+                .runtime
+                .as_ref()
+                .is_some_and(|set| self.set_task_images.contains(set))
+        {
             Some(QueueReason::TaskImageMissing)
         } else {
             None
@@ -1870,6 +1890,9 @@ pub struct NewTask {
     pub request_digest: Option<String>,
     /// The observer that creates it, if one does (R19).
     pub provenance: Option<TaskProvenance>,
+    /// The catalog set whose task runtime it uses (see
+    /// [`TaskRecord::runtime`]); `None` for the owner's.
+    pub runtime: Option<String>,
 }
 
 impl NewTask {
@@ -1881,6 +1904,7 @@ impl NewTask {
             launch_spec,
             request_digest: None,
             provenance: None,
+            runtime: None,
         }
     }
 
@@ -1893,6 +1917,12 @@ impl NewTask {
     /// Records the observer that creates the task.
     pub fn with_provenance(mut self, provenance: Option<TaskProvenance>) -> Self {
         self.provenance = provenance;
+        self
+    }
+
+    /// Records the catalog set whose task runtime the task uses.
+    pub fn with_runtime(mut self, runtime: Option<String>) -> Self {
+        self.runtime = runtime;
         self
     }
 }

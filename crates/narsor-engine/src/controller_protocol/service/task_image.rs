@@ -7,8 +7,11 @@ use std::sync::Arc;
 
 use narsor_protocol::controller::{
     docker_does_not_answer, ActiveRuntime, ActiveRuntimeQuery, ImageCapability, PublishedTaskImage,
-    RuntimeKind, TaskImageRecord, TaskImageStatus, COMPONENT_FILE_GONE_CODE,
+    RuntimeKey, RuntimeKind, TaskImageRecord, TaskImageStatus, COMPONENT_FILE_GONE_CODE,
 };
+
+use crate::catalogue::CatalogueSnapshot;
+use crate::orchestration::{OrchestrationError, TaskRecord};
 
 use crate::automations::set_secret_problem;
 use crate::controller_protocol::credentials::ControllerRecord;
@@ -33,8 +36,15 @@ fn catalogue_unreadable(error: impl std::fmt::Display) -> ProtocolError {
 
 impl ProtocolService {
     /// What a controller starts tasks from, all of it of the catalogue that
-    /// is active now (KTD8). Refused before the first approval, with the
-    /// reason that a task then shows.
+    /// is active now. Refused before the first approval, with the reason
+    /// that a task then shows.
+    ///
+    /// For a task (`query.task`), the image and the runner's start
+    /// manifests are of the runner runtime chosen for it
+    /// ([`Self::task_runtime`]). Without one they are the owner's, and
+    /// `set_start` adds the start manifests of every set runtime, so that
+    /// the controller keeps the component copies of all of them. A task
+    /// that is not known (archived and removed meanwhile) gets the owner's.
     pub fn active_runtime(&self, query: &ActiveRuntimeQuery) -> ProtocolResult<ActiveRuntime> {
         let catalogue = self.catalogue();
         let version = catalogue.approved().map_err(no_catalogue)?.id().clone();
@@ -42,25 +52,74 @@ impl ProtocolService {
             Some(id) => catalogue.profile_text(id).map_err(catalogue_unreadable)?,
             None => None,
         };
+        let runner = match &query.task {
+            Some(task_id) => match self.control.task(task_id) {
+                Ok(task) => self.task_runtime(&catalogue, &task),
+                Err(OrchestrationError::TaskNotFound(_)) => RuntimeKey::owner(RuntimeKind::Runner),
+                Err(error) => return Err(error.into()),
+            },
+            None => RuntimeKey::owner(RuntimeKind::Runner),
+        };
+        let start_of = |key: &RuntimeKey| -> ProtocolResult<_> {
+            catalogue.start_manifests(key).map_err(catalogue_unreadable)
+        };
         let mut start = BTreeMap::new();
-        for kind in [RuntimeKind::Runner, RuntimeKind::Automation] {
-            let manifests = catalogue
-                .start_manifests(&kind.into())
-                .map_err(catalogue_unreadable)?;
+        for key in [runner.clone(), RuntimeKey::owner(RuntimeKind::Automation)] {
+            let manifests = start_of(&key)?;
             if !manifests.is_empty() {
-                start.insert(kind, manifests);
+                start.insert(key.kind(), manifests);
+            }
+        }
+        let mut set_start: BTreeMap<String, BTreeMap<RuntimeKind, _>> = BTreeMap::new();
+        if query.task.is_none() {
+            let version = catalogue.approved().map_err(no_catalogue)?;
+            for kind in [RuntimeKind::Runner, RuntimeKind::Automation] {
+                for key in version.runtimes_with_image(kind) {
+                    let Some(prefix) = key.set() else { continue };
+                    let manifests = start_of(&key)?;
+                    if !manifests.is_empty() {
+                        let of_set = set_start.entry(prefix.to_string()).or_default();
+                        of_set.insert(kind, manifests);
+                    }
+                }
             }
         }
         Ok(ActiveRuntime {
             version: Some(version),
             profile,
-            image: catalogue.image(&RuntimeKind::Runner.into()),
+            image: catalogue.image(&runner),
+            runtime: runner.set().map(str::to_string),
             start,
+            set_start,
             // After the snapshot: what an activation meanwhile adds is kept
             // too.
             kept_images: self.launch.kept_images(),
-            ..ActiveRuntime::default()
         })
+    }
+
+    /// The runner runtime `task` runs in now: the one recorded at its
+    /// creation while the catalogue has an image for it, else the owner's.
+    pub(crate) fn task_runtime(
+        &self,
+        catalogue: &CatalogueSnapshot,
+        task: &TaskRecord,
+    ) -> RuntimeKey {
+        catalogue.runtime_for(RuntimeKind::Runner, task.runtime.as_deref())
+    }
+
+    /// The catalog sets whose own runner runtime has an image in the active
+    /// catalogue ([`SchedulingPolicy::set_task_images`]).
+    ///
+    /// [`SchedulingPolicy::set_task_images`]: crate::orchestration::SchedulingPolicy::set_task_images
+    pub(crate) fn set_task_images(&self) -> BTreeSet<String> {
+        let catalogue = self.catalogue();
+        let Some(version) = catalogue.version() else {
+            return BTreeSet::new();
+        };
+        let keys = version.runtimes_with_image(RuntimeKind::Runner);
+        keys.iter()
+            .filter_map(|key| key.set().map(str::to_string))
+            .collect()
     }
 
     /// The component file or `start` script with the hash `sha256`, of the

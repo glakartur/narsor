@@ -26,7 +26,7 @@ use narsor_engine::orchestration::{
 use narsor_engine::persistence::ServerStatePaths;
 use narsor_protocol::controller::{
     ActiveRuntimeQuery, CreateTaskRequest, ImageCapability, LaunchRequest, PublishedTaskImage,
-    RuntimeKind, TaskActionId, TaskImageRecord, TaskSummary,
+    RuntimeKey, RuntimeKind, TaskActionId, TaskImageRecord, TaskSummary,
 };
 use narsor_server::api::{start_with_services, ApiHandle, ApiServices};
 
@@ -115,11 +115,16 @@ impl Fixture {
 
     /// [`Self::started_task`] before the controller pinned an environment.
     async fn accepted_task(&self) -> LeaseToken {
+        self.accepted_task_of("wf").await
+    }
+
+    /// [`Self::accepted_task`] of the workflow `workflow`.
+    async fn accepted_task_of(&self, workflow: &str) -> LeaseToken {
         self.client
             .create_control_task(&CreateTaskRequest {
                 task_id: Some(TASK.to_string()),
                 launch: LaunchRequest {
-                    workflow_id: "wf".to_string(),
+                    workflow_id: workflow.to_string(),
                     workflow_version: 1,
                     inputs: serde_json::json!({}),
                     workspaces: Default::default(),
@@ -167,7 +172,7 @@ impl Fixture {
             .service
             .active_runtime(&ActiveRuntimeQuery {
                 profile: Some(requested_profile(&spec).to_string()),
-                ..ActiveRuntimeQuery::default()
+                task: Some(task_id()),
             })
             .expect("the active catalogue");
         let environment =
@@ -278,6 +283,71 @@ impl Fixture {
             .find(|command| command.task_id == task_id())
             .expect("a command for the task")
     }
+}
+
+/// The digest of the image a task of the fixture runs in now.
+fn pinned_image(record: &TaskRecord) -> String {
+    let environment = record.launch_spec.pinned_environment().expect("pinned");
+    let image = environment.base_image.as_ref().expect("an image");
+    image.pinned.clone()
+}
+
+/// A record of [`record`] without components whose image id is the digest
+/// of `hex`.
+fn record_of_image(hex: char) -> TaskImageRecord {
+    let mut record = record(DAEMON, &[]);
+    record.image = serde_json::from_value(serde_json::json!({
+        "kind": "local",
+        "id": crate::environment_support::digest(hex),
+        "daemon_id": DAEMON,
+    }))
+    .unwrap();
+    record
+}
+
+/// A task of the set `team` moves to the set's new task image at its
+/// refresh, not to the owner's, and to the owner's once the set has no
+/// runtime of its own any more.
+#[tokio::test]
+async fn a_refresh_moves_a_set_task_to_the_newest_image_of_its_runtime() {
+    use crate::environment_support::{publish_runtime, unpublish_runtime};
+
+    let fx = Fixture::new().await;
+    let workflow = crate::environment_support::workflow_yaml("wf");
+    crate::automation_support::write(&fx.state, "sets/team/workflows/wf.yaml", &workflow);
+    crate::environment_support::register_set(&fx.state, "team");
+    let team = RuntimeKey::of_set("team", RuntimeKind::Runner);
+    publish_runtime(&fx.state, &team, &record_of_image('c'));
+    let lease = fx.accepted_task_of("team/wf").await;
+    fx.assemble(&lease).expect("the environment assembles");
+    fx.report(&lease, Observation::WorkloadLost { state_known: true });
+    let first = pinned_image(&fx.record());
+
+    let mut pinned = Vec::new();
+    for change in ["new team image", "team runtime removed"] {
+        match change {
+            "new team image" => publish_runtime(&fx.state, &team, &record_of_image('d')),
+            _ => unpublish_runtime(&fx.state, &team),
+        }
+        fx.client
+            .control_refresh_environment(TASK, &RefreshEnvironmentRequest::default())
+            .await
+            .expect("the refresh is accepted");
+        fx.resume(&lease, change).await.expect("assembled");
+        fx.report(&lease, Observation::WorkloadLost { state_known: true });
+        pinned.push(pinned_image(&fx.record()));
+    }
+
+    let digest = crate::environment_support::digest;
+    assert!(first.contains(&digest('c')), "{first}");
+    assert!(pinned[0].contains(&digest('d')), "{}", pinned[0]);
+    assert!(
+        pinned[1].contains(&digest('a')),
+        "the owner's: {}",
+        pinned[1]
+    );
+    assert_eq!(fx.record().runtime.as_deref(), Some("team"));
+    fx.server.shutdown().await;
 }
 
 fn task_id() -> TaskId {

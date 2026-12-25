@@ -875,7 +875,17 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
                 self.images_collected = Some((self.catalogue.clone(), Instant::now()));
             }
         }
-        let manifests: Vec<_> = active.start.into_values().flatten().collect();
+        // The copies of every runtime: the owner's and those of the sets.
+        let of_sets = active
+            .set_start
+            .into_values()
+            .flat_map(BTreeMap::into_values);
+        let manifests: Vec<_> = active
+            .start
+            .into_values()
+            .chain(of_sets)
+            .flatten()
+            .collect();
         let copies = match self.component_files.fetch(&self.link, &manifests).await? {
             Ok(copies) => copies,
             Err(problem) => {
@@ -890,17 +900,19 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
         Ok(())
     }
 
-    /// What the active catalogue starts a task from: the profile, when one is
-    /// named, and the runner's components, when `with_components`. The error
-    /// is for the owner.
+    /// What the active catalogue starts the task `task_id` from: the image
+    /// and the runner's components of the task's runtime, the profile, when
+    /// one is named, and the components only when `with_components`. The
+    /// error is for the owner.
     async fn active_start(
         &self,
+        task_id: &TaskId,
         profile: Option<&str>,
         with_components: bool,
     ) -> Result<Result<ActiveStart, String>, Interrupt> {
         let query = ActiveRuntimeQuery {
             profile: profile.map(str::to_string),
-            ..ActiveRuntimeQuery::default()
+            task: Some(task_id.clone()),
         };
         for _ in 0..MAX_ANSWERS {
             let runtime = match self.call(self.link.active_runtime(&query)).await? {
@@ -1270,7 +1282,10 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
             }
         };
         self.launch_retry_at.remove(&command.task_id);
-        let start = match self.launch_start(&launch_spec, active).await? {
+        let start = match self
+            .launch_start(&command.task_id, &launch_spec, active)
+            .await?
+        {
             Ok(start) => start,
             Err(problem) => {
                 let detail = format!("environment problem: {problem}");
@@ -1326,6 +1341,7 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
     /// that was pinned before gets the current answer.
     async fn launch_start(
         &self,
+        task_id: &TaskId,
         launch_spec: &Value,
         active: Option<ActiveStart>,
     ) -> Result<Result<LaunchStart, String>, Interrupt> {
@@ -1334,7 +1350,7 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
         }
         let active = match active {
             Some(active) => active,
-            None => match self.active_start(None, true).await? {
+            None => match self.active_start(task_id, None, true).await? {
                 Ok(active) => active,
                 Err(problem) => return Ok(Err(problem)),
             },
@@ -2007,7 +2023,8 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
         // first: an environment is pinned only from an answer that still has
         // its files.
         let with_components = pin == Pin::Pin && self.runs_images();
-        let asked = self.active_start(Some(requested_profile(&spec)), with_components);
+        let profile = Some(requested_profile(&spec));
+        let asked = self.active_start(task_id, profile, with_components);
         let active = match asked.await? {
             Ok(active) => active,
             Err(problem) => {
@@ -2573,6 +2590,9 @@ mod tests {
         active: Arc<Mutex<ActiveRuntime>>,
         /// Answers it gives before `active`, once each.
         earlier_answers: Arc<Mutex<VecDeque<ActiveRuntime>>>,
+        /// What it answers instead of `active` for a question about one
+        /// task: the runtime of that task.
+        task_answers: Arc<Mutex<BTreeMap<TaskId, ActiveRuntime>>>,
         /// The component files it serves, by the hash asked for.
         component_files: Arc<Mutex<HashMap<String, Vec<u8>>>>,
         /// The automation worker the control plane wants of this controller.
@@ -2661,12 +2681,16 @@ mod tests {
         }
         async fn active_runtime(
             &self,
-            _query: &ActiveRuntimeQuery,
+            query: &ActiveRuntimeQuery,
         ) -> Result<ActiveRuntime, ClientError> {
             if let Some(earlier) = self.earlier_answers.lock().unwrap().pop_front() {
                 return Ok(earlier);
             }
-            Ok(self.active.lock().unwrap().clone())
+            let of_task = query
+                .task
+                .as_ref()
+                .and_then(|task| self.task_answers.lock().unwrap().get(task).cloned());
+            Ok(of_task.unwrap_or_else(|| self.active.lock().unwrap().clone()))
         }
         async fn component_file(&self, sha256: &str) -> Result<Vec<u8>, ClientError> {
             let known = self.component_files.lock().unwrap().get(sha256).cloned();
@@ -2920,6 +2944,7 @@ mod tests {
                 heartbeats: Arc::default(),
                 active: Arc::default(),
                 earlier_answers: Arc::default(),
+                task_answers: Arc::default(),
                 component_files: Arc::default(),
                 wanted_worker: Arc::default(),
                 refuse_worker: Arc::default(),
@@ -3751,12 +3776,13 @@ mod tests {
     }
 
     /// A `start` script can need a tool that only the current image has: the
-    /// runner is told when the image of the task is another one, until a
-    /// refresh pins the current one.
+    /// runner is told when the image of the task is another one than the
+    /// current image of the task's own runtime (`c`, not the owner's `b`),
+    /// until a refresh pins the current one.
     #[tokio::test]
     async fn a_task_is_told_that_its_image_is_older_than_the_scripts_until_its_refresh() {
         let image = |digit: &str| format!("r.example/t@sha256:{}", digit.repeat(64));
-        for (pinned, outdated) in [("a", true), ("b", false)] {
+        for (pinned, outdated) in [("a", true), ("b", true), ("c", false)] {
             let mut rig = pinned_rig();
             let mut spec: TaskLaunchSpec =
                 serde_json::from_value(rig.link.spec.lock().unwrap().clone()).unwrap();
@@ -3770,7 +3796,15 @@ mod tests {
             let glab = rig.serves("glab", b"glab --new-option");
             let mut active = rig.activates(2, vec![glab]);
             active.image = Some(published(&image("b")));
-            *rig.link.active.lock().unwrap() = active;
+            *rig.link.active.lock().unwrap() = active.clone();
+            active.image = Some(published(&image("c")));
+            active.runtime = Some("team".into());
+            let task_id = rig.link.commands.lock().unwrap()[0].task_id.clone();
+            rig.link
+                .task_answers
+                .lock()
+                .unwrap()
+                .insert(task_id, active);
 
             rig.controller.step().await;
 
@@ -3803,14 +3837,19 @@ mod tests {
     async fn an_activation_and_the_passing_of_time_update_the_copies_of_components() {
         let mut rig = Rig::new(desired(RunnerState::Stopped, DesiredAction::Hold, false));
         let glab = rig.serves("glab", b"echo");
-        rig.activates(1, vec![glab]);
+        let mut active = rig.activates(1, vec![glab]);
+        // A set runtime's components are kept as well.
+        let rust = rig.serves("rust", b"echo");
+        let of_set = BTreeMap::from([(RuntimeKind::Runner, vec![rust])]);
+        active.set_start = BTreeMap::from([("team".to_string(), of_set)]);
+        *rig.link.active.lock().unwrap() = active;
         rig.steps_for(Duration::from_secs(30)).await;
-        assert_eq!(rig.backend.state().kept_copies, [["glab"]]);
+        assert_eq!(rig.backend.state().kept_copies, [["glab", "rust"]]);
 
         rig.activates(2, Vec::new());
         rig.steps_for(Duration::from_secs(30)).await;
         let kept = rig.backend.state().kept_copies.clone();
-        assert_eq!(kept, [vec!["glab".to_string()], Vec::new()]);
+        assert_eq!(kept, [vec!["glab".to_string(), "rust".into()], Vec::new()]);
 
         // A copy that was still used then can go later.
         rig.steps_for(COPIES_INTERVAL).await;
