@@ -12,7 +12,8 @@
 # your agents and automation scripts that run with your automation secrets. Read
 # the differences before you approve them, or pin a tag or a commit.
 sets:
-  - prefix: team                 # 1-32 characters of [a-z0-9-]; unique
+  team:                          # the prefix: 1-32 characters of [a-z0-9-];
+                                 # a key may occur only once
     url: https://git.example.com/team/narsor-catalog.git   # https:// or SSH, any host
     ref: v1.4.0                  # optional: a branch, a tag or a full commit id;
                                  # the default branch when unset
@@ -22,7 +23,7 @@ sets:
     credentials: [gitlab-token]
 
   # The same over SSH, with your own keys and known hosts.
-  # - prefix: ops
+  # ops:
   #   url: git@git.internal.example:ops/narsor-catalog.git
   #   file: narsor-set.yaml
 

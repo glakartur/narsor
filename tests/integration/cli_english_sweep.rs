@@ -324,10 +324,9 @@ impl SetFetcher for GoneRepository {
 fn the_catalog_set_problems_are_english() {
     let root = std::env::temp_dir().join(format!("narsor-sweep-sets-{}", uuid::Uuid::new_v4()));
     let read = ReadRegistrations::parse(
-        "sets:\n  - prefix: team\n    url: https://git.example.com/team/sets.git\n    \
-         file: narsor-set.yaml\n  - prefix: ops\n    url: https://git.example.com/ops/sets.git\n    \
-         file: narsor-set.yaml\n  - prefix: ops\n    url: https://git.example.com/b.git\n    \
-         file: narsor-set.yaml\n  - prefix: Bad_Prefix\n    url: http://localhost/x.git\n    \
+        "sets:\n  team:\n    url: https://git.example.com/team/sets.git\n    \
+         file: narsor-set.yaml\n  ops:\n    url: https://git.example.com/ops/sets.git\n    \
+         file: ../narsor-set.yaml\n  Bad_Prefix:\n    url: http://localhost/x.git\n    \
          file: narsor-set.yaml\n",
     );
     let sync = SetSync::new(&root, Arc::new(GoneRepository));

@@ -887,7 +887,7 @@ fn register_set(root: &TempRoot, prefix: &str, credentials: &[&str]) {
     fs::write(
         root.path().join("catalog-sets.yaml"),
         format!(
-            "sets:\n  - prefix: {prefix}\n    url: https://git.example.com/{prefix}.git\n    \
+            "sets:\n  {prefix}:\n    url: https://git.example.com/{prefix}.git\n    \
              file: narsor-set.yaml\n    credentials: [{credentials}]\n"
         ),
     )

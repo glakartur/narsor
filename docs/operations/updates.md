@@ -4,6 +4,45 @@ This page tells you what to do before and after an update that changes the
 protocol between the processes or the stored data. Updates that are not
 listed here need no special order.
 
+## Update to catalog sets keyed by their prefix
+
+In `{catalog}/catalog-sets.yaml`, `sets` is now a map. The key of an entry is
+the prefix of the set. The list form is not read. Nothing is converted. See
+[Register a set](../user/catalogue.md#register-a-set) for the format.
+
+### What changes
+
+| Area | Before | After |
+|---|---|---|
+| `sets` in `catalog-sets.yaml` | A list of entries, each with a `prefix` field | **Breaking:** a map: `team:` and its fields. A list is a parse error of the file. |
+| `prefix:` inside an entry | The prefix | An unknown field: the file does not parse |
+| A prefix that occurs twice | A problem of the entry | A parse error of the file that names the prefix |
+
+### Before or after the update
+
+Rewrite `catalog-sets.yaml` in your catalogue folder to the map form. Run
+`narsor-cli catalog check` to see every problem.
+
+### Update order
+
+1. Update the server and every client together. A newer client writes the map
+   form, which an older server cannot read at an approval. An older client
+   writes the list form, which a newer server refuses.
+2. Rewrite the file, then approve the full catalogue with
+   `narsor-cli catalog approve`, without `--without`.
+
+### After the update
+
+A version that you approved before the update has a list-form file. Do not
+restore it: a restore does not check the version again. On the server, such a
+file allows no credentials for a set, and an automation of a set that declares
+secrets does not run. To go back, rewrite the file and approve it.
+
+### Rollback
+
+Install the previous version. Then restore the version that you approved before
+the update, or write the list form again and approve it.
+
 ## Update to a stop that cancels the exit of a gate
 
 *Stop* at a gate that watches a queue now cancels an exit that the task has not

@@ -267,4 +267,53 @@ mod tests {
             assert!(taken == Some(expected), "{case}");
         }
     }
+
+    fn registered(prefix: &str, url: &str) -> RegisteredSet {
+        RegisteredSet {
+            prefix: prefix.to_string(),
+            url: url.to_string(),
+            git_ref: None,
+            file: "narsor-set.yaml".to_string(),
+            secret: None,
+            credentials: Vec::new(),
+        }
+    }
+
+    fn registration_file(sets: Vec<RegisteredSet>) -> Files {
+        let text = serde_yaml::to_string(&Registrations { sets }).unwrap();
+        [(
+            REGISTRATIONS.to_string(),
+            FileEntry::new(text.into_bytes(), false),
+        )]
+        .into()
+    }
+
+    #[test]
+    fn a_merged_registration_file_is_written_in_map_form() {
+        let folder = registration_file(vec![
+            registered("zeta", "https://git.example.com/new.git"),
+            registered("alpha", "https://git.example.com/alpha.git"),
+        ]);
+        let active = registration_file(vec![registered("zeta", "https://git.example.com/old.git")]);
+        let fetched = BTreeMap::new();
+        let parts = Parts {
+            folder: &folder,
+            active: &active,
+            fetched: &fetched,
+        };
+        let selection = Selection::without([Choice::Set("zeta".to_string())]);
+
+        let composed = compose(&parts, &selection, Utc::now());
+
+        let text = String::from_utf8(composed.files[REGISTRATIONS].bytes.0.to_vec()).unwrap();
+        assert!(!text.contains("prefix"), "{text}");
+        let read = Registrations::parse(&text).expect("the written file parses");
+        assert_eq!(
+            read.sets,
+            [
+                registered("zeta", "https://git.example.com/old.git"),
+                registered("alpha", "https://git.example.com/alpha.git"),
+            ]
+        );
+    }
 }

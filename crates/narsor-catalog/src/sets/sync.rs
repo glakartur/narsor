@@ -17,7 +17,6 @@
 //! problems of the set as a whole (the set file, a listed path, a symbolic
 //! link, a limit, the fetch) stop the sync.
 
-use std::collections::BTreeSet;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
@@ -92,25 +91,12 @@ impl ReadRegistrations {
                 }
             }
         };
-        let mut seen = BTreeSet::new();
-        let duplicated: BTreeSet<&str> = registrations
-            .sets
-            .iter()
-            .filter(|set| !seen.insert(set.prefix.as_str()))
-            .map(|set| set.prefix.as_str())
-            .collect();
         let entries = registrations
             .sets
             .iter()
-            .map(|set| {
-                let mut problems = set.problems();
-                if duplicated.contains(set.prefix.as_str()) {
-                    problems.push("the prefix is registered twice".to_string());
-                }
-                RegistrationEntry {
-                    set: set.clone(),
-                    problems,
-                }
+            .map(|set| RegistrationEntry {
+                set: set.clone(),
+                problems: set.problems(),
             })
             .collect();
         Self {
@@ -773,5 +759,54 @@ mod tests {
             .unwrap_or_default();
         assert!(leftovers.is_empty(), "{leftovers:?}");
         assert!(plain.is_dir());
+    }
+
+    #[test]
+    fn a_registration_file_in_another_shape_has_no_usable_set() {
+        let cases: &[(&str, &str, &str)] = &[
+            (
+                "list form",
+                "sets:\n  - {prefix: team, url: u, file: f.yaml}\n",
+                "catalog-sets.yaml:",
+            ),
+            (
+                "repeated key",
+                "sets:\n  ops: {url: u, file: f.yaml}\n  ops: {url: v, file: f.yaml}\n",
+                "ops",
+            ),
+            (
+                "prefix field",
+                "sets:\n  team: {prefix: team, url: u, file: f.yaml}\n",
+                "unknown field `prefix`",
+            ),
+        ];
+        for (name, text, expected) in cases {
+            let read = ReadRegistrations::parse(text);
+            assert!(read.entries.is_empty(), "{name}");
+            assert_eq!(read.usable().count(), 0, "{name}");
+            assert_eq!(read.problems.len(), 1, "{name}: {:?}", read.problems);
+            assert!(
+                read.problems[0].contains(expected),
+                "{name}: {:?}",
+                read.problems
+            );
+            assert!(read.problems[0].starts_with("catalog-sets.yaml:"), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_bad_key_leaves_the_other_sets_usable() {
+        let read = ReadRegistrations::parse(concat!(
+            "sets:\n",
+            "  zeta: {url: u, file: f.yaml}\n",
+            "  Team: {url: u, file: f.yaml}\n",
+            "  alpha: {url: u, file: f.yaml}\n",
+        ));
+
+        let usable: Vec<&str> = read.usable().map(|set| set.prefix.as_str()).collect();
+        assert_eq!(usable, ["zeta", "alpha"]);
+        assert_eq!(read.problems.len(), 1, "{:?}", read.problems);
+        assert!(read.problems[0].starts_with("sets.Team:"));
+        assert!(!read.entries[1].problems.is_empty());
     }
 }

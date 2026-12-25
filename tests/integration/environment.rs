@@ -1678,7 +1678,7 @@ fn a_set_repository_checks_out_under_its_workspace_name_and_keeps_its_qualified_
     write_catalog_file(
         &root,
         "catalog-sets.yaml",
-        "sets:\n  - prefix: team\n    url: https://example.com/team/catalog.git\n    \
+        "sets:\n  team:\n    url: https://example.com/team/catalog.git\n    \
          file: narsor-set.yaml\n    credentials: [missing-token]\n",
     );
     let meta = "{\"name\": \"Team\", \"url\": \"https://example.com/team/catalog.git\", \

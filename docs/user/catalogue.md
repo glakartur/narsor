@@ -404,16 +404,20 @@ The registration is a part of the catalogue: it needs an approval too.
 ```yaml
 # {catalog}/catalog-sets.yaml
 sets:
-  - prefix: team
+  team:                          # the prefix
     url: https://git.example.com/team/narsor-catalog.git
     ref: v1.4.0                  # optional: the default branch when unset
     file: narsor-set.yaml
     credentials: [gitlab-token]  # optional
 ```
 
+`sets` is a map. The key of each entry is the prefix of the set. A prefix that
+occurs twice, a `prefix` field inside an entry and a list under `sets` make the
+file unusable.
+
 | Field | Meaning |
 | --- | --- |
-| `prefix` | Required. The first part of the names of the set's items. 1–32 characters of `[a-z0-9-]`, starting with a letter or a digit. Unique in the file. |
+| *the key of the entry* | Required. The prefix: the first part of the names of the set's items. 1–32 characters of `[a-z0-9-]`, starting with a letter or a digit. It can occur only once in the file. |
 | `url` | Required. The repository: an `https://` or SSH remote to any host (see [Remotes](#remotes)). |
 | `ref` | A branch, a tag or a full commit id. Without it, the default branch. A commit id needs a git host that allows a fetch of a reachable commit (GitHub and GitLab do). |
 | `file` | Required. The path of the set file in the repository. |

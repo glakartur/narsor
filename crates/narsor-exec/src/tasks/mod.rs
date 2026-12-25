@@ -949,7 +949,7 @@ terminal_states:
         .expect("write the set entry");
         fs::write(
             catalog.join("catalog-sets.yaml"),
-            "sets:\n  - prefix: team\n    url: https://example.com/team/catalog.git\n    \
+            "sets:\n  team:\n    url: https://example.com/team/catalog.git\n    \
              file: narsor-set.yaml\n",
         )
         .expect("register the set");
