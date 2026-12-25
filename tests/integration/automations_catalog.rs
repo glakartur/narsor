@@ -122,7 +122,7 @@ fn a_set_automation_that_is_gone_leaves_its_queue_incomplete() {
     );
     root.write(
         "catalog-sets.yaml",
-        "sets:\n  - {prefix: team, url: 'https://git.example.com/team/catalog.git', \
+        "sets:\n  team: {url: 'https://git.example.com/team/catalog.git', \
          file: narsor-set.yaml}\n",
     );
     let resolver = resolver(root.path());

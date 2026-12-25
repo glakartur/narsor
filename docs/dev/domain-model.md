@@ -363,8 +363,10 @@ client of the owner fetches it, and an approval makes its copy a part of the
 catalogue version. The server reads the copy as it reads the local items.
 
 **Attributes of a registration** (one entry of `{catalog}/catalog-sets.yaml`):
-- `prefix`: the first part of the qualified names `<prefix>/<name>` of the
-  set's items. `[a-z0-9][a-z0-9-]*`, 1–32 characters, unique.
+- the key of the entry in `sets` (a map): the prefix, the first part of the
+  qualified names `<prefix>/<name>` of the set's items.
+  `[a-z0-9][a-z0-9-]*`, 1–32 characters. A key that occurs twice makes the file
+  unusable. The entry has no `prefix` field.
 - `url`, `ref` (optional), `file`: where the set file is.
 - `secret` (optional): not used for a fetch. An automation or a component of a
   set that names it is refused.

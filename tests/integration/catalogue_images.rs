@@ -487,7 +487,7 @@ async fn a_shutdown_ends_a_fetch_from_a_host_that_does_not_answer() {
     owner.write(
         "catalog-sets.yaml",
         &format!(
-            "sets:\n  - prefix: team\n    url: https://127.0.0.1:{port}/team.git\n    file: \
+            "sets:\n  team:\n    url: https://127.0.0.1:{port}/team.git\n    file: \
              narsor-set.yaml\n"
         ),
     );

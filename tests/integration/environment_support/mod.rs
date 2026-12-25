@@ -195,7 +195,7 @@ pub fn register_set(root: &Path, prefix: &str) {
     let file = root.join(CATALOG_SETS_FILE);
     let mut registrations = fs::read_to_string(&file).unwrap_or_else(|_| "sets:\n".to_string());
     registrations.push_str(&format!(
-        "  - {{prefix: {prefix}, url: '{url}', file: narsor-set.yaml}}\n"
+        "  {prefix}: {{url: '{url}', file: narsor-set.yaml}}\n"
     ));
     fs::write(file, registrations).expect("register the set");
 }

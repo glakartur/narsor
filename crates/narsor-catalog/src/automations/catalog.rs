@@ -582,10 +582,10 @@ impl AutomationCatalog {
         let file = serde_yaml::from_str::<serde_yaml::Value>(&text).ok()?;
         let sets = match file.get("sets") {
             None => return Some(BTreeSet::new()),
-            Some(sets) => sets.as_sequence()?,
+            Some(sets) => sets.as_mapping()?,
         };
         let mut secrets = BTreeSet::new();
-        for set in sets {
+        for set in sets.values() {
             match set.get("secret") {
                 None | Some(serde_yaml::Value::Null) => {}
                 Some(serde_yaml::Value::String(secret)) => {
@@ -1242,7 +1242,7 @@ mod tests {
     fn a_set_automation_with_secrets_does_not_run_while_the_fetch_secrets_are_unknown() {
         // The boundary fails closed: a registration file that cannot be read
         // may hide the fetch secret the automation declares.
-        for registrations in ["sets: [", "sets:\n  - {prefix: team, secret: 42}\n"] {
+        for registrations in ["sets: [", "sets:\n  team: {secret: 42}\n"] {
             let root = Root::new();
             root.set("team")
                 .write("catalog-sets.yaml", registrations)
@@ -1277,7 +1277,7 @@ mod tests {
         root.set("team")
             .write(
                 "catalog-sets.yaml",
-                "sets:\n  - {prefix: other, url: u, file: f.yaml, secret: team-git, typo: x}\n",
+                "sets:\n  other: {url: u, file: f.yaml, secret: team-git, typo: x}\n",
             )
             .automation("ok", &["check.sh"])
             .queue("good", "ok")
@@ -1313,7 +1313,12 @@ mod tests {
                 .map(|problem| problem.reason.clone())
                 .unwrap()
         };
-        assert!(reason("sets/team/automations/leaky/automation.yaml").contains("fetch secret"));
+        assert!(
+            reason("sets/team/automations/leaky/automation.yaml")
+                .contains("secret 'team-git' is the fetch secret of a catalog set registration"),
+            "{}",
+            reason("sets/team/automations/leaky/automation.yaml")
+        );
         assert!(reason("sets/team/queues/foreign.yaml").contains("'other/x'"));
         // AE3: the set no longer has `ci-green`, and no local one exists.
         assert!(reason("sets/team/queues/review.yaml").contains("not in the catalogue"));

@@ -491,9 +491,7 @@ pub(crate) fn fill_with_set(computer: &Computer) {
     computer.write("workflows/build.yaml", &workflow("build", 1));
     computer.write(
         "catalog-sets.yaml",
-        &format!(
-            "# our team\nsets:\n  - prefix: team\n    url: {SET_URL}\n    file: narsor-set.yaml\n"
-        ),
+        &format!("# our team\nsets:\n  team:\n    url: {SET_URL}\n    file: narsor-set.yaml\n"),
     );
     computer.write(
         "runtime/runtime-runner.yaml",
@@ -599,8 +597,7 @@ async fn a_set_that_was_left_out_and_is_no_longer_registered_blocks_no_approval(
     let instance = Instance::start(root.0.join("server")).await;
     let a = Computer::new(&root.0, "a", instance.clone());
     a.write("workflows/wf.yaml", &workflow("wf", 1));
-    let registration =
-        format!("sets:\n  - prefix: team\n    url: {SET_URL}\n    file: narsor-set.yaml\n");
+    let registration = format!("sets:\n  team:\n    url: {SET_URL}\n    file: narsor-set.yaml\n");
     a.write("catalog-sets.yaml", &registration);
     // A window keeps its selection after the owner removes the set.
     let selection = without(team());

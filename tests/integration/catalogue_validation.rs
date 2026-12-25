@@ -21,7 +21,7 @@ impl Catalogue {
         for (path, text) in [
             (
                 "catalog-sets.yaml",
-                "sets:\n  - prefix: team\n    url: https://git.example.com/team/catalog.git\n    \
+                "sets:\n  team:\n    url: https://git.example.com/team/catalog.git\n    \
                  file: narsor-set.yaml\n    credentials: [team-git]\n",
             ),
             (
@@ -150,7 +150,7 @@ fn each_problem_names_its_file_and_its_source() {
         ),
         (
             "catalog-sets.yaml",
-            "sets:\n  - prefix: team\n    url: https://bot:s3cret@git.example.com/team/catalog.git\n    \
+            "sets:\n  team:\n    url: https://bot:s3cret@git.example.com/team/catalog.git\n    \
              file: narsor-set.yaml\n    credentials: [team-git]\n"
                 .to_string(),
             "catalog-sets.yaml",
@@ -238,7 +238,7 @@ fn each_problem_names_its_file_and_its_source() {
         ),
         (
             "catalog-sets.yaml",
-            "sets: []\n".into(),
+            "sets: {}\n".into(),
             "sets/team",
             team(),
             "not registered",

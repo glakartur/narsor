@@ -19,12 +19,16 @@
 //!
 //! ```yaml
 //! sets:
-//!   - prefix: team
+//!   team:                          # the prefix, once per file
 //!     url: https://git.example.com/team/catalog.git
 //!     ref: v1.2.0                  # optional: the default branch when unset
 //!     file: narsor-set.yaml
 //!     secret: team-catalog-token   # optional: a file of the secrets directory
 //! ```
+//!
+//! `sets` is a map from the prefix to the entry. An entry has no `prefix`
+//! field, a prefix that occurs twice makes the file unusable, and the old
+//! list form does not parse.
 //!
 //! The checks here return every problem, not only the first, so the set
 //! status can name all of them.
@@ -228,8 +232,95 @@ impl SetFile {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Registrations {
-    #[serde(default)]
+    /// The registered sets in file order. The file is a map keyed by the
+    /// prefix; `with` converts between it and this list.
+    #[serde(default, with = "sets_by_prefix")]
     pub sets: Vec<RegisteredSet>,
+}
+
+/// The entry of `sets` in the registration file: a [`RegisteredSet`]
+/// without its prefix, which is the key.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RegistrationEntry {
+    url: String,
+    #[serde(
+        rename = "ref",
+        default,
+        deserialize_with = "blank_as_none",
+        skip_serializing_if = "Option::is_none"
+    )]
+    git_ref: Option<String>,
+    file: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    secret: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    credentials: Vec<String>,
+}
+
+/// Reads and writes `sets` as a map keyed by the prefix, in file order.
+mod sets_by_prefix {
+    use std::collections::BTreeSet;
+    use std::fmt;
+
+    use serde::de::{Error, MapAccess, Visitor};
+    use serde::ser::SerializeMap;
+    use serde::{Deserializer, Serializer};
+
+    use super::{RegisteredSet, RegistrationEntry};
+
+    pub fn serialize<S: Serializer>(sets: &[RegisteredSet], out: S) -> Result<S::Ok, S::Error> {
+        let mut map = out.serialize_map(Some(sets.len()))?;
+        for set in sets {
+            let entry = RegistrationEntry {
+                url: set.url.clone(),
+                git_ref: set.git_ref.clone(),
+                file: set.file.clone(),
+                secret: set.secret.clone(),
+                credentials: set.credentials.clone(),
+            };
+            map.serialize_entry(&set.prefix, &entry)?;
+        }
+        map.end()
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Vec<RegisteredSet>, D::Error> {
+        struct SetsVisitor;
+
+        impl<'de> Visitor<'de> for SetsVisitor {
+            type Value = Vec<RegisteredSet>;
+
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a map from the set prefix to its registration")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut seen = BTreeSet::new();
+                let mut sets = Vec::new();
+                while let Some(prefix) = map.next_key::<String>()? {
+                    if !seen.insert(prefix.clone()) {
+                        return Err(A::Error::custom(format!(
+                            "the prefix '{prefix}' occurs twice"
+                        )));
+                    }
+                    let entry: RegistrationEntry = map.next_value()?;
+                    sets.push(RegisteredSet {
+                        prefix,
+                        url: entry.url,
+                        git_ref: entry.git_ref,
+                        file: entry.file,
+                        secret: entry.secret,
+                        credentials: entry.credentials,
+                    });
+                }
+                Ok(sets)
+            }
+        }
+
+        deserializer.deserialize_map(SetsVisitor)
+    }
 }
 
 /// One registered set.
@@ -278,14 +369,10 @@ impl Registrations {
     /// Every problem with the registrations, empty when all are usable.
     pub fn problems(&self) -> Vec<String> {
         let mut problems = Vec::new();
-        let mut prefixes = BTreeSet::new();
-        for (index, set) in self.sets.iter().enumerate() {
-            let at = format!("sets[{index}] (prefix '{}')", set.prefix);
+        for set in &self.sets {
+            let at = format!("sets.{}", set.prefix);
             let entry = set.problems();
             problems.extend(entry.into_iter().map(|problem| format!("{at}: {problem}")));
-            if !prefixes.insert(set.prefix.as_str()) {
-                problems.push(format!("{at}: the prefix is registered twice"));
-            }
         }
         problems
     }
@@ -416,39 +503,41 @@ mod tests {
     fn a_valid_registration_without_ref_or_secret_reads() {
         let parsed = registrations(concat!(
             "sets:\n",
-            "  - prefix: team\n",
+            "  zeta:\n",
             "    url: https://git.example.com/team/catalog.git\n",
             "    ref: '  '\n",
             "    file: narsor-set.yaml\n",
+            "  alpha: {url: u, file: f.yaml}\n",
         ));
 
         assert!(parsed.problems().is_empty(), "{:?}", parsed.problems());
+        let prefixes: Vec<&str> = parsed.sets.iter().map(|set| set.prefix.as_str()).collect();
+        assert_eq!(prefixes, ["zeta", "alpha"]);
         assert_eq!(parsed.sets[0].git_ref, None);
         assert_eq!(parsed.sets[0].secret, None);
     }
 
     #[test]
-    fn a_bad_registration_entry_is_a_problem() {
+    fn a_bad_registration_entry_is_a_problem_named_by_its_key() {
         let long = "a".repeat(MAX_SET_PREFIX_LEN + 1);
-        let cases: &[(&str, &str)] = &[
-            ("team", "registered twice"),
-            ("Team", "prefix: 'Team'"),
-            ("-x", "prefix: '-x'"),
-            (&long, "prefix: 'aaaa"),
-        ];
-        for (prefix, expected) in cases {
+        for key in ["Team", "-x", long.as_str()] {
             let parsed = registrations(&format!(
-                "sets:\n  - {{prefix: team, url: u, file: f.yaml}}\n  - {{prefix: '{prefix}', url: u, file: f.yaml}}\n"
+                "sets:\n  team: {{url: u, file: f.yaml}}\n  '{key}': {{url: u, file: f.yaml}}\n"
             ));
             let problems = parsed.problems();
-            assert_eq!(problems.len(), 1, "{prefix}: {problems:?}");
-            assert!(problems[0].contains(expected), "{prefix}: {problems:?}");
+            assert_eq!(problems.len(), 1, "{key}: {problems:?}");
+            assert!(
+                problems[0].starts_with(&format!("sets.{key}: prefix:")),
+                "{key}: {problems:?}"
+            );
         }
 
         let blank =
-            registrations("sets:\n  - {prefix: team, url: ' ', file: '', secret: '../token'}\n")
-                .problems();
+            registrations("sets:\n  team: {url: ' ', file: '', secret: '../token'}\n").problems();
         assert_eq!(blank.len(), 3, "{blank:?}");
+        assert!(blank
+            .iter()
+            .all(|problem| problem.starts_with("sets.team: ")));
     }
 
     #[test]
