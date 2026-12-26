@@ -239,6 +239,7 @@ fn stored_summary(
         panel: None,
         resume: record.resume.clone(),
         pause_reason: pause_reason(record),
+        owner_stop: record.owner_stop,
         queue_entry: None,
         gate_automation: gate_automation(record),
         ordered_exit: ordered_exit(record),

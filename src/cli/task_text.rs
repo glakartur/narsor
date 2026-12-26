@@ -626,6 +626,11 @@ fn gate_hint(task: &TaskSummary) -> Option<ToneLine> {
     }
 }
 
+/// What the gate views say while the owner's stop holds the task: no script
+/// of the gate runs.
+pub const OWNER_STOP_GATE: &str =
+    "stopped by the owner — the scripts wait until a person continues the task";
+
 /// Longest error excerpt a gate script line shows, in characters.
 const GATE_ERROR_EXCERPT: usize = 120;
 
@@ -637,6 +642,11 @@ pub fn gate_lines(task: &TaskSummary) -> Vec<ToneLine> {
         return Vec::new();
     };
     let (phase, tone) = match gate.phase {
+        GateAutomationPhase::Entering | GateAutomationPhase::Exiting
+            if task.held_by_owner_stop() =>
+        {
+            (OWNER_STOP_GATE, Tone::Normal)
+        }
         GateAutomationPhase::Entering => ("waiting for the entry scripts", Tone::Normal),
         GateAutomationPhase::Ready => ("ready", Tone::Good),
         GateAutomationPhase::EntryFailed => ("entry failed", Tone::Error),

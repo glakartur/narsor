@@ -448,9 +448,12 @@ export function gateOverlay(positions, gate) {
  * The lines under the gate's step, as `{text, role}`: where its scripts
  * stand, then every ended attempt (never a step of its own).
  */
-export function gateLines(gate) {
+export function gateLines(gate, { stoppedByOwner = false } = {}) {
   if (!gate) return [];
-  const phase = GATE_PHASE[gate.phase] ?? { text: 'script state unknown', role: 'done' };
+  const waiting = gate.phase === 'entering' || gate.phase === 'exiting';
+  const phase = stoppedByOwner && waiting
+    ? { text: 'stopped by the owner — the scripts wait until a person continues the task', role: 'done' }
+    : GATE_PHASE[gate.phase] ?? { text: 'script state unknown', role: 'done' };
   let head = `queue ${gate.queue} · ${phase.text}`;
   if (gate.exit) head += ` · exit ${gate.exit.choice ?? ''} (${EXIT_AUTHOR[gate.exit.author] ?? 'unknown author'})`;
   if (gate.exit?.waits_for_resume) head += ' waits for the resume of the task';

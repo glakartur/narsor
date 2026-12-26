@@ -873,6 +873,7 @@ pub fn render(
     styles: &Styles,
     progress: &mut Progress,
     gate: Option<&TaskGateAutomationView>,
+    stopped_by_owner: bool,
     last_contact: Option<chrono::DateTime<chrono::Utc>>,
     stale: bool,
     keys: Option<StepFocus>,
@@ -961,6 +962,7 @@ pub fn render(
         styles,
         progress,
         (&positions, gate),
+        stopped_by_owner,
         now,
         stale,
         conversation_focused,
@@ -1012,6 +1014,7 @@ fn render_step(
     styles: &Styles,
     progress: &mut Progress,
     overlaid: (&[Position], Option<&TaskGateAutomationView>),
+    stopped_by_owner: bool,
     now: chrono::DateTime<chrono::Utc>,
     stale: bool,
     focused: bool,
@@ -1029,7 +1032,7 @@ fn render_step(
     if let Some(gate) =
         gate.filter(|_| super::gate::is_gate_position(positions, gate, &position.label))
     {
-        lines.extend(super::gate::lines(gate, styles));
+        lines.extend(super::gate::lines(gate, stopped_by_owner, styles));
     }
     if closed_run {
         // The archive kept the facts of the step, not its conversation: only

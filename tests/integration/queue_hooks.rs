@@ -1518,6 +1518,80 @@ fn an_answer_before_the_stop_reaches_its_safe_point_is_refused_and_can_be_sent_a
 }
 
 #[test]
+fn the_panel_offers_the_answer_of_a_stopping_gate_only_when_the_server_takes_it() {
+    // Issue #280: the offer and the server's refusal use the same rule. A
+    // plain pause still takes the answer; the owner's stop takes it only
+    // once the task is stopped.
+    // The runner reports the wait of the gate as a real one does: with the
+    // attention item that makes the panel offer the answer.
+    let waits_for_answer = |fx: &Fixture, task: &TaskId, safe_point: bool| {
+        let gate = review_gate(QUEUE);
+        let mut wait = snapshot(
+            &fx.service,
+            task,
+            FIRST_RUNNER,
+            true,
+            Some((EPISODE, Some(&gate))),
+        );
+        wait.attention = vec![narsor_protocol::controller::AttentionItem {
+            kind: narsor_protocol::controller::AttentionKind::Question,
+            state_id: Some(gate.step.clone()),
+            since: Utc::now(),
+            waiting_id: EPISODE.to_string(),
+        }];
+        wait.safe_point = safe_point;
+        wait.execution_cursor.current_state = Some(gate.step.clone());
+        fx.service
+            .record_runner_snapshot(task, FIRST_RUNNER, 1, wait, Duration::hours(1))
+            .unwrap();
+        if safe_point {
+            observe(
+                &fx.service,
+                task,
+                &lease(fx),
+                Observation::PausedAtSafePoint,
+            );
+        }
+    };
+    let answer_offered = |fx: &Fixture, task: &TaskId| -> bool {
+        let view = fx.service.task(&owner(), task.as_str()).unwrap();
+        view.actions
+            .expect("an offer")
+            .iter()
+            .any(|offer| offer.id == TaskActionId::Answer)
+    };
+    for stopped_by_owner in [false, true] {
+        let fx = Fixture::new(&[(LABEL, IN_OUT)]);
+        let task = ready_gate(&fx);
+        waits_for_answer(&fx, &task, false);
+        assert!(answer_offered(&fx, &task), "the gate waits for an answer");
+        if stopped_by_owner {
+            stop(&fx, &task);
+        } else {
+            command(&fx, &task, OwnerCommand::Pause, "pause-1");
+        }
+        assert_eq!(record(&fx, &task).runner_state, RunnerState::PauseRequested);
+
+        let offered = answer_offered(&fx, &task);
+        let sent = fx.person_answers(&task, "check_feedback", json!({}));
+
+        assert_eq!(
+            offered,
+            sent.is_ok(),
+            "stop {stopped_by_owner}: offered {offered}, sent {sent:?}"
+        );
+        assert_eq!(offered, !stopped_by_owner, "stop {stopped_by_owner}");
+        if stopped_by_owner {
+            waits_for_answer(&fx, &task, true);
+            assert_eq!(record(&fx, &task).runner_state, RunnerState::Stopped);
+            assert!(answer_offered(&fx, &task), "once it is stopped");
+            fx.person_answers(&task, "check_feedback", json!({}))
+                .expect("the stopped task takes the choice");
+        }
+    }
+}
+
+#[test]
 fn a_check_run_that_the_stop_has_not_ended_yet_cannot_answer_the_gate() {
     // The stop is written, but the server did not end the run yet: its
     // token still works.

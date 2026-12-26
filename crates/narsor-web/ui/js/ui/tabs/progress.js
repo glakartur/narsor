@@ -27,14 +27,15 @@ function Step({ position, selected, now, onSelect }) {
 }
 
 /** The entry and exit scripts of the gate under its step (R20). */
-export function GateScripts({ gate }) {
+export function GateScripts({ gate, stoppedByOwner }) {
   return html`<ul class="gate-scripts small-text" aria-label="Queue scripts">
-    ${gateLines(gate).map((line) => html`<li class=${`role-${line.role}`}>${line.text}</li>`)}
+    ${gateLines(gate, { stoppedByOwner }).map((line) => html`<li class=${`role-${line.role}`}>${line.text}</li>`)}
   </ul>`;
 }
 
 export function Progress({ api, task, timeline, now }) {
   const gate = task.gate_automation ?? null;
+  const stoppedByOwner = Boolean(task.owner_stop) && task.state !== 'finished' && task.state !== 'archived';
   const positions = gateOverlay(timeline?.positions, gate);
   const current = timeline?.default_position ?? positions[positions.length - 1]?.label ?? null;
   const [chosen, setChosen] = useState(null);
@@ -53,7 +54,7 @@ export function Progress({ api, task, timeline, now }) {
           <strong>${position?.label}</strong>
           <span class=${chosen ? 'muted' : 'role-live'}>${chosen ? html`· manual <button class="link" onClick=${() => setChosen(null)}>follow</button>` : '↧ following'}</span>
         </div>
-        ${gate && position && position.label === gatePositionLabel(positions, gate) && html`<${GateScripts} gate=${gate} />`}
+        ${gate && position && position.label === gatePositionLabel(positions, gate) && html`<${GateScripts} gate=${gate} stoppedByOwner=${stoppedByOwner} />`}
         ${position && html`<${Conversation} api=${api} task=${task} positions=${[position]}
           emptyText=${position.conversation?.state === 'not_created' ? `no conversation was created: ${position.conversation.reason ?? ''}` : 'this step has no conversation'} />`}
       </div>

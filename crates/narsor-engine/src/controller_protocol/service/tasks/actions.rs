@@ -28,7 +28,9 @@ use serde::Deserialize as _;
 use super::view::at_workflow_terminal_state;
 use crate::controller_protocol::error::{ProtocolError, ProtocolResult};
 use crate::controller_protocol::service::ProtocolService;
-use crate::orchestration::{environment_refresh_refusal, lifecycle, OwnerCommand, TaskRecord};
+use crate::orchestration::{
+    environment_refresh_refusal, lifecycle, OwnerCommand, TaskRecord, STOPPING_REFUSAL,
+};
 
 /// Every action of the offer, in the order a client lists them.
 const OFFERED: [TaskActionId; 16] = [
@@ -641,6 +643,15 @@ fn decision_reason(task: &TaskSummary, id: TaskActionId) -> Option<String> {
         ),
     };
     match waiting(task) {
+        // The control plane holds a person's answer at a watched gate until
+        // the stop reaches its safe point; offer it by the same rule.
+        Some(form)
+            if form.continuation == InputContinuationView::CompleteStep
+                && task.owner_stop
+                && task.runner_state == RunnerState::PauseRequested =>
+        {
+            Some(STOPPING_REFUSAL.to_string())
+        }
         Some(form) if accepts.contains(&form.continuation) => None,
         _ => Some(format!("the task does not wait for {wanted}")),
     }
@@ -1610,6 +1621,39 @@ mod tests {
             resumes_at: chrono::Utc::now(),
         });
         assert_eq!(reason(&task, TaskActionId::Pause), None);
+    }
+
+    #[test]
+    fn a_stopping_gate_takes_no_answer_until_it_is_stopped() {
+        // (continuation, owner_stop, runner_state, refused)
+        let rows = [
+            ("complete_step", true, "pause_requested", true),
+            ("complete_step", true, "stopped", false),
+            ("complete_step", false, "pause_requested", false),
+            ("resume_agent", true, "pause_requested", false),
+        ];
+        for (continuation, owner_stop, state, refused) in rows {
+            let mut task = waiting_on(continuation);
+            task.owner_stop = owner_stop;
+            task.runner_state = serde_json::from_value(json!(state)).unwrap();
+            assert_eq!(
+                reason(&task, TaskActionId::Answer).as_deref(),
+                refused.then_some("the task is stopping; choose again once it is stopped"),
+                "{continuation} stop={owner_stop} {state}"
+            );
+        }
+    }
+
+    #[test]
+    fn owner_stop_is_on_the_wire_only_while_it_holds() {
+        let mut task = summary("pause_requested", "paused", true);
+        assert!(!task.owner_stop, "a summary without the field reads false");
+        assert!(serde_json::to_value(&task)
+            .unwrap()
+            .get("owner_stop")
+            .is_none());
+        task.owner_stop = true;
+        assert_eq!(serde_json::to_value(&task).unwrap()["owner_stop"], true);
     }
 
     #[test]

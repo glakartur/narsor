@@ -156,6 +156,15 @@ test('the exit of a stopped task waits for the resume, not for its scripts', () 
   assert.equal(head.text, 'queue mr · exit scripts finished · exit merge (person) waits for the resume of the task');
 });
 
+test('a gate held by the owner\'s stop does not say it waits for its scripts', () => {
+  for (const phase of ['entering', 'exiting']) {
+    const [head] = gateLines({ step: 'review', queue: 'mr', episode: 'ep', phase, hooks: [] }, { stoppedByOwner: true });
+    assert.equal(head.text, 'queue mr · stopped by the owner — the scripts wait until a person continues the task');
+  }
+  const [plain] = gateLines({ step: 'review', queue: 'mr', episode: 'ep', phase: 'entering', hooks: [] });
+  assert.match(plain.text, /waiting for entry scripts/);
+});
+
 test('R20: without the overlay, or after a successful retry, the runner status stays', () => {
   assert.deepEqual(gateOverlay(gatePositions(), undefined), gatePositions());
   const ready = { step: 'review', queue: 'mr', episode: 'ep', phase: 'ready', hooks: [] };

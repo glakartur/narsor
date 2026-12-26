@@ -1532,6 +1532,7 @@ pub(super) fn render_view(
                 styles,
                 &mut view.detail.progress,
                 view.task.gate_automation.as_ref(),
+                view.task.held_by_owner_stop(),
                 view.task
                     .runner
                     .as_ref()

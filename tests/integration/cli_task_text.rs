@@ -1029,6 +1029,32 @@ fn task_details_explain_when_gate_scripts_need_a_published_runtime() {
     }));
 }
 
+#[test]
+fn a_stopped_gate_says_the_scripts_wait_for_the_owner_not_for_the_entry_scripts() {
+    let mut subject = task("t-1", "running", 1);
+    subject.gate_automation = serde_json::from_value(json!({
+        "step": "review_work",
+        "queue": "mr-review",
+        "episode": "input-1",
+        "phase": "entering",
+        "hooks": [],
+    }))
+    .unwrap();
+    let gate_text = |subject: &narsor_protocol::controller::TaskSummary| -> String {
+        detail_lines(subject, None, None)
+            .into_iter()
+            .map(|line| line.text)
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert!(gate_text(&subject).contains("waiting for the entry scripts"));
+
+    subject.owner_stop = true;
+    let stopped = gate_text(&subject);
+    assert!(stopped.contains("stopped by the owner"), "{stopped}");
+    assert!(!stopped.contains("entry scripts"), "{stopped}");
+}
+
 // ---------------------------------------------------------------------------
 // An archived task's run (`task show`)
 // ---------------------------------------------------------------------------
