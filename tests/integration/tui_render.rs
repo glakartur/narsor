@@ -10407,6 +10407,7 @@ mod task_app_catalogue_render {
         for expected in ["Esc", "menu", "Enter", "choose", "? help"] {
             assert!(bar.contains(expected), "{expected}: {bar}");
         }
+        assert_eq!(bar.matches('?').count(), 1, "help key once: {bar}");
         let body: String = (1..29).map(|y| row_text(&buffer, y) + "\n").collect();
         assert!(!body.contains("Enter choose"), "{body}");
     }

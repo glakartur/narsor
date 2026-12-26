@@ -2210,17 +2210,17 @@ pub fn hints(stack: impl Into<Stack>) -> Vec<(String, &'static str)> {
 pub fn hint_line(stack: impl Into<Stack>, styles: &Styles, width: usize) -> Line<'static> {
     let stack = stack.into();
     // The Catalogue view has keys that its owner needs at hand: the bar lists
-    // every key that carries a label, then help.
+    // every key that carries a label, then help (once, as `help`).
     if stack
         .scopes()
         .any(|scope| matches!(scope, Context::Catalogue | Context::CatalogueConfirm))
     {
         let help = key_of(stack, Action::Help).map(|key| (key, "help"));
-        return hint_line_from(
-            hints(stack).into_iter().chain(help).collect(),
-            styles,
-            width,
-        );
+        let keys = help_entries(stack)
+            .into_iter()
+            .filter(|entry| !entry.label.is_empty() && entry.action != Action::Help)
+            .map(|entry| (entry.keys, entry.label));
+        return hint_line_from(keys.chain(help).collect(), styles, width);
     }
     // On a view's root list `Esc` opens the view menu, and the bar says so
     // (R15); `Alt+0`, which a terminal may take, is only in help.

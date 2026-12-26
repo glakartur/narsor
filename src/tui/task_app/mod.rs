@@ -629,8 +629,8 @@ pub struct TaskApp {
     /// show something else ([`Self::back_to_axis`]).
     step_focus: StepLevel,
     quit: bool,
-    /// The view menu under the view name: views, Harness, Limit, Catalogue,
-    /// Help, Quit. It takes every key while it is open.
+    /// The view menu under the view name: views, Harness, Limit, Help, Quit.
+    /// It takes every key while it is open.
     view_menu: view_menu::ViewMenu,
     /// What the screen shows (U13).
     view: View,
@@ -976,8 +976,8 @@ impl TaskApp {
         if matches!(self.view, View::Opening(_)) {
             return Context::Global.into();
         }
-        // Repositories and Automations take the whole body: their keys apply
-        // wherever the focus was (R20).
+        // Repositories, Automations and Catalogue take the whole body: their
+        // keys apply wherever the focus was (R20).
         if let Some(context) = self
             .repositories_context()
             .or_else(|| self.queues_context())
