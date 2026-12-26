@@ -51,8 +51,9 @@ Press `?` at any time to see the keys that work where you are.
 | *History* | `Alt+2` | Archived tasks: outcome, dates, cost, steps. |
 | *Automations* | `Alt+3` | The queues and their automations (read only). See [Automations and queues](automations.md#9-queue-views). |
 | *Repositories* | `Alt+4` | The repositories of the approved catalogue. `a` adds one to your catalogue folder, `d` deletes one from it; then [approve the catalogue](#the-catalogue). On a computer without the folder the view is read only. |
+| *Catalogue* | `Alt+5` | What of your catalogue folder waits for an approval, and the approval. See [The catalogue](#the-catalogue). Listed only when the TUI has a catalogue client. |
 
-The **view menu** lists the views and also *Harness*, *Limit*, *Catalogue*,
+The **view menu** lists the views and also *Harness*, *Limit*,
 *Help* and *Quit*. To open it, press `Esc` on the list of a view, `Alt+0`, or click the
 view name in the header. `q` opens it on *Quit*; press `q` again to quit.
 While an [approval](#the-catalogue) runs, the TUI asks before it quits.
@@ -179,7 +180,7 @@ without an approval, a note above the fields says so.
 
 ## The catalogue
 
-*Catalogue* (view menu) shows what of your catalogue folder waits for an
+*Catalogue* (`Alt+5`, or the view menu) shows what of your catalogue folder waits for an
 approval, and approves it. It does the same as
 [`narsor-cli catalog`](cli.md#catalog). The instance uses nothing of the
 folder before you approve it.
@@ -207,6 +208,11 @@ the question is about.
   bar gives the reason.
 - One approval runs at a time, in the background. The window shows the
   output and **Cancel the approval**, until the version is sent.
+- When you switch to another view, a running approval continues. The view
+  shows the same state when you open it again.
+- Every difference marks removed lines with `-` on a red background and
+  added lines with `+` on a green background. Lines without a change have no
+  background.
 - When you quit during an approval, the TUI asks first. A build then stops,
   and nothing is sent.
 - At start, the bar tells you what waits: for example, a folder with changes
