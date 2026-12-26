@@ -380,7 +380,7 @@ catalog-sets.yaml, sets/<prefix>/                in the folder of the owner (the
 {state}/narsor-catalogue/<instance>/fetched/sets/<prefix>      link to the last fetch, on the owner's computer
 {state}/narsor-catalogue/<instance>/fetched/sets/.generations/<prefix>/<generation>/
     workflows/ automations/ queues/ repositories/ components/
-    runtime/runner.yaml, runtime/automations.yaml   the set's runtimes, when it has them
+    runtime/runner.yaml, runtime/automations.yaml   the set's runtimes, when the set file names them
     set.json                                     name, description, URL, ref, commit, fetch time
 ```
 

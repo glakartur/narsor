@@ -443,6 +443,9 @@ automations: [automations/ci-green]          # folders; name: the folder name
 queues: [queues/merge-requests.yaml]         # files
 repositories: [repositories/api.yaml]        # files
 components: [components/glab]                # folders
+runtimes:                                    # optional, see "Runtimes of a set"
+  runner: runtime/runner.yaml                # files; both keys are optional
+  automation: runtime/automations.yaml
 ```
 
 Only the listed items are copied. A set with a problem is not copied: the
@@ -450,7 +453,7 @@ approved copy stays in use, and `catalog check` shows the problem. Problems are:
 
 | Problem | Example |
 | --- | --- |
-| The set file | An unknown key, no `name`, a `version` other than `1`, a name listed twice. |
+| The set file | An unknown key (also in `runtimes`), a runtime path that is empty, absolute or not inside the repository, no `name`, a `version` other than `1`, a name listed twice. |
 | A listed path | Missing, outside the repository, in `.git`, a file where a folder is expected (or the reverse), a symbolic link in a copied folder. |
 | A limit | More than 1000 files or 20 MiB copied, a fetch step over 10 min, another git command over 120 s. |
 | The fetch | The host refuses the URL or your access, the ref does not exist. |
@@ -472,14 +475,22 @@ holds `/`, so a set item never replaces a local item.
 
 ### Runtimes of a set
 
-A set can bring its own [runtimes](task-image.md): the set repository holds
-the files at fixed paths. The set file does not list them. A set that has no
-runtime file uses the runtimes of the owner.
+A set can bring its own [runtimes](task-image.md). The `runtimes` map of the
+set file names the files. Each path is from the
+repository root, like a listed item, and may be anywhere in the repository.
+A path must name an existing file inside the repository. A set that names no
+runtime file uses the runtimes of the owner. The sync does not read a
+`runtime/runner.yaml` or `runtime/automations.yaml` that the set file does not
+name.
 
-| File in the set repository | Runtime | Image of | Name in `catalog status` |
+| Key in `runtimes` | Runtime | Image of | Name in `catalog status` |
 | --- | --- | --- | --- |
-| `runtime/runner.yaml` | runner | the tasks of the set | `team/runtime-runner` |
-| `runtime/automations.yaml` | automation | the scripts of the set's automations and queues | `team/runtime-automation` |
+| `runner` | runner | the tasks of the set | `team/runtime-runner` |
+| `automation` | automation | the scripts of the set's automations and queues | `team/runtime-automation` |
+
+A named file that is missing, is a folder, or leaves the repository is a
+problem of the set. The sync copies each file as `runtime/runner.yaml` or
+`runtime/automations.yaml` in the copy of the set.
 
 The format is the one of the owner's
 [runtime files](local-docker.md#the-runtime-definitions). The runtime names
@@ -487,7 +498,7 @@ its components by their plain name: the component of its own set if the set
 has it, else a local component. A qualified name (`other/rust`) is refused.
 
 ```yaml
-# runtime/runner.yaml in the set repository
+# the file that `runtimes.runner` names, in the set repository
 base: debian:trixie-slim
 components: [rust]          # team/rust if the set has it, else the local rust
 ```
@@ -522,11 +533,12 @@ flowchart TD
 A task records its runtime when it is created. Its image, its outdated check
 and `task refresh-env` use the current image of that runtime. A task gets
 exactly the [secrets](#secrets) of its runtime and of its profile, and a
-script exactly those of its runtime. If a set loses its runtime file, its
-tasks and scripts use the owner's runtime after the next approval.
+script exactly those of its runtime. If the set file no longer names a
+runtime, its tasks and scripts use the owner's runtime after the next approval.
 
 A problem in a set runtime blocks the approval. The message names the set and
-the file, for example `team` and `runtime/runner.yaml`. An approval builds one
+the file in the copy, for example `team` and `runtime/runner.yaml` for the file
+that `runtimes.runner` names. An approval builds one
 image for each runtime that has a definition, and keeps the image of a runtime
 that did not change.
 

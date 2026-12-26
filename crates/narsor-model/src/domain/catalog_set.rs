@@ -147,6 +147,20 @@ pub struct SetFile {
     pub repositories: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub components: Vec<String>,
+    /// The runtime files of the set, named by path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtimes: Option<SetRuntimes>,
+}
+
+/// The `runtimes` map of the set file: the path of each runtime file of the
+/// set, from the repository root like the listed items.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetRuntimes {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automation: Option<String>,
 }
 
 fn default_version() -> u32 {
@@ -221,6 +235,20 @@ impl SetFile {
                     problems.push(format!(
                         "{key}: '{path}' gives the item name '{name}', which is listed twice"
                     ));
+                }
+            }
+        }
+        if let Some(runtimes) = &self.runtimes {
+            for (key, path) in [
+                ("runtimes.runner", &runtimes.runner),
+                ("runtimes.automation", &runtimes.automation),
+            ] {
+                if let Some(path) = path {
+                    if !is_relative_inside(path) {
+                        problems.push(format!(
+                            "{key}: '{path}' is not a relative path inside the set"
+                        ));
+                    }
                 }
             }
         }
@@ -470,6 +498,20 @@ mod tests {
 
         let version = SetFile::read("version: 2\nname: x\n").unwrap_err();
         assert!(version[0].contains("version: 2"), "{version:?}");
+    }
+
+    #[test]
+    fn the_runtimes_map_reads_and_refuses_unknown_keys_and_empty_paths() {
+        let file = SetFile::read("name: x\nruntimes: {runner: a/r.yaml}\n").unwrap();
+        let runtimes = file.runtimes.unwrap();
+        assert_eq!(runtimes.runner.as_deref(), Some("a/r.yaml"));
+        assert_eq!(runtimes.automation, None);
+
+        let unknown = SetFile::read("name: x\nruntimes: {foo: x.yaml}\n").unwrap_err();
+        assert!(unknown[0].contains("foo"), "{unknown:?}");
+
+        let empty = SetFile::read("name: x\nruntimes: {automation: ''}\n").unwrap_err();
+        assert!(empty[0].contains("runtimes.automation"), "{empty:?}");
     }
 
     #[test]

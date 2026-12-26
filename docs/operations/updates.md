@@ -4,10 +4,36 @@ This page tells you what to do before and after an update that changes the
 protocol between the processes or the stored data. Updates that are not
 listed here need no special order.
 
+## Update to the runtimes named in the set file
+
+The sync of a catalog set no longer reads `runtime/runner.yaml` and
+`runtime/automations.yaml` at the fixed paths of the repository root. The set
+file names the runtime files in the `runtimes` map (see
+[Runtimes of a set](../user/catalogue.md#runtimes-of-a-set)). Nothing is
+converted and there is no fallback.
+
+Before you approve sets after the update, the author of each set that brings
+runtimes must add `runtimes:` to the set file:
+
+```yaml
+runtimes:
+  runner: runtime/runner.yaml
+  automation: runtime/automations.yaml
+```
+
+A set whose set file has no `runtimes` syncs with no runtime files. Its tasks
+and scripts then use the runtimes of the owner after the next approval.
+
+Update the clients that approve before you add `runtimes:` to a set file: an
+older client refuses a set file with `runtimes` as an unknown key. Before you
+roll back to the previous version, remove `runtimes:` from every set file and
+move the runtime files to `runtime/runner.yaml` and `runtime/automations.yaml`
+in the repository root.
+
 ## Update to the runtimes of catalog sets
 
-A catalog set can bring `runtime/runner.yaml` and `runtime/automations.yaml`
-(see [Runtimes of a set](../user/catalogue.md#runtimes-of-a-set)). A task
+A catalog set can bring a runner runtime and an automation runtime that its
+set file names (see [Runtimes of a set](../user/catalogue.md#runtimes-of-a-set)). A task
 record has a new optional field, `runtime`: the set whose runner runtime the
 task uses. The run in progress of an automation has a new optional field,
 `runtime`: the automation runtime whose worker claimed the run. The messages
@@ -35,7 +61,7 @@ without them reads as before. Nothing is converted.
 
 ### After the update
 
-A set without runtime files behaves as before. Add the files to a set, then
+A set without runtime files behaves as before. Name the files in the set file, then
 run `narsor-cli catalog approve --sets`. Tasks of that set that exist already
 are outdated: `narsor-cli task refresh-env <task>` moves them to the new image.
 
@@ -45,7 +71,7 @@ The previous server and client cannot read a catalogue version whose images
 include a set runtime: the previous server does not start when the active
 version has one. Before you install the previous version:
 
-1. Remove `runtime/runner.yaml` and `runtime/automations.yaml` from every set.
+1. Remove `runtimes:` from the set file of every set.
 2. Run `narsor-cli catalog approve --sets`. The active version then has only
    the owner's images.
 
