@@ -6,11 +6,11 @@
 //!           -> copy into a staging generation -> commit (swap) -> prune
 //! ```
 //!
-//! Besides the listed items, a set may hold its own runtime files at fixed
-//! paths of the repository, `runtime/runner.yaml` and
-//! `runtime/automations.yaml`. A present one is checked like a listed file
-//! and copied to the `runtime/` folder of the copy; an absent one is no
-//! problem.
+//! Besides the listed items, the `runtimes` map of the set file may name the
+//! runtime files of the set (`runner`, `automation`) by path. A named one is
+//! checked like a listed file and copied to `runtime/runner.yaml` or
+//! `runtime/automations.yaml` in the copy. The fixed paths in the repository
+//! root are not read.
 //!
 //! A failure at any step is a problem of that set: the staging generation is
 //! dropped and the previous generation stays in use. The temporary fetch
@@ -295,13 +295,18 @@ impl SetSync {
                 }
             }
         }
-        for kind in RuntimeKind::ALL {
+        let runtimes = set_file.runtimes.clone().unwrap_or_default();
+        for (kind, key, path) in [
+            (RuntimeKind::Runner, "runtimes.runner", runtimes.runner),
+            (
+                RuntimeKind::Automation,
+                "runtimes.automation",
+                runtimes.automation,
+            ),
+        ] {
+            let Some(path) = path else { continue };
             let name = set_runtime_file_name(kind);
-            let path = format!("{RUNTIME_DIR}/{name}");
-            if checkout.join(&path).symlink_metadata().is_err() {
-                continue;
-            }
-            let copied = checked_path(checkout, RUNTIME_DIR, false, &path)
+            let copied = checked_path(checkout, key, false, &path)
                 .map_err(CopyStop::Problem)
                 .and_then(|source| {
                     copy_file(&source, &staging.join(RUNTIME_DIR).join(name), &mut budget)
@@ -643,12 +648,23 @@ mod tests {
         assert!(fx.fetch_dir_is_empty());
     }
 
-    #[test]
-    fn a_sync_copies_the_runtime_files_of_a_set_and_needs_none() {
-        let fx = Fixture::new();
+    const RUNTIMES_SET_FILE: &str = "name: Team tools\n\
+                                     workflows: [flows/review.yaml]\n\
+                                     automations: [auto/ci-green]\n\
+                                     runtimes: {runner: sub/r.yaml, automation: sub/a.yaml}\n";
+
+    fn files_with_set_file(set_file: &'static str) -> Vec<(&'static str, &'static str)> {
         let mut files = good_files();
-        files.push(("runtime/runner.yaml", "base: debian\n"));
-        files.push(("runtime/automations.yaml", "base: alpine\n"));
+        files[0] = ("narsor-set.yaml", set_file);
+        files
+    }
+
+    #[test]
+    fn a_sync_copies_the_runtime_files_named_in_the_set_file_and_ignores_fixed_paths() {
+        let fx = Fixture::new();
+        let mut files = files_with_set_file(RUNTIMES_SET_FILE);
+        files.push(("sub/r.yaml", "base: debian\n"));
+        files.push(("sub/a.yaml", "base: alpine\n"));
         fx.fetcher.serve(URL, "aaaa1111", &files);
 
         fx.sync.sync_one(&team(None), now()).unwrap();
@@ -662,7 +678,10 @@ mod tests {
             Some("base: alpine\n")
         );
 
-        fx.fetcher.serve(URL, "bbbb2222", &good_files());
+        let mut fixed = good_files();
+        fixed.push(("runtime/runner.yaml", "base: debian\n"));
+        fixed.push(("runtime/automations.yaml", "base: alpine\n"));
+        fx.fetcher.serve(URL, "bbbb2222", &fixed);
         fx.sync.sync_one(&team(None), now()).unwrap();
 
         assert_eq!(fx.commit("team").as_deref(), Some("bbbb2222"));
@@ -671,22 +690,41 @@ mod tests {
     }
 
     #[test]
-    fn a_runtime_path_that_is_a_folder_or_leaves_the_repository_is_a_set_problem() {
-        let cases: [(&[(&str, &str)], &str); 2] = [
+    fn a_set_file_with_only_a_runner_runtime_copies_only_it() {
+        let fx = Fixture::new();
+        let mut files = files_with_set_file(
+            "name: Team tools\nworkflows: [flows/review.yaml]\nruntimes: {runner: r.yaml}\n",
+        );
+        files.push(("r.yaml", "base: debian\n"));
+        fx.fetcher.serve(URL, "aaaa1111", &files);
+
+        fx.sync.sync_one(&team(None), now()).unwrap();
+
+        assert!(fx.copy("team/runtime/runner.yaml").is_some());
+        assert_eq!(fx.copy("team/runtime/automations.yaml"), None);
+    }
+
+    #[test]
+    fn a_named_runtime_path_that_is_missing_a_folder_or_leaves_the_repository_is_a_set_problem() {
+        let cases: [(&[(&str, &str)], &str); 3] = [
             (
-                &[("runtime/runner.yaml/x", "x")],
-                "runtime: 'runtime/runner.yaml' is not a file",
+                &[("sub/a.yaml", "x")],
+                "runtimes.runner: 'sub/r.yaml' is not in the repository",
             ),
             (
-                &[("runtime/automations.yaml", "->/etc/hostname")],
-                "runtime: 'runtime/automations.yaml' leaves the repository",
+                &[("sub/r.yaml/x", "x"), ("sub/a.yaml", "x")],
+                "runtimes.runner: 'sub/r.yaml' is not a file",
+            ),
+            (
+                &[("sub/r.yaml", "x"), ("sub/a.yaml", "->/etc/hostname")],
+                "runtimes.automation: 'sub/a.yaml' leaves the repository",
             ),
         ];
         for (files, expected) in cases {
             let fx = Fixture::new();
             fx.fetcher.serve(URL, "aaaa1111", &good_files());
             fx.sync.sync_one(&team(None), now()).unwrap();
-            let mut served = good_files();
+            let mut served = files_with_set_file(RUNTIMES_SET_FILE);
             served.extend_from_slice(files);
             fx.fetcher.serve(URL, "bbbb2222", &served);
 

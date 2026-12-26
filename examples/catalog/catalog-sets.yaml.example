@@ -42,3 +42,6 @@ sets:
 #                                              # -> team/glab, a name for `components`
 #                                              # of runtime-runner.yaml and
 #                                              # runtime-automation.yaml
+#   runtimes:                                  # optional runtime files, paths from
+#     runner: runtime/runner.yaml              # the repository root; both keys are
+#     automation: runtime/automations.yaml     # optional; no fixed paths are read

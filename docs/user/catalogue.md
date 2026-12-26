@@ -443,6 +443,9 @@ automations: [automations/ci-green]          # folders; name: the folder name
 queues: [queues/merge-requests.yaml]         # files
 repositories: [repositories/api.yaml]        # files
 components: [components/glab]                # folders
+runtimes:                                    # optional, see "Runtimes of a set"
+  runner: runtime/runner.yaml                # files; both keys are optional
+  automation: runtime/automations.yaml
 ```
 
 Only the listed items are copied. A set with a problem is not copied: the
@@ -450,7 +453,7 @@ approved copy stays in use, and `catalog check` shows the problem. Problems are:
 
 | Problem | Example |
 | --- | --- |
-| The set file | An unknown key, no `name`, a `version` other than `1`, a name listed twice. |
+| The set file | An unknown key (also in `runtimes`), an empty runtime path, no `name`, a `version` other than `1`, a name listed twice. |
 | A listed path | Missing, outside the repository, in `.git`, a file where a folder is expected (or the reverse), a symbolic link in a copied folder. |
 | A limit | More than 1000 files or 20 MiB copied, a fetch step over 10 min, another git command over 120 s. |
 | The fetch | The host refuses the URL or your access, the ref does not exist. |
@@ -473,13 +476,21 @@ holds `/`, so a set item never replaces a local item.
 ### Runtimes of a set
 
 A set can bring its own [runtimes](task-image.md): the set repository holds
-the files at fixed paths. The set file does not list them. A set that has no
-runtime file uses the runtimes of the owner.
+the `runtimes` map of the set file names them. Each path is from the
+repository root, like a listed item, and may be anywhere in the repository.
+A path must name an existing file inside the repository. A set that names no
+runtime file uses the runtimes of the owner. The sync does not read a
+`runtime/runner.yaml` or `runtime/automations.yaml` that the set file does not
+name.
 
-| File in the set repository | Runtime | Image of | Name in `catalog status` |
+| Key in `runtimes` | Runtime | Image of | Name in `catalog status` |
 | --- | --- | --- | --- |
-| `runtime/runner.yaml` | runner | the tasks of the set | `team/runtime-runner` |
-| `runtime/automations.yaml` | automation | the scripts of the set's automations and queues | `team/runtime-automation` |
+| `runner` | runner | the tasks of the set | `team/runtime-runner` |
+| `automation` | automation | the scripts of the set's automations and queues | `team/runtime-automation` |
+
+A named file that is missing, is a folder, or leaves the repository is a
+problem of the set. The sync copies each file as `runtime/runner.yaml` or
+`runtime/automations.yaml` in the copy of the set.
 
 The format is the one of the owner's
 [runtime files](local-docker.md#the-runtime-definitions). The runtime names
@@ -487,7 +498,7 @@ its components by their plain name: the component of its own set if the set
 has it, else a local component. A qualified name (`other/rust`) is refused.
 
 ```yaml
-# runtime/runner.yaml in the set repository
+# the file that `runtimes.runner` names, in the set repository
 base: debian:trixie-slim
 components: [rust]          # team/rust if the set has it, else the local rust
 ```

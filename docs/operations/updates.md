@@ -4,6 +4,26 @@ This page tells you what to do before and after an update that changes the
 protocol between the processes or the stored data. Updates that are not
 listed here need no special order.
 
+## Update to the runtimes named in the set file
+
+The sync of a catalog set no longer reads `runtime/runner.yaml` and
+`runtime/automations.yaml` at the fixed paths of the repository root. The set
+file names the runtime files in the `runtimes` map (see
+[Runtimes of a set](../user/catalogue.md#runtimes-of-a-set)). Nothing is
+converted and there is no fallback.
+
+Before you approve sets after the update, the author of each set that brings
+runtimes must add `runtimes:` to the set file:
+
+```yaml
+runtimes:
+  runner: runtime/runner.yaml
+  automation: runtime/automations.yaml
+```
+
+A set whose set file has no `runtimes` syncs with no runtime files. Its tasks
+and scripts then use the runtimes of the owner after the next approval.
+
 ## Update to the runtimes of catalog sets
 
 A catalog set can bring `runtime/runner.yaml` and `runtime/automations.yaml`
