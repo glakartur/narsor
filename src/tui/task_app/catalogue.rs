@@ -15,9 +15,11 @@
 //! | `Change` | one short action: a merge, a consent, a restore… |
 //! | `Repository` | an edit of a repository in the folder |
 //!
-//! *Catalogue* in the view menu opens one window: a text that can be long and
-//! the entries for the present state. What changes something asks first, in
-//! the same window, above the complete text that the answer is about. The
+//! *Catalogue* is a main view (`Alt+5`) that is listed only when the TUI has a
+//! catalogue client. It shows a text that can be long and the entries for the
+//! present state; leaving it stops nothing, and it comes back as it was
+//! left. What changes something asks first, in
+//! the same view, above the complete text that the answer is about. The
 //! question keeps the identity of what the owner saw ([`Asked`]). A read in
 //! the background closes it only when exactly that changed, and says so.
 //!
@@ -31,7 +33,7 @@ use std::time::Duration;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use narsor_catalog_client::{
     BaseView, CatalogueClient, Choice, Conflict, ConsentId, ConsentKind, Error, FolderNote,
-    JobResult, JobStep, JobView, LastCheckView, NewAddress, Overview, Prompts, Proposal,
+    JobResult, JobStep, JobView, LastCheckView, LineKind, NewAddress, Overview, Prompts, Proposal,
     ProposalId, RestorePreview, Selection, UnsentView, VersionView,
 };
 use narsor_protocol::controller::{CatalogueVersionId, RuntimeKey};
@@ -41,9 +43,10 @@ use ratatui::widgets::{Clear, Paragraph};
 use ratatui::Frame;
 use tokio::sync::watch;
 
-use crate::cli::catalog_text as text;
+use crate::cli::catalog_text::{self as text, Marked};
 
 use super::super::chooser::{self, Chooser, ChooserAction, ChooserItem, ListMouse};
+use super::super::diff;
 use super::super::keymap::{self, Action, Context};
 use super::super::scroll::ScrollState;
 use super::super::style::{Role, Styles};
@@ -52,7 +55,7 @@ use super::background::{JobKey, Outcome};
 use super::notify::Severity;
 use super::{Request, TaskApp, View};
 
-/// Where the owner finds the window, for a text on the bar.
+/// Where the owner finds the view, for a text on the bar.
 const PLACE: &str = "Catalogue in the view menu";
 
 /// The jobs of the catalogue. One of each runs at a time.
@@ -110,7 +113,7 @@ pub(super) struct Catalogue {
     has_folder: bool,
     note: Option<FolderNote>,
     job: Option<JobView>,
-    /// What the last action did, for the window.
+    /// What the last action did, for the view.
     report: String,
 }
 
@@ -124,7 +127,7 @@ impl Catalogue {
     }
 }
 
-/// What an action did: the line on the bar and the text of the window.
+/// What an action did: the line on the bar and the text of the view.
 struct Done {
     notice: String,
     report: String,
@@ -144,10 +147,10 @@ impl Done {
 }
 
 // ---------------------------------------------------------------------
-// The window
+// The view
 // ---------------------------------------------------------------------
 
-/// One entry of the window.
+/// One entry of the view.
 #[derive(Debug, Clone, PartialEq)]
 enum Entry {
     CancelApproval,
@@ -228,7 +231,7 @@ struct Question {
     asked: Asked,
 }
 
-/// The window of the catalogue.
+/// The content of the catalogue view.
 #[derive(Debug, Clone)]
 pub struct CatalogueDialog {
     text: LongText,
@@ -254,7 +257,7 @@ impl CatalogueDialog {
 
     /// The complete text, also the part that is scrolled out of view.
     pub fn text(&self) -> &str {
-        &self.text.text
+        self.text.text.as_str()
     }
 
     /// The question that is open.
@@ -285,7 +288,7 @@ impl CatalogueDialog {
     fn ask(
         &mut self,
         heading: &'static str,
-        text: String,
+        text: Marked,
         question: impl Into<String>,
         asked: Asked,
     ) {
@@ -311,19 +314,21 @@ impl CatalogueDialog {
     }
 }
 
-/// A text that is wrapped to the window and scrolled by screen rows. Nothing
+/// A text that is wrapped to the view and scrolled by screen rows. Nothing
 /// of it is cut: the owner agrees to what it says.
 #[derive(Debug, Clone, Default)]
 struct LongText {
-    text: String,
+    text: Marked,
     rows: Vec<String>,
+    /// The kind of each of `rows`: a wrapped line keeps the kind of its line.
+    kinds: Vec<LineKind>,
     /// The width that `rows` were made for; 0: none yet.
     width: usize,
     scroll: ScrollState,
 }
 
 impl LongText {
-    fn set(&mut self, text: String) {
+    fn set(&mut self, text: Marked) {
         if self.text != text {
             self.text = text;
             self.width = 0;
@@ -334,11 +339,15 @@ impl LongText {
     fn fit(&mut self, width: usize, height: usize) {
         if self.width != width.max(1) {
             self.width = width.max(1);
-            self.rows = self
-                .text
-                .lines()
-                .flat_map(|line| wrap(line, self.width))
-                .collect();
+            self.rows.clear();
+            self.kinds.clear();
+            let kinds = self.text.kinds();
+            for (line, kind) in self.text.as_str().lines().zip(kinds) {
+                for row in wrap(line, self.width) {
+                    self.rows.push(row);
+                    self.kinds.push(kind);
+                }
+            }
         }
         self.scroll.set_viewport(height);
         self.scroll.clamp(self.rows.len());
@@ -390,9 +399,9 @@ fn wrap(line: &str, width: usize) -> Vec<String> {
 // The texts
 // ---------------------------------------------------------------------
 
-/// The text of the window without a question.
-fn window_text(catalogue: &Catalogue, is_approving: bool) -> String {
-    let mut out = String::new();
+/// The text of the view without a question.
+fn window_text(catalogue: &Catalogue, is_approving: bool) -> Marked {
+    let mut out = Marked::default();
     if let Some(failure) = &catalogue.failure {
         let _ = writeln!(out, "The state cannot be read: {failure}\n");
     }
@@ -415,7 +424,7 @@ fn window_text(catalogue: &Catalogue, is_approving: bool) -> String {
         return out;
     }
     if let Some(unsent) = &overview.unsent {
-        out.push_str(&text::unsent(unsent));
+        out.push_marked(text::marked_unsent(unsent));
         return out;
     }
     if overview.lacks_catalogue {
@@ -441,7 +450,7 @@ fn window_text(catalogue: &Catalogue, is_approving: bool) -> String {
         );
     }
     if let Some(proposal) = &overview.proposal {
-        out.push_str(&text::proposal(overview, proposal, false));
+        out.push_marked(text::marked_proposal(overview, proposal, false));
         if proposal.is_up_to_date {
             out.push_str("\nNothing waits for an approval: the active version is the same.\n");
         } else {
@@ -548,7 +557,7 @@ fn entries(
                 Entry::SendUnsent,
                 item(
                     "Send the finished version",
-                    "Sends the version that you approved, without a build. Close the window to \
+                    "Sends the version that you approved, without a build. Leave the view to \
                      decide later.",
                 ),
             ));
@@ -732,19 +741,30 @@ impl TaskApp {
         self
     }
 
-    /// The window of the catalogue, while it is open.
+    /// Whether this TUI has a catalogue client: the one predicate that the
+    /// view menu, `Alt+5` and the switch of views ask.
+    pub fn has_catalogue(&self) -> bool {
+        self.catalogue.is_some()
+    }
+
+    /// The content of the catalogue view, while it is shown.
     pub fn catalogue_dialog(&self) -> Option<&CatalogueDialog> {
-        match &self.overlay {
-            Some(Overlay::Catalogue(dialog)) => Some(dialog),
+        match &self.view {
+            View::Catalogue(dialog) => Some(dialog),
             _ => None,
         }
     }
 
     fn catalogue_dialog_mut(&mut self) -> Option<&mut CatalogueDialog> {
-        match &mut self.overlay {
-            Some(Overlay::Catalogue(dialog)) => Some(dialog),
+        match &mut self.view {
+            View::Catalogue(dialog) => Some(dialog),
             _ => None,
         }
+    }
+
+    /// The keys that apply while the catalogue view is shown.
+    pub(super) fn catalogue_context(&self) -> Option<Context> {
+        self.catalogue_dialog().map(CatalogueDialog::context)
     }
 
     pub(super) fn catalogue_client(&self) -> Option<CatalogueClient> {
@@ -843,7 +863,7 @@ impl TaskApp {
         });
     }
 
-    /// The period of the task list also keeps the open window up to date.
+    /// The period of the task list also keeps the shown view up to date.
     pub(super) fn refresh_open_catalogue(&mut self) {
         // A read that runs is new enough for this.
         if self.catalogue_dialog().is_some()
@@ -945,14 +965,12 @@ impl TaskApp {
         self.sync_catalogue_dialog();
     }
 
-    /// Shows the present state in the window. An open question keeps its
+    /// Shows the present state in the view. An open question keeps its
     /// text.
     fn sync_catalogue_dialog(&mut self) {
         let is_approving = self.is_approving();
         let is_checking = self.background.is_running(&key(CatalogueJob::Check));
-        let (Some(catalogue), Some(Overlay::Catalogue(dialog))) =
-            (&self.catalogue, &mut self.overlay)
-        else {
+        let (Some(catalogue), View::Catalogue(dialog)) = (&self.catalogue, &mut self.view) else {
             return;
         };
         // While a new selection is read the old text stays, with its place.
@@ -1044,27 +1062,54 @@ impl TaskApp {
     }
 
     // -----------------------------------------------------------------
-    // The window
+    // The view
     // -----------------------------------------------------------------
 
-    /// *Catalogue* in the view menu.
-    pub(super) fn open_catalogue(&mut self) {
-        let Some(catalogue) = &mut self.catalogue else {
-            return;
-        };
-        catalogue.report.clear();
-        self.overlay = Some(Overlay::Catalogue(Box::new(CatalogueDialog::new())));
+    /// The first show of the view: a new content, and the report of the last
+    /// action is not shown again. The view that comes back keeps its own.
+    pub(super) fn new_catalogue_dialog(&mut self) -> CatalogueDialog {
+        if let Some(catalogue) = &mut self.catalogue {
+            catalogue.report.clear();
+        }
+        CatalogueDialog::new()
+    }
+
+    /// The view is shown: its content follows the present state, and a read
+    /// brings it up to date. A question that was open stays until a read
+    /// shows that what it is about changed ([`Self::close_old_question`]).
+    pub(super) fn reload_catalogue(&mut self) {
         self.sync_catalogue_dialog();
         self.start_catalogue_read();
     }
 
-    /// A key while the window is open.
+    /// A wheel notch over the view.
+    pub(super) fn on_catalogue_mouse(&mut self, mouse: ListMouse, column: u16, row: u16) {
+        if let Some(dialog) = self.catalogue_dialog_mut() {
+            dialog.on_mouse(mouse, column, row);
+        }
+    }
+
+    /// A key while the view is shown.
     pub(super) fn on_catalogue_key(&mut self, pressed: KeyEvent) -> Request {
         let Some(dialog) = self.catalogue_dialog_mut() else {
             return Request::None;
         };
         let context = dialog.context();
         let Some(action) = keymap::lookup(context, &pressed) else {
+            return Request::None;
+        };
+        match action {
+            Action::Help => {
+                self.help_open = true;
+                return Request::None;
+            }
+            Action::Quit => {
+                self.on_quit();
+                return Request::None;
+            }
+            _ => {}
+        }
+        let Some(dialog) = self.catalogue_dialog_mut() else {
             return Request::None;
         };
         if context == Context::CatalogueConfirm {
@@ -1079,7 +1124,6 @@ impl TaskApp {
             return Request::None;
         }
         match action {
-            Action::Cancel => self.overlay = None,
             Action::Up | Action::Down | Action::Pick => {
                 dialog.chooser.on_key(pressed);
             }
@@ -1126,7 +1170,7 @@ impl TaskApp {
             }
             _ => {}
         }
-        // Everything else is about the state that the window shows.
+        // Everything else is about the state that the view shows.
         let Some(overview) = catalogue.current().cloned() else {
             self.notify(
                 Severity::Warning,
@@ -1174,7 +1218,9 @@ impl TaskApp {
                 if let Some((heading, body, question, asked)) =
                     question_of(entry, &overview, selection)
                 {
-                    let body = format!("{}{body}", text::header(&overview));
+                    let mut with_header = Marked::plain(text::header(&overview));
+                    with_header.push_marked(body);
+                    let body = with_header;
                     if let Some(dialog) = self.catalogue_dialog_mut() {
                         dialog.ask(heading, body, question, asked);
                     }
@@ -1184,7 +1230,7 @@ impl TaskApp {
     }
 
     /// The differences of a restore are read: the question is over them,
-    /// unless the owner left the window.
+    /// unless the owner left the view.
     fn on_restore_preview(&mut self, preview: Result<RestorePreview, Error>) {
         let preview = match preview {
             Ok(preview) => preview,
@@ -1199,6 +1245,8 @@ impl TaskApp {
             .and_then(Catalogue::current)
             .map(text::header)
             .unwrap_or_default();
+        let mut body = Marked::plain(header);
+        body.push_marked(text::marked_restore(&preview));
         let Some(dialog) = self.catalogue_dialog_mut() else {
             return;
         };
@@ -1208,7 +1256,7 @@ impl TaskApp {
         let number = preview.previous.number;
         dialog.ask(
             "Restore the previous version",
-            format!("{header}{}", text::restore(&preview)),
+            body,
             text::restore_question(&preview),
             Asked::Restore {
                 expected: preview.expected,
@@ -1474,12 +1522,12 @@ fn question_of(
     entry: Entry,
     overview: &Overview,
     selection: Selection,
-) -> Option<(&'static str, String, String, Asked)> {
+) -> Option<(&'static str, Marked, String, Asked)> {
     let proposal = overview.proposal.as_ref();
     Some(match entry {
         Entry::AcceptAddress => (
             "New address",
-            text::new_address(overview),
+            Marked::plain(text::new_address(overview)),
             text::ADDRESS_QUESTION.to_string(),
             Asked::Address(overview.new_address.clone()?),
         ),
@@ -1487,7 +1535,7 @@ fn question_of(
             let unsent = overview.unsent.clone()?;
             (
                 "Send the finished version",
-                text::unsent(&unsent),
+                text::marked_unsent(&unsent),
                 "Send this version? It becomes active.".to_string(),
                 Asked::Send(unsent),
             )
@@ -1496,14 +1544,14 @@ fn question_of(
             let unsent = overview.unsent.clone()?;
             (
                 "Discard the finished version !",
-                text::unsent(&unsent),
+                text::marked_unsent(&unsent),
                 "Discard this version? A new approval builds its images again.".to_string(),
                 Asked::Discard(unsent),
             )
         }
         Entry::Resolve(conflict) => (
             "Resolve a conflict",
-            text::conflict_texts(&conflict),
+            Marked::plain(text::conflict_texts(&conflict)),
             format!(
                 "Is your file of {} the one to approve, as it is now?",
                 conflict.item
@@ -1512,9 +1560,10 @@ fn question_of(
         ),
         Entry::Merge => (
             "Merge the newer version",
-            "\nA merge writes the changes of the newer version into your folder. Your own changes \
-             stay, and an item that both sides changed is not written.\n"
-                .to_string(),
+            Marked::plain(
+                "\nA merge writes the changes of the newer version into your folder. Your own \
+                 changes stay, and an item that both sides changed is not written.\n",
+            ),
             text::MERGE_QUESTION.to_string(),
             Asked::Merge(overview.active.clone()),
         ),
@@ -1526,7 +1575,7 @@ fn question_of(
                 .collect();
             (
                 "Approve the catalogue",
-                text::proposal(overview, proposal, true),
+                text::marked_proposal(overview, proposal, true),
                 text::approval_question(proposal),
                 Asked::Approve {
                     seen: proposal.id.clone(),
@@ -1539,7 +1588,7 @@ fn question_of(
             let waiting = proposal?.waiting.iter().find(|waiting| waiting.id == id)?;
             (
                 "Your consent",
-                text::consent(waiting),
+                Marked::plain(text::consent(waiting)),
                 text::consent_question(waiting),
                 Asked::Agree { id, selection },
             )
@@ -1558,25 +1607,22 @@ fn question_of(
 // Drawing
 // ---------------------------------------------------------------------
 
-/// The widest window: a line of a script stays readable.
-const MAX_WIDTH: u16 = 120;
-
-/// Draws the window over `area` and returns where. `loading`: the marker of a
-/// job that runs.
+/// Draws the view over `area` (the whole body), in a frame that keeps its
+/// content one blank column and one blank row away ([`Styles::padded`]).
+/// `loading`: the marker of a job that runs.
+///
+/// From top to bottom inside the frame: the text, one blank row, the lower
+/// part (the entries, or the question with its key options). A diff row of the
+/// text gets its background from [`diff::paint`]. `▲ more` and `▼ more` stand
+/// on the top and the bottom frame, so a blank row is always between the text
+/// and the question.
 pub(super) fn render(
     frame: &mut Frame,
     area: Rect,
     dialog: &mut CatalogueDialog,
     loading: Option<&str>,
     styles: &Styles,
-) -> Rect {
-    let width = area.width.min(MAX_WIDTH);
-    let place = Rect::new(
-        area.x + (area.width - width) / 2,
-        area.y,
-        width,
-        area.height,
-    );
+) {
     let (heading, role) = match &dialog.question {
         Some(question) => (question.heading, Role::Problem),
         None => ("Catalogue", Role::Focus),
@@ -1585,8 +1631,8 @@ pub(super) fn render(
         Some(loading) => format!("{heading} {loading}"),
         None => heading.to_string(),
     };
-    let mut block = styles.popup(&title, role);
-    let inner = block.inner(place);
+    let mut block = styles.padded(styles.popup(&title, role));
+    let inner = block.inner(area);
     let columns = usize::from(inner.width);
     let question: Vec<Line> = dialog
         .question
@@ -1595,54 +1641,66 @@ pub(super) fn render(
         .map(|row| Line::styled(row, styles.strong(Role::Attention)))
         .collect();
     let lower = match dialog.question {
-        Some(_) => u16::try_from(question.len()).unwrap_or(u16::MAX),
+        // The question, and under it the key options.
+        Some(_) => u16::try_from(question.len() + 1).unwrap_or(u16::MAX),
         None => dialog
             .chooser
             .preferred_height(inner.width)
             .min(inner.height / 2),
     };
-    // A blank row above the lower part, and the keys under it.
-    let lower = lower.min(inner.height.saturating_sub(3));
-    let text_height = inner.height.saturating_sub(lower + 2);
+    // A blank row above the lower part.
+    let lower = lower.min(inner.height.saturating_sub(2));
+    let text_height = inner.height.saturating_sub(lower + 1);
     dialog.text.fit(columns, usize::from(text_height));
     if dialog.text.scroll.offset() > 0 {
         block = block.title_top(Line::from(" ▲ more ").right_aligned());
     }
-    frame.render_widget(Clear, place);
-    frame.render_widget(block, place);
+    if dialog.text.has_more_below() {
+        block =
+            block.title_bottom(Line::styled(" ▼ more ", styles.of(Role::Focus)).right_aligned());
+    }
+    frame.render_widget(Clear, area);
+    frame.render_widget(block, area);
 
+    let first = dialog.text.scroll.offset();
+    let shown = usize::from(text_height);
     let rows: Vec<Line> = dialog
         .text
         .rows
         .iter()
-        .skip(dialog.text.scroll.offset())
-        .take(usize::from(text_height))
+        .skip(first)
+        .take(shown)
         .map(|row| Line::styled(row.clone(), row_style(row, styles)))
         .collect();
     let text_area = Rect::new(inner.x, inner.y, inner.width, text_height);
     frame.render_widget(Paragraph::new(rows), text_area);
-    if dialog.text.has_more_below() {
-        let more = Line::styled("▼ more", styles.of(Role::Focus)).right_aligned();
-        let row = Rect::new(inner.x, inner.y + text_height, inner.width, 1);
-        frame.render_widget(Paragraph::new(more), row);
-    }
+    let kinds = dialog.text.kinds.iter().skip(first).take(shown);
+    diff::paint(
+        frame.buffer_mut(),
+        text_area,
+        &kinds.copied().collect::<Vec<_>>(),
+        styles,
+    );
     let lower_area = Rect::new(inner.x, inner.y + text_height + 1, inner.width, lower);
     if dialog.question.is_some() {
-        frame.render_widget(Paragraph::new(question), lower_area);
+        let options = Rect::new(
+            lower_area.x,
+            lower_area.y + lower_area.height.saturating_sub(1),
+            lower_area.width,
+            1,
+        );
+        let asked = Rect {
+            height: lower_area.height.saturating_sub(1),
+            ..lower_area
+        };
+        frame.render_widget(Paragraph::new(question), asked);
+        frame.render_widget(
+            Paragraph::new(keymap::modal_hint_line(dialog.context(), styles, columns)),
+            options,
+        );
     } else {
         chooser::render(frame, lower_area, &mut dialog.chooser, styles, true);
     }
-    let keys = Rect::new(
-        inner.x,
-        inner.y + inner.height.saturating_sub(1),
-        inner.width,
-        1,
-    );
-    frame.render_widget(
-        Paragraph::new(keymap::modal_hint_line(dialog.context(), styles, columns)),
-        keys,
-    );
-    place
 }
 
 /// The headings of this program stand at the left edge; every line of a file

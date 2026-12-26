@@ -83,12 +83,14 @@
 //! * **The new-task form, the history and the repositories (U13)** are in:
 //!   [`new_task`], [`history`], [`repositories`]. `N` asks for a read
 //!   ([`Request::OpenNewTask`]) and opens the form over the details of Tasks.
-//!   History, Repositories and Automations are main views ([`MainView`]),
+//!   History, Repositories, Automations and Catalogue (only with a catalogue
+//!   client, [`TaskApp::has_view`]) are main views ([`MainView`]),
 //!   peers of Tasks: [`TaskApp::switch_view`] (behind
 //!   [`Request::SwitchView`]) shows one from any view. What is shown is the
 //!   application's [`View`]: it takes the keys ([`TaskApp::key_context`]);
-//!   the history its list and details, Repositories and Automations the
-//!   whole body. A main view that is left waits in its slot as it was and
+//!   the history its list and details, the others the whole body. What the
+//!   catalogue shows and its approval jobs live in the application, not in its
+//!   view, so leaving it stops nothing. A main view that is left waits in its slot as it was and
 //!   comes back at once, read again in the background; only its first open
 //!   waits for a read. A task the form sent is a [`list::PendingRow`] —
 //!   `↻ sending…`, `✗ not sent` — until the server lists it; the loop sends
@@ -381,7 +383,7 @@ pub(super) struct DetailView<'a> {
 /// The main views (R1): peers, each with a state that survives leaving it
 /// (R2). Tasks is the list of tasks and the details; the others wait in their
 /// slot ([`KeptViews`]) while another view is shown. In the order of the view
-/// menu, which is also the order of `Alt+1…4`.
+/// menu, which is also the order of `Alt+1…5`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MainView {
     /// The tasks: the list and the details of the selected one (and the
@@ -393,15 +395,19 @@ pub enum MainView {
     Queues,
     /// The registered repositories.
     Repositories,
+    /// The owner's catalogue: what waits for an approval, and the approval.
+    /// Listed only when the interface has a catalogue client.
+    Catalogue,
 }
 
 impl MainView {
-    /// Every main view, in the order of the menu and of `Alt+1…4`.
-    pub const ALL: [MainView; 4] = [
+    /// Every main view, in the order of the menu and of `Alt+1…5`.
+    pub const ALL: [MainView; 5] = [
         MainView::Tasks,
         MainView::History,
         MainView::Queues,
         MainView::Repositories,
+        MainView::Catalogue,
     ];
 
     /// The name of the view.
@@ -411,6 +417,7 @@ impl MainView {
             Self::History => "History",
             Self::Queues => "Automations",
             Self::Repositories => "Repositories",
+            Self::Catalogue => "Catalogue",
         }
     }
 
@@ -427,13 +434,14 @@ impl MainView {
     /// Whether the view draws over the whole body, with no task list beside
     /// it, and so has the keys wherever the focus was (R20).
     pub fn takes_whole_body(self) -> bool {
-        matches!(self, Self::Repositories | Self::Queues)
+        matches!(self, Self::Repositories | Self::Queues | Self::Catalogue)
     }
 
     /// The read the first open of the view waits for; Tasks has none.
     fn opening_kind(self) -> Option<OpeningKind> {
         match self {
-            Self::Tasks => None,
+            // The catalogue shows "The state is being read…" itself.
+            Self::Tasks | Self::Catalogue => None,
             Self::History => Some(OpeningKind::History),
             Self::Queues => Some(OpeningKind::Queues),
             Self::Repositories => Some(OpeningKind::Repositories),
@@ -464,6 +472,7 @@ struct KeptViews {
     history: Option<(Box<History>, Focus)>,
     repositories: Option<Box<Repositories>>,
     queues: Option<Box<super::queues::Queues>>,
+    catalogue: Option<Box<catalogue::CatalogueDialog>>,
 }
 
 /// What the screen shows now. A main view other than Tasks that is not shown
@@ -481,6 +490,9 @@ pub enum View {
     Repositories(Box<Repositories>),
     /// The queues (read only), over the whole body.
     Queues(Box<super::queues::Queues>),
+    /// The catalogue, over the whole body. What it shows and the jobs of the
+    /// approval live in [`TaskApp::catalogue`], so leaving it stops nothing.
+    Catalogue(Box<catalogue::CatalogueDialog>),
     /// A view whose first read has not come back: the details area shows the
     /// loading marker, `Esc` gives back the view it was opened from and the
     /// answer opens the view.
@@ -500,6 +512,8 @@ pub enum ViewKind {
     Repositories,
     /// The queues (read only).
     Queues,
+    /// The catalogue.
+    Catalogue,
     /// A view that waits for its read.
     Opening(OpeningKind),
 }
@@ -881,12 +895,13 @@ impl TaskApp {
             View::History(_) => ViewKind::History,
             View::Repositories(_) => ViewKind::Repositories,
             View::Queues(_) => ViewKind::Queues,
+            View::Catalogue(_) => ViewKind::Catalogue,
             View::Opening(kind) => ViewKind::Opening(kind),
         }
     }
 
     /// The main view shown: the one a view that waits for its read belongs
-    /// to, Tasks for the new-task form. What the view menu and `Alt+1…4`
+    /// to, Tasks for the new-task form. What the view menu and `Alt+1…5`
     /// compare with.
     pub fn main_view(&self) -> MainView {
         match &self.view {
@@ -894,6 +909,7 @@ impl TaskApp {
             View::History(_) => MainView::History,
             View::Repositories(_) => MainView::Repositories,
             View::Queues(_) => MainView::Queues,
+            View::Catalogue(_) => MainView::Catalogue,
             View::Opening(kind) => kind.main_view().unwrap_or(self.opening_from),
         }
     }
@@ -909,6 +925,13 @@ impl TaskApp {
         shown.is_some_and(MainView::takes_whole_body)
     }
 
+    /// Whether `view` can be shown: every view, but Catalogue only when this
+    /// interface has a catalogue client. The view menu, `Alt+1…5` and
+    /// [`Self::switch_view`] all ask this, so none opens a view the menu hides.
+    pub fn has_view(&self, view: MainView) -> bool {
+        view != MainView::Catalogue || self.has_catalogue()
+    }
+
     /// Whether the view shows what it kept from the last time, without a read
     /// to wait for: Tasks always, another main view once it was opened.
     pub fn view_is_kept(&self, view: MainView) -> bool {
@@ -921,6 +944,7 @@ impl TaskApp {
                 self.kept.repositories.is_some() || matches!(self.view, View::Repositories(_))
             }
             MainView::Queues => self.kept.queues.is_some() || matches!(self.view, View::Queues(_)),
+            MainView::Catalogue => self.has_catalogue(),
         }
     }
 
@@ -957,6 +981,7 @@ impl TaskApp {
         if let Some(context) = self
             .repositories_context()
             .or_else(|| self.queues_context())
+            .or_else(|| self.catalogue_context())
             .or_else(|| {
                 (self.focus == Focus::Details)
                     .then(|| self.new_task_context())
@@ -1067,6 +1092,7 @@ impl TaskApp {
             View::History(_) => "History".to_string(),
             View::Repositories(_) => "Repositories".to_string(),
             View::Queues(_) => "Automations".to_string(),
+            View::Catalogue(_) => "Catalogue".to_string(),
             View::Opening(kind) => format!("open {}", kind.title().trim()),
         }
     }
@@ -1136,7 +1162,7 @@ impl TaskApp {
                 return Request::None;
             }
         }
-        // `Alt+0`, `Alt+1…4` and `Esc` on a view's root list, before any view
+        // `Alt+0`, `Alt+1…5` and `Esc` on a view's root list, before any view
         // or window takes the key.
         if let Some(request) = self.on_view_keys(&key) {
             return request;
@@ -1151,6 +1177,7 @@ impl TaskApp {
             View::History(_) => return self.on_history_key(key),
             View::Repositories(_) => return self.on_repositories_key(key),
             View::Queues(_) => return self.on_queues_key(key),
+            View::Catalogue(_) => return self.on_catalogue_key(key),
             View::NewTask(_) => {}
         }
         if self.panel_focused() {
@@ -1490,7 +1517,7 @@ impl TaskApp {
     }
 
     /// Shows the main view `target`, from whichever view is shown (KTD1):
-    /// the one place the keys, the view menu and `Alt+1…4` switch views
+    /// the one place the keys, the view menu and `Alt+1…5` switch views
     /// through. What is left waits in its slot as it was. A view that was
     /// shown before comes back at once as it was left, and a read brings it
     /// up to date in the background without moving its selection; one never
@@ -1498,6 +1525,9 @@ impl TaskApp {
     /// already stays as it is, and a view that waits for its read is given
     /// up for another.
     pub fn switch_view(&mut self, target: MainView) {
+        if !self.has_view(target) {
+            return;
+        }
         if let View::Opening(kind) = self.view {
             if kind.main_view() == Some(target) {
                 return;
@@ -1523,6 +1553,7 @@ impl TaskApp {
             MainView::History => self.reload_history(),
             MainView::Repositories => self.reload_repositories(),
             MainView::Queues => self.reload_queues(),
+            MainView::Catalogue => self.reload_catalogue(),
         }
     }
 
@@ -1538,6 +1569,7 @@ impl TaskApp {
             View::History(history) => self.kept.history = Some((history, focus)),
             View::Repositories(repositories) => self.kept.repositories = Some(repositories),
             View::Queues(queues) => self.kept.queues = Some(queues),
+            View::Catalogue(dialog) => self.kept.catalogue = Some(dialog),
             View::Opening(_) => {}
         }
         self.panel_focus = false;
@@ -1559,6 +1591,14 @@ impl TaskApp {
             },
             MainView::Queues => match self.kept.queues.take() {
                 Some(queues) => (View::Queues(queues), self.focus),
+                None => return false,
+            },
+            MainView::Catalogue => match self.kept.catalogue.take() {
+                Some(dialog) => (View::Catalogue(dialog), self.focus),
+                None if self.has_catalogue() => (
+                    View::Catalogue(Box::new(self.new_catalogue_dialog())),
+                    self.focus,
+                ),
                 None => return false,
             },
         };

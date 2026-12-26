@@ -287,7 +287,7 @@ impl TaskApp {
 
     /// Whether a read is under way whose answer the screen waits for: what
     /// animates the marker. The usage limits run unseen; the jobs of
-    /// the catalogue animate it only while its window is open.
+    /// the catalogue animate it only while its view is shown.
     pub fn is_loading(&self) -> bool {
         self.background.running.keys().any(|key| match key {
             JobKey::Usage => false,

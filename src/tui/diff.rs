@@ -35,15 +35,15 @@ pub fn paint(buffer: &mut Buffer, area: Rect, kinds: &[LineKind], styles: &Style
 
 #[cfg(test)]
 mod tests {
-    use ratatui::style::{Color, Style};
+    use ratatui::style::{Color, Modifier, Style};
 
     use super::*;
 
-    /// A buffer where every cell has a text colour, so a test can see that
-    /// the paint leaves it alone.
+    /// A buffer where every cell is bold, so a test can see that the paint
+    /// leaves the text style alone.
     fn drawn() -> Buffer {
         let mut buffer = Buffer::empty(Rect::new(0, 0, 20, 6));
-        buffer.set_style(buffer.area, Style::default().fg(Color::Yellow));
+        buffer.set_style(buffer.area, Style::default().add_modifier(Modifier::BOLD));
         buffer
     }
 
@@ -70,12 +70,15 @@ mod tests {
         for (y, want) in [(1, red), (3, green), (4, green)] {
             let row = backgrounds(&buffer, y);
             assert!(row[3..13].iter().all(|bg| *bg == want), "row {y}: {row:?}");
-            assert!(row[..3].iter().chain(&row[13..]).all(|bg| *bg == Color::Reset));
+            assert!(row[..3]
+                .iter()
+                .chain(&row[13..])
+                .all(|bg| *bg == Color::Reset));
         }
         for y in [0, 2, 5] {
             assert!(backgrounds(&buffer, y).iter().all(|bg| *bg == Color::Reset));
         }
-        assert_eq!(buffer[(5, 1)].fg, Color::Yellow);
+        assert!(buffer[(5, 1)].modifier.contains(Modifier::BOLD));
     }
 
     #[test]

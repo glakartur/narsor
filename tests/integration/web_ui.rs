@@ -249,6 +249,32 @@ async fn served(base: &str, path: &str) -> String {
 }
 
 #[tokio::test]
+async fn the_diff_lines_have_a_red_and_a_green_background() {
+    let root = TempRoot::new();
+    let server = server(&root).await;
+    let base = format!("http://{}", web(&server, TokenMode::Server).await);
+
+    let css = served(&base, "/ui/styles.css").await;
+
+    for (class, variable) in [
+        (".line-removed", "--line-removed-bg"),
+        (".line-added", "--line-added-bg"),
+    ] {
+        let rule = css
+            .lines()
+            .find(|line| line.starts_with(class))
+            .unwrap_or_else(|| panic!("no rule for {class}"));
+        assert!(
+            rule.contains(&format!("background: var({variable})")),
+            "{rule}"
+        );
+        // One value for the light and one for the dark theme.
+        let defined = css.matches(&format!("{variable}:")).count();
+        assert_eq!(defined, 2, "{variable}");
+    }
+}
+
+#[tokio::test]
 async fn the_queues_view_is_served_with_its_route_and_texts() {
     let root = TempRoot::new();
     let server = server(&root).await;

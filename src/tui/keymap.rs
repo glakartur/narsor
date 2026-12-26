@@ -35,7 +35,7 @@
 //! hidden rows, so what help lists is all that works. Movement is the arrows,
 //! `Home`/`End` and `PgUp`/`PgDn` only (R12); the vim keys `j`/`k`/`h`/`l`,
 //! `g`/`G` are gone. The views are reached through the view menu (`Esc` on a
-//! view's root list, `Alt+0`) or `Alt+1…4`, and so are Harness and Limit; the
+//! view's root list, `Alt+0`) or `Alt+1…5`, and so are Harness and Limit; the
 //! mouse is `F5`, a new task `N`, a queued task moves with `+`/`-` only. This
 //! reverses the aliases A3 of the 2026-11-28 keys plan and KTD4 of the
 //! 2026-11-29 removals plan kept for habits and for terminals that do not
@@ -114,9 +114,9 @@ pub enum Context {
     /// A layer over [`Context::Repositories`]: the edits of the owner's
     /// folder. In force only while this computer has the folder.
     RepositoryEdits,
-    /// The catalogue window: its state and what can be done.
+    /// The catalogue view: its state and what can be done.
     Catalogue,
-    /// A question of the catalogue window over the text it is about.
+    /// A question of the catalogue view over the text it is about.
     CatalogueConfirm,
 }
 
@@ -614,12 +614,13 @@ pub const fn bind(
 
 /// What `Esc` does on the root list of a view (KTD5).
 const VIEW_MENU_FROM_LIST: &str =
-    "view menu: views, Harness, Limit, Catalogue, Help, Quit (from anywhere also Alt+0)";
+    "view menu: views, Harness, Limit, Help, Quit (from anywhere also Alt+0)";
 
 const GO_TO_TASKS: &str = "show Tasks";
 const GO_TO_HISTORY: &str = "show History";
 const GO_TO_AUTOMATIONS: &str = "show Automations";
 const GO_TO_REPOSITORIES: &str = "show Repositories";
+const GO_TO_CATALOGUE: &str = "show Catalogue";
 
 const MOUSE_ON_DESCRIPTION: &str =
     "mouse on: wheel and click; F5 turns it off so a drag selects text";
@@ -646,7 +647,7 @@ pub static BINDINGS: &[Binding] = &[
         Key::alt(KeyCode::Char('0')),
         Action::ViewMenu,
         "",
-        "view menu: views, Harness, Limit, Catalogue, Help, Quit (on a view's list also Esc)",
+        "view menu: views, Harness, Limit, Help, Quit (on a view's list also Esc)",
     ),
     bind(
         Context::Global,
@@ -675,6 +676,13 @@ pub static BINDINGS: &[Binding] = &[
         Action::GoToView(3),
         "",
         GO_TO_REPOSITORIES,
+    ),
+    bind(
+        Context::Global,
+        Key::alt(KeyCode::Char('5')),
+        Action::GoToView(4),
+        "",
+        GO_TO_CATALOGUE,
     ),
     bind(
         Context::Global,
@@ -1569,7 +1577,7 @@ pub static BINDINGS: &[Binding] = &[
         "scroll the description up",
     ),
 
-    // The catalogue window: a text that can be long, and the entries under it.
+    // The catalogue view: a text that can be long, and the entries under it.
     bind(
         Context::Catalogue,
         Key::code(KeyCode::Enter),
@@ -1580,9 +1588,9 @@ pub static BINDINGS: &[Binding] = &[
     bind(
         Context::Catalogue,
         Key::code(KeyCode::Esc),
-        Action::Cancel,
-        "close",
-        "close the window; a running approval goes on",
+        Action::ViewMenu,
+        "menu",
+        VIEW_MENU_FROM_LIST,
     ),
     bind(
         Context::Catalogue,
@@ -1633,7 +1641,7 @@ pub static BINDINGS: &[Binding] = &[
         "",
         "to the end of the text",
     ),
-    // A question of that window: the text above it is what the answer is about.
+    // A question of that view: the text above it is what the answer is about.
     bind(
         Context::CatalogueConfirm,
         Key::char('y'),
@@ -1790,7 +1798,7 @@ pub static BINDINGS: &[Binding] = &[
         "scroll the entries up",
     ),
     // The view menu: it takes every key while it is open (the modal
-    // contract), so it lists its own `q` and `Alt+1…4`.
+    // contract), so it lists its own `q` and `Alt+1…5`.
     bind(
         Context::ViewMenu,
         Key::code(KeyCode::Up),
@@ -1853,6 +1861,13 @@ pub static BINDINGS: &[Binding] = &[
         Action::GoToView(3),
         "",
         GO_TO_REPOSITORIES,
+    ),
+    bind(
+        Context::ViewMenu,
+        Key::alt(KeyCode::Char('5')),
+        Action::GoToView(4),
+        "",
+        GO_TO_CATALOGUE,
     ),
     // The `?` help window: these keys scroll it; any other key closes it.
     bind(Context::Help, Key::code(KeyCode::Up), Action::Up, "", "scroll the help up"),
@@ -2194,6 +2209,19 @@ pub fn hints(stack: impl Into<Stack>) -> Vec<(String, &'static str)> {
 /// The hint is dropped when it does not fit `width`.
 pub fn hint_line(stack: impl Into<Stack>, styles: &Styles, width: usize) -> Line<'static> {
     let stack = stack.into();
+    // The Catalogue view has keys that its owner needs at hand: the bar lists
+    // every key that carries a label, then help.
+    if stack
+        .scopes()
+        .any(|scope| matches!(scope, Context::Catalogue | Context::CatalogueConfirm))
+    {
+        let help = key_of(stack, Action::Help).map(|key| (key, "help"));
+        return hint_line_from(
+            hints(stack).into_iter().chain(help).collect(),
+            styles,
+            width,
+        );
+    }
     // On a view's root list `Esc` opens the view menu, and the bar says so
     // (R15); `Alt+0`, which a terminal may take, is only in help.
     let menu = stack
@@ -2264,6 +2292,7 @@ pub fn everywhere_label(action: Action, mouse_captured: bool) -> Option<&'static
         Action::GoToView(1) => "History",
         Action::GoToView(2) => "Automations",
         Action::GoToView(3) => "Repositories",
+        Action::GoToView(4) => "Catalogue",
         Action::DumpProblems => "dump logs",
         Action::ToggleMouse if mouse_captured => "mouse off",
         Action::ToggleMouse => "mouse on",

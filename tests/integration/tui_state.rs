@@ -948,6 +948,7 @@ mod foundations {
                     ("Alt+2", "History"),
                     ("Alt+3", "Automations"),
                     ("Alt+4", "Repositories"),
+                    ("Alt+5", "Catalogue"),
                     ("D", "dump logs"),
                     ("F5", "mouse off"),
                 ]
@@ -1082,7 +1083,7 @@ mod foundations {
             let menu = keymap::help_content(Context::ViewMenu, None, false, true);
             assert!(row_of(&menu, "q").is_some() && row_of(&menu, "Alt+1").is_some());
             let opening = keymap::help_content(Context::Global, None, false, true);
-            assert!(opening.here.is_empty() && opening.everywhere.len() == 9);
+            assert!(opening.here.is_empty() && opening.everywhere.len() == 10);
 
             let axis = keymap::help_content(
                 Stack::layered(Context::Axis, Context::Details),
@@ -14756,13 +14757,17 @@ pub(crate) mod task_app_catalogue {
         }
     }
 
-    /// *Catalogue* in the view menu.
-    pub fn open(app: &mut TaskApp) {
-        app.on_key(KeyEvent::new(KeyCode::Char('0'), KeyModifiers::ALT));
-        while app.view_menu().selected() != Some(MenuItem::Catalogue) {
-            press(app, KeyCode::Down);
+    /// `Alt` and the digit `key`: a view of the view menu.
+    pub fn alt(app: &mut TaskApp, key: char) {
+        let pressed = KeyEvent::new(KeyCode::Char(key), KeyModifiers::ALT);
+        if let narsor::tui::task_app::Request::SwitchView(view) = app.on_key(pressed) {
+            app.switch_view(view);
         }
-        press(app, KeyCode::Enter);
+    }
+
+    /// *Catalogue*, the fifth view.
+    pub fn open(app: &mut TaskApp) {
+        alt(app, '5');
         assert!(app.catalogue_dialog().is_some());
     }
 
@@ -14908,13 +14913,13 @@ pub(crate) mod task_app_catalogue {
         until(&mut app, shows_output).await;
 
         // While it runs the window offers only its cancellation.
-        press(&mut app, KeyCode::Esc);
+        alt(&mut app, '1');
+        assert!(app.is_approving(), "leaving the view does not stop it");
         open(&mut app);
         let items = app.catalogue_dialog().unwrap().chooser().items();
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].label, "Cancel the approval");
 
-        press(&mut app, KeyCode::Esc);
         press(&mut app, KeyCode::Char('q'));
         press(&mut app, KeyCode::Char('q'));
         assert!(!app.should_quit(), "it asks first");
@@ -14943,7 +14948,6 @@ pub(crate) mod task_app_catalogue {
         opened(&mut app).await;
         choose(&mut app, "Approve");
         press(&mut app, KeyCode::Char('y'));
-        press(&mut app, KeyCode::Esc);
         press(&mut app, KeyCode::Char('q'));
         press(&mut app, KeyCode::Char('q'));
         assert!(app.overlay().is_some());
@@ -14975,7 +14979,7 @@ pub(crate) mod task_app_catalogue {
         {
             let _host = set.hold();
             choose(&mut app, "Check for new versions");
-            press(&mut app, KeyCode::Esc);
+            alt(&mut app, '1');
             press(&mut app, KeyCode::Down);
             assert_eq!(app.list().selected_id().unwrap().to_string(), "b");
             assert!(app.has_running(), "the check waits for the host");
@@ -15067,6 +15071,8 @@ pub(crate) mod task_app_catalogue {
         a.write("workflows/wf.yaml", &workflow("wf", 2));
         a.approve_all().await;
         b.write("workflows/wf.yaml", &workflow("wf", 3));
+        // Back in the view, a read shows what changed.
+        alt(&mut app, '1');
         opened(&mut app).await;
         choose(&mut app, "Merge the newer version");
         press(&mut app, KeyCode::Char('y'));
@@ -15104,7 +15110,7 @@ pub(crate) mod task_app_catalogue {
         app.drain_jobs().await;
         let text = app.catalogue_dialog().unwrap().text();
         assert!(text.contains("approve it here"), "{text}");
-        press(&mut app, KeyCode::Esc);
+        alt(&mut app, '4');
 
         assert_eq!(
             app.key_context(),
@@ -15189,21 +15195,80 @@ pub(crate) mod task_app_catalogue {
         assert!(!said.contains("no catalog set"), "git was asked: {said}");
     }
 
-    #[test]
-    fn only_an_interface_with_a_client_lists_the_catalogue() {
+    /// AE1.
+    #[tokio::test]
+    async fn alt_5_opens_the_catalogue_only_with_a_client() {
         let api = ApiClient::new("127.0.0.1:9".parse().unwrap(), "token");
-        let without = TaskApp::new(api, "local", None);
+        let mut without = TaskApp::new(api, "local", None);
         let api = ApiClient::new("127.0.0.1:9".parse().unwrap(), "token");
-        let with = with_owner_folder(TaskApp::new(api, "local", None));
-        for (mut app, is_listed) in [(without, false), (with, true)] {
+        let mut with = with_owner_folder(TaskApp::new(api, "local", None));
+
+        for (app, is_listed) in [(&mut without, false), (&mut with, true)] {
             app.on_key(KeyEvent::new(KeyCode::Char('0'), KeyModifiers::ALT));
             let mut listed = Vec::new();
             for _ in 0..MenuItem::ALL.len() {
                 listed.extend(app.view_menu().selected());
-                press(&mut app, KeyCode::Down);
+                press(app, KeyCode::Down);
             }
+            press(app, KeyCode::Esc);
             assert!(listed.contains(&MenuItem::View(MainView::Repositories)));
-            assert_eq!(listed.contains(&MenuItem::Catalogue), is_listed);
+            assert_eq!(
+                listed.contains(&MenuItem::View(MainView::Catalogue)),
+                is_listed
+            );
+            alt(app, '5');
+            assert_eq!(app.catalogue_dialog().is_some(), is_listed);
+            let want = if is_listed {
+                MainView::Catalogue
+            } else {
+                MainView::Tasks
+            };
+            assert_eq!(app.main_view(), want);
         }
+    }
+
+    #[tokio::test]
+    async fn the_catalogue_view_comes_back_as_it_was_left() {
+        let root = TempDir::new();
+        let instance = Instance::start(root.0.join("server")).await;
+        let computer = Computer::new(&root.0, "a", instance);
+        fill(&computer);
+        let mut app = app_on(&computer, None);
+        opened(&mut app).await;
+        choose(&mut app, "Approve");
+        let asked = question(&app).map(str::to_string);
+        assert!(asked.is_some());
+
+        alt(&mut app, '4');
+        assert!(app.catalogue_dialog().is_none());
+        alt(&mut app, '5');
+        app.drain_jobs().await;
+
+        assert_eq!(question(&app).map(str::to_string), asked);
+    }
+
+    #[tokio::test]
+    async fn esc_on_the_catalogue_opens_the_view_menu_and_in_a_question_answers_no() {
+        let root = TempDir::new();
+        let instance = Instance::start(root.0.join("server")).await;
+        let computer = Computer::new(&root.0, "a", instance);
+        fill(&computer);
+        let mut app = app_on(&computer, None);
+        opened(&mut app).await;
+
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(
+            app.view_menu().selected(),
+            Some(MenuItem::View(MainView::Catalogue))
+        );
+        press(&mut app, KeyCode::Esc);
+        choose(&mut app, "Approve");
+        assert!(question(&app).is_some());
+        press(&mut app, KeyCode::Esc);
+
+        assert!(question(&app).is_none());
+        assert!(!app.view_menu().is_open());
+        press(&mut app, KeyCode::Char('?'));
+        assert!(app.is_help_open());
     }
 }

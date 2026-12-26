@@ -66,7 +66,6 @@ use super::super::keymap::{self, Action, Context};
 use super::super::scroll::{one_line, wrapped_rows};
 use super::super::stepped::{self, Stage, StepEntry, SteppedForm, SteppedOutcome};
 use super::super::style::{Role, Styles};
-use super::catalogue::{self, CatalogueDialog};
 use super::harness::HarnessList;
 use super::limit::LimitList;
 use super::list::{title_of, CommandResolved};
@@ -596,8 +595,6 @@ pub enum Overlay {
     Harness(HarnessList),
     /// The limit of tasks processed at once (Limit in the view menu); about no task.
     Limit(LimitList),
-    /// The owner's catalogue (Catalogue in the view menu); about no task.
-    Catalogue(Box<CatalogueDialog>),
     /// The text of a comment (`c`).
     Comment(CommentForm),
     /// The `y` / `n` window.
@@ -611,7 +608,7 @@ impl Overlay {
             Self::Comment(form) => Some(&mut form.chooser),
             Self::Harness(list) => Some(list.chooser_mut()),
             Self::Limit(list) => Some(list.chooser_mut()),
-            Self::Actions(_) | Self::Confirm(_) | Self::Catalogue(_) => None,
+            Self::Actions(_) | Self::Confirm(_) => None,
         }
     }
 
@@ -619,7 +616,7 @@ impl Overlay {
     /// away. The windows that remove a repository and that quit are about none.
     pub fn is_task_bound(&self) -> bool {
         match self {
-            Self::Harness(_) | Self::Limit(_) | Self::Catalogue(_) => false,
+            Self::Harness(_) | Self::Limit(_) => false,
             Self::Confirm(confirmation) => {
                 matches!(
                     confirmation.confirmed,
@@ -635,7 +632,7 @@ impl Overlay {
         match self {
             Self::Actions(panel) => Some(&panel.task_id),
             Self::Comment(form) => Some(&form.task_id),
-            Self::Harness(_) | Self::Limit(_) | Self::Catalogue(_) => None,
+            Self::Harness(_) | Self::Limit(_) => None,
             Self::Confirm(confirmation) => Some(&confirmation.task_id),
         }
     }
@@ -647,7 +644,6 @@ impl Overlay {
             Self::Comment(form) => Some(&form.chooser),
             Self::Harness(list) => Some(list.chooser()),
             Self::Limit(list) => Some(list.chooser()),
-            Self::Catalogue(dialog) => Some(dialog.chooser()),
             Self::Confirm(_) => None,
         }
     }
@@ -676,7 +672,6 @@ impl Overlay {
             Self::Comment(form) => chooser_context(&form.chooser),
             Self::Harness(list) => chooser_context(list.chooser()),
             Self::Limit(list) => chooser_context(list.chooser()),
-            Self::Catalogue(dialog) => dialog.context(),
         }
     }
 }
@@ -911,7 +906,6 @@ impl TaskApp {
             Overlay::Comment(_) => self.on_list_key(key),
             Overlay::Harness(_) => self.on_harness_key(key),
             Overlay::Limit(_) => self.on_limit_key(key),
-            Overlay::Catalogue(_) => self.on_catalogue_key(key),
         }
     }
 
@@ -1145,8 +1139,6 @@ impl TaskApp {
         if let Some(Overlay::Actions(panel)) = &mut self.overlay {
             panel.sync_generation();
             panel.form.on_choice_mouse(mouse, column, row);
-        } else if let Some(Overlay::Catalogue(dialog)) = &mut self.overlay {
-            dialog.on_mouse(mouse, column, row);
         } else if let Some(chooser) = self.overlay.as_mut().and_then(Overlay::chooser_mut) {
             chooser.on_mouse(mouse, column, row);
         }
@@ -1661,7 +1653,6 @@ fn launch_browser(url: &str) -> std::io::Result<()> {
 /// it drew a window that takes clicks: not the action panel drawn in the
 /// details.
 pub fn render(frame: &mut Frame, area: Rect, app: &mut TaskApp, styles: &Styles) -> Option<Rect> {
-    let loading = app.is_loading().then(|| app.loading_glyph());
     let title = app
         .overlay
         .as_ref()
@@ -1694,7 +1685,6 @@ pub fn render(frame: &mut Frame, area: Rect, app: &mut TaskApp, styles: &Styles)
             render_list(frame, area, "Default harness", list.chooser_mut(), styles)
         }
         Overlay::Limit(list) => render_list(frame, area, "Task limit", list.chooser_mut(), styles),
-        Overlay::Catalogue(dialog) => catalogue::render(frame, area, dialog, loading, styles),
     };
     Some(place)
 }
