@@ -10353,6 +10353,162 @@ mod task_app_catalogue_render {
         assert!(last.contains("agree that the scripts of") && !last.contains("▼ more"));
     }
 
+    /// The buffer of one frame, with the styles of its cells.
+    fn draw_buffer(
+        app: &mut narsor::tui::task_app::TaskApp,
+        width: u16,
+        height: u16,
+    ) -> ratatui::buffer::Buffer {
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
+        terminal
+            .draw(|frame| {
+                narsor::tui::task_app::layout::render(
+                    frame,
+                    app,
+                    &narsor::tui::style::Styles::new(false),
+                    std::time::Instant::now(),
+                )
+            })
+            .unwrap();
+        terminal.backend().buffer().clone()
+    }
+
+    fn row_text(buffer: &ratatui::buffer::Buffer, y: u16) -> String {
+        (0..buffer.area.width)
+            .map(|x| buffer[(x, y)].symbol())
+            .collect()
+    }
+
+    /// The background of the cells of row `y` from `from` to `to` (excluded).
+    fn backgrounds(
+        buffer: &ratatui::buffer::Buffer,
+        y: u16,
+        from: u16,
+        to: u16,
+    ) -> Vec<ratatui::style::Color> {
+        (from..to).map(|x| buffer[(x, y)].bg).collect()
+    }
+
+    /// AE1: the name in the header, the keys in the bar.
+    #[tokio::test]
+    async fn the_catalogue_view_has_its_name_in_the_header_and_its_keys_in_the_bar() {
+        let root = TempDir::new();
+        let instance = Instance::start(root.0.join("server")).await;
+        let computer = Computer::new(&root.0, "a", instance);
+        fill(&computer);
+        let mut app = app_on(&computer, None);
+        opened(&mut app).await;
+
+        let buffer = draw_buffer(&mut app, 100, 30);
+
+        assert!(row_text(&buffer, 0).contains("Catalogue"));
+        let bar = row_text(&buffer, 29);
+        for expected in ["Esc", "menu", "Enter", "choose", "? help"] {
+            assert!(bar.contains(expected), "{expected}: {bar}");
+        }
+        assert_eq!(bar.matches('?').count(), 1, "help key once: {bar}");
+        let body: String = (1..29).map(|y| row_text(&buffer, y) + "\n").collect();
+        assert!(!body.contains("Enter choose"), "{body}");
+    }
+
+    /// AE3: a removed row is red, an added row is green, a context row plain,
+    /// and the blank columns of the padding stay plain.
+    #[tokio::test]
+    async fn the_diff_rows_of_a_proposal_are_red_and_green() {
+        let root = TempDir::new();
+        let instance = Instance::start(root.0.join("server")).await;
+        let computer = Computer::new(&root.0, "a", instance);
+        fill(&computer);
+        computer.approve_all().await;
+        computer.write("workflows/wf.yaml", &workflow("wf", 2));
+        let mut app = app_on(&computer, None);
+        opened(&mut app).await;
+
+        let buffer = draw_buffer(&mut app, 100, 40);
+
+        let styles = narsor::tui::style::Styles::new(false);
+        let (red, green) = (styles.removed_background().bg, styles.added_background().bg);
+        let rows: Vec<(u16, String)> = (0..40).map(|y| (y, row_text(&buffer, y))).collect();
+        let find = |sign: &str| {
+            rows.iter()
+                .find(|(_, row)| row.trim_start_matches(['│', ' ']).starts_with(sign))
+                .unwrap_or_else(|| panic!("no row with {sign}: {rows:#?}"))
+                .0
+        };
+        let (removed, added) = (find("- "), find("+ "));
+        let context = removed - 1;
+        let width = buffer.area.width;
+        for (y, want) in [(removed, red), (added, green)] {
+            let want = want.expect("a colour");
+            let cells = backgrounds(&buffer, y, 2, width - 2);
+            assert!(cells.iter().all(|bg| *bg == want), "row {y}: {cells:?}");
+            let sides = [
+                backgrounds(&buffer, y, 0, 2),
+                backgrounds(&buffer, y, width - 2, width),
+            ];
+            assert!(sides.iter().flatten().all(|bg| *bg != want), "row {y}");
+        }
+        let plain = backgrounds(&buffer, context, 2, width - 2);
+        assert!(plain
+            .iter()
+            .all(|bg| *bg != red.unwrap() && *bg != green.unwrap()));
+    }
+
+    /// AE4: blank rows around the question and its key options, and a blank
+    /// column on each side.
+    #[tokio::test]
+    async fn an_open_question_stands_apart_from_the_text_and_the_frame() {
+        let root = TempDir::new();
+        let instance = Instance::start(root.0.join("server")).await;
+        let computer = Computer::new(&root.0, "a", instance);
+        fill(&computer);
+        let mut app = app_on(&computer, None);
+        opened(&mut app).await;
+        choose(&mut app, "Approve");
+
+        let buffer = draw_buffer(&mut app, 80, 24);
+
+        let rows: Vec<String> = (0..24).map(|y| row_text(&buffer, y)).collect();
+        let question = rows
+            .iter()
+            .position(|row| row.contains("Approve these changes"))
+            .expect("the question");
+        let options = rows
+            .iter()
+            .position(|row| row.contains("n/Esc no"))
+            .expect("the key options");
+        let inside = |row: &str| row.chars().skip(1).collect::<String>();
+        assert!(options > question);
+        let is_blank = |row: &String| {
+            let chars: Vec<char> = row.chars().collect();
+            chars[1..chars.len() - 1].iter().all(|c| *c == ' ')
+        };
+        assert!(is_blank(&rows[question - 1]), "{:#?}", rows);
+        assert!(is_blank(&rows[options + 1]), "{:#?}", rows);
+        assert!(rows[options + 2].contains('╰') || rows[options + 2].contains('└'));
+        for row in &rows[2..options + 1] {
+            let chars: Vec<char> = inside(row).chars().collect();
+            assert_eq!(chars[0], ' ', "{row}");
+            assert_eq!(chars[chars.len() - 2], ' ', "{row}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_view_menu_separator_follows_the_views_without_a_catalogue() {
+        let api = narsor::api::ApiClient::new("127.0.0.1:9".parse().unwrap(), "token");
+        let mut app = narsor::tui::task_app::TaskApp::new(api, "local", None);
+        app.on_key(KeyEvent::new(KeyCode::Char('0'), KeyModifiers::ALT));
+
+        let screen = draw(&mut app, 100, 30);
+
+        let rows: Vec<&str> = screen.lines().collect();
+        let at = |label: &str| rows.iter().position(|row| row.contains(label)).unwrap();
+        assert!(!screen.contains("Catalogue"));
+        assert!(rows[at("Repositories") + 1].contains('─'), "{screen}");
+        assert!(at("Harness") == at("Repositories") + 2, "{screen}");
+    }
+
     #[tokio::test]
     async fn the_view_menu_marks_a_catalogue_that_waits_and_the_form_says_why() {
         let root = TempDir::new();

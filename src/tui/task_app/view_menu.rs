@@ -10,7 +10,6 @@
 //!                       │ ────────────────── │
 //!                       │   Harness          │
 //!                       │   Limit            │
-//!                       │   Catalogue        │
 //!                       │   Help             │
 //!                       │   Quit             │
 //!                       ╰────────────────────╯
@@ -26,9 +25,10 @@
 //!
 //! The items reuse the entry points the keys had: a view goes through
 //! [`super::TaskApp::switch_view`] (by [`Request::SwitchView`]), Harness and
-//! Limit through [`Request::OpenHarness`] and [`Request::OpenLimit`],
-//! Catalogue opens its window ([`super::catalogue`]) and is listed only when
-//! this interface has a client for it, Help opens the help.
+//! Limit through [`Request::OpenHarness`] and [`Request::OpenLimit`], Help
+//! opens the help. Catalogue is a main view ([`super::catalogue`]) and is
+//! listed only when this interface has a client for it
+//! ([`super::TaskApp::has_catalogue`]).
 //!
 //! The geometry of the last frame is kept for the mouse: where the header
 //! drew the view name ([`ViewMenu::name_area`]) and where each item was drawn
@@ -53,8 +53,6 @@ pub enum MenuItem {
     Harness,
     /// Change the limit of tasks processed at once.
     Limit,
-    /// The owner's catalogue: what waits for an approval.
-    Catalogue,
     /// The help of the view below.
     Help,
     /// Leave the interface.
@@ -69,9 +67,9 @@ impl MenuItem {
         MenuItem::View(MainView::History),
         MenuItem::View(MainView::Queues),
         MenuItem::View(MainView::Repositories),
+        MenuItem::View(MainView::Catalogue),
         MenuItem::Harness,
         MenuItem::Limit,
-        MenuItem::Catalogue,
         MenuItem::Help,
         MenuItem::Quit,
     ];
@@ -82,15 +80,11 @@ impl MenuItem {
             Self::View(view) => view.title(),
             Self::Harness => "Harness",
             Self::Limit => "Limit",
-            Self::Catalogue => "Catalogue",
             Self::Help => "Help",
             Self::Quit => "Quit",
         }
     }
 }
-
-/// The separator is drawn before the first item that is not a view.
-const FIRST_AFTER_SEPARATOR: usize = MainView::ALL.len();
 
 /// What is said under Quit while a draft would be lost (R24).
 pub const DRAFT_WARNING: &str = "The unsent draft will be lost.";
@@ -189,7 +183,7 @@ impl TaskApp {
         self.view_menu.items = MenuItem::ALL
             .into_iter()
             .filter(|item| match item {
-                MenuItem::Catalogue => self.catalogue.is_some(),
+                MenuItem::View(view) => self.has_view(*view),
                 _ => true,
             })
             .collect();
@@ -202,7 +196,7 @@ impl TaskApp {
         self.open_view_menu(MenuItem::View(self.main_view()));
     }
 
-    /// `Alt+0`, `Alt+1…4` and the root `Esc`, before any view takes the key.
+    /// `Alt+0`, `Alt+1…5` and the root `Esc`, before any view takes the key.
     /// Where typed text must reach the field (`accepts_text`) the key goes
     /// to the field, which takes no `Alt` chord as text (AE4). `None` leaves
     /// the key to the view.
@@ -223,7 +217,9 @@ impl TaskApp {
     /// The view at `index` of the menu, or nothing for an index no view has.
     fn go_to_view(&mut self, index: u8) -> Request {
         match MainView::at(usize::from(index)) {
-            Some(view) if view != self.main_view() => Request::SwitchView(view),
+            Some(view) if view != self.main_view() && self.has_view(view) => {
+                Request::SwitchView(view)
+            }
             _ => Request::None,
         }
     }
@@ -269,10 +265,6 @@ impl TaskApp {
             MenuItem::View(view) => Request::SwitchView(view),
             MenuItem::Harness => Request::OpenHarness,
             MenuItem::Limit => Request::OpenLimit,
-            MenuItem::Catalogue => {
-                self.open_catalogue();
-                Request::None
-            }
             MenuItem::Help => {
                 self.help_open = true;
                 Request::None
@@ -383,8 +375,12 @@ fn menu_rows(
             .max()
             .unwrap_or(0);
     let mut rows = Vec::new();
+    // The separator is drawn before the first item that is not a view.
+    let first_after_separator = items
+        .iter()
+        .position(|item| !matches!(item, MenuItem::View(_)));
     for (index, &item) in items.iter().enumerate() {
-        if index == FIRST_AFTER_SEPARATOR {
+        if Some(index) == first_after_separator {
             rows.push((
                 Line::styled("─".repeat(item_width), styles.of(Role::Done)),
                 None,
@@ -402,7 +398,7 @@ fn menu_rows(
             Span::styled(format!("{:<label_width$}", item.label()), label_role),
             Span::styled(format!(" {}", keys[index]), styles.of(Role::Done)),
         ];
-        if attention && item == MenuItem::Catalogue {
+        if attention && item == MenuItem::View(MainView::Catalogue) {
             spans.push(Span::styled("!", styles.of(Role::Attention)));
         }
         let mut line = Line::from(spans);

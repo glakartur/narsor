@@ -41,6 +41,7 @@ pub mod chat;
 pub mod chooser;
 pub mod connection;
 pub mod conversation;
+pub mod diff;
 pub mod event_text;
 pub mod failure_form;
 pub mod form;

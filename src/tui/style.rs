@@ -230,6 +230,39 @@ impl Styles {
             .padding(Padding::horizontal(1))
     }
 
+    /// Adds one blank column and one blank row between a frame and its
+    /// content; take the content area from `Block::inner`.
+    ///
+    /// **The rule: content never touches a frame.** Every new or changed
+    /// framed view or window gives its frame this padding, in place of
+    /// counting its own margins. The reason and the views that follow the rule
+    /// are in
+    /// `docs/solutions/conventions/tui-content-never-touches-a-frame-2026-12-26.md`.
+    pub fn padded(&self, frame: Block<'static>) -> Block<'static> {
+        frame.padding(Padding::uniform(1))
+    }
+
+    /// The background of a removed line of a diff: a dark red, so the text
+    /// colour of the terminal stays readable. Without colour there is none:
+    /// the `-` sign carries the meaning.
+    pub fn removed_background(&self) -> Style {
+        if self.no_color {
+            Style::default()
+        } else {
+            Style::default().bg(Color::Indexed(52))
+        }
+    }
+
+    /// The background of an added line of a diff: a dark green. Without
+    /// colour there is none: the `+` sign carries the meaning.
+    pub fn added_background(&self) -> Style {
+        if self.no_color {
+            Style::default()
+        } else {
+            Style::default().bg(Color::Indexed(22))
+        }
+    }
+
     /// The marks of a selection (R8, R12, R14): the rules above and below the
     /// selected item and the bar on its left.
     ///

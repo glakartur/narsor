@@ -17,6 +17,8 @@
   --calm: #3730a3;
   --done: #6b7280;
   --focus: #4f46e5;
+  --line-removed-bg: #fddede;
+  --line-added-bg: #d6f5de;
   --shadow: 0 1px 2px rgb(17 24 39 / 0.06), 0 4px 16px rgb(17 24 39 / 0.06);
   --radius: 10px;
   --mono: ui-monospace, 'JetBrains Mono', 'Cascadia Code', Menlo, Consolas, monospace;
@@ -40,6 +42,8 @@
     --calm: #a5b4fc;
     --done: #8b93a3;
     --focus: #818cf8;
+    --line-removed-bg: #5a1f27;
+    --line-added-bg: #17402a;
     --shadow: 0 1px 2px rgb(0 0 0 / 0.4), 0 6px 20px rgb(0 0 0 / 0.3);
     color-scheme: dark;
   }
@@ -394,8 +398,8 @@ pre.script-text { max-height: 50vh; background: var(--surface-2); padding: 8px 1
 .catalogue-item { display: grid; gap: 4px; min-width: 0; padding-top: 6px; border-top: 1px solid var(--border); }
 .catalogue summary { cursor: pointer; }
 .sides { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
-.line-added { color: var(--live); }
-.line-removed { color: var(--problem); }
+.line-added { background: var(--line-added-bg); color: var(--text); }
+.line-removed { background: var(--line-removed-bg); color: var(--text); }
 .pre-line { white-space: pre-line; }
 .queue-mark { cursor: default; }
 button.queue-mark { cursor: pointer; text-decoration: none; padding: 0 2px; }

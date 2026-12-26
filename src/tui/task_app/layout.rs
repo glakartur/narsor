@@ -46,7 +46,7 @@ use super::detail::fit_cells;
 use super::harness::HarnessHeader;
 use super::list::{Counters, Slots};
 use super::mouse::Panel;
-use super::{actions, detail, history, new_task, repositories, usage, view_menu};
+use super::{actions, catalogue, detail, history, new_task, repositories, usage, view_menu};
 use super::{Focus, TaskApp, View};
 
 /// The narrowest terminal that shows anything but a request for more room.
@@ -271,6 +271,7 @@ fn render_view(frame: &mut Frame, area: Rect, app: &mut TaskApp, styles: &Styles
     let still = app.standing_glyph();
     let loading = app.loading_label("loading…");
     let can_edit = app.has_catalogue_folder();
+    let catalogue_loading = app.is_loading().then(|| app.loading_glyph());
     if let View::Opening(kind) = app.view {
         let text = app.loading_label("loading…");
         let inner = styles.render_panel(frame, area, kind.title(), focused);
@@ -302,6 +303,9 @@ fn render_view(frame: &mut Frame, area: Rect, app: &mut TaskApp, styles: &Styles
         }
         View::Queues(open) => {
             crate::tui::queues::render(frame, area, open, styles, focused, &loading)
+        }
+        View::Catalogue(dialog) => {
+            catalogue::render(frame, area, dialog, catalogue_loading, styles)
         }
     }
 }

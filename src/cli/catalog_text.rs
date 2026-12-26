@@ -20,6 +20,79 @@ use narsor_catalog_client::{
 /// The equal lines that are shown around a changed one.
 const CONTEXT: usize = 3;
 
+/// A text whose removed and added lines of a comparison are known by their
+/// kind, not found again by their look. The TUI paints them. [`Marked::into_text`]
+/// gives the plain text that `narsor-cli` prints, byte for byte.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Marked {
+    text: String,
+    /// The lines (counted from 0) that are removed or added, in order.
+    marks: Vec<(usize, LineKind)>,
+}
+
+impl Marked {
+    /// A text without a removed or added line.
+    pub fn plain(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            marks: Vec::new(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty()
+    }
+
+    /// Adds lines that are neither removed nor added.
+    pub fn push_str(&mut self, text: &str) {
+        self.text.push_str(text);
+    }
+
+    /// Adds the text and the marks of `other`.
+    pub fn push_marked(&mut self, other: Self) {
+        let first = self.text.matches('\n').count();
+        self.marks
+            .extend(other.marks.into_iter().map(|(at, kind)| (first + at, kind)));
+        self.text.push_str(&other.text);
+    }
+
+    /// Adds one line, with its line feed.
+    fn push_line(&mut self, kind: LineKind, line: &str) {
+        if kind != LineKind::Same {
+            self.marks.push((self.text.matches('\n').count(), kind));
+        }
+        self.text.push_str(line);
+        self.text.push('\n');
+    }
+
+    /// The plain text.
+    pub fn as_str(&self) -> &str {
+        &self.text
+    }
+
+    pub fn into_text(self) -> String {
+        self.text
+    }
+
+    /// The kind of every line of the text, as `str::lines` counts them.
+    pub fn kinds(&self) -> Vec<LineKind> {
+        let mut kinds = vec![LineKind::Same; self.text.lines().count()];
+        for (at, kind) in &self.marks {
+            if let Some(slot) = kinds.get_mut(*at) {
+                *slot = *kind;
+            }
+        }
+        kinds
+    }
+}
+
+impl std::fmt::Write for Marked {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        self.text.push_str(text);
+        Ok(())
+    }
+}
+
 /// A moment, as every text of the catalogue shows it.
 pub fn time(at: DateTime<Utc>) -> String {
     at.format("%Y-%m-%d %H:%M UTC").to_string()
@@ -189,6 +262,11 @@ pub fn restore_question(preview: &RestorePreview) -> String {
 /// What an approval would do, with the complete texts. `with_consent`: the
 /// owner is asked about it next, so everything the consent covers is here.
 pub fn proposal(overview: &Overview, proposal: &Proposal, with_consent: bool) -> String {
+    marked_proposal(overview, proposal, with_consent).into_text()
+}
+
+/// [`proposal`], with the kind of each line.
+pub fn marked_proposal(overview: &Overview, proposal: &Proposal, with_consent: bool) -> Marked {
     let needed: Vec<&Waiting> = proposal.needed_consents().collect();
     let shown_below: BTreeSet<&Shown> = needed
         .iter()
@@ -270,9 +348,14 @@ fn waiting_line(waiting: &Waiting) -> String {
 
 /// A finished version that was not sent (S4).
 pub fn unsent(view: &UnsentView) -> String {
-    let mut out = unsent_lines(view);
+    marked_unsent(view).into_text()
+}
+
+/// [`unsent`], with the kind of each line.
+pub fn marked_unsent(view: &UnsentView) -> Marked {
+    let mut out = Marked::plain(unsent_lines(view));
     if view.refusal.is_none() {
-        out.push_str(&sources(&view.sources, &BTreeSet::new()));
+        out.push_marked(sources(&view.sources, &BTreeSet::new()));
     }
     out
 }
@@ -339,13 +422,18 @@ pub fn conflict_texts(conflict: &Conflict) -> String {
 }
 
 pub fn restore(preview: &RestorePreview) -> String {
-    let mut out = format!(
+    marked_restore(preview).into_text()
+}
+
+/// [`restore`], with the kind of each line.
+pub fn marked_restore(preview: &RestorePreview) -> Marked {
+    let mut out = Marked::plain(format!(
         "\nThe content of version {} of {} becomes active again, as a new version, with its \
          images. Your folder does not change.\n",
         preview.previous.number,
         time(preview.previous.activated_at)
-    );
-    out.push_str(&sources(&preview.sources, &BTreeSet::new()));
+    ));
+    out.push_marked(sources(&preview.sources, &BTreeSet::new()));
     out
 }
 
@@ -469,37 +557,39 @@ fn change_word(change: Change) -> &'static str {
     }
 }
 
-fn sources(sources: &[SourceDifferences], shown_below: &BTreeSet<&Shown>) -> String {
-    let mut out = String::new();
+fn sources(sources: &[SourceDifferences], shown_below: &BTreeSet<&Shown>) -> Marked {
+    let mut out = Marked::default();
     for source in sources {
         let left_out = if source.is_selected {
             ""
         } else {
             " (left out)"
         };
-        let _ = writeln!(out, "\n== {}{left_out}", source.label);
+        let mut head = String::new();
+        let _ = writeln!(head, "\n== {}{left_out}", source.label);
         if let Some(commit) = &source.commit {
             let or_none = |commit: &Option<Shown>| match commit {
                 Some(commit) => commit.to_string(),
                 None => "none".to_string(),
             };
             let (before, after) = (or_none(&commit.before), or_none(&commit.after));
-            let _ = writeln!(out, "commit: {before} -> {after}");
+            let _ = writeln!(head, "commit: {before} -> {after}");
         }
         if source.items.is_empty() {
-            out.push_str("no change\n");
+            head.push_str("no change\n");
         }
+        out.push_str(&head);
         for item in &source.items {
-            out.push_str(&item_text(item, shown_below.contains(&item.item)));
+            out.push_marked(item_text(item, shown_below.contains(&item.item)));
         }
     }
     out
 }
 
-fn item_text(item: &ItemDifference, is_shown_below: bool) -> String {
-    let mut out = format!("{} {}\n", change_word(item.change), item.item);
+fn item_text(item: &ItemDifference, is_shown_below: bool) -> Marked {
+    let mut head = format!("{} {}\n", change_word(item.change), item.item);
     for warning in &item.warnings {
-        let _ = writeln!(out, "  Warning: {warning}");
+        let _ = writeln!(head, "  Warning: {warning}");
     }
     for secret in &item.secrets {
         let or_no = |how: &Option<Shown>| match how {
@@ -507,41 +597,43 @@ fn item_text(item: &ItemDifference, is_shown_below: bool) -> String {
             None => "not given".to_string(),
         };
         let _ = writeln!(
-            out,
+            head,
             "  secret {}: {} -> {}",
             secret.name,
             or_no(&secret.before),
             or_no(&secret.after)
         );
     }
+    let mut out = Marked::plain(head);
     for file in &item.files {
-        out.push_str(&file_text(file, is_shown_below));
+        out.push_marked(file_text(file, is_shown_below));
     }
     out
 }
 
-fn file_text(file: &FileDifference, is_shown_below: bool) -> String {
-    let mut out = format!("  {} {}", change_word(file.change), file.path);
+fn file_text(file: &FileDifference, is_shown_below: bool) -> Marked {
+    let mut head = format!("  {} {}", change_word(file.change), file.path);
     if file.is_script {
-        out.push_str(" (script)");
+        head.push_str(" (script)");
     }
     match file.becomes_executable {
-        Some(true) => out.push_str(" (becomes executable)"),
-        Some(false) => out.push_str(" (no longer executable)"),
+        Some(true) => head.push_str(" (becomes executable)"),
+        Some(false) => head.push_str(" (no longer executable)"),
         None => {}
     }
-    out.push('\n');
+    head.push('\n');
     if is_shown_below && file.change == Change::Added {
-        out.push_str("    the complete text is below, with your consent\n");
-        return out;
+        head.push_str("    the complete text is below, with your consent\n");
+        return Marked::plain(head);
     }
-    out.push_str(&with_context(&file.lines()));
+    let mut out = Marked::plain(head);
+    out.push_marked(with_context(&file.lines()));
     out
 }
 
 /// The changed lines with some equal ones around them. What is not shown is
 /// counted.
-fn with_context(lines: &[ShownLine]) -> String {
+fn with_context(lines: &[ShownLine]) -> Marked {
     let mut shown = vec![false; lines.len()];
     for (at, _) in lines
         .iter()
@@ -551,11 +643,11 @@ fn with_context(lines: &[ShownLine]) -> String {
         let end = (at + CONTEXT + 1).min(lines.len());
         shown[at.saturating_sub(CONTEXT)..end].fill(true);
     }
-    let mut out = String::new();
+    let mut out = Marked::default();
     let mut equal = 0;
-    let skipped = |out: &mut String, equal: &mut usize| {
+    let skipped = |out: &mut Marked, equal: &mut usize| {
         if *equal > 0 {
-            let _ = writeln!(out, "    … {equal} equal lines");
+            out.push_line(LineKind::Same, &format!("    … {equal} equal lines"));
             *equal = 0;
         }
     };
@@ -570,7 +662,7 @@ fn with_context(lines: &[ShownLine]) -> String {
             LineKind::Removed => '-',
             LineKind::Added => '+',
         };
-        let _ = writeln!(out, "    {sign} {}", line.text);
+        out.push_line(line.kind, &format!("    {sign} {}", line.text));
     }
     skipped(&mut out, &mut equal);
     out
@@ -692,4 +784,65 @@ fn left_out(overview: &Overview) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn line(kind: LineKind, text: &str) -> ShownLine {
+        ShownLine {
+            kind,
+            text: Shown::line(text),
+        }
+    }
+
+    #[test]
+    fn marks_exactly_the_removed_and_added_lines_of_a_comparison() {
+        let lines = [
+            line(LineKind::Same, "- item"),
+            line(LineKind::Removed, "old"),
+            line(LineKind::Added, "new"),
+            line(LineKind::Same, "tail"),
+        ];
+
+        let marked = with_context(&lines);
+
+        assert_eq!(
+            marked.as_str(),
+            "      - item\n    - old\n    + new\n      tail\n"
+        );
+        assert_eq!(
+            marked.kinds(),
+            [
+                LineKind::Same,
+                LineKind::Removed,
+                LineKind::Added,
+                LineKind::Same
+            ]
+        );
+    }
+
+    #[test]
+    fn keeps_the_marks_on_their_lines_when_texts_are_joined() {
+        let mut changed = Marked::default();
+        changed.push_line(LineKind::Removed, "a");
+        changed.push_line(LineKind::Added, "b");
+        let mut out = Marked::plain("head\n\nmore\n");
+        out.push_marked(changed);
+        out.push_str("tail\n");
+
+        assert_eq!(out.as_str(), "head\n\nmore\na\nb\ntail\n");
+        assert_eq!(
+            out.kinds(),
+            [
+                LineKind::Same,
+                LineKind::Same,
+                LineKind::Same,
+                LineKind::Removed,
+                LineKind::Added,
+                LineKind::Same
+            ]
+        );
+    }
 }
