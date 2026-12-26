@@ -26,8 +26,8 @@ and scripts then use the runtimes of the owner after the next approval.
 
 ## Update to the runtimes of catalog sets
 
-A catalog set can bring `runtime/runner.yaml` and `runtime/automations.yaml`
-(see [Runtimes of a set](../user/catalogue.md#runtimes-of-a-set)). A task
+A catalog set can bring a runner runtime and an automation runtime that its
+set file names (see [Runtimes of a set](../user/catalogue.md#runtimes-of-a-set)). A task
 record has a new optional field, `runtime`: the set whose runner runtime the
 task uses. The run in progress of an automation has a new optional field,
 `runtime`: the automation runtime whose worker claimed the run. The messages
@@ -55,7 +55,7 @@ without them reads as before. Nothing is converted.
 
 ### After the update
 
-A set without runtime files behaves as before. Add the files to a set, then
+A set without runtime files behaves as before. Name the files in the set file, then
 run `narsor-cli catalog approve --sets`. Tasks of that set that exist already
 are outdated: `narsor-cli task refresh-env <task>` moves them to the new image.
 

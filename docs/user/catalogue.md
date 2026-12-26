@@ -453,7 +453,7 @@ approved copy stays in use, and `catalog check` shows the problem. Problems are:
 
 | Problem | Example |
 | --- | --- |
-| The set file | An unknown key (also in `runtimes`), an empty runtime path, no `name`, a `version` other than `1`, a name listed twice. |
+| The set file | An unknown key (also in `runtimes`), a runtime path that is empty, absolute or not inside the repository, no `name`, a `version` other than `1`, a name listed twice. |
 | A listed path | Missing, outside the repository, in `.git`, a file where a folder is expected (or the reverse), a symbolic link in a copied folder. |
 | A limit | More than 1000 files or 20 MiB copied, a fetch step over 10 min, another git command over 120 s. |
 | The fetch | The host refuses the URL or your access, the ref does not exist. |
@@ -475,8 +475,8 @@ holds `/`, so a set item never replaces a local item.
 
 ### Runtimes of a set
 
-A set can bring its own [runtimes](task-image.md): the set repository holds
-the `runtimes` map of the set file names them. Each path is from the
+A set can bring its own [runtimes](task-image.md). The `runtimes` map of the
+set file names the files. Each path is from the
 repository root, like a listed item, and may be anywhere in the repository.
 A path must name an existing file inside the repository. A set that names no
 runtime file uses the runtimes of the owner. The sync does not read a
