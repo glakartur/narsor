@@ -647,6 +647,7 @@ fn decision_reason(task: &TaskSummary, id: TaskActionId) -> Option<String> {
         // the stop reaches its safe point; offer it by the same rule.
         Some(form)
             if form.continuation == InputContinuationView::CompleteStep
+                && accepts.contains(&form.continuation)
                 && task.owner_stop
                 && task.runner_state == RunnerState::PauseRequested =>
         {
@@ -1642,6 +1643,14 @@ mod tests {
                 "{continuation} stop={owner_stop} {state}"
             );
         }
+        // A decision the gate never takes keeps its own reason.
+        let mut task = waiting_on("complete_step");
+        task.owner_stop = true;
+        task.runner_state = RunnerState::PauseRequested;
+        assert_eq!(
+            reason(&task, TaskActionId::Approve).as_deref(),
+            Some("the task does not wait for an approval")
+        );
     }
 
     #[test]

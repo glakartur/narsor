@@ -259,7 +259,7 @@ checks the same rule again when the command arrives.
 | The entry, exit and check scripts of that gate | Go on. | End at once. They run again after the task continues. |
 | Can be undone | Yes. | No (`! irreversible`). |
 | The gate view while the task is not finished | Shows the state of the scripts. | Shows `stopped by the owner — the scripts wait until a person continues the task`, not "waiting for the entry scripts". |
-| An answer at a watched gate, before the runner is at its safe point (`PauseRequested`) | Offered. | Not offered. The reason is `the task is stopping; choose again once it is stopped`. This covers *Answer*, *Approve*, *Reject*, *Allow* and *Deny*. After the task is stopped, you can answer. |
+| An answer at a watched gate, before the runner is at its safe point (`PauseRequested`) | Offered. | Not offered. The reason is `the task is stopping; choose again once it is stopped`. After the task is stopped, you can answer. |
 
 After either, the task is stopped. It does not resume by itself. It
 continues when you write to the agent, choose *Start again*, *Choose exit*
