@@ -84,8 +84,15 @@ fn entry_failure(gate: &TaskGateAutomationView) -> String {
 
 /// The lines under the gate's step: where its scripts stand, then every
 /// ended attempt.
-pub fn lines(gate: &TaskGateAutomationView, styles: &Styles) -> Vec<Line<'static>> {
+pub fn lines(
+    gate: &TaskGateAutomationView,
+    stopped_by_owner: bool,
+    styles: &Styles,
+) -> Vec<Line<'static>> {
     let (phase, role) = match gate.phase {
+        GateAutomationPhase::Entering | GateAutomationPhase::Exiting if stopped_by_owner => {
+            (crate::cli::task_text::OWNER_STOP_GATE, Role::Done)
+        }
         GateAutomationPhase::Entering => ("⏳ waits for the entry scripts", Role::Live),
         GateAutomationPhase::Ready => ("entry ready", Role::Done),
         GateAutomationPhase::EntryFailed => ("✗ the entry script failed", Role::Problem),

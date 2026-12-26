@@ -49,5 +49,5 @@ pub use resume::{
     LIMIT_STOP_KEY_PREFIX, OBSERVER_KEY_PREFIX, RESERVED_KEY_PREFIXES, SLOT_RELEASE_KEY_PREFIX,
     STOP_PAUSE_KEY_PREFIX, UNSPECIFIED_LOSS, USAGE_RESUME_KEY_PREFIX, WORK_RESUME_KEY_PREFIX,
 };
-pub use runner_state::EntryScripts;
+pub use runner_state::{EntryScripts, STOPPING_REFUSAL};
 pub use store::OrchestrationStore;

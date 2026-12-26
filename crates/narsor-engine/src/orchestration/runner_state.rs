@@ -964,6 +964,10 @@ fn gate_of_hook<'a>(
     current.then_some(gate)
 }
 
+/// The refusal of a person's answer while the owner's stop waits for the
+/// runner's safe point; the panel's offer gives the same text.
+pub const STOPPING_REFUSAL: &str = "the task is stopping; choose again once it is stopped";
+
 /// Why the watched gate takes no answer of `author` now, whatever its
 /// choice: after the owner's stop only a person answers it, and only once
 /// the task stopped; an automation never answers next to an exit command
@@ -973,7 +977,7 @@ fn gate_answer_refusal(record: &TaskRecord, author: GateExitAuthor) -> Option<&'
     if record.owner_stop && automation {
         Some("the owner stopped the task; a person decides how it goes on")
     } else if record.owner_stop && record.runner_state == RunnerState::PauseRequested {
-        Some("the task is stopping; choose again once it is stopped")
+        Some(STOPPING_REFUSAL)
     } else if automation && exit_command_open(record) {
         Some("the gate is already left by a command of the operator")
     } else {

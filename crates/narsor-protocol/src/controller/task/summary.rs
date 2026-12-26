@@ -129,6 +129,12 @@ pub struct TaskSummary {
     /// pause and from a server before the field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pause_reason: Option<PauseReason>,
+    /// Whether the owner's stop holds the task: it was stopped, and it has
+    /// not been continued yet. While the runner has not reached its safe
+    /// point (`PauseRequested`), the control plane takes no answer of a
+    /// person at a watched gate. `false` from a server before the field.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub owner_stop: bool,
     /// The observer queue entry of the wait episode the task waits in now
     /// (R21): a client shows one mark while it is there. `None` while the
     /// task waits at no gate with a `watch` block, when the control plane
@@ -154,6 +160,14 @@ pub struct TaskSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archived_run: Option<ArchivedRunTotals>,
     pub as_of: DateTime<Utc>,
+}
+
+impl TaskSummary {
+    /// Whether the owner's stop still holds the task: no script of its gate
+    /// runs until a person continues it. A task that ended is not held.
+    pub fn held_by_owner_stop(&self) -> bool {
+        self.owner_stop && !matches!(self.state, TaskState::Finished | TaskState::Archived)
+    }
 }
 
 /// The totals of an archived task's run, for a list that must not read the

@@ -141,6 +141,11 @@ Nothing is converted.
    An older worker lets a script of a stopped gate run to its end; the server
    refuses its result. A newer worker with an older server works as before.
 
+The task summary has an optional field `owner_stop` (`true` while the owner's
+stop holds the task; absent when `false`). A client that reads a summary
+without it takes `false`: it offers the answer of a stopping gate as before,
+and the server refuses it.
+
 ### Rollback
 
 Install the previous version. It ignores the new field of the task record
