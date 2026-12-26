@@ -4383,6 +4383,93 @@ async fn a_comment_after_a_loss_mid_step_continues_its_session() {
     );
 }
 
+/// An exit command the lost runner already took up is given again to the
+/// next launch (issue #278). It is answered from this storage's record and
+/// is not a move of this launch, so the step the loss cut is recovered.
+/// With a verdict recorded, the answer is that verdict. With only the start
+/// recorded, the answer is a rejection, and the launch does not stop as if
+/// a move were refused.
+#[tokio::test]
+async fn a_recorded_exit_command_repeated_at_the_launch_still_recovers_the_cut_step() {
+    let transition = OperatorCommand::Transition {
+        target: "completed".to_string(),
+        forced: false,
+        reason: None,
+    };
+    for verdict_recorded in [true, false] {
+        let root = TempRoot::new();
+        let storage = lost_mid_step(&root).await;
+        let task_storage = TaskStorage::new(&storage);
+        task_storage.begin_command("transition-1").unwrap();
+        if verdict_recorded {
+            task_storage
+                .finish_command("transition-1", &CommandVerdict::applied())
+                .unwrap();
+        }
+        let mut fixture = resumed(&root, &storage, Some(launch_without_comment()));
+        fixture.session.startup_commands = vec![queued("transition-1", transition.clone())];
+
+        assert_eq!(fixture.begin().await, None, "verdict: {verdict_recorded}");
+        fixture.settled().await;
+
+        assert!(
+            !fixture.agent.calls().is_empty(),
+            "verdict: {verdict_recorded}: the cut step is not recovered"
+        );
+        assert_eq!(
+            fixture.status(),
+            ExecutionStatus::Completed,
+            "verdict: {verdict_recorded}"
+        );
+        if verdict_recorded {
+            fixture.applied("transition-1", transition.clone()).await;
+        } else {
+            let reason = fixture.rejected("transition-1", transition.clone()).await;
+            assert!(reason.contains("stopped while"), "{reason}");
+        }
+    }
+}
+
+/// A new step choice and an exit command the lost runner already took up
+/// are given to one launch, the recorded one last. The new choice is the
+/// move of this launch and takes the comment left on the pause. The
+/// recorded command is answered from its record (a rejection, as only its
+/// start was recorded) and does not stop the launch as a refused move.
+#[tokio::test]
+async fn a_new_step_choice_takes_the_comment_before_a_recorded_command_repeated_at_the_launch() {
+    let root = TempRoot::new();
+    let storage = paused_between_steps(&root).await;
+    TaskStorage::new(&storage)
+        .begin_command("transition-1")
+        .unwrap();
+    let mut fixture = resumed(&root, &storage, Some(launch_with_comment("pod-2")));
+    let choice = select_step("one", Some("Use the new API."));
+    let transition = OperatorCommand::Transition {
+        target: "completed".to_string(),
+        forced: false,
+        reason: None,
+    };
+    fixture.session.startup_commands = vec![
+        queued("select-1", choice.clone()),
+        queued("transition-1", transition.clone()),
+    ];
+
+    assert_eq!(fixture.begin().await, None, "the launch is not refused");
+    fixture.settled().await;
+
+    let calls = fixture.agent.calls();
+    assert_eq!(calls.len(), 2, "the chosen step, then the one after it");
+    let first = &calls[0].prompt;
+    assert!(first.contains("First."), "{first}");
+    let note = first.find("Use the new API.").expect("the note");
+    let comment = first.find("Mind the flaky test.").expect("the comment");
+    assert!(note < comment, "the choice takes the comment: {first}");
+    assert_eq!(fixture.status(), ExecutionStatus::Completed);
+    fixture.applied("select-1", choice).await;
+    let reason = fixture.rejected("transition-1", transition).await;
+    assert!(reason.contains("stopped while"), "{reason}");
+}
+
 /// The owner wrote to the agent of a failed step: the launch recovers the
 /// step in the session it failed in, instead of refusing the comment.
 #[tokio::test]

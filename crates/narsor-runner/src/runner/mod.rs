@@ -1825,7 +1825,11 @@ impl Session {
     /// the owner reads why and decides again. Every move is settled first;
     /// one that applied stays applied, and the comment is not taken.
     ///
-    /// The comment left on the pause goes to the last move only, so a move
+    /// Commands with a record (Done or Begun) are only acknowledged: they
+    /// are no move of this launch, take no comment and never refuse it.
+    /// With no unseen move the launch goes on as if none was queued.
+    ///
+    /// The comment left on the pause goes to the last unseen move only, so a move
     /// that a later one replaces cannot take it away.
     async fn take_startup_moves(&mut self) -> Result<StartupMoves, RunnerError> {
         let moves: Vec<DeliveredOperatorCommand> = std::mem::take(&mut self.startup_commands)
@@ -1841,14 +1845,25 @@ impl Session {
         if moves.is_empty() {
             return Ok(StartupMoves::None);
         }
-        self.launching = true;
+        // A command this storage has a record of was carried out (or
+        // rejected) by an earlier launch: it is only acknowledged, and is
+        // no move of this launch.
+        let mut recorded = Vec::with_capacity(moves.len());
+        for delivered in &moves {
+            recorded.push(!matches!(
+                self.storage.command_progress(&delivered.command_id)?,
+                storage::CommandProgress::Unseen
+            ));
+        }
+        let last_unseen = recorded.iter().rposition(|recorded| !recorded);
         let mut refused = false;
-        let last = moves.len() - 1;
         for (index, delivered) in moves.into_iter().enumerate() {
-            self.launch_comment_wanted = index == last;
+            let is_recorded = recorded[index];
+            self.launching = !is_recorded;
+            self.launch_comment_wanted = Some(index) == last_unseen;
             let id = delivered.command_id.clone();
             let verdict = self.settle_command(delivered).await?;
-            refused |= !verdict.applied;
+            refused |= !is_recorded && !verdict.applied;
             // A refusal ends the launch, so its reason goes to the owner
             // now: no poll follows to deliver it.
             if let Some(client) = self.link.client() {
@@ -1863,6 +1878,9 @@ impl Session {
         }
         self.launching = false;
         self.launch_comment_wanted = false;
+        if last_unseen.is_none() {
+            return Ok(StartupMoves::None);
+        }
         if refused {
             tracing::warn!("a step move queued for this launch was refused; no step starts");
             return Ok(StartupMoves::Refused);
