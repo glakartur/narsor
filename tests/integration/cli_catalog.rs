@@ -165,6 +165,12 @@ async fn catalog_status_names_a_new_set_image_with_its_set() {
     let root = TempDir::new();
     let instance = Instance::start(root.0.join("server")).await;
     let repository = SetRepository::new(&root.0);
+    write(
+        &repository.dir,
+        "narsor-set.yaml",
+        "name: Team tools\nworkflows: [flows/review.yaml]\ncomponents: [components/lint]\n\
+         runtimes: {runner: runtime/runner.yaml, automation: runtime/automations.yaml}\n",
+    );
     let set_runner = "base: debian:trixie-slim\ncomponents: [lint]\n";
     write(&repository.dir, "runtime/runner.yaml", set_runner);
     write(

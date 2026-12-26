@@ -690,6 +690,45 @@ mod tests {
     }
 
     #[test]
+    fn two_sets_of_one_repository_get_their_own_runtimes() {
+        let fx = Fixture::new();
+        fx.fetcher.serve(
+            URL,
+            "aaaa1111",
+            &[
+                (
+                    "a/set.yaml",
+                    "name: A\nruntimes: {runner: a/runtime/r.yaml}\n",
+                ),
+                ("a/runtime/r.yaml", "base: debian\n"),
+                (
+                    "b/set.yaml",
+                    "name: B\nruntimes: {runner: b/runtime/r.yaml}\n",
+                ),
+                ("b/runtime/r.yaml", "base: alpine\n"),
+            ],
+        );
+
+        for (prefix, file) in [("a", "a/set.yaml"), ("b", "b/set.yaml")] {
+            let set = RegisteredSet {
+                prefix: prefix.into(),
+                file: file.into(),
+                ..team(None)
+            };
+            fx.sync.sync_one(&set, now()).unwrap();
+        }
+
+        assert_eq!(
+            fx.copy("a/runtime/runner.yaml").as_deref(),
+            Some("base: debian\n")
+        );
+        assert_eq!(
+            fx.copy("b/runtime/runner.yaml").as_deref(),
+            Some("base: alpine\n")
+        );
+    }
+
+    #[test]
     fn a_set_file_with_only_a_runner_runtime_copies_only_it() {
         let fx = Fixture::new();
         let mut files = files_with_set_file(
