@@ -533,11 +533,12 @@ flowchart TD
 A task records its runtime when it is created. Its image, its outdated check
 and `task refresh-env` use the current image of that runtime. A task gets
 exactly the [secrets](#secrets) of its runtime and of its profile, and a
-script exactly those of its runtime. If a set loses its runtime file, its
-tasks and scripts use the owner's runtime after the next approval.
+script exactly those of its runtime. If the set file no longer names a
+runtime, its tasks and scripts use the owner's runtime after the next approval.
 
 A problem in a set runtime blocks the approval. The message names the set and
-the file, for example `team` and `runtime/runner.yaml`. An approval builds one
+the file in the copy, for example `team` and `runtime/runner.yaml` for the file
+that `runtimes.runner` names. An approval builds one
 image for each runtime that has a definition, and keeps the image of a runtime
 that did not change.
 
