@@ -522,3 +522,88 @@ fn a_chat_command_needs_a_message_and_a_safe_thread_id() {
         );
     }
 }
+
+/// A launch resolver whose next catalogue read runs `race` first: the
+/// scheduling policy reads the catalogue inside a resume, after the
+/// service read the task and before the control plane checks the
+/// generation it presents.
+struct RacingCatalogue {
+    inner: super::test_launches::NoLaunches,
+    race: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+impl crate::environment::LaunchResolver for RacingCatalogue {
+    fn catalogue(&self) -> std::sync::Arc<crate::catalogue::CatalogueSnapshot> {
+        let race = self.race.lock().unwrap().take();
+        if let Some(race) = race {
+            race();
+        }
+        self.inner.catalogue()
+    }
+
+    fn resolve(
+        &self,
+        catalogue: &crate::catalogue::CatalogueSnapshot,
+        intent: &crate::environment::LaunchIntent,
+    ) -> Result<crate::domain::TaskLaunchSpec, crate::environment::LaunchError> {
+        self.inner.resolve(catalogue, intent)
+    }
+}
+
+/// Issue #279: an environment refresh that lands between the read of a
+/// stopped task and the resume its stored answer orders raises the
+/// generation without starting the task. The answer must still resume it.
+#[test]
+fn stored_work_resumes_a_stopped_task_after_a_concurrent_environment_refresh() {
+    use crate::orchestration::store::TimelineWrite;
+    use crate::orchestration::{ControlPlane, OwnerRef};
+    let root = std::env::temp_dir().join(format!("narsor-race-{}", uuid::Uuid::new_v4()));
+    let control = ControlPlane::new(crate::persistence::ServerStatePaths::new(&root));
+    let template = record_of(Some(STEPS), RunnerState::Stopped);
+    let mut stopped = control
+        .create_task(crate::orchestration::NewTask::new(
+            template.task_id.clone(),
+            template.owner.clone(),
+            template.launch_spec.clone(),
+        ))
+        .unwrap();
+    stopped.runner_state = RunnerState::Stopped;
+    control
+        .store()
+        .save_task(&mut stopped, TimelineWrite::Keep)
+        .unwrap();
+    let catalogue = std::sync::Arc::new(RacingCatalogue {
+        inner: super::test_launches::NoLaunches::empty(),
+        race: std::sync::Mutex::new(None),
+    });
+    let service = ProtocolService::new(control.clone(), catalogue.clone());
+    let task_id = stopped.task_id.clone();
+    let other = control.clone();
+    *catalogue.race.lock().unwrap() = Some(Box::new(move || {
+        other
+            .request_environment_refresh(&task_id, OwnerRef::new("oidc:https://issuer|artur"), None)
+            .expect("the refresh lands in the window");
+    }));
+
+    service.resume_for_work(&stopped, "answer-1").unwrap();
+
+    let after = control.task(&stopped.task_id).unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(
+        matches!(
+            after.runner_state,
+            RunnerState::Provisioning | RunnerState::Queued
+        ),
+        "the task stayed {:?}",
+        after.runner_state
+    );
+    let resume_key = crate::orchestration::work_resume_key("answer-1");
+    assert_eq!(
+        after
+            .commands
+            .iter()
+            .filter(|receipt| receipt.idempotency_key == resume_key)
+            .count(),
+        1
+    );
+}

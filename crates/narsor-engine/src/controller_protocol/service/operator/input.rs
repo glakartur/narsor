@@ -94,51 +94,65 @@ impl ProtocolService {
     }
 
     /// Resumes the task for the work of `work_key` when its runner is in one
-    /// of `states`: only while that work still waits, and only when nobody
-    /// moved the task since it was read (the owner's stop cancels the work
-    /// and must not be undone by it).
+    /// of `states`: only while that work still waits (the owner's stop
+    /// cancels the work and must not be undone by it). A stale generation
+    /// does not always mean the task left the state: a slot release or an
+    /// environment refresh raises it and keeps the task Stopped. So the task
+    /// is read again and the checks run again, for at most 3 tries in total.
     fn resume_from(
         &self,
         record: &TaskRecord,
         work_key: &str,
         states: &[RunnerState],
     ) -> ProtocolResult<()> {
-        let current = self.control.task(&record.task_id)?;
-        if !states.contains(&current.runner_state) {
-            return Ok(());
-        }
+        const MAX_TRIES: u32 = 3;
         let resume_key = crate::orchestration::work_resume_key(work_key);
-        if work_is_settled(&current, work_key) || current.receipt(&resume_key).is_some() {
-            return Ok(());
-        }
-        let outcome = self.control.command_with_capacity_from(
-            &current.task_id,
-            CommandRequest {
-                command: crate::orchestration::OwnerCommand::Resume,
-                idempotency_key: resume_key,
-                expected_generation: Some(current.generation),
-                actor: CommandActor::Owner,
-            },
-            || self.scheduling_policy(),
-        );
-        match outcome {
-            Ok(outcome) => {
-                if !outcome.replayed {
-                    self.notify(&current.task_id);
-                    self.reschedule();
-                    // The scripts a stop held back may run again.
-                    self.wake_observer_claims();
-                }
-                Ok(())
+        for attempt in 1..=MAX_TRIES {
+            let current = self.control.task(&record.task_id)?;
+            if !states.contains(&current.runner_state) {
+                return Ok(());
             }
-            // Someone else moved the task first (resumed it, archived it):
-            // the work is stored and goes the way the task goes.
-            Err(
-                crate::orchestration::OrchestrationError::StaleGeneration { .. }
-                | crate::orchestration::OrchestrationError::IllegalCommand { .. },
-            ) => Ok(()),
-            Err(error) => Err(error.into()),
+            if work_is_settled(&current, work_key) || current.receipt(&resume_key).is_some() {
+                return Ok(());
+            }
+            let outcome = self.control.command_with_capacity_from(
+                &current.task_id,
+                CommandRequest {
+                    command: crate::orchestration::OwnerCommand::Resume,
+                    idempotency_key: resume_key.clone(),
+                    expected_generation: Some(current.generation),
+                    actor: CommandActor::Owner,
+                },
+                || self.scheduling_policy(),
+            );
+            match outcome {
+                Ok(outcome) => {
+                    if !outcome.replayed {
+                        self.notify(&current.task_id);
+                        self.reschedule();
+                        // The scripts a stop held back may run again.
+                        self.wake_observer_claims();
+                    }
+                    return Ok(());
+                }
+                // The generation moved: read the task again and decide.
+                Err(crate::orchestration::OrchestrationError::StaleGeneration { .. }) => {
+                    tracing::debug!(
+                        task_id = %current.task_id,
+                        generation = current.generation,
+                        attempt,
+                        "resume for stored work met a stale generation"
+                    );
+                }
+                // Someone else moved the task (archived it): the work is
+                // stored and goes the way the task goes.
+                Err(crate::orchestration::OrchestrationError::IllegalCommand { .. }) => {
+                    return Ok(());
+                }
+                Err(error) => return Err(error.into()),
+            }
         }
+        Ok(())
     }
 }
 
