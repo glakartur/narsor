@@ -185,7 +185,7 @@ approval, and approves it. It does the same as
 [`narsor-cli catalog`](cli.md#catalog). The instance uses nothing of the
 folder before you approve it.
 
-The window has two parts: a text with the state and all differences
+The view has two parts: a text with the state and all differences
 (`PgDn` / `PgUp`, `Home` / `End`), and the entries for that state. An entry
 that changes something asks first (`y` / `n`), under the complete text that
 the question is about.
@@ -193,7 +193,7 @@ the question is about.
 | Entry | Shown when | What it does |
 | --- | --- | --- |
 | **Accept the new address** | the instance has another address than before | Nothing else is offered before you accept it. |
-| **Send the finished version** / **Discard the finished version** | an approved version was built and not sent | Sends it without a build, or forgets it. To decide later, close the window. |
+| **Send the finished version** / **Discard the finished version** | an approved version was built and not sent | Sends it without a build, or forgets it. To decide later, leave the view. |
 | **Download the approved catalogue** / **Create an example** | your folder is missing or empty | Fills the folder. Change the example, then approve it. |
 | **Resolve** *item* | an item changed here and on another computer | Shows the three texts and closes the conflict. Edit your file before that. |
 | **Merge the newer version** | another computer approved a newer version | Writes its changes into your folder. Your own changes stay. |
@@ -206,7 +206,7 @@ the question is about.
 
 - An open question closes only when the content that it shows changes. The
   bar gives the reason.
-- One approval runs at a time, in the background. The window shows the
+- One approval runs at a time, in the background. The view shows the
   output and **Cancel the approval**, until the version is sent.
 - When you switch to another view, a running approval continues. The view
   shows the same state when you open it again.
