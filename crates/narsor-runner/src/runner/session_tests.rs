@@ -4430,6 +4430,46 @@ async fn a_recorded_exit_command_repeated_at_the_launch_still_recovers_the_cut_s
     }
 }
 
+/// A new step choice and an exit command the lost runner already took up
+/// are given to one launch, the recorded one last. The new choice is the
+/// move of this launch and takes the comment left on the pause. The
+/// recorded command is answered from its record (a rejection, as only its
+/// start was recorded) and does not stop the launch as a refused move.
+#[tokio::test]
+async fn a_new_step_choice_takes_the_comment_before_a_recorded_command_repeated_at_the_launch() {
+    let root = TempRoot::new();
+    let storage = paused_between_steps(&root).await;
+    TaskStorage::new(&storage)
+        .begin_command("transition-1")
+        .unwrap();
+    let mut fixture = resumed(&root, &storage, Some(launch_with_comment("pod-2")));
+    let choice = select_step("one", Some("Use the new API."));
+    let transition = OperatorCommand::Transition {
+        target: "completed".to_string(),
+        forced: false,
+        reason: None,
+    };
+    fixture.session.startup_commands = vec![
+        queued("select-1", choice.clone()),
+        queued("transition-1", transition.clone()),
+    ];
+
+    assert_eq!(fixture.begin().await, None, "the launch is not refused");
+    fixture.settled().await;
+
+    let calls = fixture.agent.calls();
+    assert_eq!(calls.len(), 2, "the chosen step, then the one after it");
+    let first = &calls[0].prompt;
+    assert!(first.contains("First."), "{first}");
+    let note = first.find("Use the new API.").expect("the note");
+    let comment = first.find("Mind the flaky test.").expect("the comment");
+    assert!(note < comment, "the choice takes the comment: {first}");
+    assert_eq!(fixture.status(), ExecutionStatus::Completed);
+    fixture.applied("select-1", choice).await;
+    let reason = fixture.rejected("transition-1", transition).await;
+    assert!(reason.contains("stopped while"), "{reason}");
+}
+
 /// The owner wrote to the agent of a failed step: the launch recovers the
 /// step in the session it failed in, instead of refusing the comment.
 #[tokio::test]
