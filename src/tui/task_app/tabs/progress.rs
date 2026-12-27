@@ -546,10 +546,23 @@ fn columns_width(columns: &[&Column]) -> usize {
         .sum()
 }
 
-/// The most columns the axis may take: the step's content keeps 25% of a wide
-/// tab and 30% of a narrow one.
-fn axis_cap(area_width: u16, today: u16) -> usize {
+/// The room the axis may take on the tab.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum AxisRoom {
+    /// The step panel takes the rest of the tab ([`axis_cap`]).
+    Shared,
+    /// Nothing is drawn right of the axis: it may take the whole tab.
+    Tab,
+}
+
+/// The most columns the axis may take: with a step panel, the panel keeps 25%
+/// of a wide tab and 30% of a narrow one; without it, the axis may take the
+/// whole tab.
+fn axis_cap(room: AxisRoom, area_width: u16, today: u16) -> usize {
     let area = usize::from(area_width);
+    if room == AxisRoom::Tab {
+        return area.max(usize::from(today));
+    }
     let (content_share, axis_share) = if area >= WIDE_TAB {
         (area.div_ceil(4), area * 3 / 4)
     } else {
@@ -577,10 +590,11 @@ impl AxisLayout {
         styles: &Styles,
         stale: bool,
         rows: AxisRows,
+        room: AxisRoom,
     ) -> Self {
-        let mut layout = Self::usage(positions, area_width, now, styles, stale);
+        let mut layout = Self::usage(positions, area_width, now, styles, stale, room);
         if rows == AxisRows::Full {
-            layout.add_details(positions, area_width, styles);
+            layout.add_details(positions, area_width, styles, room);
         }
         layout
     }
@@ -588,7 +602,13 @@ impl AxisLayout {
     /// Under a step that has a model, an effort or a harness, one row with
     /// them, each value in a column of its own across the steps. The axis grows
     /// to fit the row within its share of the tab; a longer row is cut.
-    fn add_details(&mut self, positions: &[Position], area_width: u16, styles: &Styles) {
+    fn add_details(
+        &mut self,
+        positions: &[Position],
+        area_width: u16,
+        styles: &Styles,
+        room: AxisRoom,
+    ) {
         let text = |value: &Option<String>| value.as_deref().map(one_line).unwrap_or_default();
         let agent = [
             Column::new(false, positions.iter().map(|p| text(&p.model)).collect()),
@@ -613,7 +633,7 @@ impl AxisLayout {
         let wanted = usize::from(PREFIX_WIDTH) + DETAIL_INDENT + agent_width;
         let today = self.width;
         let width = usize::from(self.width)
-            .max(wanted.min(axis_cap(area_width, today)))
+            .max(wanted.min(axis_cap(room, area_width, today)))
             .min(usize::from(u16::MAX));
         self.width = u16::try_from(width).unwrap_or(u16::MAX);
         let content = width.saturating_sub(usize::from(PREFIX_WIDTH));
@@ -635,13 +655,16 @@ impl AxisLayout {
         now: chrono::DateTime<chrono::Utc>,
         styles: &Styles,
         stale: bool,
+        room: AxisRoom,
     ) -> Self {
         let today = (area_width / 3).clamp(18, AXIS_MAX_WIDTH).min(area_width);
         let cells: Vec<StepCells> = positions
             .iter()
             .map(|position| step_cells(position.usage.as_ref()))
             .collect();
-        Self::table(positions, &cells, area_width, today, now, styles, stale)
+        Self::table(
+            positions, &cells, area_width, today, now, styles, stale, room,
+        )
     }
 
     fn table(
@@ -652,6 +675,7 @@ impl AxisLayout {
         now: chrono::DateTime<chrono::Utc>,
         styles: &Styles,
         stale: bool,
+        room: AxisRoom,
     ) -> Self {
         let grey = |role: Role| if stale { Role::Done } else { role };
         let column = |right: bool, pick: fn(&StepCells) -> &String| {
@@ -694,7 +718,7 @@ impl AxisLayout {
 
         // 2: the glyph and its space; the label and the times are columns too.
         let prefix = usize::from(PREFIX_WIDTH);
-        let cap = axis_cap(area_width, today);
+        let cap = axis_cap(room, area_width, today);
         let label_width = label.width();
         let times_width = |width: usize| if width > 0 { width + COLUMN_GAP } else { 0 };
         let content_needed = |label: usize, start: usize, duration: usize| {
@@ -859,7 +883,9 @@ fn step_lines(
     lines
 }
 
-/// Draws the tab: the axis on the left, the selected step on the right.
+/// Draws the tab: the axis on the left, the selected step on the right. A
+/// closed run (History) draws the axis alone across the whole tab: the archive
+/// kept no conversation, so the step panel is for live tasks only.
 /// `keys` is the level the keys are on, `None` while they are outside the
 /// tab's content: the axis's bracket and the step conversation's bar are in
 /// the focus role only on that level (R12, R16). `gate` is the task's gate
@@ -930,15 +956,14 @@ pub fn render(
 
     let now = report_clock(progress.timeline(), last_contact);
     let positions = super::gate::overlay(progress.positions(), gate);
-    let layout = AxisLayout::new(&positions, area.width, now, styles, stale, axis_rows);
+    let room = if closed_run {
+        AxisRoom::Tab
+    } else {
+        AxisRoom::Shared
+    };
+    let layout = AxisLayout::new(&positions, area.width, now, styles, stale, axis_rows, room);
     let axis_width = layout.width.min(area.width);
     let axis = Rect::new(area.x, area.y, axis_width, area.height);
-    let content = Rect::new(
-        area.x + axis_width + AXIS_GAP,
-        area.y,
-        area.width.saturating_sub(axis_width + AXIS_GAP),
-        area.height,
-    );
 
     let items = layout.rows;
     let selected = progress.selected_index();
@@ -951,6 +976,16 @@ pub fn render(
         selected,
         axis_focused,
         &mut progress.top,
+    );
+    if closed_run {
+        // The archive kept no conversation: no panel for the selected step.
+        return;
+    }
+    let content = Rect::new(
+        area.x + axis_width + AXIS_GAP,
+        area.y,
+        area.width.saturating_sub(axis_width + AXIS_GAP),
+        area.height,
     );
     if content.width < 8 {
         return;
@@ -967,7 +1002,6 @@ pub fn render(
         stale,
         conversation_focused,
         glyph,
-        closed_run,
     );
 }
 
@@ -1004,7 +1038,7 @@ fn activity_row(
     )
 }
 
-/// The right-hand side: the facts of the selected step, the gate's scripts
+/// The right-hand side of a live task: the facts of the selected step, the gate's scripts
 /// when it is the gate's step, then its content. `overlaid` is the positions
 /// with the gate's overlay, and the overlay.
 #[allow(clippy::too_many_arguments)]
@@ -1019,7 +1053,6 @@ fn render_step(
     stale: bool,
     focused: bool,
     glyph: &str,
-    closed_run: bool,
 ) {
     let (positions, gate) = overlaid;
     let Some(label) = progress.selected_label() else {
@@ -1033,18 +1066,6 @@ fn render_step(
         gate.filter(|_| super::gate::is_gate_position(positions, gate, &position.label))
     {
         lines.extend(super::gate::lines(gate, stopped_by_owner, styles));
-    }
-    if closed_run {
-        // The archive kept the facts of the step, not its conversation: only
-        // the facts are drawn.
-        let facts = u16::try_from(lines.len())
-            .unwrap_or(u16::MAX)
-            .min(area.height);
-        frame.render_widget(
-            Paragraph::new(lines),
-            Rect::new(area.x, area.y, area.width, facts),
-        );
-        return;
     }
     lines.push(Line::raw(""));
     let facts = u16::try_from(lines.len())
@@ -1193,6 +1214,10 @@ mod tests {
     }
 
     fn layout(positions: &[Position], width: u16) -> AxisLayout {
+        layout_in(positions, width, AxisRoom::Shared)
+    }
+
+    fn layout_in(positions: &[Position], width: u16, room: AxisRoom) -> AxisLayout {
         AxisLayout::new(
             positions,
             width,
@@ -1200,6 +1225,7 @@ mod tests {
             &Styles::new(false),
             false,
             AxisRows::Full,
+            room,
         )
     }
 
@@ -1359,7 +1385,17 @@ mod tests {
         steps[0].harness = Some("claude-code".into());
         steps[1].harness = Some("codex".into());
         let now = chrono::Utc::now();
-        let build = |rows| AxisLayout::new(&steps, 200, now, &Styles::new(false), false, rows);
+        let build = |rows| {
+            AxisLayout::new(
+                &steps,
+                200,
+                now,
+                &Styles::new(false),
+                false,
+                rows,
+                AxisRoom::Shared,
+            )
+        };
         let one = build(AxisRows::One);
         let full = build(AxisRows::Full);
         for lines in &one.rows {
@@ -1410,7 +1446,15 @@ mod tests {
         let mut steps = [step("run", None)];
         steps[0].status = PositionStatus::InProgress;
         steps[0].started_at = Some(now - chrono::Duration::seconds(120));
-        let axis = AxisLayout::new(&steps, 200, now, &Styles::new(false), false, AxisRows::Full);
+        let axis = AxisLayout::new(
+            &steps,
+            200,
+            now,
+            &Styles::new(false),
+            false,
+            AxisRows::Full,
+            AxisRoom::Shared,
+        );
         let row = text(&axis.rows[0][0]);
         assert!(row.starts_with("● run"), "{row:?}");
         assert!(row.ends_with("2m"), "{row:?}");
@@ -1433,8 +1477,15 @@ mod tests {
         };
         let duration_at = |contact: Option<chrono::Duration>| {
             let now = report_clock(Some(&timeline), contact.map(|after| reported + after));
-            let axis =
-                AxisLayout::new(&steps, 200, now, &Styles::new(false), false, AxisRows::Full);
+            let axis = AxisLayout::new(
+                &steps,
+                200,
+                now,
+                &Styles::new(false),
+                false,
+                AxisRows::Full,
+                AxisRoom::Shared,
+            );
             text(&axis.rows[0][0])
         };
         assert!(
@@ -1490,6 +1541,7 @@ mod tests {
                 &Styles::new(false),
                 false,
                 AxisRows::Full,
+                AxisRoom::Shared,
             );
             let row = text(&axis.rows[0][0]);
             assert!(row.contains("✓ "), "{width}: {row:?}");
@@ -1544,8 +1596,11 @@ mod tests {
             step("b", None),
         ];
         for width in 0..=60u16 {
-            let axis = layout(&steps, width);
-            assert_eq!(axis.rows.len(), 2);
+            for room in [AxisRoom::Shared, AxisRoom::Tab] {
+                let axis = layout_in(&steps, width, room);
+                assert_eq!(axis.rows.len(), 2);
+                assert!(axis.width <= width.max((width / 3).clamp(18, AXIS_MAX_WIDTH)));
+            }
         }
         let row = text(&layout(&steps, 50).rows[0][0]);
         assert!(row.contains('…'), "{row}");
@@ -1554,6 +1609,18 @@ mod tests {
         for width in 0..=60u16 {
             assert_eq!(layout(&timed, width).rows.len(), 2);
         }
+    }
+
+    #[test]
+    fn a_closed_run_axis_takes_the_whole_tab_when_its_rows_need_it() {
+        let label = "x".repeat(170);
+        let steps = [step(&label, used((120_000, 8_000), None, 0.42))];
+        let first = |room| text(&layout_in(&steps, 200, room).rows[0][0]);
+        let whole = layout_in(&steps, 200, AxisRoom::Tab);
+        assert!(whole.width > 150 && whole.width <= 200, "{}", whole.width);
+        assert!(first(AxisRoom::Tab).contains(&label));
+        assert!(!first(AxisRoom::Tab).contains('…'));
+        assert!(first(AxisRoom::Shared).contains('…'));
     }
 
     fn header(position: &Position) -> Vec<String> {

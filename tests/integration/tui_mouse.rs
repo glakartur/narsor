@@ -430,6 +430,40 @@ mod list {
         assert!(shown.contains("reviewing"), "{shown}");
         assert!(!shown.contains("planning"), "{shown}");
     }
+
+    fn selected_step(app: &TaskApp) -> String {
+        let history = app.history().unwrap();
+        let detail = history.selected_detail().unwrap();
+        detail.progress().selected_label().unwrap().to_string()
+    }
+
+    #[test]
+    fn a_click_on_an_archived_step_selects_it_and_beside_the_list_does_nothing() {
+        let mut app = queue();
+        app.on_key(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::ALT));
+        app.open_history(listing(vec![archived("old", "NAR-9", 5)], "c"));
+        app.on_history_timeline(
+            "old",
+            Ok(archived_timeline(
+                "old",
+                vec![
+                    archived_step("plan", "claude", "opus", 0.4),
+                    archived_step("review", "claude", "opus", 0.2),
+                ],
+            )),
+        );
+        app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        let buffer = draw(&mut app, 160, 30);
+        let (column, review_row) = find(&buffer, "review #1");
+        let (_, plan_row) = find(&buffer, "plan #1");
+
+        click(&mut app, column, review_row);
+        assert_eq!(selected_step(&app), "review #1");
+
+        click(&mut app, 159, plan_row);
+        wheel_up(&mut app, 159, plan_row);
+        assert_eq!(selected_step(&app), "review #1");
+    }
 }
 
 mod details {

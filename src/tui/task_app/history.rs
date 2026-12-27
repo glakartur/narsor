@@ -20,11 +20,12 @@
 //! is its [`TaskSummary`] and the run the archive kept: selecting an entry
 //! reads its timeline once ([`TaskApp::start_history_read`]) into that
 //! entry's own details, so the header has the total cost and *Progress* the
-//! header row of every step. The steps can be picked (`j`/`k`, `g`/`G`) but
-//! not opened or followed: their conversations went away with the storage, as
-//! did the events, the conductor and the state, so the other tabs are not
-//! shown, and nothing is drawn for a conversation. Each entry keeps
-//! its selected step. A failed read says why on *Progress*, and the next
+//! header row of every step, as a step list across the full width of the tab
+//! with no panel for the selected step. A step is picked with the keys
+//! (`j`/`k`, `g`/`G`) or a click on its row, but not opened or followed:
+//! their conversations went away with the storage, as did the events, the
+//! conductor and the state, so the other tabs are not shown, and nothing is
+//! drawn for a conversation. Each entry keeps its selected step. A failed read says why on *Progress*, and the next
 //! selection of the entry reads again.
 //! *Info* shows what the control plane kept. `Esc` goes back to the list of
 //! tasks.
@@ -47,6 +48,7 @@ use super::detail::{
 };
 use super::history_table::{self, HistoryRow};
 use super::notify::Severity;
+use super::tabs::progress::Spot;
 use super::{detail_keys, DetailTab, DetailView, Focus, Request, StepFocus, TaskApp, View};
 
 /// The key an archived task's details are kept under.
@@ -176,6 +178,20 @@ impl History {
         let tab = self.tab;
         if let Some(detail) = self.selected_detail_mut() {
             detail.on_wheel(tab, by, column, row);
+        }
+    }
+
+    /// A click on the details: on the *Progress* tab, a click on a row of the
+    /// step list selects that step. A closed run has no step to enter and no
+    /// step panel, so a click anywhere else does nothing.
+    pub(super) fn on_detail_click(&mut self, column: u16, row: u16) {
+        if self.tab != DetailTab::Progress {
+            return;
+        }
+        if let Some(detail) = self.selected_detail_mut() {
+            if let Some(Spot::Axis(Some(index))) = detail.progress.spot_at(column, row) {
+                detail.progress.select(index);
+            }
         }
     }
 

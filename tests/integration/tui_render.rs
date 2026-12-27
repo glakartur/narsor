@@ -7638,8 +7638,7 @@ mod task_app_create_render {
         app
     }
 
-    /// What the axis column of the details shows: the right side always names
-    /// the selected step, so only these columns tell that the axis scrolled.
+    /// What the axis column of the details shows: its first columns.
     fn axis_column(app: &mut TaskApp, width: u16, height: u16) -> String {
         let buffer = draw_buffer(app, width, height, false);
         rows(&buffer)
@@ -7684,21 +7683,39 @@ mod task_app_create_render {
     }
 
     #[test]
-    fn a_selected_archived_step_shows_its_facts_and_no_conversation_pane() {
-        let mut failed = archived_step("plan", "claude", "opus", 0.4);
+    fn a_selected_archived_step_draws_only_the_step_list_across_the_tab() {
+        let width = 220;
+        let details = usize::from(width - layout::list_width(width, true));
+        let label = "s".repeat(details / 2);
+        let mut failed = archived_step(&label, "claude", "opus", 0.4);
         failed.status = narsor_protocol::api::PositionStatus::Failed;
         failed.error = Some("brak miejsca na dysku".to_string());
+        failed.retry_pending = true;
         let mut app = history_axis(vec![failed]);
         app.start_detail_reads();
         assert!(!app.has_running(), "no conversation read starts");
-        let screen = draw_app(&mut app, 160, 30, false);
-        assert!(screen.contains("✗ brak miejsca na dysku"), "{screen}");
+        let screen = draw_app(&mut app, width, 30, false);
         for absent in [
+            "✗ brak miejsca na dysku",
+            "retry pending",
             "loading the step conversation",
             "storage deleted at archive",
         ] {
             assert!(!screen.contains(absent), "{absent}:\n{screen}");
         }
+        let row = screen
+            .lines()
+            .find(|line| line.contains(&label))
+            .unwrap_or_else(|| panic!("the full label is drawn:\n{screen}"));
+        assert_eq!(screen.matches(&label).count(), 1, "{screen}");
+        assert!(!row.contains('…'), "{row}");
+        // The usage column ends the row: it lies right of the old 75% limit.
+        let cost = row
+            .find("$0.40")
+            .map(|at| row[..at].chars().count())
+            .unwrap();
+        let old_limit = usize::from(layout::list_width(width, true)) + details * 3 / 4;
+        assert!(cost > old_limit, "{row}");
     }
 
     #[test]
