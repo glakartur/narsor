@@ -106,6 +106,12 @@ The header shows the title, the state and step, one row for each workspace
 | *State* | All values that the workflow sees now, as `path: value` rows. `Ctrl+R` reads them again. Same as `narsor-cli task state`. |
 | *Info* | The inputs, observations, runner and controller. |
 
+In *History*, only *Progress* and *Info* are shown. *Progress* is a list of
+the steps across the full width of the tab, with no panel for the selected
+step, so the error text of a failed step is not shown. Choose a step with
+`j` / `k`, `g` / `G` or a click on its row. A step does not open: its
+conversation is gone with the storage.
+
 In the reading tabs: `Enter` expands an entry, `v` changes the view or shows
 the raw entry, `Ctrl+V` shows the raw source of all, `f` follows new entries.
 
