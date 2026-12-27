@@ -177,6 +177,25 @@ pub(super) fn exit_command_open(record: &TaskRecord) -> bool {
 }
 
 impl TaskRecord {
+    /// Whether the task is paused and all its pending owner work is the
+    /// kept exit of its watched gate. That exit waits for a person to
+    /// continue the task, not for a runner.
+    pub fn only_kept_exit_pending(&self) -> bool {
+        let Some(gate) = self.watched_gate.as_ref() else {
+            return false;
+        };
+        self.runner_state == RunnerState::Stopped
+            && self.ordered_exit().is_some()
+            && self
+                .inputs
+                .iter()
+                .all(|input| input.status.is_settled() || input.pending_input_id == gate.episode)
+            && self.operator_commands.iter().all(|command| {
+                command.status != OperatorCommandStatus::Queued
+                    || open_exit_choice(command).is_some()
+            })
+    }
+
     /// The exit of the watched gate that was ordered and that no runner took
     /// yet: its choice (`None` for a restart of the step) and its author.
     pub fn ordered_exit(&self) -> Option<(Option<String>, GateExitAuthor)> {

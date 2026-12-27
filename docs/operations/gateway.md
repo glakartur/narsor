@@ -181,6 +181,10 @@ port, with the gateway secret) every poll interval. The server answers
 - a task holds a slot: Provisioning, Running, PauseRequested, Interrupted,
   Unknown or Archiving, or Queued and admitted;
 - an owner answer or an operator command waits for a task's runner;
+  one exception: a paused (Stopped) task whose only waiting work is the kept
+  exit of its watched gate waits for a person, not for a runner, so it does
+  not keep the instance awake. Any other waiting work on that task still
+  does;
 - a read-only runner (opened task details) is alive;
 - an automation run is claimed or running.
 

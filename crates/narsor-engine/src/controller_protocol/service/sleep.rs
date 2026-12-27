@@ -3,10 +3,11 @@
 //!
 //! Every timer of the control plane is a field of a record, so the verdict
 //! reads the same fields the periodic passes act on: a task that holds a
-//! slot, waits with the owner's work for its runner or has a live read-only
-//! runner keeps the instance busy; otherwise each task and each automation
-//! pair names the earliest time something becomes due, and the instance is
-//! idle until the earliest of them.
+//! slot, waits with the owner's work for its runner (a paused task whose
+//! only work is the kept exit of its gate waits for a person instead) or
+//! has a live read-only runner keeps the instance busy; otherwise each task
+//! and each automation pair names the earliest time something becomes due,
+//! and the instance is idle until the earliest of them.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -35,7 +36,8 @@ pub enum SleepVerdict {
 pub enum BusyReason {
     /// The task holds a slot.
     SlotHeld(TaskId),
-    /// The owner's answer or command waits for the task's runner.
+    /// The owner's answer or command waits for the task's runner. A kept
+    /// gate exit of a paused task does not count.
     OwnerWork(TaskId),
     /// A read-only runner of the task is alive.
     Reader(TaskId),
@@ -78,7 +80,7 @@ fn task_activity(task: &TaskRecord, now: DateTime<Utc>, hooks: bool) -> Activity
         // the instance must not sleep with work waiting.
         return Activity::Due(Some(now));
     }
-    if task.owner_work_pending() {
+    if task.owner_work_pending() && !task.only_kept_exit_pending() {
         return Activity::Busy(BusyReason::OwnerWork(task.task_id.clone()));
     }
     if task.reader_lease_active(now) {
@@ -257,8 +259,8 @@ mod tests {
     use crate::controller_protocol::service::tests::record_of;
     use crate::observers::ActiveRun;
     use crate::orchestration::{
-        CapacityReservation, GateAutomation, GateScripts, QueuedInput, ReaderLease, TaskUsageWait,
-        WatchedGate,
+        CapacityReservation, GateAutomation, GateScripts, QueuedInput, QueuedOperatorCommand,
+        ReaderLease, TaskUsageWait, WatchedGate,
     };
     use narsor_protocol::controller::InputStatus;
 
@@ -408,6 +410,74 @@ mod tests {
                 None => assert!(is_busy(&activity), "{case}: {activity:?}"),
                 Some(expected) => assert_eq!(activity, expected, "{case}"),
             }
+        }
+    }
+
+    /// #277: a pause keeps the exit ordered at the watched gate for the next
+    /// start; it waits for a person, not for a runner.
+    #[test]
+    fn a_paused_task_with_a_kept_gate_exit_lets_the_instance_sleep() {
+        use crate::orchestration::{OperatorCommand, OperatorCommandStatus, OwnerRef};
+        let now = now();
+        let command = |id: &str, command: OperatorCommand| QueuedOperatorCommand {
+            command_id: id.into(),
+            idempotency_key: id.into(),
+            command,
+            requested_by: OwnerRef::new("owner"),
+            expected_generation: None,
+            launch_generation: 1,
+            status: OperatorCommandStatus::Queued,
+            submitted_at: now,
+            updated_at: now,
+            detail: None,
+        };
+        let exit = command(
+            "exit",
+            OperatorCommand::Transition {
+                target: "done".into(),
+                forced: false,
+                reason: None,
+            },
+        );
+        let gate: WatchedGate = serde_json::from_value(serde_json::json!({
+            "episode": "input-1",
+            "watch": { "step": "review", "queue": "mr-review" },
+        }))
+        .unwrap();
+        let paused = |state: RunnerState| {
+            task(state, |t| {
+                t.watched_gate = Some(gate.clone());
+                t.operator_commands.push(exit.clone());
+            })
+        };
+        let kept = paused(RunnerState::Stopped);
+        assert!(kept.ordered_exit().is_some());
+        assert_eq!(task_activity(&kept, now, true), Activity::Due(None));
+
+        let mut other_command = paused(RunnerState::Stopped);
+        other_command
+            .operator_commands
+            .push(command("chat", OperatorCommand::Interrupt));
+        let mut other_answer = paused(RunnerState::Stopped);
+        other_answer.inputs.push(QueuedInput {
+            input_id: "i".into(),
+            idempotency_key: "k".into(),
+            pending_input_id: "another-step".into(),
+            status: InputStatus::Queued,
+            delivery: None,
+            submitted_at: now,
+            updated_at: now,
+            detail: None,
+            observer: None,
+        });
+        let busy = [
+            ("a queued non-exit command", other_command),
+            ("an unsettled answer for another input", other_answer),
+            ("a running task", paused(RunnerState::Running)),
+        ];
+        for (case, record) in busy {
+            let activity = task_activity(&record, now, true);
+            assert!(is_busy(&activity), "{case}: {activity:?}");
         }
     }
 
