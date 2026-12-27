@@ -262,6 +262,10 @@ impl TaskApp {
     }
 
     fn click_details(&mut self, column: u16, row: u16) {
+        if let View::History(history) = &mut self.view {
+            history.on_detail_click(column, row);
+            return;
+        }
         if !matches!(self.view, View::Tasks) {
             return;
         }
