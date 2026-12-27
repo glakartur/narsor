@@ -82,7 +82,7 @@ An archived run keeps only the header row of each step, not the conversation. In
 - **"Clicking a row of the list still selects the step" is planned as R8.** The scope expects this behaviour, but the code does not have it today: `click_details` ignores every view other than Tasks. The plan adds the click so the confirmed outcome holds (U3). Rejected: keeping today's no-op and deferring the click, because the scope's words state the outcome and the change is small and easy to reverse. A click on a History list row keeps its current behaviour (it selects the entry, which keeps its own selected step).
 - **Gate lines of an archived gate step go with the panel.** `render_step` added the gate automation lines under the header of the gate step. They are part of the panel, so R1 removes them too. Rejected: keeping a gate-only panel, because the scope removes the whole panel.
 - **The step error is lost in History.** Confirmed by the person; recorded under Scope Boundaries.
-- **No docs under `docs/user/`, `docs/install/` or `docs/operations/` change.** `docs/user/tui.md` describes History only as "Archived tasks: outcome, dates, cost, steps." and its Progress row describes the live tab, which does not change. `docs/operations/updates.md` ("The History view shows the step headers frozen at archive") means the stored header rows of the steps, which History still shows as list rows. Rejected: adding a History Progress description to `docs/user/tui.md`. The doc has none today, and the scope asks only to update it if it describes the panel.
+- **`docs/user/tui.md` gets one short History paragraph; no docs under `docs/install/` or `docs/operations/` change.** The doc's Progress row describes the live tab, which does not change, so a reader would expect `Enter` and the step panel in History too. One paragraph under the tab table says that History shows only *Progress* and *Info*, that *Progress* is a full-width step list with no panel (so the error text of a failed step is not shown), and how a step is chosen. `docs/operations/updates.md` ("The History view shows the step headers frozen at archive") means the stored header rows of the steps, which History still shows as list rows. Rejected: leaving `docs/user/tui.md` unchanged, because the person-facing loss of the error text and the new click deserve one place in the user docs.
 - **Wheel over the right part of a closed run changes nothing visible.** Before, it hit `Spot::Step` and `scroll_step` found no step view (a closed run builds none). After, it hits no spot. Both are no-ops.
 
 ### Sequencing
@@ -164,7 +164,7 @@ U1 changes the render path and its unit tests. U2 updates the integration render
 | Gate | Command | Proves |
 |---|---|---|
 | Workspace tests | `cargo test --workspace` | U1 unit tests, U2 integration render tests, U3 integration mouse tests, no regression elsewhere |
-| Docs links | included in `cargo test --workspace` (`docs_links`) | no doc link broke; this plan changes no user doc |
+| Docs links | included in `cargo test --workspace` (`docs_links`) | no doc link broke, including in the new History paragraph of `docs/user/tui.md` |
 
 Run no `#[ignore]`d tests: the change starts no process and calls no harness.
 

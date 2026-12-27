@@ -18,6 +18,10 @@
 //! the second row is the model, the effort and the harness. The axis does not
 //! spell the status out: the glyph says it. The conversation marks its selected entry
 //! with the same bar, in the focus role only while the keys are in it.
+//!
+//! A closed run (*History*) draws the axis alone, as a step list across the
+//! whole tab (`AxisRoom::Tab`): the archive kept no conversation, so the
+//! panel of the selected step is for live tasks only.
 
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
