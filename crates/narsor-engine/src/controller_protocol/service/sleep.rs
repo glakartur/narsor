@@ -3,10 +3,11 @@
 //!
 //! Every timer of the control plane is a field of a record, so the verdict
 //! reads the same fields the periodic passes act on: a task that holds a
-//! slot, waits with the owner's work for its runner (a paused task whose only work is the kept exit of its gate waits for a person instead) or has a live read-only
-//! runner keeps the instance busy; otherwise each task and each automation
-//! pair names the earliest time something becomes due, and the instance is
-//! idle until the earliest of them.
+//! slot, waits with the owner's work for its runner (a paused task whose
+//! only work is the kept exit of its gate waits for a person instead) or
+//! has a live read-only runner keeps the instance busy; otherwise each task
+//! and each automation pair names the earliest time something becomes due,
+//! and the instance is idle until the earliest of them.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -453,17 +454,31 @@ mod tests {
         assert!(kept.ordered_exit().is_some());
         assert_eq!(task_activity(&kept, now, true), Activity::Due(None));
 
-        let mut with_other_work = paused(RunnerState::Stopped);
-        with_other_work
+        let mut other_command = paused(RunnerState::Stopped);
+        other_command
             .operator_commands
             .push(command("chat", OperatorCommand::Interrupt));
-        assert!(is_busy(&task_activity(&with_other_work, now, true)));
-
-        assert!(is_busy(&task_activity(
-            &paused(RunnerState::Running),
-            now,
-            true
-        )));
+        let mut other_answer = paused(RunnerState::Stopped);
+        other_answer.inputs.push(QueuedInput {
+            input_id: "i".into(),
+            idempotency_key: "k".into(),
+            pending_input_id: "another-step".into(),
+            status: InputStatus::Queued,
+            delivery: None,
+            submitted_at: now,
+            updated_at: now,
+            detail: None,
+            observer: None,
+        });
+        let busy = [
+            ("a queued non-exit command", other_command),
+            ("an unsettled answer for another input", other_answer),
+            ("a running task", paused(RunnerState::Running)),
+        ];
+        for (case, record) in busy {
+            let activity = task_activity(&record, now, true);
+            assert!(is_busy(&activity), "{case}: {activity:?}");
+        }
     }
 
     #[test]
