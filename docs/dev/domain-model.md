@@ -372,6 +372,13 @@ catalogue version. The server reads the copy as it reads the local items.
   set that names it is refused.
 - `credentials` (optional): the task secrets that the set's repositories
   may name as `git_credential`.
+- `local_files` (optional): component, then slot, then a local path of the
+  owner (absolute or `~/…`). It fills the `local_files` slots that a
+  component of the set declares in its `component.yaml` (name, `to`,
+  `optional`). The client reads the paths at each proposal and approval and
+  puts the content into the component's `files/` of the version; the server
+  and the controllers see plain files. A required slot without content
+  blocks the approval. The key plays no part in the fetch or its consent.
 
 **Storage:**
 
