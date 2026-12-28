@@ -269,6 +269,10 @@ flowchart LR
 | **Restore the previous version…** | Shows what changes, then activates the previous version again. Offered only when there is one. |
 | **Cancel** | Stops a running approval, until the version is being sent. |
 
+The card **Local files of set components** lists the slots of the set
+components (see
+[Local files of a set component](catalogue.md#local-files-of-a-set-component)).
+
 The approval runs in `narsor-web`, not in the page. It goes on when you
 reload or close the tab, and a new page shows it with the end of its output.
 When `narsor-web` ends, it stops the approval and its build first.

@@ -83,7 +83,9 @@ An approval keeps the present image when the change is not in the image:
 - a component that has only secrets is added or removed;
 - the `secrets` of a component change;
 - `files/` or the `start` script of a component change (see
-  [The start script and its files](local-docker.md#the-start-script-and-its-files)).
+  [The start script and its files](local-docker.md#the-start-script-and-its-files));
+- a mapped local file of a set component changes (see
+  [Local files of a set component](catalogue.md#local-files-of-a-set-component)).
 
 ## After an approval
 

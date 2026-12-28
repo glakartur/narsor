@@ -219,6 +219,8 @@ the question is about.
 - Every difference marks removed lines with `-` on a red background and
   added lines with `+` on a green background. Lines without a change have no
   background.
+- The text lists the slots of the set components under `Local files:` (see
+  [Local files of a set component](catalogue.md#local-files-of-a-set-component)).
 - When you quit during an approval, the TUI asks first. A build then stops,
   and nothing is sent.
 - At start, the bar tells you what waits: for example, a folder with changes
