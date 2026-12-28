@@ -284,6 +284,7 @@ fn options(root: &TempDir, name: &str, server: Arc<dyn CatalogueServer>) -> Clie
         engine: Arc::new(LocalEngine::new(EngineSettings::default())),
         fetcher: owner_fetcher(),
         local_secrets: None,
+        home: None,
     }
 }
 

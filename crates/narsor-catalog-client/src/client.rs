@@ -69,6 +69,9 @@ pub struct ClientOptions {
     /// Where the values of the secrets are when the instance runs on this
     /// computer; `None`: a client cannot see which ones have a value.
     pub local_secrets: Option<LocalSecrets>,
+    /// The owner's home directory, for a local file of a set component named
+    /// with `~/`; `None`: such a mapping cannot be read.
+    pub home: Option<PathBuf>,
 }
 
 impl ClientOptions {
@@ -98,6 +101,9 @@ impl ClientOptions {
             server,
             engine: Arc::new(LocalEngine::new(EngineSettings::of(config))),
             fetcher: owner_fetcher(),
+            home: std::env::var_os("HOME")
+                .filter(|home| !home.is_empty())
+                .map(PathBuf::from),
         }
     }
 }
@@ -375,6 +381,7 @@ impl CatalogueClient {
             folder,
             now: Utc::now(),
             local_secrets: self.inner.options.local_secrets.clone(),
+            home: self.inner.options.home.clone(),
             gone_images,
         })
     }

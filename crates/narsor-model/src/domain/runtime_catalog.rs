@@ -552,6 +552,12 @@ pub fn is_at_or_below(path: &str, target: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
+/// Whether `target` can be the target of a slot: a relative path below the
+/// files of the component, without `~` or `.git` parts.
+pub fn is_usable_slot_target(target: &str) -> bool {
+    is_relative_inside(target) && target.split('/').all(|part| part != "~" && part != ".git")
+}
+
 /// Adds the problems of the slots of the component at `field` to `problems`.
 /// `of_set` tells whether the component is one of a catalog set.
 fn check_local_files(
@@ -579,9 +585,7 @@ fn check_local_files(
         } else if !names.insert(name.as_str()) {
             problems.push(format!("{field}: '{name}' is declared twice"));
         }
-        let usable = is_relative_inside(target)
-            && target.split('/').all(|part| part != "~" && part != ".git");
-        if !usable {
+        if !is_usable_slot_target(target) {
             problems.push(format!(
                 "{field}: the target '{target}' of slot '{name}' must be a relative path below \
                  the files of the component, without '.', '..', '~' or '.git' parts"

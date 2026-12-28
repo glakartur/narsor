@@ -378,6 +378,8 @@ impl SetFetcher for LocalFetcher {
 /// One computer of the owner.
 pub(crate) struct Computer {
     pub folder: PathBuf,
+    /// The owner's home directory on this computer.
+    pub home: PathBuf,
     engine: Arc<Engine>,
     pub client: CatalogueClient,
 }
@@ -409,9 +411,11 @@ impl Computer {
                 })
             }),
             local_secrets: None,
+            home: Some(home.join("home")),
         });
         Self {
             folder: home.join("catalog"),
+            home: home.join("home"),
             engine,
             client,
         }
@@ -1168,4 +1172,268 @@ async fn a_known_instance_with_a_new_address_is_not_used_before_the_owner_accept
     assert!(new.client.check_if_due(always).await.unwrap().is_some());
     let day = Some(std::time::Duration::from_secs(24 * 3600));
     assert_eq!(new.client.check_if_due(day).await, Ok(None));
+}
+
+/// The set `team` gets the component `claude-home` with the text `component`
+/// of its `component.yaml`, and the owner's runtime of tasks names it.
+fn add_claude_home(repository: &SetRepository, computer: &Computer, component: &str) {
+    write(
+        &repository.dir,
+        "narsor-set.yaml",
+        "name: Team tools\nworkflows: [flows/review.yaml]\n\
+         components: [components/lint, components/claude-home]\n",
+    );
+    write(
+        &repository.dir,
+        "components/claude-home/component.yaml",
+        component,
+    );
+    repository.commit();
+    computer.write(
+        "runtime/runtime-runner.yaml",
+        "base: debian:trixie-slim\ncomponents: [tool, team/lint, team/claude-home]\n",
+    );
+}
+
+/// The registration of `team` with the local files `mapped` of `claude-home`,
+/// as `slot: path` lines.
+fn map_local_files(computer: &Computer, mapped: &[(&str, &str)]) {
+    let lines: String = mapped
+        .iter()
+        .map(|(slot, path)| format!("          {slot}: {path}\n"))
+        .collect();
+    computer.write(
+        "catalog-sets.yaml",
+        &format!(
+            "sets:\n  team:\n    url: {SET_URL}\n    file: narsor-set.yaml\n    \
+             local_files:\n      claude-home:\n{lines}"
+        ),
+    );
+}
+
+const AGENTS: &str = "sets/team/components/claude-home/files/.claude/AGENTS.md";
+
+fn local_file_states(proposal: &Proposal) -> Vec<(&str, Option<&str>, &str)> {
+    proposal
+        .local_files
+        .iter()
+        .map(|view| {
+            let path = view.local_path.as_ref().map(|path| path.as_str());
+            (view.slot.as_str(), path, view.state.text())
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_mapped_local_file_is_approved_with_the_set_and_its_change_builds_no_image() {
+    let root = TempDir::new();
+    let instance = Instance::start(root.0.join("server")).await;
+    let repository = SetRepository::new(&root.0);
+    let a = Computer::at(
+        &root.0,
+        "a",
+        "x",
+        instance.clone(),
+        Some(repository.clone()),
+    );
+    a.upstream_has_nothing_new();
+    fill_with_set(&a);
+    add_claude_home(
+        &repository,
+        &a,
+        "install: { inline: 'true' }\nlocal_files: [{ name: agents, to: .claude/AGENTS.md }]\n",
+    );
+    map_local_files(&a, &[("agents", "~/.claude/AGENTS.md")]);
+    write(&a.home, ".claude/AGENTS.md", "# first\n");
+    fetch_set(&a).await;
+
+    let first = a.proposal(&Selection::default()).await;
+    assert_eq!(
+        local_file_states(&first),
+        [("agents", Some("~/.claude/AGENTS.md"), "mapped")]
+    );
+    a.approve_all().await;
+    let approved = instance.active().await.content.files;
+    assert_eq!(approved[AGENTS].sha256, sha256_hex(b"# first\n"));
+    let builds = a.builds();
+
+    write(&a.home, ".claude/AGENTS.md", "# second\n");
+    let changed = a.proposal(&Selection::default()).await;
+    let of_team = changed
+        .sources
+        .iter()
+        .find(|source| source.choice == team())
+        .unwrap();
+    let names: Vec<_> = of_team
+        .items
+        .iter()
+        .map(|item| item.item.as_str())
+        .collect();
+    assert_eq!(names, ["component/team/claude-home"]);
+    assert!(changed.images.iter().all(|image| image.build.is_none()));
+    let waiting: Vec<_> = changed
+        .waiting
+        .iter()
+        .map(|item| item.item.as_str())
+        .collect();
+    assert_eq!(waiting, Vec::<&str>::new(), "a local file is not a script");
+    a.approve_all().await;
+    assert_eq!(a.builds(), builds);
+    let second = instance.active().await.content.files;
+    assert_eq!(second[AGENTS].sha256, sha256_hex(b"# second\n"));
+
+    // A set that is left out keeps the local files it was approved with.
+    write(&a.home, ".claude/AGENTS.md", "# third\n");
+    a.write("workflows/build.yaml", &workflow("build", 2));
+    let result = a.approve(&without(team())).await;
+    assert!(matches!(result, JobResult::Approved { .. }), "{result:?}");
+    let third = instance.active().await.content.files;
+    assert_eq!(third[AGENTS], second[AGENTS]);
+    assert_ne!(
+        third["workflows/build.yaml"],
+        second["workflows/build.yaml"]
+    );
+}
+
+#[tokio::test]
+async fn a_required_slot_without_a_local_file_blocks_and_an_optional_one_does_not() {
+    let root = TempDir::new();
+    let instance = Instance::start(root.0.join("server")).await;
+    let repository = SetRepository::new(&root.0);
+    let a = Computer::at(
+        &root.0,
+        "a",
+        "x",
+        instance.clone(),
+        Some(repository.clone()),
+    );
+    a.upstream_has_nothing_new();
+    fill_with_set(&a);
+    add_claude_home(
+        &repository,
+        &a,
+        "local_files: [{ name: agents, to: .claude/AGENTS.md }]\n",
+    );
+    map_local_files(&a, &[("agnets", "~/.claude/AGENTS.md")]);
+    fetch_set(&a).await;
+
+    let required = a.proposal(&Selection::default()).await;
+    assert_eq!(local_file_states(&required), [("agents", None, "missing")]);
+    let reasons: Vec<_> = required
+        .problems
+        .iter()
+        .map(|p| p.reason.as_str())
+        .collect();
+    assert!(
+        reasons
+            .iter()
+            .any(|reason| ["'team'", "'claude-home'", "'agents'"]
+                .iter()
+                .all(|part| reason.contains(part))
+                && reason.contains("sets.team.local_files.claude-home.agents")),
+        "{reasons:?}"
+    );
+    assert!(required
+        .blockers
+        .iter()
+        .any(|blocker| blocker.as_str().contains("not valid")));
+    let warnings: Vec<_> = required
+        .local_file_warnings
+        .iter()
+        .map(|w| w.as_str())
+        .collect();
+    assert!(
+        warnings.len() == 1 && warnings[0].contains("sets.team.local_files.claude-home.agnets"),
+        "{warnings:?}"
+    );
+
+    // Optional: a missing local path leaves the slot empty. Another computer,
+    // which does not have the file, takes it out of the approved version.
+    write(
+        &repository.dir,
+        "components/claude-home/component.yaml",
+        "local_files: [{ name: agents, to: .claude/AGENTS.md, optional: true }]\n",
+    );
+    repository.commit();
+    a.client.check(Prompts::Never).await.unwrap();
+    map_local_files(&a, &[("agents", "~/.claude/AGENTS.md")]);
+    write(&a.home, ".claude/AGENTS.md", "# mine\n");
+    a.approve_all().await;
+    assert!(instance.active().await.content.files.contains_key(AGENTS));
+    let b = Computer::new(&root.0, "b", instance.clone());
+    b.client.download().await.unwrap();
+
+    let optional = b.proposal(&Selection::default()).await;
+
+    assert_eq!(
+        local_file_states(&optional),
+        [("agents", Some("~/.claude/AGENTS.md"), "unmapped (optional)")]
+    );
+    assert_eq!(item_names(&optional), ["component/team/claude-home"]);
+    assert_eq!(optional.blockers, []);
+    b.approve_all().await;
+    assert!(!instance.active().await.content.files.contains_key(AGENTS));
+}
+
+#[tokio::test]
+async fn a_slot_over_a_file_of_the_set_or_with_a_link_out_of_its_directory_is_a_problem() {
+    let root = TempDir::new();
+    let instance = Instance::start(root.0.join("server")).await;
+    let repository = SetRepository::new(&root.0);
+    let a = Computer::at(
+        &root.0,
+        "a",
+        "x",
+        instance.clone(),
+        Some(repository.clone()),
+    );
+    fill_with_set(&a);
+    write(
+        &repository.dir,
+        "components/claude-home/files/.claude/AGENTS.md",
+        "git\n",
+    );
+    add_claude_home(
+        &repository,
+        &a,
+        "local_files: [{ name: claude, to: .claude }]\n",
+    );
+    write(&a.home, "claude/ok.md", "ok\n");
+    symlink(
+        root.0.join("set/narsor-set.yaml"),
+        a.home.join("claude/out"),
+    )
+    .unwrap();
+    map_local_files(&a, &[("claude", "~/claude")]);
+    fetch_set(&a).await;
+
+    let proposal = a.proposal(&Selection::default()).await;
+
+    assert_eq!(
+        local_file_states(&proposal),
+        [("claude", Some("~/claude"), "problem")]
+    );
+    let reasons: Vec<_> = proposal
+        .problems
+        .iter()
+        .map(|p| p.reason.as_str())
+        .collect();
+    assert!(
+        reasons.iter().any(|reason| reason.contains("overlaps")),
+        "{reasons:?}"
+    );
+    fs::remove_file(
+        repository
+            .dir
+            .join("components/claude-home/files/.claude/AGENTS.md"),
+    )
+    .unwrap();
+    repository.commit();
+    a.client.check(Prompts::Never).await.unwrap();
+    let linked = a.proposal(&Selection::default()).await;
+    let reasons: Vec<_> = linked.problems.iter().map(|p| p.reason.as_str()).collect();
+    assert!(
+        reasons.iter().any(|reason| reason.contains("'out'")),
+        "{reasons:?}"
+    );
 }

@@ -19,6 +19,7 @@ use narsor_shared::qualified_name::set_prefix_problem;
 use crate::choice::{Choice, Selection};
 use crate::files::{of_source, set_dir, FileEntry, Files};
 use crate::folder::REGISTRATIONS;
+use crate::local_files::strip;
 
 /// A copy of a set that this computer fetched.
 #[derive(Clone)]
@@ -121,7 +122,12 @@ pub(crate) fn compose(parts: &Parts<'_>, selection: &Selection, now: DateTime<Ut
         };
         let approved_copy = old
             .filter(|old| has_same_origin(old, &new))
-            .map(|_| set_files(parts.active, prefix))
+            .map(|_| {
+                // What the owner's disk holds now goes in after the compose.
+                let mut copy = set_files(parts.active, prefix);
+                strip(&mut copy, prefix);
+                copy
+            })
             .filter(|copy| !copy.is_empty());
         let fetched_copy = parts
             .fetched
@@ -142,7 +148,7 @@ pub(crate) fn compose(parts: &Parts<'_>, selection: &Selection, now: DateTime<Ut
 }
 
 /// Whether two registrations fetch the same.
-fn has_same_origin(a: &RegisteredSet, b: &RegisteredSet) -> bool {
+pub(crate) fn has_same_origin(a: &RegisteredSet, b: &RegisteredSet) -> bool {
     (&a.url, &a.git_ref, &a.file) == (&b.url, &b.git_ref, &b.file)
 }
 

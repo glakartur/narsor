@@ -37,6 +37,7 @@
 //! | `note` | whether the folder has changes without an approval |
 //! | `secrets` | which secrets need a value, and where it is stored |
 //! | `lines` | the comparison of two texts line by line |
+//! | `local_files` | the owner's local files in the slots of set components, read only here |
 //! | `signals` | the signals that end a client |
 //! | `state` | what this computer remembers of an instance |
 //! | `client`, `job` | the actions, the branches of a repository of a set, and the running approval |
@@ -56,6 +57,7 @@ mod folder;
 pub mod images;
 mod job;
 mod lines;
+mod local_files;
 mod merge;
 mod note;
 mod overview;
@@ -79,9 +81,9 @@ pub use lines::{LineKind, ShownLine};
 pub use narsor_catalog::git::owner::Prompts;
 pub use note::FolderNote;
 pub use overview::{
-    BaseView, Conflict, ConflictFile, ImageView, LastCheckView, LeftOut, MergeReport, NewAddress,
-    Overview, ProblemView, Proposal, ProposalId, RestorePreview, UnsentView, UpstreamView,
-    VersionView,
+    BaseView, Conflict, ConflictFile, ImageView, LastCheckView, LeftOut, LocalFileState,
+    LocalFileView, MergeReport, NewAddress, Overview, ProblemView, Proposal, ProposalId,
+    RestorePreview, UnsentView, UpstreamView, VersionView,
 };
 pub use owner_folder::{NewRepository, OwnerFolder, RepositoryChange};
 pub use secrets::{LocalSecrets, SecretNeed};
