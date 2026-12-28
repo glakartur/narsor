@@ -16,6 +16,8 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use narsor_catalog::layout::place_of;
+use narsor_catalog::sets::store::SET_META_FILE;
+use narsor_catalog::sets::SetMeta;
 use narsor_catalog::validate::ValidationProblem;
 use narsor_model::domain::runtime_catalog::{
     is_at_or_below, is_relative_inside, is_usable_slot_target, local_file_slots, LocalFileSlot,
@@ -114,9 +116,14 @@ pub(crate) fn fill(
                 }
             }
         }
+        // Only a fetched copy of the commit that was composed holds the git
+        // files of these declarations; an older one can have a file that a
+        // newer commit moved into a slot.
+        let commit = |files: &Files| set_commit(files, &prefix);
         let git = fetched
             .get(&prefix)
             .filter(|copy| has_same_origin(&copy.registration, &set))
+            .filter(|copy| commit(&copy.files) == commit(files))
             .map(|copy| &copy.files);
         for (component, slots) in &declared {
             if slots.is_empty() {
@@ -183,7 +190,10 @@ impl Component<'_> {
             );
             let state = if !is_declared_well {
                 LocalFileState::Problem
-            } else if own.iter().any(|path| is_at_or_below(path, &slot.to)) {
+            } else if own
+                .iter()
+                .any(|path| is_at_or_below(path, &slot.to) || is_at_or_below(&slot.to, path))
+            {
                 self.problem(format!(
                     "{at}: the target '{}' overlaps files of the folder '{COMPONENT_FILES_DIR}' \
                      of the component; the set may not have files there",
@@ -285,6 +295,13 @@ impl Component<'_> {
             .problems
             .push(ValidationProblem::of_file(&file, problem));
     }
+}
+
+/// The commit of the copy of the set `prefix` in `files`.
+fn set_commit(files: &Files, prefix: &str) -> Option<String> {
+    let meta = files.get(&format!("{}/{SET_META_FILE}", set_dir(prefix)))?;
+    let meta: SetMeta = serde_json::from_slice(&meta.bytes.0).ok()?;
+    Some(meta.commit)
 }
 
 /// `sets/<prefix>/components/<component>`.

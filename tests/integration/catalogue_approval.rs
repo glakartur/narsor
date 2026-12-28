@@ -1437,3 +1437,99 @@ async fn a_slot_over_a_file_of_the_set_or_with_a_link_out_of_its_directory_is_a_
         "{reasons:?}"
     );
 }
+
+#[tokio::test]
+async fn a_set_file_above_a_slot_target_is_a_problem_of_the_slot_not_a_failed_proposal() {
+    let root = TempDir::new();
+    let instance = Instance::start(root.0.join("server")).await;
+    let repository = SetRepository::new(&root.0);
+    let a = Computer::at(&root.0, "a", "x", instance, Some(repository.clone()));
+    fill_with_set(&a);
+    write(
+        &repository.dir,
+        "components/claude-home/files/.claude",
+        "git\n",
+    );
+    add_claude_home(
+        &repository,
+        &a,
+        "local_files: [{ name: agents, to: .claude/AGENTS.md }]\n",
+    );
+    write(&a.home, ".claude/AGENTS.md", "# mine\n");
+    map_local_files(&a, &[("agents", "~/.claude/AGENTS.md")]);
+    fetch_set(&a).await;
+
+    let proposal = a.proposal(&Selection::default()).await;
+
+    assert_eq!(
+        local_file_states(&proposal),
+        [("agents", Some("~/.claude/AGENTS.md"), "problem")]
+    );
+    let reasons: Vec<_> = proposal
+        .problems
+        .iter()
+        .map(|p| p.reason.as_str())
+        .collect();
+    assert!(
+        reasons.iter().any(|reason| reason.contains("overlaps")),
+        "{reasons:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_older_fetched_copy_does_not_refuse_a_slot_of_a_newer_approved_commit() {
+    let root = TempDir::new();
+    let instance = Instance::start(root.0.join("server")).await;
+    let repository = SetRepository::new(&root.0);
+    let computer = |name| {
+        Computer::at(
+            &root.0,
+            name,
+            "x",
+            instance.clone(),
+            Some(repository.clone()),
+        )
+    };
+    let a = computer("a");
+    a.upstream_has_nothing_new();
+    fill_with_set(&a);
+    write(
+        &repository.dir,
+        "components/claude-home/files/.claude/AGENTS.md",
+        "git\n",
+    );
+    add_claude_home(&repository, &a, "start: { inline: 'true' }\n");
+    fetch_set(&a).await;
+    a.approve_all().await;
+    // The set moves its file into a slot, and another computer approves that.
+    fs::remove_file(
+        repository
+            .dir
+            .join("components/claude-home/files/.claude/AGENTS.md"),
+    )
+    .unwrap();
+    write(
+        &repository.dir,
+        "components/claude-home/component.yaml",
+        "local_files: [{ name: agents, to: .claude/AGENTS.md }]\n",
+    );
+    repository.commit();
+    let b = computer("b");
+    b.upstream_has_nothing_new();
+    b.client.download().await.unwrap();
+    map_local_files(&b, &[("agents", "~/.claude/AGENTS.md")]);
+    write(&b.home, ".claude/AGENTS.md", "# b\n");
+    fetch_set(&b).await;
+    b.approve_all().await;
+    a.client.merge().await.unwrap();
+    write(&a.home, ".claude/AGENTS.md", "# a\n");
+
+    let proposal = a.proposal(&Selection::default()).await;
+
+    assert_eq!(
+        local_file_states(&proposal),
+        [("agents", Some("~/.claude/AGENTS.md"), "mapped")],
+        "{:?}",
+        proposal.problems
+    );
+}
