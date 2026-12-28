@@ -302,6 +302,7 @@ function Proposal({ catalogue, locked, confirming, actions }) {
     </section>`)}
     ${proposal.images.length > 0 && html`<section class="card" aria-label="Images"><strong>Images</strong>
       <ul class="entry-observers">${proposal.images.map((image) => html`<li key=${image.runtime}>${image.name}: ${image.build ? `a new image: ${image.build}` : 'the approved image stays'}</li>`)}</ul></section>`}
+    <${LocalFiles} slots=${proposal.local_files ?? []} warnings=${proposal.local_file_warnings ?? []} />
     <${Secrets} secrets=${proposal.secrets} />
     <${Lines} title="Components that no runtime names, without an effect" lines=${proposal.unused_components} />
     <${Lines} title="Not a part of the catalogue" lines=${overview.left_out.map((entry) => `${entry.path}: ${entry.reason}`)} />
@@ -359,6 +360,22 @@ function File({ file }) {
       : html`<span class=${`line-${line.kind}`}>${`${SIGNS[line.kind]} ${line.text}\n`}</span>`))}</pre>
   </details>`;
 }
+
+/** The slots of the set components with the owner's local paths, and the mappings that no slot uses. */
+function LocalFiles({ slots, warnings }) {
+  if (slots.length === 0 && warnings.length === 0) return null;
+  return html`<section class="card" aria-label="Local files of set components"><strong>Local files of set components</strong>
+    <ul class="entry-observers">${slots.map((slot) => html`<li key=${`${slot.component} ${slot.slot}`}>${slot.component} ${slot.slot} → ${slot.target}: ${slot.local_path ?? 'no mapping'} <span
+      class=${LOCAL_FILE_ROLES[slot.state] ?? ''}>(${LOCAL_FILE_STATES[slot.state] ?? slot.state})</span></li>`)}</ul>
+    ${warnings.map((warning) => html`<p key=${warning} class="role-attention small-text">${warning}</p>`)}
+  </section>`;
+}
+
+/** The text of each state of a slot, as the server names it. */
+const LOCAL_FILE_STATES = {
+  mapped: 'mapped', unmapped_optional: 'unmapped (optional)', missing: 'missing', problem: 'problem',
+};
+const LOCAL_FILE_ROLES = { missing: 'role-problem', problem: 'role-problem' };
 
 function Secrets({ secrets }) {
   if (secrets.length === 0) return null;

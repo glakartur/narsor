@@ -283,6 +283,7 @@ pub fn marked_proposal(overview: &Overview, proposal: &Proposal, with_consent: b
             };
         }
     }
+    out.push_str(&local_files(proposal));
     out.push_str(&upstream(&proposal.upstream));
     if with_consent {
         for waiting in &needed {
@@ -722,6 +723,34 @@ fn secrets(needs: &[SecretNeed]) -> String {
             items.join(", "),
             need.store
         );
+    }
+    out
+}
+
+/// The slots of the set components with the owner's local paths, and the
+/// mappings that no slot uses.
+fn local_files(proposal: &Proposal) -> String {
+    let mut out = String::new();
+    if proposal.local_files.is_empty() && proposal.local_file_warnings.is_empty() {
+        return out;
+    }
+    out.push_str("\nLocal files:\n");
+    for view in &proposal.local_files {
+        let path = view.local_path.as_ref().map_or("no mapping", Shown::as_str);
+        let _ = writeln!(
+            out,
+            "  {} {} -> {}: {path} ({})",
+            view.component,
+            view.slot,
+            view.target,
+            view.state.text()
+        );
+    }
+    if !proposal.local_file_warnings.is_empty() {
+        out.push_str("\nWarnings of local files:\n");
+        for warning in &proposal.local_file_warnings {
+            let _ = writeln!(out, "  {warning}");
+        }
     }
     out
 }

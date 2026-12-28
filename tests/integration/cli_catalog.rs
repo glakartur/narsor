@@ -18,7 +18,8 @@ use narsor_catalog_client::{
 };
 
 use crate::catalogue_approval::{
-    fill_with_set, workflow, write, Computer, Instance, SetRepository, TempDir, Write,
+    add_claude_home, fetch_set, fill_with_set, map_local_files, workflow, write, Computer,
+    Instance, SetRepository, TempDir, Write,
 };
 use crate::cli_english_sweep::is_polish;
 
@@ -158,6 +159,34 @@ async fn an_approval_shows_the_differences_asks_once_and_does_not_fetch() {
         typed.shows(&["there is no catalog set 'teem'"]);
         assert_eq!(typed.exit_code, exit_code, "{line}");
     }
+}
+
+#[tokio::test]
+async fn catalog_diff_lists_each_local_file_slot_with_its_state_and_unused_mappings() {
+    let root = TempDir::new();
+    let instance = Instance::start(root.0.join("server")).await;
+    let repository = SetRepository::new(&root.0);
+    let a = Computer::at(&root.0, "a", "x", instance, Some(repository.clone()));
+    fill_with_set(&a);
+    add_claude_home(
+        &repository,
+        &a,
+        "local_files:\n  - { name: agents, to: .claude/AGENTS.md }\n  \
+         - { name: skills, to: .claude/skills, optional: true }\n",
+    );
+    map_local_files(&a, &[("agents", "~/.claude/AGENTS.md"), ("agnets", "~/x")]);
+    write(&a.home, ".claude/AGENTS.md", "# mine\n");
+    fetch_set(&a).await;
+
+    let diff = run_with(&a.client, false, "diff", &[]).await;
+
+    diff.shows(&[
+        "\nLocal files:\n",
+        "  team/claude-home agents -> .claude/AGENTS.md: ~/.claude/AGENTS.md (mapped)\n",
+        "  team/claude-home skills -> .claude/skills: no mapping (unmapped (optional))\n",
+        "\nWarnings of local files:\n",
+        "  `sets.team.local_files.claude-home.agnets`: the set declares no slot 'agnets'",
+    ]);
 }
 
 #[tokio::test]

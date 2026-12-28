@@ -1176,7 +1176,7 @@ async fn a_known_instance_with_a_new_address_is_not_used_before_the_owner_accept
 
 /// The set `team` gets the component `claude-home` with the text `component`
 /// of its `component.yaml`, and the owner's runtime of tasks names it.
-fn add_claude_home(repository: &SetRepository, computer: &Computer, component: &str) {
+pub(crate) fn add_claude_home(repository: &SetRepository, computer: &Computer, component: &str) {
     write(
         &repository.dir,
         "narsor-set.yaml",
@@ -1197,7 +1197,7 @@ fn add_claude_home(repository: &SetRepository, computer: &Computer, component: &
 
 /// The registration of `team` with the local files `mapped` of `claude-home`,
 /// as `slot: path` lines.
-fn map_local_files(computer: &Computer, mapped: &[(&str, &str)]) {
+pub(crate) fn map_local_files(computer: &Computer, mapped: &[(&str, &str)]) {
     let lines: String = mapped
         .iter()
         .map(|(slot, path)| format!("          {slot}: {path}\n"))
