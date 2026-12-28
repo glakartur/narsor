@@ -268,6 +268,20 @@ fn each_problem_names_its_file_and_its_source() {
             "start: script path",
         ),
         (
+            "sets/team/components/lint/component.yaml",
+            "start: { inline: 'true' }\nlocal_files: [{ name: agents, to: ../x }]\n".into(),
+            "sets/team/components/lint/component.yaml",
+            team(),
+            "the target '../x' of slot 'agents'",
+        ),
+        (
+            "runtime/components/notes/component.yaml",
+            "start: start.sh\nlocal_files: [{ name: agents, to: x }]\n".into(),
+            "runtime/components/notes/component.yaml",
+            Own,
+            "only for a component of a catalog set",
+        ),
+        (
             "runtime/components/notes/files/large",
             "x".repeat(512 * 1024),
             "runtime/components/notes/files",

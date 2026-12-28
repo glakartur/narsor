@@ -95,6 +95,7 @@ fn registered(prefix: &str, url: &Path, git_ref: Option<&str>) -> RegisteredSet 
         file: "narsor-set.yaml".into(),
         secret: None,
         credentials: Vec::new(),
+        local_files: Default::default(),
     }
 }
 

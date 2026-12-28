@@ -29,6 +29,19 @@
 //! names them. They and the `start` script are not part of the image
 //! ([`RuntimeDefinition::start`]): a change of them builds nothing.
 //!
+//! A component of a catalog set can also declare slots for files of the
+//! owner ([`LocalFileSlot`]); the owner's own components have `files/`
+//! instead:
+//!
+//! ```yaml
+//! local_files:
+//!   - { name: agents, to: .claude/AGENTS.md }
+//!   - { name: skills, to: .claude/skills, optional: true }
+//! ```
+//!
+//! The client puts the content of each slot into `files/` of the approved
+//! version, so every reader after it sees plain files.
+//!
 //! The owner's runtime takes each component name as written, so it names a
 //! component of a set by its qualified name. A set's runtime names
 //! components by their plain names, looked up as every item of a set looks
@@ -501,6 +514,91 @@ struct ComponentConfig {
     /// Token store entries the component needs.
     #[serde(default)]
     secrets: Vec<ComponentSecretConfig>,
+    /// The slots the owner fills with local files; only in a component of a
+    /// catalog set.
+    #[serde(default)]
+    local_files: Vec<LocalFileSlot>,
+}
+
+/// A slot of a component of a catalog set: a place below its files that the
+/// owner fills with a local file or directory, named in the set's entry of
+/// `catalog-sets.yaml`. The client reads the content at a check and an
+/// approval and puts it into the component's `files/` of the approved
+/// version.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LocalFileSlot {
+    /// The name the owner's mapping uses.
+    pub name: String,
+    /// Where the content goes, relative to the files of the component.
+    pub to: String,
+    /// Whether the slot may stay empty.
+    #[serde(default)]
+    pub optional: bool,
+}
+
+/// The slots of the `component.yaml` with the text `text`, for a reader that
+/// has the text, not the folder.
+pub fn local_file_slots(text: &str) -> Result<Vec<LocalFileSlot>, String> {
+    serde_yaml::from_str::<ComponentConfig>(text)
+        .map(|config| config.local_files)
+        .map_err(|error| format!("{COMPONENT_FILE}: {error}"))
+}
+
+/// Whether `path` is `target` or lies below it; both are relative paths with
+/// `/` between their parts.
+pub fn is_at_or_below(path: &str, target: &str) -> bool {
+    path.strip_prefix(target)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// Adds the problems of the slots of the component at `field` to `problems`.
+/// `of_set` tells whether the component is one of a catalog set.
+fn check_local_files(
+    field: &str,
+    slots: &[LocalFileSlot],
+    of_set: bool,
+    problems: &mut Vec<String>,
+) {
+    if slots.is_empty() {
+        return;
+    }
+    if !of_set {
+        return problems.push(format!(
+            "{field} local_files: local_files is only for a component of a catalog set; put the \
+             files in {COMPONENT_FILES_DIR}/"
+        ));
+    }
+    let mut names = BTreeSet::new();
+    for (index, slot) in slots.iter().enumerate() {
+        let field = format!("{field} local_files[{index}]");
+        let name = &slot.name;
+        let target = &slot.to;
+        if !is_plain_component_name(name) {
+            problems.push(format!("{field}: '{name}' must match [a-z0-9][a-z0-9-]*"));
+        } else if !names.insert(name.as_str()) {
+            problems.push(format!("{field}: '{name}' is declared twice"));
+        }
+        let usable = is_relative_inside(target)
+            && target.split('/').all(|part| part != "~" && part != ".git");
+        if !usable {
+            problems.push(format!(
+                "{field}: the target '{target}' of slot '{name}' must be a relative path below \
+                 the files of the component, without '.', '..', '~' or '.git' parts"
+            ));
+            continue;
+        }
+        let overlapped = slots[..index]
+            .iter()
+            .find(|other| is_at_or_below(target, &other.to) || is_at_or_below(&other.to, target));
+        if let Some(other) = overlapped {
+            problems.push(format!(
+                "{field}: the target '{target}' of slot '{name}' overlaps the target '{}' of slot \
+                 '{}'",
+                other.to, other.name
+            ));
+        }
+    }
 }
 
 /// Reads the `component.yaml` of the component `name` in `dir`.
@@ -540,7 +638,14 @@ impl ComponentConfig {
     ) -> Option<ComponentDefinition> {
         let field = format!("component '{name}'");
         let before = problems.len();
-        let has_files = files.as_ref().is_none_or(|files| !files.is_empty());
+        let has_files =
+            files.as_ref().is_none_or(|files| !files.is_empty()) || !self.local_files.is_empty();
+        check_local_files(
+            &field,
+            &self.local_files,
+            split_qualified(&name).is_some(),
+            problems,
+        );
         if self.install.is_none() && self.secrets.is_empty() && self.start.is_none() && !has_files {
             problems.push(format!(
                 "{field}: it has neither an install script nor a secret, a 'start' script or a \
@@ -1107,6 +1212,76 @@ mod tests {
         let changed = catalog.load(RuntimeKind::Runner).unwrap();
         assert_eq!(changed.image, runtime.image);
         assert_ne!(changed.start, runtime.start);
+    }
+
+    fn set_component_problems(catalog: &Catalog, component: &str) -> Vec<String> {
+        catalog.write("sets/team/components/home/component.yaml", component);
+        match check_component(&catalog.0, "team/home") {
+            Ok(_) => Vec::new(),
+            Err(problems) => problems.into_iter().map(|problem| problem.text).collect(),
+        }
+    }
+
+    #[test]
+    fn a_local_file_target_outside_the_files_of_the_component_is_refused() {
+        let catalog = Catalog::with_components("");
+        for target in ["../x", "/etc/x", "~/x", "a/../b", "", ".git/config", "a/~"] {
+            let component = format!("local_files: [{{ name: agents, to: '{target}' }}]\n");
+
+            let problems = set_component_problems(&catalog, &component);
+
+            assert!(
+                problems.len() == 1
+                    && problems[0].starts_with("component 'team/home' local_files[0]")
+                    && problems[0].contains("'agents'")
+                    && problems[0].contains(&format!("'{target}'")),
+                "{target}: {problems:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn local_file_slots_that_overlap_or_repeat_a_name_are_refused() {
+        let catalog = Catalog::with_components("");
+        let slots = |a: &str, b: &str, second: &str| {
+            format!("local_files: [{{ name: one, to: {a} }}, {{ name: {second}, to: {b} }}]\n")
+        };
+        for (component, expected) in [
+            (
+                slots(".claude", ".claude/AGENTS.md", "two"),
+                Some("overlaps"),
+            ),
+            (slots(".claude/a", ".claude", "two"), Some("overlaps")),
+            (slots("x", "x", "two"), Some("overlaps")),
+            (slots("a", "b", "one"), Some("'one' is declared twice")),
+            (slots("a", "b", "Two"), Some("'Two' must match")),
+            (slots(".claude/a", ".claude/b", "two"), None),
+            (slots(".claude/a", ".claude/ab", "two"), None),
+        ] {
+            let problems = set_component_problems(&catalog, &component);
+
+            match expected {
+                Some(expected) => assert!(
+                    problems.len() == 1 && problems[0].contains(expected),
+                    "{component}: {problems:?}"
+                ),
+                None => assert!(problems.is_empty(), "{component}: {problems:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn local_files_are_content_of_a_set_component_but_refused_in_an_own_one() {
+        let slot = "local_files: [{ name: agents, to: .claude/AGENTS.md, optional: true }]\n";
+        let catalog = Catalog::with_components("one");
+        catalog.write("runtime/components/one/component.yaml", slot);
+
+        assert!(set_component_problems(&catalog, slot).is_empty());
+        let problems = catalog.problems(RuntimeKind::Runner);
+        assert!(
+            problems.len() == 1 && problems[0].contains("only for a component of a catalog set"),
+            "{problems:?}"
+        );
     }
 
     /// The worker hands a script only upper-case variables; a task gets any.
