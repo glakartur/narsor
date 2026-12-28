@@ -88,6 +88,7 @@ impl Computer {
             engine: Arc::new(LocalEngine::with_connect(settings, connect)),
             fetcher,
             local_secrets: None,
+            home: None,
         });
         Self { home, client }
     }

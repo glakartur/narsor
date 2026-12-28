@@ -424,6 +424,7 @@ file unusable.
 | `file` | Required. The path of the set file in the repository. |
 | `secret` | Not used for the fetch, which uses your own git access. An automation or a component of a set that names this secret is refused. |
 | `credentials` | The task secrets that the set's repositories may name as `git_credential`. |
+| `local_files` | Your local files for the slots of the set's components: component, then slot, then a local path. See [Local files of a set component](#local-files-of-a-set-component). |
 
 A fetch gets only the one commit of `ref`. An example with comments is
 [`examples/catalog/catalog-sets.yaml.example`](../../examples/catalog/catalog-sets.yaml.example).
@@ -630,3 +631,84 @@ components:
 `narsor-cli catalog approve`, [*Catalogue*](tui.md#the-catalogue) in the TUI
 and the [Catalogue page](web.md#the-catalogue-page) show the new secret and
 the changed scripts, and ask (see [Consent](cli.md#consent)).
+
+### Local files of a set component
+
+A set `files/` folder is the same for every user. For personal files, such as
+your `AGENTS.md`, the component declares a slot, and you map the slot to a
+path on your computer.
+
+```mermaid
+flowchart LR
+    slot["component.yaml of the set:<br/>local_files slot"] --> read["your computer, at a check<br/>and at an approval"]
+    map["your catalog-sets.yaml:<br/>slot -> local path"] --> read
+    read -- "the file or folder" --> ver["approved version:<br/>files/ of the component"]
+    ver --> start["start script:<br/>$NARSOR_COMPONENT_FILES"]
+    class slot,map ext
+    class read narsor
+    class ver,start focal
+    classDef narsor fill:#c7d2fe,stroke:#3730a3,color:#111827
+    classDef focal fill:#fde68a,stroke:#ea580c,color:#111827
+    classDef ext fill:#e5e7eb,stroke:#6b7280,color:#111827
+```
+
+The set declares the slots in the `component.yaml` of the component:
+
+```yaml
+# components/claude-home/component.yaml in the set repository
+local_files:
+  - { name: agents, to: .claude/AGENTS.md }
+  - { name: skills, to: .claude/skills, optional: true }
+```
+
+You map them in `{catalog}/catalog-sets.yaml`:
+
+```yaml
+sets:
+  team:
+    # url, file, ...
+    local_files:
+      claude-home:                       # the component
+        agents: ~/.claude/AGENTS.md      # the slot: an absolute path or one below ~/
+```
+
+| Field of a slot | Meaning |
+| --- | --- |
+| `name` | Required. `[a-z0-9][a-z0-9-]*`. Unique in the component. |
+| `to` | Required. A relative path below `files/`. It has no `..`, no `~`, no `.git` and does not start with `/`. It does not overlap `files/` of the component or another slot. |
+| `optional` | `false` by default. |
+
+Only the owner of the instance names local paths. `local_files` in a
+component of your own is a problem.
+
+**What Narsor does.** At each check and each approval of a selection that
+includes the set, your computer reads the mapped file or folder and adds it to
+`files/` of the component in the approved version. A start script reads it in
+`$NARSOR_COMPONENT_FILES` (see
+[The start script and its files](local-docker.md#the-start-script-and-its-files)).
+Docker mode and Kubernetes deliver it as they deliver `files/`. A change of a
+local file shows as a difference of the set and builds no image. An approval
+from another computer reads the files of that computer. When the set is left
+out of an approval, the content stays as approved.
+
+| Rule | Meaning |
+| --- | --- |
+| A folder | Narsor takes nested files with their paths and the executable bit. It skips editor files. |
+| A symbolic link | The mapped path itself can be a link. In a folder, Narsor follows only links whose target is inside the folder. A link to a target outside, a loop or a file that is not regular is a problem. |
+| The limit | 512 KiB for `files/`, the `start` script and all slots of the component together. More is a problem that names the component. |
+| A required slot | It needs a mapping and an existing path. Without them the approval is blocked, and the problem names the set, the component, the slot and the key to add, for example `sets.team.local_files.claude-home.agents`. |
+| An optional slot | A slot without a mapping or path is empty. It is not a problem. |
+| A mapping that no slot uses | A warning. It does not block. |
+
+`narsor-cli catalog`, the TUI and the web [Catalogue page](web.md#the-catalogue-page)
+list the slots in the proposal: component, slot, target, local path and state.
+
+| State | Meaning |
+| --- | --- |
+| `mapped` | The path is read. |
+| `unmapped (optional)` | An optional slot with no mapping or path. |
+| `missing` | A required slot with no mapping or path. The approval is blocked. |
+| `problem` | The slot, the target or the content has a problem. The approval is blocked. |
+
+> **Warning:** the files must hold no credentials. Every task that uses the
+> component can read them, and Narsor does not mask them. Use `secrets`.

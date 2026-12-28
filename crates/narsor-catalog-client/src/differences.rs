@@ -240,6 +240,11 @@ pub(crate) fn registration_text(set: &RegisteredSet) -> Shown {
     if !set.credentials.is_empty() {
         lines.push(format!("task secrets: {}", set.credentials.join(", ")));
     }
+    for (component, slots) in &set.local_files {
+        for (slot, path) in slots {
+            lines.push(format!("local file {component}.{slot}: {path}"));
+        }
+    }
     // Each value on its own line, also one that holds a line break.
     let lines: Vec<String> = lines
         .iter()
@@ -371,5 +376,24 @@ mod tests {
         let text = shown("https://bot:s3cret@git.example/a.git");
         assert!(text.starts_with("repository: https://git.example/a.git\n"));
         assert!(text.contains("a password, not shown") && !text.contains("s3cret"));
+    }
+
+    #[test]
+    fn a_registration_shows_the_local_path_of_each_slot() {
+        let shown = |path: &str| {
+            let set = serde_json::json!({
+                "prefix": "team", "url": "https://git.example/a.git", "file": "narsor-set.yaml",
+                "credentials": [], "local_files": {"claude-home": {"agents": path}}
+            });
+            registration_text(&serde_json::from_value(set).unwrap()).to_string()
+        };
+
+        let before = shown("~/.claude/AGENTS.md");
+
+        assert!(
+            before.ends_with("\nlocal file claude-home.agents: ~/.claude/AGENTS.md"),
+            "{before}"
+        );
+        assert_ne!(before, shown("/srv/AGENTS.md"));
     }
 }

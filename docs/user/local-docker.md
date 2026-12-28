@@ -222,7 +222,9 @@ folder `files/`, and a `start` script that puts them in their place:
 cp -r "$NARSOR_COMPONENT_FILES/." "$HOME/"
 ```
 
-They are not in the image, so a change of them builds no image.
+They are not in the image, so a change of them builds no image. A component
+of a set can also get personal files from your computer (see
+[Local files of a set component](catalogue.md#local-files-of-a-set-component)).
 
 | Question | Answer |
 | --- | --- |

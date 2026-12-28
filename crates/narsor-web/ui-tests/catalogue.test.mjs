@@ -46,7 +46,7 @@ const buttonsOf = (node) => Object.fromEntries(
 
 const proposal = (patch = {}) => ({
   id: 'sha256:one', has_changes: true, is_up_to_date: false, images: [], upstream: [], secrets: [], unused_components: [],
-  waiting: [], problems: [], blockers: [],
+  waiting: [], problems: [], blockers: [], local_files: [], local_file_warnings: [],
   sources: [{ choice: 'own', label: 'own folder', is_selected: true, items: [] }],
   ...patch,
 });
@@ -102,6 +102,21 @@ test('each image is named by its runtime, the runtime of a set with its prefix',
   assert.match(text, /team\/runtime-runner: a new image: the base image changed/);
 });
 
+test('the local files of set components are listed with their state, and unused mappings are warned', () => {
+  const slot = (name, local_path, state) => ({
+    set: 'team', component: 'team/claude-home', slot: name, target: `.claude/${name}`, local_path, state,
+  });
+  const card = (patch) => elementsOf(view({ proposal: proposal(patch) }))
+    .find((element) => element.props?.['aria-label'] === 'Local files of set components');
+
+  const listed = card({ local_files: [slot('agents', '~/.claude/AGENTS.md', 'mapped'), slot('skills', null, 'missing')] });
+  assert.match(textOf(listed), /team\/claude-home agents → \.claude\/agents: ~\/\.claude\/AGENTS\.md \(mapped\)/);
+  assert.match(textOf(listed), /team\/claude-home skills → \.claude\/skills: no mapping \(missing\)/);
+  const warned = card({ local_file_warnings: ['`sets.team.local_files.claude-home.agnets`: no slot'] });
+  assert.match(textOf(warned), /agnets/);
+  assert.equal(card({}), undefined);
+});
+
 test('the passthrough mode shows the active version and has no button', () => {
   const status = { instance_id: 'd41fac05', history: [{ id: { number: 7, manifest_digest: 'sha256:7' }, activated_at: '2026-12-22T09:12:00Z' }] };
   const node = VersionOnly({ status });
@@ -139,6 +154,8 @@ test('text of files, scripts, git and the server is shown as text, never as mark
         sources: [{ choice: 'own', label: MARKUP, is_selected: true, items: [item] }],
         waiting: [{ id: 'c', kind: 'run_scripts', source: MARKUP, item: MARKUP, blocks_approval: true, texts: [{ name: MARKUP, text: MARKUP }] }],
         upstream: [{ choice: 'runtime-runner', changes: [MARKUP], unread: [MARKUP], is_selected: true, is_skipped: false }],
+        local_files: [{ set: 'team', component: MARKUP, slot: MARKUP, target: MARKUP, local_path: MARKUP, state: 'problem' }],
+        local_file_warnings: [MARKUP],
       }),
     }),
     view({ conflicts: [{ item: MARKUP, files: [{ path: MARKUP, base: MARKUP, own: MARKUP, other: MARKUP }] }] }),

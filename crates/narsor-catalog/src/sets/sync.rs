@@ -613,6 +613,7 @@ mod tests {
             file: "narsor-set.yaml".into(),
             secret: None,
             credentials: Vec::new(),
+            local_files: Default::default(),
         }
     }
 

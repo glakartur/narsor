@@ -174,6 +174,12 @@ pub struct Proposal {
     pub unused_components: Vec<Shown>,
     /// What this computer has no consent for.
     pub waiting: Vec<Waiting>,
+    /// The slots of the components of the chosen catalog sets, with the
+    /// owner's local path and what was read.
+    pub local_files: Vec<LocalFileView>,
+    /// The mappings in `catalog-sets.yaml` that no slot of the set uses.
+    /// They block nothing.
+    pub local_file_warnings: Vec<Shown>,
     /// Why the catalogue is not valid.
     pub problems: Vec<ProblemView>,
     /// Why the approval is refused now, except for a missing consent that the
@@ -188,6 +194,49 @@ impl Proposal {
         self.waiting
             .iter()
             .filter(|waiting| waiting.blocks_approval)
+    }
+}
+
+/// One slot of a component of a catalog set.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LocalFileView {
+    /// The prefix of the set.
+    pub set: Shown,
+    /// The qualified name of the component.
+    pub component: Shown,
+    pub slot: Shown,
+    /// Where the content goes, below the files of the component.
+    pub target: Shown,
+    /// The local path as the owner wrote it; `None`: no mapping.
+    pub local_path: Option<Shown>,
+    pub state: LocalFileState,
+}
+
+/// What became of one slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalFileState {
+    /// The local path was read.
+    Mapped,
+    /// An optional slot without a mapping, or whose path does not exist: it
+    /// is empty.
+    UnmappedOptional,
+    /// A required slot without a mapping, or whose path does not exist. It
+    /// blocks the approval.
+    Missing,
+    /// The local path could not be used. It blocks the approval.
+    Problem,
+}
+
+impl LocalFileState {
+    /// The state as a person reads it.
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::Mapped => "mapped",
+            Self::UnmappedOptional => "unmapped (optional)",
+            Self::Missing => "missing",
+            Self::Problem => "problem",
+        }
     }
 }
 

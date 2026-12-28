@@ -194,7 +194,7 @@ fn is_in_component_files(path: &str) -> bool {
     )
 }
 
-fn is_of_an_editor(name: &str) -> bool {
+pub(crate) fn is_of_an_editor(name: &str) -> bool {
     name.ends_with('~')
         || [".swp", ".swo", ".swx"]
             .iter()

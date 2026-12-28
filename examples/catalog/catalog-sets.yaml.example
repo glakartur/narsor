@@ -21,6 +21,14 @@ sets:
     # The task secrets that the set's repositories may name as
     # git_credential. A set repository that names another one is not usable.
     credentials: [gitlab-token]
+    # Optional: your local files for the slots of the set's components
+    # (component, then slot, then an absolute path or one below ~/). Each
+    # approval reads them on this computer and sends them with the set; every
+    # task that uses the component can read them, so they must hold no
+    # credentials.
+    # local_files:
+    #   claude-home:
+    #     agents: ~/.claude/AGENTS.md
 
   # The same over SSH, with your own keys and known hosts.
   # ops:
@@ -45,3 +53,12 @@ sets:
 #   runtimes:                                  # optional runtime files, paths from
 #     runner: runtime/runner.yaml              # the repository root; both keys are
 #     automation: runtime/automations.yaml     # optional; no fixed paths are read
+#
+# A component.yaml of a set can declare slots that local_files above fills.
+# `to` is a path below the files of the component; a slot that is not
+# optional must have a mapping and an existing path, else it blocks the
+# approval:
+#
+#   local_files:
+#     - { name: agents, to: .claude/AGENTS.md }
+#     - { name: skills, to: .claude/skills, optional: true }

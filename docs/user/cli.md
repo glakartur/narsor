@@ -715,6 +715,10 @@ Approve these changes? [y/N] y
 Version 5 is active.
 ```
 
+Under `Local files:`, the differences list the slots of the set components:
+target, local path and state (see
+[Local files of a set component](catalogue.md#local-files-of-a-set-component)).
+
 What `approve` settles before that question:
 
 | Situation | What it offers |

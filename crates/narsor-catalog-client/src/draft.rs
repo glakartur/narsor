@@ -2,6 +2,7 @@
 //! its own, validated and compared with the active version.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 use std::sync::LazyLock;
 
 use chrono::{DateTime, Utc};
@@ -26,6 +27,7 @@ use crate::facts::Facts;
 use crate::files::{read_tree, set_dir, Files, Version};
 use crate::folder::{Collected, REGISTRATIONS};
 use crate::images::{need, ImageNeed, RuntimeWork};
+use crate::local_files::fill;
 use crate::overview::{BaseView, ImageView, ProblemView, Proposal, ProposalId, UpstreamView};
 use crate::secrets::{needs, LocalSecrets};
 use crate::shown::Shown;
@@ -49,6 +51,8 @@ pub(crate) struct Situation {
     pub folder: Option<Collected>,
     pub now: DateTime<Utc>,
     pub local_secrets: Option<LocalSecrets>,
+    /// The owner's home directory, for local files named with `~/`.
+    pub home: Option<PathBuf>,
     /// The runtimes whose approved image is no longer in the container engine
     /// of this computer, which the controller uses.
     pub gone_images: BTreeSet<RuntimeKey>,
@@ -200,7 +204,13 @@ pub(crate) fn draft(
         fetched: &fetched,
     };
     let prefixes = set_prefixes(&parts);
-    let composed = compose(&parts, selection, situation.now);
+    let mut composed = compose(&parts, selection, situation.now);
+    let filled = fill(
+        &mut composed.files,
+        &fetched,
+        selection,
+        situation.home.as_deref(),
+    );
     let staged = situation.store.stage(&composed.files)?;
 
     // Without the own folder only its registrations are used.
@@ -211,6 +221,7 @@ pub(crate) fn draft(
         .filter(|problem| takes_own || problem.file == REGISTRATIONS)
         .cloned()
         .collect();
+    problems.extend(filled.problems);
     problems.extend(validate(&staged.dir));
     let mut content = content_of(&staged.dir).map_err(Error::disk)?;
     let digest = content_digest(&content);
@@ -335,6 +346,8 @@ pub(crate) fn draft(
             .map(Shown::line)
             .collect(),
         waiting,
+        local_files: filled.views,
+        local_file_warnings: filled.warnings,
         problems: problems.into_iter().map(ProblemView::from).collect(),
         blockers: blockers.into_iter().map(Shown::line).collect(),
     };

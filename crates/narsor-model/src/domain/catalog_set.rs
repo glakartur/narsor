@@ -24,6 +24,9 @@
 //!     ref: v1.2.0                  # optional: the default branch when unset
 //!     file: narsor-set.yaml
 //!     secret: team-catalog-token   # optional: a file of the secrets directory
+//!     local_files:                 # optional: the owner's files for the slots
+//!       claude-home:               # of the set's component claude-home
+//!         agents: ~/.claude/AGENTS.md
 //! ```
 //!
 //! `sets` is a map from the prefix to the entry. An entry has no `prefix`
@@ -33,7 +36,7 @@
 //! The checks here return every problem, not only the first, so the set
 //! status can name all of them.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -284,6 +287,8 @@ struct RegistrationEntry {
     secret: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     credentials: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    local_files: LocalFileMappings,
 }
 
 /// Reads and writes `sets` as a map keyed by the prefix, in file order.
@@ -306,6 +311,7 @@ mod sets_by_prefix {
                 file: set.file.clone(),
                 secret: set.secret.clone(),
                 credentials: set.credentials.clone(),
+                local_files: set.local_files.clone(),
             };
             map.serialize_entry(&set.prefix, &entry)?;
         }
@@ -341,6 +347,7 @@ mod sets_by_prefix {
                         file: entry.file,
                         secret: entry.secret,
                         credentials: entry.credentials,
+                        local_files: entry.local_files,
                     });
                 }
                 Ok(sets)
@@ -380,6 +387,23 @@ pub struct RegisteredSet {
     /// never reaches an instance credential the owner did not give it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub credentials: Vec<String>,
+    /// The owner's local file or directory for each slot of a component of
+    /// the set: component name, then slot name, then the path, absolute or
+    /// starting with `~/`. Only the owner names local paths; the client reads
+    /// them at a check and an approval. It plays no part in where the set is
+    /// fetched from.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub local_files: LocalFileMappings,
+}
+
+/// The `local_files` of a registration: component, then slot, then the local
+/// path.
+pub type LocalFileMappings = BTreeMap<String, BTreeMap<String, String>>;
+
+/// Whether `path` can name a local file of the owner: absolute, or starting
+/// with `~/` for the home directory.
+pub fn is_usable_local_path(path: &str) -> bool {
+    path.starts_with('/') || path.strip_prefix("~/").is_some_and(|rest| !rest.is_empty())
 }
 
 fn blank_as_none<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
@@ -432,6 +456,16 @@ impl RegisteredSet {
         for credential in &self.credentials {
             if let Some(problem) = name_like_problem(credential, true) {
                 problems.push(format!("credentials: {problem}"));
+            }
+        }
+        for (component, slots) in &self.local_files {
+            for (slot, path) in slots {
+                if !is_usable_local_path(path) {
+                    problems.push(format!(
+                        "local_files.{component}.{slot}: '{path}' must be an absolute path or \
+                         start with '~/'"
+                    ));
+                }
             }
         }
         problems
@@ -580,6 +614,50 @@ mod tests {
         assert!(blank
             .iter()
             .all(|problem| problem.starts_with("sets.team: ")));
+    }
+
+    #[test]
+    fn local_file_mappings_read_and_write_back_in_map_form() {
+        let text = concat!(
+            "sets:\n",
+            "  team:\n",
+            "    url: u\n",
+            "    file: f.yaml\n",
+            "    local_files:\n",
+            "      claude-home:\n",
+            "        agents: ~/.claude/AGENTS.md\n",
+            "        skills: /home/me/skills\n",
+        );
+
+        let parsed = registrations(text);
+
+        assert!(parsed.problems().is_empty(), "{:?}", parsed.problems());
+        let mapped = &parsed.sets[0].local_files["claude-home"];
+        assert_eq!(mapped["agents"], "~/.claude/AGENTS.md");
+        assert_eq!(mapped["skills"], "/home/me/skills");
+        let written = serde_yaml::to_string(&parsed).unwrap();
+        assert_eq!(registrations(&written), parsed);
+        // An entry stored before the mappings existed still reads.
+        let stored: RegisteredSet =
+            serde_json::from_str(r#"{"prefix":"team","url":"u","file":"f.yaml"}"#).unwrap();
+        assert!(stored.local_files.is_empty());
+    }
+
+    #[test]
+    fn a_local_path_that_is_not_absolute_or_below_home_is_a_problem_named_by_its_key() {
+        for path in ["relative/x", "~x", "''"] {
+            let parsed = registrations(&format!(
+                "sets:\n  team: {{url: u, file: f.yaml, local_files: {{claude-home: {{agents: {path}}}}}}}\n"
+            ));
+
+            let problems = parsed.problems();
+
+            assert!(
+                problems.len() == 1
+                    && problems[0].starts_with("sets.team: local_files.claude-home.agents: "),
+                "{path}: {problems:?}"
+            );
+        }
     }
 
     #[test]

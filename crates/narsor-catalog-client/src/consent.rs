@@ -12,11 +12,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use narsor_catalog::domain::catalog_set::RegisteredSet;
 use narsor_catalog::layout::{place_of, CatalogSource, ItemKind};
 use narsor_model::domain::canonical_sha256;
+use narsor_shared::catalog_paths::COMPONENT_FILE;
 use serde::{Deserialize, Serialize};
 
 use crate::differences::{registration_text, source_label};
 use crate::facts::Facts;
 use crate::files::{FileEntry, Files};
+use crate::local_files::{is_in_slot, slot_targets};
 use crate::shown::Shown;
 
 /// The content hash that a consent is about.
@@ -71,9 +73,11 @@ pub(crate) fn registration_id(set: &RegisteredSet) -> ConsentId {
     })))
 }
 
-/// The files of the component `name`, by their path below its folder.
+/// The files of the component `name`, by their path below its folder. The
+/// owner's local files in its slots are not among them: they are no script,
+/// and each change of them would ask for the consent again.
 fn component_files(files: &Files, name: &str) -> BTreeMap<String, FileEntry> {
-    files
+    let mut found: BTreeMap<String, FileEntry> = files
         .iter()
         .filter_map(|(path, file)| {
             let item = place_of(path).ok()?.item?;
@@ -88,7 +92,13 @@ fn component_files(files: &Files, name: &str) -> BTreeMap<String, FileEntry> {
             let below = path.split('/').skip(depth).collect::<Vec<_>>().join("/");
             Some((below, file.clone()))
         })
-        .collect()
+        .collect();
+    let targets = found
+        .get(COMPONENT_FILE)
+        .map(slot_targets)
+        .unwrap_or_default();
+    found.retain(|path, _| !is_in_slot(path, &targets));
+    found
 }
 
 /// The id of the complete content of the component `name`.
