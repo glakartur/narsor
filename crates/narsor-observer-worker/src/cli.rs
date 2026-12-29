@@ -153,7 +153,7 @@ async fn serve(args: WorkerArgs) -> Result<(), StartError> {
     )?;
     let mut options = worker_options(&args)?;
     options.known_secrets.add(&key);
-    let client = ApiClient::remote(&args.server, TokenSource::Static(key))
+    let client = ApiClient::workload(&args.server, TokenSource::Static(key))
         .map_err(|error| failure("Cannot reach the control plane", error))?;
     let worker = Worker::new(client, ProcessRunner, options);
     tracing::info!(server = %args.server, "observer worker: started");
@@ -446,6 +446,35 @@ mod tests {
             [PathBuf::from("/run/narsor/start/0")]
         );
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The Kubernetes controller hands the worker Pod the in-cluster
+    /// service URL as given (`http://narsor-server.<ns>.svc:8081`), the
+    /// same URL runners use: the worker must accept it and get as far as
+    /// the network instead of refusing it as plain http.
+    #[tokio::test]
+    async fn the_worker_accepts_the_plain_http_url_the_controller_passes() {
+        let path = std::env::temp_dir().join(format!("narsor-worker-key-{}", uuid::Uuid::new_v4()));
+        std::fs::write(&path, "nsw.worker.secret\n").unwrap();
+        let args = WorkerArgs::try_parse_from([
+            "narsor-observer-worker",
+            "--server",
+            "http://narsor-server.ns.invalid:8081",
+            "--credential-file",
+            path.to_str().unwrap(),
+            "--insecure-same-user",
+            "--once",
+        ])
+        .unwrap();
+
+        let error = serve(args).await.unwrap_err();
+
+        std::fs::remove_file(path).unwrap();
+        assert!(
+            !error.message().contains("plain http") && !error.message().contains("Cannot reach"),
+            "the worker refused the controller's URL: {}",
+            error.message()
+        );
     }
 
     #[test]
