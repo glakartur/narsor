@@ -4,6 +4,50 @@ This page tells you what to do before and after an update that changes the
 protocol between the processes or the stored data. Updates that are not
 listed here need no special order.
 
+## Update to runtime image repositories by kind
+
+An approval pushes each runtime image to the repository of its kind, below
+the same registry prefix. The reference of a pushed image keeps its tag. The
+digest still pins the image. See
+[The image names in a registry](../user/task-image.md#the-image-names-in-a-registry).
+Nothing is migrated.
+
+### What changes
+
+| Area | Before | After |
+| --- | --- | --- |
+| Repository of `runtime-runner` | `<prefix>/narsor-task-image` | `<prefix>/narsor-runner-image` |
+| Repository of `runtime-automation` | `<prefix>/narsor-task-image` | `<prefix>/narsor-automation-image` |
+| Reference in the active version | `<prefix>/narsor-task-image@sha256:<digest>` | `<prefix>/<repository>:<tag>@sha256:<digest>` |
+| Image of a Kubernetes task Pod and automation worker Pod | `<repository>@sha256:<digest>` | The reference as it is, with its tag |
+
+### Before the update
+
+1. On a registry that needs a repository before a push (for example Amazon
+   ECR), create `<prefix>/narsor-runner-image` and
+   `<prefix>/narsor-automation-image`.
+2. Give the users who approve the catalogue push access to both
+   repositories.
+3. Give the pull credentials of the cluster read access to both
+   repositories. On some registries (for example GitHub packages), a new
+   repository is private.
+4. When an admission policy of your cluster allows images by repository
+   name, allow both names.
+
+### After the update
+
+The images that you approved before the update keep running. The next
+approval that builds an image pushes it to the new repository. Delete the
+old repository `<prefix>/narsor-task-image` only when no task uses its
+images: refresh the environment of each task
+(`narsor-cli task refresh-env <task>`) first.
+
+### Rollback
+
+An older controller reads the new reference: it runs the image as
+`<repository>@sha256:<digest>`. An older client pushes to
+`<prefix>/narsor-task-image` again.
+
 ## Update to the runtimes named in the set file
 
 The sync of a catalog set no longer reads `runtime/runner.yaml` and

@@ -52,7 +52,7 @@ compares this with the container engine of your computer:
 | --- | --- |
 | Local, process mode | Builds no image. |
 | Local, Docker mode, on the container engine of your computer | Builds in that engine. The version names the local image id. No push. |
-| Local, Docker mode, on another computer | Builds for a registry, pushes, and names the image by its digest. |
+| Local, Docker mode, on another computer | Builds for a registry, pushes, and names the image by its tag and digest. |
 | Kubernetes | The same, for the user and the group `run_as_user:run_as_group` of `backend.yaml`. |
 | Local, Docker mode, and its engine does not answer | Is refused: start the engine there (see [When Docker does not answer](local-docker.md#when-docker-does-not-answer)). |
 | No controller has reported yet | Is refused: start the controller, and wait until it connects. |
