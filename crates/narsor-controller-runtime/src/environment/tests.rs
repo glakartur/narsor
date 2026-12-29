@@ -323,6 +323,35 @@ fn a_kubernetes_task_pins_the_published_image_and_the_configured_bundle() {
     );
 }
 
+/// A record in the format of a push: the tag stays in the reference, and the
+/// pinned form is still `repository@digest`.
+#[test]
+fn a_kubernetes_task_keeps_the_tag_of_a_published_image_in_its_reference() {
+    let task = spec(TaskWorkspace::none(), "dev", true);
+    let tagged = format!(
+        "ghcr.io/acme/narsor-runner-image:runner-abc@sha256:{}",
+        "a".repeat(64)
+    );
+    let record = record(
+        TaskImageReference::Registry {
+            reference: tagged.clone(),
+        },
+        "1.52.0",
+    );
+
+    let environment = kubernetes(Some(bundle("1.5.0")))
+        .assemble(&task, Some(&record))
+        .unwrap();
+
+    let base = environment
+        .base_image
+        .as_ref()
+        .expect("the published image");
+    assert_eq!(base.reference, tagged);
+    assert_eq!(base.pinned, pinned("narsor-runner-image", 'a'));
+    assert_eq!(base.pull_reference(), tagged);
+}
+
 /// An environment assembled before, with the sealed definition of
 /// `runtime.yaml`, and one that pins the published image: a refresh lists
 /// the component as changed and the base image as new.

@@ -423,6 +423,18 @@ pub struct ResolvedImage {
     pub source: ImageSource,
 }
 
+impl ResolvedImage {
+    /// What a Kubernetes Pod pulls: the published `reference` when it holds
+    /// this image's digest (`repository:tag@digest`, or an older
+    /// `repository@digest`), else [`Self::pinned`].
+    pub fn pull_reference(&self) -> &str {
+        match ImageReference::parse(&self.reference) {
+            Ok(parsed) if parsed.digest.as_ref() == Some(&self.digest) => &self.reference,
+            _ => &self.pinned,
+        }
+    }
+}
+
 /// The serialized form keeps the `tag_resolved: false` that tag-to-digest
 /// resolution, now removed, left in every stored image. The environment
 /// identity and the launch-spec digest hash these bytes, so writing the
@@ -1372,6 +1384,52 @@ mod tests {
             both.pinned(both.digest.as_ref().unwrap()),
             format!("ubuntu@{DIGEST}")
         );
+    }
+
+    #[test]
+    fn the_pull_reference_keeps_the_published_tag_only_when_it_pins_the_same_digest() {
+        let hex_a = "a".repeat(64);
+        let hex_b = "b".repeat(64);
+        // (reference, digest, pinned, expected pull reference)
+        let cases = [
+            // Published with a tag.
+            (
+                format!("r.example/x/narsor-runner-image:runner-abc@sha256:{hex_a}"),
+                &hex_a,
+                format!("r.example/x/narsor-runner-image@sha256:{hex_a}"),
+                format!("r.example/x/narsor-runner-image:runner-abc@sha256:{hex_a}"),
+            ),
+            // An old record without a tag.
+            (
+                format!("r.example/x/narsor-task-image@sha256:{hex_a}"),
+                &hex_a,
+                format!("r.example/x/narsor-task-image@sha256:{hex_a}"),
+                format!("r.example/x/narsor-task-image@sha256:{hex_a}"),
+            ),
+            // A historic tag without a digest.
+            (
+                "debian:trixie".to_string(),
+                &hex_a,
+                format!("debian@sha256:{hex_a}"),
+                format!("debian@sha256:{hex_a}"),
+            ),
+            // A reference with another digest.
+            (
+                format!("r.example/x/img:t@sha256:{hex_b}"),
+                &hex_a,
+                format!("r.example/x/img@sha256:{hex_a}"),
+                format!("r.example/x/img@sha256:{hex_a}"),
+            ),
+        ];
+        for (reference, hex, pinned, expected) in cases {
+            let image = ResolvedImage {
+                reference,
+                digest: ImageDigest::parse(format!("sha256:{hex}")).unwrap(),
+                pinned,
+                source: ImageSource::PublishedTaskImage,
+            };
+            assert_eq!(image.pull_reference(), expected, "{}", image.reference);
+        }
     }
 
     #[test]

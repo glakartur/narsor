@@ -230,8 +230,11 @@ impl WorkloadLaunch {
 /// and what its components bring to its start.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkerSpec {
-    /// The published image of the automations, pinned.
+    /// The published image of the automations, pinned (`repository@digest`).
     pub image: String,
+    /// What a Kubernetes Pod pulls: the published reference with its tag
+    /// (`repository:tag@digest`), or [`Self::image`] for an older record.
+    pub reference: String,
     /// The secrets of the components, by name; never a value.
     pub secrets: Vec<SecretGrant>,
     /// The names of all secrets its scripts may read: those of the
@@ -297,6 +300,7 @@ impl WorkerSpec {
             names.iter().cloned().chain(components).collect()
         });
         Ok(Self {
+            reference: image.pull_reference().to_string(),
             image: image.pinned,
             secrets,
             visible_secrets,
@@ -856,7 +860,10 @@ mod tests {
             let mut wanted = json!({
                 "image": {
                     "kind": "registry",
-                    "reference": format!("registry.test/task@sha256:{}", "c".repeat(64)),
+                    "reference": format!(
+                        "registry.test/narsor-automation-image:automation-abc@sha256:{}",
+                        "c".repeat(64)
+                    ),
                 },
                 "components": [{
                     "name": "glab",
@@ -878,6 +885,17 @@ mod tests {
         assert_eq!(unnamed.visible_secrets, None);
         assert_ne!(named.identity, unnamed.identity);
         assert_eq!(wanted(json!([])).identity, unnamed.identity);
+        // A tagged record: Kubernetes pulls it as published, the local
+        // Docker mode keeps the pinned form.
+        let hex = "c".repeat(64);
+        assert_eq!(
+            named.reference,
+            format!("registry.test/narsor-automation-image:automation-abc@sha256:{hex}")
+        );
+        assert_eq!(
+            named.image,
+            format!("registry.test/narsor-automation-image@sha256:{hex}")
+        );
     }
 
     #[test]
