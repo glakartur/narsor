@@ -382,6 +382,24 @@ impl ApiClient {
         Ok(client)
     }
 
+    /// Builds a client for a workload (a worker Pod) that gets the control
+    /// plane URL from the controller, as `narsor-runner` does.
+    ///
+    /// Like [`ApiClient::remote`], but `http://` is accepted for any host:
+    /// the operator who configures the controller chooses the URL (inside a
+    /// cluster it is often plain http). Credentials, a query, a fragment and
+    /// schemes other than http(s) are still refused; a path prefix is kept.
+    pub fn workload(base_url: &str, source: TokenSource) -> Result<Self, ClientError> {
+        let base_url =
+            normalize_workload_url(base_url).map_err(|message| ClientError::Request {
+                code: "invalid_server_url".to_string(),
+                message,
+            })?;
+        let mut client = Self::build(base_url, source, REMOTE_REQUEST_TIMEOUT);
+        client.prefer_wait = true;
+        Ok(client)
+    }
+
     fn build(base_url: String, source: TokenSource, timeout: Duration) -> Self {
         let http = reqwest::Client::builder()
             .timeout(timeout)
@@ -1634,6 +1652,22 @@ pub(crate) fn normalize_base_url(raw: &str) -> Result<String, String> {
     narsor_shared::config::normalize_server_url(raw)
 }
 
+/// Checks and normalizes the base URL of [`ApiClient::workload`].
+fn normalize_workload_url(raw: &str) -> Result<String, String> {
+    let url = reqwest::Url::parse(raw.trim())
+        .map_err(|error| format!("'{raw}' is not a URL: {error}"))?;
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("the server URL must not carry credentials".to_string());
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err("the server URL must not have a query or a fragment".to_string());
+    }
+    match url.scheme() {
+        "http" | "https" => Ok(url.as_str().trim_end_matches('/').to_string()),
+        other => Err(format!("unsupported URL scheme '{other}'")),
+    }
+}
+
 /// What [`ApiClient::follow_control_events`] unfolds over.
 struct FollowState {
     client: ApiClient,
@@ -1966,6 +2000,43 @@ mod material_transfer_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_workload_client_takes_plain_http_to_any_host_but_remote_does_not() {
+        let src = || TokenSource::Static("k".to_string());
+        for (raw, stored) in [
+            (
+                "http://narsor-server.ns.svc:8081",
+                "http://narsor-server.ns.svc:8081",
+            ),
+            ("https://a.example.com", "https://a.example.com"),
+            (
+                "https://a.example.com/narsor/",
+                "https://a.example.com/narsor",
+            ),
+            (
+                "http://narsor-server.ns.svc:8081/prefix",
+                "http://narsor-server.ns.svc:8081/prefix",
+            ),
+        ] {
+            let client = ApiClient::workload(raw, src()).expect(raw);
+            assert_eq!(client.base_url, stored);
+        }
+        for refused in [
+            "https://u:p@a.example.com",
+            "https://a.example.com?x=1",
+            "https://a.example.com#x",
+            "ftp://a.example.com",
+            "a.example.com",
+        ] {
+            let error = ApiClient::workload(refused, src()).err().expect(refused);
+            assert!(
+                matches!(&error, ClientError::Request { code, .. } if code == "invalid_server_url"),
+                "{refused}"
+            );
+        }
+        assert!(ApiClient::remote("http://narsor-server.ns.svc:8081", src()).is_err());
+    }
 
     #[test]
     fn a_qualified_name_is_one_encoded_segment_and_other_slashes_are_refused() {
