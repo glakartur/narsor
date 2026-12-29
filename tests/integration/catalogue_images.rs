@@ -19,8 +19,9 @@ use narsor_catalog_client::{
     LastCheckView, Overview, Prompts, Selection, Shown, StopSignals,
 };
 use narsor_docker::docker::{DockerCli, DockerTransport};
-use narsor_docker::docker_fake::FakeDocker;
+use narsor_docker::docker_fake::{DockerCall, FakeDocker};
 use narsor_docker::task_image::INSTANCE_LABEL;
+use narsor_model::domain::ImageReference;
 use narsor_protocol::controller::{ImageCapability, ImageUser, RuntimeKind, TaskImageReference};
 use narsor_shared::config::local_controller::ContainerEngine;
 use tokio::io::AsyncReadExt as _;
@@ -299,7 +300,7 @@ async fn a_finished_build_is_sent_again_without_a_new_one_and_its_images_are_kno
 }
 
 #[tokio::test]
-async fn an_image_for_another_computer_is_pushed_where_the_owner_says() {
+async fn each_runtime_kind_is_pushed_to_its_own_repository_where_the_owner_says() {
     let root = TempDir::new();
     let instance = Instance::start(root.0.join("server")).await;
     let docker_fake = Arc::new(FakeDocker::new());
@@ -346,10 +347,14 @@ async fn an_image_for_another_computer_is_pushed_where_the_owner_says() {
     assert!(why.contains("denied") && why.contains("log in to registry.example"));
     docker_fake.fail_pushes(None);
 
-    let prefix = |record: &TaskImageReference| match record {
+    // The repository, the tag and the digest of a pushed reference.
+    let parts = |record: &TaskImageReference| match record {
         TaskImageReference::Registry { reference } => {
-            let (repository, _) = reference.split_once("@sha256:").unwrap();
-            repository.to_string()
+            let parsed = ImageReference::parse(reference).unwrap();
+            let digest = parsed.digest.clone().unwrap();
+            let tag = parsed.tag.clone().unwrap();
+            assert_eq!(reference, &format!("{}:{tag}@{digest}", parsed.repository));
+            (parsed.repository, tag, digest)
         }
         other => panic!("{other:?}"),
     };
@@ -362,11 +367,121 @@ async fn an_image_for_another_computer_is_pushed_where_the_owner_says() {
         );
         owner.is_approved().await;
         let images = instance.active().await.content.images;
-        assert_eq!(
-            prefix(&images[&RuntimeKind::Runner.into()].image),
-            "registry.example/team/narsor-task-image"
-        );
+        for (kind, repository) in [
+            (
+                RuntimeKind::Runner,
+                "registry.example/team/narsor-runner-image",
+            ),
+            (
+                RuntimeKind::Automation,
+                "registry.example/team/narsor-automation-image",
+            ),
+        ] {
+            let (found, tag, _digest) = parts(&images[&kind.into()].image);
+            assert_eq!(found, repository);
+            assert!(tag.starts_with(&format!("{kind}-")), "{tag}");
+            let pushed = docker_fake.calls().into_iter().any(
+                |call| matches!(call, DockerCall::Push(tag) if tag.starts_with(&format!("{repository}:"))),
+            );
+            assert!(pushed, "{repository}");
+        }
     }
+}
+
+#[tokio::test]
+async fn a_set_automation_runtime_is_pushed_to_the_automation_repository_with_its_set_in_the_tag() {
+    let root = TempDir::new();
+    let instance = Instance::start(root.0.join("server")).await;
+    let set = root.0.join("set");
+    write(
+        &set,
+        "narsor-set.yaml",
+        "name: Team tools\ncomponents: [components/lint]\n\
+         runtimes: {automation: runtime/automations.yaml}\n",
+    );
+    write(
+        &set,
+        "components/lint/component.yaml",
+        "install: install.sh\nversion: version.sh\n",
+    );
+    write(&set, "components/lint/install.sh", "install lint\n");
+    write(&set, "components/lint/version.sh", "echo 1\n");
+    write(
+        &set,
+        "runtime/automations.yaml",
+        "base: debian:trixie-slim\ncomponents: [lint]\n",
+    );
+    for args in [
+        &["init", "--quiet", "--initial-branch=main"][..],
+        &["add", "."],
+        &["commit", "--quiet", "-m", "set"],
+    ] {
+        let status = Command::new("git")
+            .args(args)
+            .current_dir(&set)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@example.com")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@example.com")
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+    let docker_fake = Arc::new(FakeDocker::new());
+    docker_fake.set_daemon_id("D");
+    let settings = EngineSettings {
+        engine: None,
+        registry: Some("registry.example/team".to_string()),
+    };
+    let owner = Computer::new(
+        root.0.join("a"),
+        instance.clone(),
+        settings,
+        always(&docker_fake),
+        no_fetch(),
+    );
+    owner.fill();
+    owner.write(
+        "catalog-sets.yaml",
+        &format!(
+            "sets:\n  team:\n    url: {}\n    file: narsor-set.yaml\n",
+            set.display()
+        ),
+    );
+    instance.set_target(Some(ImageCapability::Registry {
+        user: ImageUser {
+            uid: 1000,
+            gid: 1000,
+        },
+    }));
+    let agreed = consents(&owner.overview().await.proposal.unwrap());
+    owner
+        .client
+        .agree(&Selection::default(), &agreed)
+        .await
+        .unwrap();
+    let checked = owner.client.check(Prompts::Never).await.unwrap();
+    assert_eq!(checked.problems, []);
+    owner.is_approved().await;
+
+    let images = instance.active().await.content.images;
+    let TaskImageReference::Registry { reference } =
+        &images[&"team/automation".parse().unwrap()].image
+    else {
+        panic!("not a registry image");
+    };
+    let parsed = ImageReference::parse(reference).unwrap();
+    assert_eq!(
+        parsed.repository,
+        "registry.example/team/narsor-automation-image"
+    );
+    assert!(
+        parsed.tag.unwrap().starts_with("team-automation-"),
+        "{reference}"
+    );
+    assert!(parsed.digest.is_some(), "{reference}");
 }
 
 #[tokio::test]

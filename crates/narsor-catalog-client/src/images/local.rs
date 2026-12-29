@@ -31,8 +31,8 @@ use narsor_docker::task_image::{
 use narsor_model::domain::task_image_record::record_problems;
 use narsor_model::domain::{ImageReference, TaskImage, TaskImageComponent};
 use narsor_protocol::controller::{
-    reference_credentials_problem, ImageCapability, ImageUser, RuntimeKey, TaskImageRecord,
-    TaskImageReference,
+    reference_credentials_problem, ImageCapability, ImageUser, RuntimeKey, RuntimeKind,
+    TaskImageRecord, TaskImageReference,
 };
 use narsor_shared::cancel::CancelToken;
 use narsor_shared::catalog_paths::CatalogPaths;
@@ -41,9 +41,20 @@ use narsor_shared::config::Resolved;
 
 use super::{Built, EngineError, ImageEngine, RuntimeWork, Upstream, Work};
 
-/// The repository name of an image, below the registry prefix when it is
-/// pushed.
-const IMAGE_NAME: &str = "narsor-task-image";
+/// The repository name of a runner image, below the registry prefix when it
+/// is pushed.
+const RUNNER_IMAGE_NAME: &str = "narsor-runner-image";
+/// The repository name of an automation image.
+const AUTOMATION_IMAGE_NAME: &str = "narsor-automation-image";
+
+/// The repository name of the images of a runtime kind. A set's runtime goes
+/// to the repository of its kind.
+fn repository_name(kind: RuntimeKind) -> &'static str {
+    match kind {
+        RuntimeKind::Runner => RUNNER_IMAGE_NAME,
+        RuntimeKind::Automation => AUTOMATION_IMAGE_NAME,
+    }
+}
 
 /// What the owner sets about the builds of this computer.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -500,7 +511,8 @@ impl Session<'_> {
         // may remove such an image.
         // A set's runtime `team/runner` is `team-runner` in the tag.
         let name = format!(
-            "{IMAGE_NAME}:{}-{}-{}",
+            "{}:{}-{}-{}",
+            repository_name(key.kind()),
             key.wire().replace('/', "-"),
             &hash[..12],
             &id[..12]
@@ -581,7 +593,7 @@ fn ready_image(base: &str, digest: &str) -> Result<TaskImageReference, EngineErr
 }
 
 /// `text` as a registry prefix: a lower-case registry and path without
-/// credentials, which makes an image reference with [`IMAGE_NAME`].
+/// credentials, which makes an image reference with the name of each runtime kind.
 fn registry_prefix(text: &str) -> Result<String, EngineError> {
     let prefix = text.trim().trim_end_matches('/');
     // Not the text itself: it can hold a password.
@@ -590,7 +602,9 @@ fn registry_prefix(text: &str) -> Result<String, EngineError> {
             "client.image.registry: {problem}"
         )));
     }
-    let is_reference = ImageReference::parse(&format!("{prefix}/{IMAGE_NAME}:probe")).is_ok();
+    let is_reference = RuntimeKind::ALL.into_iter().all(|kind| {
+        ImageReference::parse(&format!("{prefix}/{}:probe", repository_name(kind))).is_ok()
+    });
     if prefix.is_empty() || prefix != prefix.to_lowercase() || !is_reference {
         return Err(EngineError::Failed(format!(
             "client.image.registry: '{prefix}' is not a registry and a path in lower case, for \

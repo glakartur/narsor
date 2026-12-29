@@ -434,6 +434,7 @@ mod containers {
     fn worker_spec(fixture: &Fixture) -> WorkerSpec {
         WorkerSpec {
             image: fixture.published.clone(),
+            reference: fixture.published.clone(),
             secrets: vec!["gitlab-token=env:GITLAB_TOKEN".parse().unwrap()],
             start: Vec::new(),
             version: None,

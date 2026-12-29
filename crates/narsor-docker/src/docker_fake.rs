@@ -506,12 +506,11 @@ impl DockerTransport for FakeDocker {
         let id = state
             .resolve_image(reference)
             .ok_or_else(|| DockerError::Missing(format!("No such image: {reference}")))?;
-        let repository = crate::docker::repository_of(reference);
         let digest: String = Sha256::digest(id.as_bytes())
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect();
-        Ok(format!("{repository}@sha256:{digest}"))
+        Ok(format!("{reference}@sha256:{digest}"))
     }
 
     fn inspect_image(&self, reference: &str) -> DockerResult<Option<ImageInfo>> {
@@ -675,15 +674,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_push_returns_a_digest_of_the_tags_repository_or_the_failure_set() {
+    fn a_push_returns_the_tag_with_its_digest_or_the_failure_set() {
         let docker = FakeDocker::new();
-        let tag = "localhost:5000/team/narsor-task-image:abc";
+        let tag = "localhost:5000/team/narsor-runner-image:abc";
         docker.pull_image(tag).unwrap();
 
         let pushed = docker.push_image(tag).unwrap();
         let digest = pushed
-            .strip_prefix("localhost:5000/team/narsor-task-image@sha256:")
-            .expect("the tag's repository by digest");
+            .strip_prefix("localhost:5000/team/narsor-runner-image:abc@sha256:")
+            .expect("the tag with its digest");
         assert_eq!(digest.len(), 64, "{pushed}");
         assert!(docker.calls().contains(&DockerCall::Push(tag.to_string())));
 

@@ -3916,7 +3916,15 @@ mod tests {
     #[tokio::test]
     async fn a_task_is_told_that_its_image_is_older_than_the_scripts_until_its_refresh() {
         let image = |digit: &str| format!("r.example/t@sha256:{}", digit.repeat(64));
-        for (pinned, outdated) in [("a", true), ("b", true), ("c", false)] {
+        // A new tag on the digest the task already pins is no change.
+        let retagged =
+            |digit: &str| format!("r.example/t:team-runner-x@sha256:{}", digit.repeat(64));
+        for (pinned, retag, outdated) in [
+            ("a", false, true),
+            ("b", false, true),
+            ("c", false, false),
+            ("c", true, false),
+        ] {
             let mut rig = pinned_rig();
             let mut spec: TaskLaunchSpec =
                 serde_json::from_value(rig.link.spec.lock().unwrap().clone()).unwrap();
@@ -3931,7 +3939,8 @@ mod tests {
             let mut active = rig.activates(2, vec![glab]);
             active.image = Some(published(&image("b")));
             *rig.link.active.lock().unwrap() = active.clone();
-            active.image = Some(published(&image("c")));
+            let of_task = if retag { retagged("c") } else { image("c") };
+            active.image = Some(published(&of_task));
             active.runtime = Some("team".into());
             let task_id = rig.link.commands.lock().unwrap()[0].task_id.clone();
             rig.link
@@ -3944,7 +3953,10 @@ mod tests {
 
             let state = rig.backend.state();
             let start = state.launched_start.as_ref().expect("launched");
-            assert_eq!(start.image_outdated, outdated, "image {pinned}");
+            assert_eq!(
+                start.image_outdated, outdated,
+                "image {pinned}, retagged {retag}"
+            );
         }
     }
 

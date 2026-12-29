@@ -182,7 +182,7 @@ pub fn pod(
             }],
             "containers": [{
                 "name": COMPONENT,
-                "image": launch.worker.image,
+                "image": launch.worker.reference,
                 "command": [format!("{RUNTIME_MOUNT}/bin/narsor-observer-worker")],
                 "args": args,
                 // No PATH: scripts get the bundle's directory, then the
@@ -343,7 +343,7 @@ impl KubernetesBackend {
                  run the automation worker",
             )
         })?;
-        pinned(&format!("the image of {key}"), &launch.worker.image)?;
+        pinned(&format!("the image of {key}"), &launch.worker.reference)?;
         let bundle = pinned("the runtime bundle", bundle)?;
         let namespace = self.client.namespace();
         let name = pod_name(key);
@@ -454,6 +454,10 @@ mod tests {
             incarnation: "worker-1".into(),
             worker: WorkerSpec {
                 image: format!("registry.test/task@sha256:{}", "c".repeat(64)),
+                reference: format!(
+                    "registry.test/task:automation-abc@sha256:{}",
+                    "c".repeat(64)
+                ),
                 secrets: Vec::new(),
                 visible_secrets: Some(visible.iter().map(|name| name.to_string()).collect()),
                 start: Vec::new(),

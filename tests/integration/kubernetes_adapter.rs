@@ -1117,7 +1117,14 @@ fn worker_launch(incarnation: &str) -> WorkerLaunch {
     WorkerLaunch {
         incarnation: incarnation.into(),
         worker: WorkerSpec {
-            image: format!("registry.test/task@sha256:{}", "c".repeat(64)),
+            image: format!(
+                "registry.test/narsor-automation-image@sha256:{}",
+                "c".repeat(64)
+            ),
+            reference: format!(
+                "registry.test/narsor-automation-image:automation-abc@sha256:{}",
+                "c".repeat(64)
+            ),
             secrets: vec!["gitlab-token=env:GITLAB_TOKEN".parse().unwrap()],
             start: Vec::new(),
             version: None,
@@ -1150,6 +1157,22 @@ fn mounted_secrets(pod: &Value) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn an_automation_worker_without_a_digest_is_refused() {
+    let quiet = Quiet::with(worker_config());
+    let backend = in_pod(&quiet, "uid-1");
+    let mut launch = worker_launch("worker-1");
+    launch.worker.reference = "registry.test/narsor-automation-image:automation-abc".into();
+
+    let refused = backend
+        .create_automation_worker(&owner_runtime(), &launch)
+        .await
+        .expect_err("a reference without a digest");
+
+    assert!(refused.to_string().contains("automation-abc"), "{refused}");
+    assert!(quiet.cluster.pod("narsor-automation-worker").is_none());
+}
+
+#[tokio::test]
 async fn the_automation_worker_is_one_pod_of_the_published_image_owned_by_the_controllers() {
     let quiet = Quiet::with(worker_config());
     assert!(
@@ -1170,7 +1193,12 @@ async fn the_automation_worker_is_one_pod_of_the_published_image_owned_by_the_co
         .pod("narsor-automation-worker")
         .expect("a Pod");
     let container = &pod["spec"]["containers"][0];
-    assert_eq!(container["image"], launch.worker.image.as_str());
+    assert_eq!(container["image"], launch.worker.reference.as_str());
+    assert!(launch.worker.reference.contains(":automation-abc@sha256:"));
+    assert_eq!(
+        pod["metadata"]["annotations"]["narsor.dev/task-image"],
+        launch.worker.image.as_str()
+    );
     assert_eq!(
         container["command"],
         serde_json::json!(["/opt/narsor/bin/narsor-observer-worker"])
@@ -2714,6 +2742,46 @@ fn a_profile_secret_mounts_only_its_key_of_the_task_secret_as_an_optional_item()
     assert_eq!(
         (&resources["cpu"], &resources["memory"]),
         (&"1000m".into(), &"2048Mi".into())
+    );
+}
+
+#[test]
+fn a_task_pod_pulls_the_published_tagged_base_image_and_refuses_a_foreign_digest() {
+    let tagged = |digest_of_reference: char| {
+        let mut base = image(
+            "registry.test/acme/narsor-runner-image",
+            'a',
+            ImageSource::PublishedTaskImage,
+        );
+        base.reference = format!(
+            "registry.test/acme/narsor-runner-image:runner-abc@sha256:{}",
+            digest_of_reference.to_string().repeat(64)
+        );
+        let mut environment = ResolvedEnvironment::harness_only("claude-code");
+        environment.base_image = Some(base);
+        environment.runtime_bundle = Some(image(
+            "registry.test/narsor/runtime",
+            'b',
+            ImageSource::RuntimeBundle,
+        ));
+        spec_with(environment.sealed(), ResourceProfile::new(1500, 3072))
+    };
+    let plan = manifest::plan(&launch_of("task-a", 1, tagged('a')), &config()).unwrap();
+    assert_eq!(
+        plan.base_image,
+        format!(
+            "registry.test/acme/narsor-runner-image:runner-abc@sha256:{}",
+            "a".repeat(64)
+        )
+    );
+    // A reference of another digest falls back to the pinned form.
+    let plan = manifest::plan(&launch_of("task-a", 1, tagged('c')), &config()).unwrap();
+    assert_eq!(
+        plan.base_image,
+        format!(
+            "registry.test/acme/narsor-runner-image@sha256:{}",
+            "a".repeat(64)
+        )
     );
 }
 

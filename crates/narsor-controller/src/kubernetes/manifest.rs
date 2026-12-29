@@ -232,6 +232,22 @@ fn check_image(what: &str, image: &ResolvedImage) -> BackendResult<String> {
     Ok(image.pinned.clone())
 }
 
+/// The base image a Pod pulls: the published reference
+/// (`repository:tag@digest`) or the `pinned` form, either way carrying the
+/// digest of `image`. A tag may stay; the digest pins the image.
+fn check_base_image(image: &ResolvedImage) -> BackendResult<String> {
+    let reference = image.pull_reference();
+    let parsed = ImageReference::parse(reference)
+        .map_err(|error| rejected(format!("base image: {error}")))?;
+    if parsed.digest.as_ref() != Some(&image.digest) {
+        return Err(rejected(format!(
+            "base image '{reference}' is not pinned by the digest {}",
+            image.digest
+        )));
+    }
+    Ok(reference.to_string())
+}
+
 /// Validates a launch's structure — before any API call — and returns what
 /// the Pod is built from, with the task resources and the task Secret of
 /// `config`.
@@ -256,7 +272,7 @@ pub fn plan(
              `narsor-cli task refresh-env`",
         )
     })?;
-    let base_image = check_image("base image", base_image)?;
+    let base_image = check_base_image(base_image)?;
     let bundle = environment
         .runtime_bundle
         .as_ref()

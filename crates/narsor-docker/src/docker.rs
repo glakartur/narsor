@@ -255,8 +255,8 @@ pub trait DockerTransport: fmt::Debug + Send + Sync {
     fn build_image(&self, request: &BuildRequest) -> DockerResult<ImageInfo>;
 
     /// Pushes the tag `reference` to its registry with the user's own
-    /// `docker login`; returns the pushed image by digest,
-    /// `<repository>@sha256:<64 hex>`.
+    /// `docker login`; returns the pushed image by tag and digest,
+    /// `<repository>:<tag>@sha256:<64 hex>`.
     fn push_image(&self, reference: &str) -> DockerResult<String>;
 
     /// The image `reference` (a tag or an id) points at; `None` when there
@@ -764,7 +764,7 @@ impl DockerCli {
                 format!("{digest:?} is no sha256 digest"),
             ));
         }
-        Ok(format!("{}@{digest}", repository_of(reference)))
+        Ok(format!("{reference}@{digest}"))
     }
 }
 
@@ -1065,8 +1065,8 @@ fn csv_field(field: &str) -> String {
     }
 }
 
-/// The pushed image of `tag` by digest, `<repository>@sha256:<64 hex>`,
-/// with the repository as `tag` writes it: the digest `docker push` printed
+/// The pushed image of `tag` by tag and digest,
+/// `<repository>:<tag>@sha256:<64 hex>`, written as `tag` writes it: the digest `docker push` printed
 /// (`… digest: sha256:<hex> size: …`), else the one entry of
 /// `repo_digests_json` (the `RepoDigests` of `docker image inspect`) of the
 /// tag's repository, Docker Hub names normalised. Two entries of the
@@ -1078,7 +1078,7 @@ pub(crate) fn pushed_digest(
 ) -> Option<String> {
     let repository = repository_of(tag);
     if let Some(digest) = push_output_digest(push_output) {
-        return Some(format!("{repository}@{digest}"));
+        return Some(format!("{tag}@{digest}"));
     }
     let wanted = normalised_repository(repository);
     let digests: Vec<String> = serde_json::from_str(repo_digests_json.trim())
@@ -1090,7 +1090,7 @@ pub(crate) fn pushed_digest(
         (normalised_repository(name) == wanted && is_sha256(digest)).then_some(digest)
     });
     match (matching.next(), matching.next()) {
-        (Some(digest), None) => Some(format!("{repository}@{digest}")),
+        (Some(digest), None) => Some(format!("{tag}@{digest}")),
         _ => None,
     }
 }
@@ -1424,12 +1424,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_pushed_digest_is_the_one_of_this_push_of_the_tags_repository() {
+    fn the_pushed_reference_keeps_the_tag_and_the_digest_of_this_push() {
         let a = format!("sha256:{}", "a".repeat(64));
         let b = format!("sha256:{}", "b".repeat(64));
         let pushed_a = format!("t: digest: {a} size: 1573\n");
-        let image = "registry.example/team/narsor-task-image";
-        let hub = "docker.io/team/narsor-task-image";
+        let image = "registry.example/team/narsor-runner-image";
+        let hub = "docker.io/team/narsor-runner-image";
         // (tag, `docker push` output, RepoDigests, expected)
         let cases = [
             // The push names its digest: an older RepoDigest does not matter.
@@ -1437,34 +1437,34 @@ mod tests {
                 format!("{image}:t"),
                 format!("The push refers to repository [{image}]\n{pushed_a}"),
                 format!(r#"["{image}@{b}"]"#),
-                Some(format!("{image}@{a}")),
+                Some(format!("{image}:t@{a}")),
             ),
             // Docker Hub: inspect shortens the name; the push output decides.
             (
                 format!("{hub}:t"),
                 pushed_a.clone(),
-                format!(r#"["team/narsor-task-image@{b}"]"#),
-                Some(format!("{hub}@{a}")),
+                format!(r#"["team/narsor-runner-image@{b}"]"#),
+                Some(format!("{hub}:t@{a}")),
             ),
             // No digest in the output: the one RepoDigest of the repository,
             // Docker Hub names normalised.
             (
                 format!("{hub}:t"),
                 String::new(),
-                format!(r#"["team/narsor-task-image@{a}"]"#),
-                Some(format!("{hub}@{a}")),
+                format!(r#"["team/narsor-runner-image@{a}"]"#),
+                Some(format!("{hub}:t@{a}")),
             ),
             (
-                "docker.io/library/narsor-task-image:t".to_string(),
+                "docker.io/library/narsor-runner-image:t".to_string(),
                 String::new(),
-                format!(r#"["narsor-task-image@{a}"]"#),
-                Some(format!("docker.io/library/narsor-task-image@{a}")),
+                format!(r#"["narsor-runner-image@{a}"]"#),
+                Some(format!("docker.io/library/narsor-runner-image:t@{a}")),
             ),
             (
                 format!("{image}:t"),
                 String::new(),
-                format!(r#"["other.example/x/narsor-task-image@{b}","{image}@{a}"]"#),
-                Some(format!("{image}@{a}")),
+                format!(r#"["other.example/x/narsor-runner-image@{b}","{image}@{a}"]"#),
+                Some(format!("{image}:t@{a}")),
             ),
             // Two digests of the repository, one of them stale: no guess.
             (
@@ -1481,15 +1481,15 @@ mod tests {
                 None,
             ),
             (
-                "localhost:5000/x/narsor-task-image:t".to_string(),
+                "localhost:5000/x/narsor-runner-image:t".to_string(),
                 String::new(),
-                format!(r#"["localhost:5000/x/narsor-task-image@{a}"]"#),
-                Some(format!("localhost:5000/x/narsor-task-image@{a}")),
+                format!(r#"["localhost:5000/x/narsor-runner-image@{a}"]"#),
+                Some(format!("localhost:5000/x/narsor-runner-image:t@{a}")),
             ),
             (
-                "localhost:5000/x/narsor-task-image:t".to_string(),
+                "localhost:5000/x/narsor-runner-image:t".to_string(),
                 String::new(),
-                format!(r#"["localhost/x/narsor-task-image@{b}"]"#),
+                format!(r#"["localhost/x/narsor-runner-image@{b}"]"#),
                 None,
             ),
         ];
