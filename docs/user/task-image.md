@@ -65,6 +65,21 @@ builds for a registry. See [the settings](configuration.md#the-settings).
 When the admission policy of your cluster allows images only from some
 registries, use one of them.
 
+### The image names in a registry
+
+Each runtime has its own repository below the registry prefix. The tag shows
+the runtime, the build hash and the image id. The digest pins the image.
+
+| Runtime | Repository | Reference |
+| --- | --- | --- |
+| `runtime-runner` | `narsor-runner-image` | `<prefix>/narsor-runner-image:runner-<hash12>-<id12>@sha256:<digest>` |
+| `runtime-automation` | `narsor-automation-image` | `<prefix>/narsor-automation-image:automation-<hash12>-<id12>@sha256:<digest>` |
+| A runtime of a set, for example `team/runner` | the repository of its kind | `<prefix>/narsor-runner-image:team-runner-<hash12>-<id12>@sha256:<digest>` |
+
+The registry prefix must make a valid reference with both names. Kubernetes
+Pods use the reference as it is. A reference without a digest is refused. The
+repository names are fixed.
+
 ## When an image is built
 
 | Change | Image |

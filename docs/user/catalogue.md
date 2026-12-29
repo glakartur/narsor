@@ -166,7 +166,7 @@ A repository file refuses a key that it does not know, for example
 `base_image`.
 
 **Images by digest.** The version names the task image by digest
-(or, for the local Docker mode, by the local image id). On Kubernetes the runtime bundle must be pinned by digest too.
+(or, for the local Docker mode, by the local image id; the names in a registry are in [The image names in a registry](task-image.md#the-image-names-in-a-registry)). On Kubernetes the runtime bundle must be pinned by digest too.
 
 Digests are recorded in the task's pinned environment
 (`ResolvedEnvironment`); a later change of any component affects only tasks
