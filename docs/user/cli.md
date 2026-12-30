@@ -369,7 +369,9 @@ prints which part remains (workload, storage or reader) with its name, a
 `remove by hand:` command (`kubectl` on Kubernetes; `kill`, `docker rm -f` or
 `rm -rf` on a local controller), and the last controller report. The task
 stays archiving and keeps its slot. Run the removal commands where you have
-access to the backend, then run the same command again: it waits and reports
+access to the backend. A local command joins its steps with `&&`: if the `kill`
+or `docker rm -f` step fails, the `rm -rf` step does not run and the task keeps
+its record. Then run the same command again: it waits and reports
 again. A task that is already archived answers `already archived` and exits
 with `0`.
 
