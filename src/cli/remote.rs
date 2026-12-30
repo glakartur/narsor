@@ -27,10 +27,10 @@ use narsor_shared::catalog_paths::WORKFLOWS_DIR;
 use serde_json::{Map, Value};
 
 use super::task_text::{
-    age, awaiting_input, command_outcome, conversation_lines, conversation_origin,
-    default_harness_line, detail_lines, event_line, list_line, next_waiting,
-    record_unreadable_detail, refresh_outcome_lines, safe_json, status_badge, task_state_name,
-    waiting_summary, PAGE_BYTE_BUDGET,
+    age, archiving_report_lines, awaiting_input, command_outcome, conversation_lines,
+    conversation_origin, default_harness_line, detail_lines, event_line, force_archive_question,
+    list_line, next_waiting, record_unreadable_detail, refresh_outcome_lines, safe_json,
+    status_badge, task_state_name, waiting_summary, PAGE_BYTE_BUDGET,
 };
 use crate::api::login::{self, FlowEnvironment};
 use crate::api::{
@@ -53,7 +53,7 @@ use narsor_protocol::api::{GatewayLogin, GATEWAY_REVOKE_PATH, GATEWAY_TOKEN_PATH
 use narsor_protocol::api::{OwnerRuleView, WhoAmIResponse};
 use narsor_protocol::controller::{
     MoveTaskTarget, OperatorCommand, OperatorCommandStatus, OwnerCommand,
-    RefreshEnvironmentRequest, TaskEvent, MAIN_THREAD_ID,
+    RefreshEnvironmentRequest, RunnerState, TaskEvent, MAIN_THREAD_ID,
 };
 use narsor_protocol::harness::{display_name, CLAUDE_CODE};
 use narsor_protocol::identifier::TaskId;
@@ -331,7 +331,7 @@ pub enum TaskCommand {
     /// Starts an interrupted or unknown task afresh.
     Start(CommandArgs),
     /// Deletes the task's workload and storage. Cannot be undone.
-    Archive(CommandArgs),
+    Archive(ArchiveArgs),
     /// Moves a queued task within the server's queue.
     #[command(group(clap::ArgGroup::new("target").required(true).multiple(false)))]
     Move {
@@ -616,6 +616,30 @@ pub struct CommandArgs {
     /// Idempotency key; reuse it to retry safely. Generated when omitted.
     #[arg(long = "idempotency-key", value_name = "KEY")]
     pub idempotency_key: Option<String>,
+}
+
+/// Arguments of `task archive`.
+#[derive(Debug, clap::Args)]
+pub struct ArchiveArgs {
+    #[command(flatten)]
+    pub command: CommandArgs,
+    /// Archive a stuck task in any state: skip the check that the run is
+    /// finished and the gate's out scripts, then wait for the controller to
+    /// delete the workload and the storage. Asks for confirmation.
+    #[arg(long)]
+    pub force: bool,
+    /// Do not ask for confirmation (with --force).
+    #[arg(long, requires = "force")]
+    pub yes: bool,
+    /// How long to wait for the controller to confirm the deletion (with
+    /// --force).
+    #[arg(
+        long = "wait-secs",
+        value_name = "SECONDS",
+        default_value_t = 60,
+        requires = "force"
+    )]
+    pub wait_secs: u64,
 }
 
 /// `narsor task conductor …`.
@@ -1374,7 +1398,25 @@ pub async fn task(
         TaskCommand::Pause(args) => owner_command(&client, OwnerCommand::Pause, args).await,
         TaskCommand::Resume(args) => owner_command(&client, OwnerCommand::Resume, args).await,
         TaskCommand::Start(args) => owner_command(&client, OwnerCommand::Start, args).await,
-        TaskCommand::Archive(args) => owner_command(&client, OwnerCommand::Archive, args).await,
+        TaskCommand::Archive(args) if args.force => {
+            let mut ask = |question: &str| super::prompt::confirm(question);
+            force_archive(
+                &client,
+                ForceArchive {
+                    task_id: args.command.task_id,
+                    idempotency_key: args.command.idempotency_key,
+                    expected_generation: args.command.expected_generation,
+                    yes: args.yes,
+                    wait: std::time::Duration::from_secs(args.wait_secs),
+                },
+                super::prompt::is_available().then_some(&mut ask as _),
+                &mut |line| println!("{line}"),
+            )
+            .await
+        }
+        TaskCommand::Archive(args) => {
+            owner_command(&client, OwnerCommand::Archive, args.command).await
+        }
         TaskCommand::Move {
             task_id,
             before,
@@ -2081,6 +2123,127 @@ async fn owner_command(client: &ApiClient, command: OwnerCommand, args: CommandA
         // A full backend (the outcome's warning) is reported like any other
         // refusal: nothing changed, the exit code says so.
         Err(_) => Err(CliError::failure(outcome.text)),
+    }
+}
+
+/// What `task archive --force` is given.
+pub struct ForceArchive {
+    pub task_id: String,
+    /// Generated when omitted.
+    pub idempotency_key: Option<String>,
+    pub expected_generation: Option<u64>,
+    /// Do not ask before sending.
+    pub yes: bool,
+    /// How long to wait for the controller to confirm the deletion.
+    pub wait: std::time::Duration,
+}
+
+/// `narsor task archive --force`: archives the owner's task in any state,
+/// skipping the check that its run is finished and its gate's out scripts
+/// (D90), then waits for the controller to confirm that its workload and
+/// storage are deleted. `ask` puts the confirmation question (`None`
+/// without a terminal: the command then needs `yes`); `say` prints a line.
+///
+/// A task already archiving is not sent again: the command waits and
+/// reports. A deletion not confirmed in time is reported with what remains
+/// and fails.
+pub async fn force_archive(
+    client: &ApiClient,
+    request: ForceArchive,
+    ask: Option<&mut dyn FnMut(&str) -> Result<bool>>,
+    say: &mut dyn FnMut(&str),
+) -> Result<()> {
+    let task_id = request.task_id;
+    let not_found = || CliError::failure(format!("Task '{task_id}' not found."));
+    let task = match client.control_task(&task_id).await {
+        Ok(task) => task,
+        Err(ClientError::NotFound) => return Err(not_found()),
+        Err(error) => return Err(failure(&format!("Could not load task '{task_id}'"), error)),
+    };
+    match task.runner_state {
+        RunnerState::Archived => {
+            say(&format!("Task {task_id} is already archived."));
+            return Ok(());
+        }
+        RunnerState::Archiving => {
+            say(&format!(
+                "Task {task_id} is already archiving; waiting for the controller."
+            ));
+        }
+        _ => {
+            if !request.yes {
+                let Some(ask) = ask else {
+                    return Err(CliError::failure(
+                        "refusing to archive by force without a terminal: add --yes",
+                    ));
+                };
+                if !ask(&force_archive_question(&task))? {
+                    return Err(CliError::failure("Cancelled: the task was not archived."));
+                }
+            }
+            let sent = OwnerCommandRequest {
+                command: OwnerCommand::Archive,
+                idempotency_key: request
+                    .idempotency_key
+                    .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+                expected_generation: request.expected_generation,
+                force: true,
+            };
+            let response = match client.control_command(&task_id, &sent).await {
+                Ok(response) => response,
+                Err(ClientError::NotFound) => return Err(not_found()),
+                Err(error) => {
+                    let old_server = matches!(
+                        &error,
+                        ClientError::Refused { code, .. } if code == "action_unavailable"
+                    );
+                    let mut refusal = failure("The forced archive was not accepted", error);
+                    if old_server {
+                        refusal.message.push_str(
+                            "\nAn older control plane does not know --force: update the \
+                             control plane first.",
+                        );
+                    }
+                    return Err(refusal);
+                }
+            };
+            // An older server ignores `force` and archives normally, which it
+            // does only at a terminal state of the workflow.
+            if !response
+                .task
+                .archive
+                .as_ref()
+                .is_some_and(|archive| archive.forced)
+            {
+                say(
+                    "Warning: the control plane does not know --force and archived the task \
+                     normally: the gate's out scripts may run once.",
+                );
+            }
+            say(&format!(
+                "Task {task_id} is archiving; waiting for the controller to delete its \
+                 workload and storage."
+            ));
+        }
+    }
+    let deadline = std::time::Instant::now() + request.wait;
+    loop {
+        let task = match client.control_task(&task_id).await {
+            Ok(task) => task,
+            Err(ClientError::NotFound) => return Err(not_found()),
+            Err(error) => return Err(failure(&format!("Could not load task '{task_id}'"), error)),
+        };
+        // An archiving task reads `Finished`; only the runner state tells.
+        if task.runner_state == RunnerState::Archived {
+            say(&format!(
+                "Task {task_id} is archived: its workload and storage are deleted."
+            ));
+            return Ok(());
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(CliError::failure(archiving_report_lines(&task).join("\n")));
+        }
+        tokio::time::sleep(COMMAND_POLL_INTERVAL).await;
     }
 }
 

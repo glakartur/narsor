@@ -29,8 +29,16 @@ export function spanText(ms) {
  * How a task ended, from `archived_run.outcome`, as `{text, detail}`:
  * terminal → its status word with the state as detail; stopped and error →
  * that word; unfinished → "in <state>"; none or unknown → "unknown".
+ * " (forced)" follows the text of a forced archive (`narsor-cli task
+ * archive --force`).
  */
 export function outcomeText(outcome) {
+  const { text, detail } = outcomeWords(outcome);
+  return { text: outcome?.forced ? `${text} (forced)` : text, detail };
+}
+
+/** {@link outcomeText} without the forced marker. */
+function outcomeWords(outcome) {
   const state = outcome?.state ?? null;
   switch (outcome?.kind) {
     case 'terminal': return { text: outcome.status ?? 'ended', detail: state };
