@@ -108,38 +108,70 @@ pub struct TaskResourceSettings {
 /// `{ cpu_millicores, memory_mib }`, which means requests = limits. It writes
 /// the flat shape when it has no requests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(from = "ResourceShapes", into = "ResourceShapes")]
+#[serde(try_from = "ResourceFields", into = "ResourceShapes")]
 pub struct ResourceSettings {
     pub limits: TaskResourceSettings,
     /// Not set: the limits.
     pub requests: Option<TaskResourceSettings>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Every key either shape may hold. One struct, not an untagged enum, so a
+/// wrong key is named in the parse error.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResourceFields {
+    #[serde(default)]
+    cpu_millicores: Option<u32>,
+    #[serde(default)]
+    memory_mib: Option<u64>,
+    #[serde(default)]
+    limits: Option<TaskResourceSettings>,
+    #[serde(default)]
+    requests: Option<TaskResourceSettings>,
+}
+
+impl TryFrom<ResourceFields> for ResourceSettings {
+    type Error = String;
+
+    fn try_from(fields: ResourceFields) -> Result<Self, Self::Error> {
+        let flat = fields.cpu_millicores.is_some() || fields.memory_mib.is_some();
+        match (fields.limits, flat) {
+            (Some(_), true) => Err(
+                "use either `limits` (and `requests`) or `cpu_millicores` and `memory_mib`, not both"
+                    .to_string(),
+            ),
+            (Some(limits), false) => Ok(Self {
+                limits,
+                requests: fields.requests,
+            }),
+            (None, _) if fields.requests.is_some() => {
+                Err("`requests` needs `limits`".to_string())
+            }
+            (None, _) => match (fields.cpu_millicores, fields.memory_mib) {
+                (Some(cpu_millicores), Some(memory_mib)) => Ok(Self::flat(TaskResourceSettings {
+                    cpu_millicores,
+                    memory_mib,
+                })),
+                (None, _) => Err("missing field `cpu_millicores`".to_string()),
+                (_, None) => Err("missing field `memory_mib`".to_string()),
+            },
+        }
+    }
+}
+
+/// The written shape: flat without requests, nested with them.
+#[derive(Serialize)]
 #[serde(untagged)]
 enum ResourceShapes {
     Nested(NestedResources),
     Flat(TaskResourceSettings),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Serialize)]
 struct NestedResources {
     limits: TaskResourceSettings,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     requests: Option<TaskResourceSettings>,
-}
-
-impl From<ResourceShapes> for ResourceSettings {
-    fn from(shape: ResourceShapes) -> Self {
-        match shape {
-            ResourceShapes::Nested(nested) => Self {
-                limits: nested.limits,
-                requests: nested.requests,
-            },
-            ResourceShapes::Flat(limits) => Self::flat(limits),
-        }
-    }
 }
 
 impl From<ResourceSettings> for ResourceShapes {
@@ -482,11 +514,38 @@ mod tests {
         );
         assert_eq!(nested_default.max_task_resources(), amount(1000, 2048));
 
-        let problems = problems_of(
-            "reader_resources:\n  limits: { cpu_millicores: 1, memory_mib: 1, gpu: 1 }\n",
-        );
-        assert_eq!(problems.len(), 1);
-        assert!(problems[0].starts_with("not a valid backend configuration"));
+        // (text, what the problem must name)
+        let wrong_shapes = [
+            (
+                "reader_resources:\n  limits: { cpu_millicores: 1, memory_mib: 1, gpu: 1 }\n",
+                "unknown field `gpu`",
+            ),
+            (
+                "default_task_resources: { cpu_millicores: 1, memory: 1 }\n",
+                "unknown field `memory`",
+            ),
+            (
+                "default_task_resources: { cpu_millicores: 1 }\n",
+                "missing field `memory_mib`",
+            ),
+            (
+                "reader_resources:\n  cpu_millicores: 1\n  limits: { cpu_millicores: 1, memory_mib: 1 }\n",
+                "not both",
+            ),
+            (
+                "reader_resources:\n  requests: { cpu_millicores: 1, memory_mib: 1 }\n",
+                "`requests` needs `limits`",
+            ),
+        ];
+        for (text, named) in wrong_shapes {
+            let problems = problems_of(text);
+            assert_eq!(problems.len(), 1, "{text}");
+            assert!(
+                problems[0].starts_with("not a valid backend configuration")
+                    && problems[0].contains(named),
+                "{text}: {problems:?}"
+            );
+        }
     }
 
     #[test]
