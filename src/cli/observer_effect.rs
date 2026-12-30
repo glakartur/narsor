@@ -232,7 +232,7 @@ pub fn effect_client(target: &ServerTarget) -> Result<ApiClient> {
             )))
         }
     };
-    ApiClient::remote(server, token)
+    ApiClient::workload(server, token)
         .map_err(|error| failure("Cannot reach the control plane", error))
 }
 
@@ -255,5 +255,18 @@ mod tests {
             refused.message
         );
         assert!(effect_client(&target(ServerOrigin::Env)).is_ok());
+    }
+
+    #[test]
+    fn a_script_accepts_the_plain_http_url_the_worker_passes() {
+        // The worker gives its script NARSOR_SERVER = its own --server, the
+        // in-cluster plain http URL the controller chose.
+        let target = ServerTarget {
+            server: Some("http://narsor-server.ns.svc:8081".to_string()),
+            origin: ServerOrigin::Env,
+            token: Some(TokenSource::Static("run-token".to_string())),
+        };
+        let client = effect_client(&target);
+        assert!(client.is_ok(), "{:?}", client.err().map(|e| e.message));
     }
 }
