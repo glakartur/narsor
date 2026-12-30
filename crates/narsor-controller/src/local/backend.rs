@@ -634,8 +634,10 @@ impl ExecutionBackend for LocalBackend {
             .await
     }
 
-    /// The runner process (`kill`) or container (`docker rm -f`) its record
-    /// names, else its directory; the storage directory (`rm -rf`).
+    /// The runner's process group (`kill -KILL`) while it is still the
+    /// workload's, or the container (`docker rm -f`) its record names, each
+    /// with the workload directory the archive also removes (`rm -rf`); else
+    /// that directory alone. The storage directory (`rm -rf`).
     fn remaining(&self, task: &TaskResources, part: ResourcePart) -> RemainingResource {
         let directory = |dir: PathBuf| {
             let dir = dir.display().to_string();
@@ -648,17 +650,33 @@ impl ExecutionBackend for LocalBackend {
                     ResourcePart::Reader => (Role::Read, "reader"),
                     _ => (Role::Work, "runner"),
                 };
+                let (dir_name, dir_removal) = directory(self.store.workload_dir(task, role));
                 match self.store.read_record(task, role) {
-                    Ok(Some(record)) => match record.kind {
-                        WorkloadKind::Process { pid, .. } => {
-                            (format!("{runner} process {pid}"), format!("kill {pid}"))
+                    Ok(Some(record)) => match &record.kind {
+                        // A pid whose group is no longer the workload's may
+                        // name another process by now: never signal it.
+                        WorkloadKind::Process { pid, start_ticks }
+                            if super::process::workload_group_alive(
+                                &record,
+                                *pid,
+                                *start_ticks,
+                            ) =>
+                        {
+                            (
+                                format!("{runner} process group {pid} and {dir_name}"),
+                                format!("kill -KILL -- -{pid}; {dir_removal}"),
+                            )
                         }
+                        WorkloadKind::Process { .. } => (dir_name, dir_removal),
                         WorkloadKind::Container { container } => (
-                            format!("container {}", container.name),
-                            format!("docker rm -f {}", container.name),
+                            format!("container {} and {dir_name}", container.name),
+                            format!(
+                                "docker rm -f {}; {dir_removal}",
+                                super::shell_quoted(&container.name)
+                            ),
                         ),
                     },
-                    _ => directory(self.store.workload_dir(task, role)),
+                    _ => (dir_name, dir_removal),
                 }
             }
             ResourcePart::Storage | ResourcePart::Unrecognized => directory(self.storage_dir(task)),
@@ -759,24 +777,9 @@ mod tests {
             (remaining.name, remaining.removal.expect("a command"))
         };
         let storage = scratch.backend.storage_dir(&task).display().to_string();
-        fs::create_dir_all(scratch.backend.store.workload_dir(&task, Role::Work)).unwrap();
-
-        scratch
-            .backend
-            .store
-            .write_record(
-                &task,
-                Role::Work,
-                &record(WorkloadKind::Process {
-                    pid: 4242,
-                    start_ticks: None,
-                }),
-            )
-            .unwrap();
-        assert_eq!(
-            removal(ResourcePart::Workload),
-            ("runner process 4242".into(), "kill 4242".into())
-        );
+        let workload = scratch.backend.store.workload_dir(&task, Role::Work);
+        fs::create_dir_all(&workload).unwrap();
+        let workload = workload.display().to_string();
         assert_eq!(
             removal(ResourcePart::Storage),
             (
@@ -785,26 +788,47 @@ mod tests {
             )
         );
 
+        // A live pid stands in for a runner that did not go.
+        let pid = std::process::id();
+        let ticks = super::super::process::process_start_ticks(pid).expect("a start time");
         let container: super::super::workload::ContainerRecord = serde_json::from_value(
             serde_json::json!({"name": "narsor-uid-1", "control_plane": "http://cp"}),
         )
         .unwrap();
-        scratch
-            .backend
-            .store
-            .write_record(
-                &task,
-                Role::Work,
-                &record(WorkloadKind::Container { container }),
-            )
-            .unwrap();
-        assert_eq!(
-            removal(ResourcePart::Workload),
+        let cases = [
             (
-                "container narsor-uid-1".into(),
-                "docker rm -f narsor-uid-1".into()
-            )
-        );
+                "a live runner: its group and its directory",
+                WorkloadKind::Process {
+                    pid,
+                    start_ticks: Some(ticks),
+                },
+                format!("runner process group {pid} and directory {workload}"),
+                format!("kill -KILL -- -{pid}; rm -rf '{workload}'"),
+            ),
+            (
+                "a reused pid: never signalled, only the directory",
+                WorkloadKind::Process {
+                    pid,
+                    start_ticks: Some(ticks + 1),
+                },
+                format!("directory {workload}"),
+                format!("rm -rf '{workload}'"),
+            ),
+            (
+                "a container and its directory",
+                WorkloadKind::Container { container },
+                format!("container narsor-uid-1 and directory {workload}"),
+                format!("docker rm -f 'narsor-uid-1'; rm -rf '{workload}'"),
+            ),
+        ];
+        for (case, kind, name, command) in cases {
+            scratch
+                .backend
+                .store
+                .write_record(&task, Role::Work, &record(kind))
+                .unwrap();
+            assert_eq!(removal(ResourcePart::Workload), (name, command), "{case}");
+        }
     }
 
     #[tokio::test]
