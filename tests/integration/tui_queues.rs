@@ -472,6 +472,26 @@ fn the_errors_level_scrolls_and_survives_a_refresh() {
 }
 
 #[test]
+fn end_on_the_errors_level_reaches_the_last_line_past_wide_lines() {
+    // Lines wider than the panel, with spaces in them, take more rows than
+    // their length suggests if words are kept whole.
+    let word = |letter: char| letter.to_string().repeat(45);
+    let wide = format!("{} {} {}", word('a'), word('b'), word('c'));
+    let mut wide_lines = mr_review();
+    wide_lines.automations[1].errors[0].stderr = Some(format!("{wide}\n").repeat(30));
+    let mut app = app();
+    open_automations(&mut app);
+    app.open_queues(listing_with_problems());
+    app.show_queue(wide_lines);
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+
+    press(&mut app, KeyCode::End);
+
+    assert_shows(&draw_app(&mut app, NARROW), &["out-2"]);
+}
+
+#[test]
 fn the_help_of_the_errors_level_lists_its_keys() {
     let entries = keymap::help_entries(Context::QueueErrors);
     let keys_of = |action| {

@@ -640,6 +640,51 @@ fn a_pair_keeps_only_its_newest_check_error_until_a_success_clears_it() {
     assert!(errors().is_empty(), "the success cleared the error");
 }
 
+#[test]
+fn an_unreadable_error_file_does_not_stop_the_runs_of_its_pair() {
+    // A corrupt error file and one of a newer build are skipped and never
+    // deleted: a success, a failure and a lost run of the pair still end.
+    let fx = Fixture::new();
+    let id = fx.active("jira-new", "always", "{interval_secs: 60}");
+    let file = |sequence| {
+        ServerStatePaths::new(&fx.root).automation_error_file("jira-new", "jira-new", sequence)
+    };
+    let run_once = |exit_code| {
+        fx.advance(Duration::hours(1));
+        run_periodic_pass(&fx.service);
+        let run = fx.claim().expect("a run");
+        fx.finish(&run, exit_code);
+    };
+    run_once(3);
+    let mut newer: serde_json::Value = serde_json::from_slice(&fs::read(file(1)).unwrap()).unwrap();
+    newer["record_version"] = json!(99);
+    fs::write(file(90), serde_json::to_vec(&newer).unwrap()).unwrap();
+    fs::write(file(91), b"{").unwrap();
+    let kept = || fx.service.observers().list_failures(&id).unwrap();
+
+    run_once(0);
+    assert!(kept().is_empty(), "the success cleared the readable error");
+    run_once(3);
+    fx.advance(Duration::hours(1));
+    run_periodic_pass(&fx.service);
+    fx.claim().expect("a run");
+    fx.advance(Duration::hours(1));
+    run_periodic_pass(&fx.service);
+
+    let kept = kept();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(kept[0].status, RunStatus::Lost);
+    fx.advance(Duration::hours(1));
+    run_periodic_pass(&fx.service);
+    assert!(fx.claim().is_some(), "the lost run freed the pair");
+    assert!(file(90).exists() && file(91).exists());
+    let view = fx
+        .service
+        .observer_queue(&OwnerRef::new("owner"), "jira-new")
+        .unwrap();
+    assert_eq!(view.automations[0].errors.len(), 1);
+}
+
 /// A writer into a shared buffer, for a captured log.
 #[derive(Clone, Default)]
 struct LogBuffer(Arc<Mutex<Vec<u8>>>);

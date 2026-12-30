@@ -17,12 +17,12 @@
 
 use ratatui::layout::Rect;
 use ratatui::text::Line;
-use ratatui::widgets::{Paragraph, Wrap};
+use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 
 use narsor_protocol::controller::{ObserverRunErrorView, QueueEntryView};
 
-use super::super::scroll::{one_line, sanitize, wrapped_rows};
+use super::super::scroll::{one_line, sanitize};
 use super::super::style::{Role, Styles};
 use super::detail::{error_text, QueueDetail};
 
@@ -98,6 +98,30 @@ fn error_lines(detail: &QueueDetail, styles: &Styles) -> Vec<Line<'static>> {
     lines
 }
 
+/// Breaks `line` into rows of at most `width` characters, at the last
+/// space that fits so words stay whole, and inside a word only when the
+/// word alone is wider than a row.
+fn word_rows(line: &str, width: usize) -> Vec<String> {
+    let chars: Vec<char> = line.chars().collect();
+    let mut rest = chars.as_slice();
+    let mut rows = Vec::new();
+    while rest.len() > width {
+        match rest[..=width].iter().rposition(|&c| c == ' ') {
+            // A break inside the indentation would leave a blank row.
+            Some(space) if rest[..space].iter().any(|&c| c != ' ') => {
+                rows.push(rest[..space].iter().collect());
+                rest = &rest[space + 1..];
+            }
+            _ => {
+                rows.push(rest[..width].iter().collect());
+                rest = &rest[width..];
+            }
+        }
+    }
+    rows.push(rest.iter().collect());
+    rows
+}
+
 /// Draws the errors level of `detail` into `area`, scrolled as it says.
 pub fn render(
     frame: &mut Frame,
@@ -117,12 +141,19 @@ pub fn render(
     let block = styles.padded(styles.panel(title, focused));
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    let lines = error_lines(detail, styles);
-    let rows = wrapped_rows(
-        lines.iter().map(|line| line.to_string()),
-        usize::from(inner.width),
-    );
-    let most = rows.saturating_sub(usize::from(inner.height));
+    // Wrapped here, one row per `Line`, so the scroll limit counts exactly
+    // the rows that are drawn.
+    let width = usize::from(inner.width).max(1);
+    let rows: Vec<Line<'static>> = error_lines(detail, styles)
+        .into_iter()
+        .flat_map(|line| {
+            let style = line.style;
+            word_rows(&line.to_string(), width)
+                .into_iter()
+                .map(move |row| Line::styled(row, style))
+        })
+        .collect();
+    let most = rows.len().saturating_sub(usize::from(inner.height));
     let scroll = match detail.errors_level_mut() {
         Some(level) => {
             level.scroll = level.scroll.min(most);
@@ -131,9 +162,7 @@ pub fn render(
         None => 0,
     };
     frame.render_widget(
-        Paragraph::new(lines)
-            .wrap(Wrap { trim: false })
-            .scroll((u16::try_from(scroll).unwrap_or(u16::MAX), 0)),
+        Paragraph::new(rows).scroll((u16::try_from(scroll).unwrap_or(u16::MAX), 0)),
         inner,
     );
 }

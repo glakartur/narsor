@@ -315,22 +315,31 @@ impl ObserverStore {
         Ok(())
     }
 
-    /// The kept execution errors of a pair, newest first.
+    /// The kept execution errors of a pair, newest first. An error file
+    /// that cannot be read (corrupt, or of a newer version) is logged and
+    /// skipped, as in [`Self::list_readable`] (D7): it is not shown, is not
+    /// the newest of any level, and no clear or tidy deletes it, so one bad
+    /// file never stops the runs of its pair.
     pub fn list_failures(&self, key: &AutomationKey) -> Result<Vec<RunFailure>> {
         let mut failures = Vec::new();
         for sequence in self.failure_sequences(key)?.into_iter().rev() {
             let path = self
                 .paths
                 .automation_error_file(&key.queue, &key.automation, sequence);
-            match read_json::<RunFailure>(&path) {
-                Ok(failure) => {
+            let read = read_json::<RunFailure>(&path)
+                .map_err(ObserverError::from)
+                .and_then(|failure| {
                     check_version(&path, failure.record_version, RUN_FAILURE_VERSION)?;
-                    failures.push(failure);
-                }
+                    Ok(failure)
+                });
+            match read {
+                Ok(failure) => failures.push(failure),
                 // Deleted by a newer error between the listing and the read.
-                Err(PersistenceError::Io { source, .. })
+                Err(ObserverError::Persistence(PersistenceError::Io { source, .. }))
                     if source.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error.into()),
+                Err(error) => {
+                    tracing::warn!(pair = %key, sequence, %error, "automations: skipping an unreadable run error");
+                }
             }
         }
         Ok(failures)
