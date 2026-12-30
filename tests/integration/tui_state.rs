@@ -675,8 +675,9 @@ mod foundations {
             let axis = Stack::layered(Context::Axis, Context::Details);
             let history_axis = Stack::layered(Context::HistoryAxis, Context::HistoryDetails);
             let reading = Stack::layered(Context::Reading, Context::Details);
-            let jumping: [Stack; 6] = [
+            let jumping: [Stack; 7] = [
                 Context::List.into(),
+                Context::QueueErrors.into(),
                 Context::History.into(),
                 axis,
                 history_axis,

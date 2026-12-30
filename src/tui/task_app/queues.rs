@@ -10,7 +10,9 @@
 //!   marker while the read of a queue runs, and an answer that comes after
 //!   the view was left changes nothing.
 //! * The open view is read again with the task list
-//!   ([`TaskApp::start_refresh`]); `Esc` goes back from every level.
+//!   ([`TaskApp::start_refresh`]); `Esc` goes back from every level. The
+//!   errors level of an automation (`Enter` in a queue) needs no read of
+//!   its own: it shows what the queue's read holds.
 //! * Left for another view, it waits in its slot as it was; shown again, it
 //!   is read again and keeps the highlighted queue.
 
@@ -98,10 +100,14 @@ impl TaskApp {
     /// The context whose keys apply while the view is open.
     pub(super) fn queues_context(&self) -> Option<Context> {
         let queues = self.queues()?;
-        Some(if queues.detail().is_some() || queues.opening().is_some() {
+        Some(if queues.opening().is_some() {
             Context::QueueDetail
         } else {
-            Context::Queues
+            match queues.detail() {
+                Some(detail) if detail.errors_level().is_some() => Context::QueueErrors,
+                Some(_) => Context::QueueDetail,
+                None => Context::Queues,
+            }
         })
     }
 
@@ -110,7 +116,13 @@ impl TaskApp {
         let Some(queues) = self.queues() else {
             return Request::None;
         };
-        if queues.detail().is_some() || queues.opening().is_some() {
+        if queues.opening().is_none()
+            && queues
+                .detail()
+                .is_some_and(|detail| detail.errors_level().is_some())
+        {
+            self.on_queue_errors_key(key)
+        } else if queues.detail().is_some() || queues.opening().is_some() {
             self.on_queue_detail_key(key)
         } else {
             self.on_queue_list_key(key)
@@ -158,6 +170,11 @@ impl TaskApp {
                     queues.close_queue();
                 }
             }
+            Action::Open => {
+                if let Some(detail) = self.queues_mut().and_then(Queues::detail_mut) {
+                    detail.open_errors();
+                }
+            }
             Action::Down | Action::Up | Action::Pick => {
                 if let Some(detail) = self.queues_mut().and_then(Queues::detail_mut) {
                     detail.automations_mut().on_key(key);
@@ -172,6 +189,48 @@ impl TaskApp {
                 if let Some(detail) = self.queues_mut().and_then(Queues::detail_mut) {
                     detail.scroll_entries(delta);
                 }
+            }
+            _ => {}
+        }
+        Request::None
+    }
+
+    /// A key on the errors level of an automation: it scrolls, `Esc` goes
+    /// back to the queue on the same automation. The scroll is clamped when
+    /// the level is drawn.
+    fn on_queue_errors_key(&mut self, key: KeyEvent) -> Request {
+        let Some(action) = keymap::lookup(Context::QueueErrors, &key) else {
+            return Request::None;
+        };
+        match action {
+            Action::Help => self.help_open = true,
+            Action::Quit => self.on_quit(),
+            Action::Back => {
+                if let Some(detail) = self.queues_mut().and_then(Queues::detail_mut) {
+                    detail.close_errors();
+                }
+            }
+            Action::Down
+            | Action::Up
+            | Action::PageDown
+            | Action::PageUp
+            | Action::Top
+            | Action::Bottom => {
+                let Some(level) = self
+                    .queues_mut()
+                    .and_then(Queues::detail_mut)
+                    .and_then(|detail| detail.errors_level_mut())
+                else {
+                    return Request::None;
+                };
+                level.scroll = match action {
+                    Action::Down => level.scroll.saturating_add(1),
+                    Action::Up => level.scroll.saturating_sub(1),
+                    Action::PageDown => level.scroll.saturating_add_signed(PAGE),
+                    Action::PageUp => level.scroll.saturating_add_signed(-PAGE),
+                    Action::Top => 0,
+                    _ => usize::MAX,
+                };
             }
             _ => {}
         }
