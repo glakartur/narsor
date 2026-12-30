@@ -41,7 +41,8 @@ approval rebuilds each runner and automation image (the owner's and those of
 sets) that is still in `<prefix>/narsor-task-image` and pushes it to the
 repository of its kind. The build reason is `the image is in an old
 repository`. An image that did not change is kept only when it is already in
-the repository of its kind. An automation worker Pod runs the new image after
+the repository of its kind. A runtime without installed components runs its
+base image as it is and is not rebuilt. An automation worker Pod runs the new image after
 that approval. Delete the
 old repository `<prefix>/narsor-task-image` only when no task uses its
 images: refresh the environment of each task

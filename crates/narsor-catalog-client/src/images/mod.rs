@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use narsor_docker::task_image::{
-    definition_hash, published_record, record_secrets, script_hash, BuiltTaskImage,
+    definition_hash, is_ready_image, published_record, record_secrets, script_hash, BuiltTaskImage,
 };
 use narsor_model::domain::runtime_catalog::RuntimeDefinition;
 use narsor_protocol::controller::{
@@ -158,11 +158,6 @@ pub(crate) fn need(
             "the controller of the instance cannot run the present image",
         ));
     }
-    if let TaskImageReference::Registry { reference } = &record.image {
-        if reference_repository(reference) != repository_name(definition.key.kind()) {
-            return Some(ImageNeed::Build("the image is in an old repository"));
-        }
-    }
     if record.user != user {
         return Some(ImageNeed::Build("the tasks run as another user now"));
     }
@@ -171,7 +166,7 @@ pub(crate) fn need(
         return Some(ImageNeed::Build("the base image changed"));
     }
     if record.definition_hash == definition_hash(image) {
-        return Some(ImageNeed::Keep(Box::new(record.clone())));
+        return Some(keep(definition, record.clone()));
     }
     let without_scripts = script_hash(&without_scripts());
     let built = record
@@ -201,7 +196,21 @@ pub(crate) fn need(
             versions,
         },
     );
-    Some(ImageNeed::Keep(Box::new(record)))
+    Some(keep(definition, record))
+}
+
+/// Keeps `record`, unless its image was pushed to a repository that is not
+/// the one of the runtime's kind (an image approved before each kind had its
+/// own repository). A ready image is its base and is in no Narsor repository.
+fn keep(definition: &RuntimeDefinition, record: TaskImageRecord) -> ImageNeed {
+    if let TaskImageReference::Registry { reference } = &record.image {
+        if !is_ready_image(&definition.image)
+            && reference_repository(reference) != repository_name(definition.key.kind())
+        {
+            return ImageNeed::Build("the image is in an old repository");
+        }
+    }
+    ImageNeed::Keep(Box::new(record))
 }
 
 fn without_scripts() -> narsor_model::domain::TaskImageComponent {
@@ -249,15 +258,27 @@ mod tests {
         gid: 1000,
     };
 
-    fn definition(key: RuntimeKey) -> RuntimeDefinition {
+    fn base() -> String {
+        format!("debian:trixie-slim@sha256:{}", "d".repeat(64))
+    }
+
+    /// A runtime that installs a component, or a ready one that runs its
+    /// base as it is.
+    fn definition(key: RuntimeKey, installs: bool) -> RuntimeDefinition {
+        let components = installs
+            .then(|| narsor_model::domain::TaskImageComponent {
+                name: "git".into(),
+                install: Some("apt-get install -y git".into()),
+                version: None,
+                secrets: Vec::new(),
+            })
+            .into_iter()
+            .collect();
         RuntimeDefinition {
             key,
             image: narsor_model::domain::TaskImage {
-                base: narsor_model::domain::ImageSpec::pinned(format!(
-                    "debian:trixie-slim@sha256:{}",
-                    "d".repeat(64)
-                )),
-                components: Vec::new(),
+                base: narsor_model::domain::ImageSpec::pinned(base()),
+                components,
                 secrets: Vec::new(),
             },
             start: Vec::new(),
@@ -298,6 +319,7 @@ mod tests {
             (
                 "set automation in the old task repository",
                 set_automation.clone(),
+                true,
                 registry("narsor-task-image"),
                 &kubernetes,
                 false,
@@ -305,6 +327,7 @@ mod tests {
             (
                 "owner runner in the old task repository",
                 RuntimeKey::owner(RuntimeKind::Runner),
+                true,
                 registry("narsor-task-image"),
                 &kubernetes,
                 false,
@@ -312,6 +335,7 @@ mod tests {
             (
                 "automation in the runner repository",
                 RuntimeKey::owner(RuntimeKind::Automation),
+                true,
                 registry("narsor-runner-image"),
                 &kubernetes,
                 false,
@@ -319,6 +343,7 @@ mod tests {
             (
                 "set automation in its repository",
                 set_automation.clone(),
+                true,
                 registry("narsor-automation-image:automation-x"),
                 &kubernetes,
                 true,
@@ -326,14 +351,30 @@ mod tests {
             (
                 "runner in its repository",
                 RuntimeKey::owner(RuntimeKind::Runner),
+                true,
                 registry("narsor-runner-image"),
                 &kubernetes,
                 true,
             ),
-            ("a local image", set_automation, local, &docker, true),
+            (
+                "a local image",
+                set_automation.clone(),
+                true,
+                local,
+                &docker,
+                true,
+            ),
+            (
+                "a ready image is its base, in no Narsor repository",
+                set_automation,
+                false,
+                TaskImageReference::Registry { reference: base() },
+                &kubernetes,
+                true,
+            ),
         ];
-        for (case, key, image, target, kept) in cases {
-            let definition = definition(key);
+        for (case, key, installs, image, target, kept) in cases {
+            let definition = definition(key, installs);
             let record = approved(&definition, image);
             let need = need(&definition, Some(&record), target);
             assert_eq!(
