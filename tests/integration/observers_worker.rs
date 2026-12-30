@@ -1733,3 +1733,76 @@ async fn wait_for_pid(path: &Path) -> i32 {
     }
     panic!("the script did not start");
 }
+
+/// A `tracing` writer that keeps what the worker logs.
+#[derive(Clone, Default)]
+struct LogBuffer(Arc<Mutex<Vec<u8>>>);
+
+impl io::Write for LogBuffer {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl LogBuffer {
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+    }
+}
+
+/// What the worker logs while it handles one run of a script that exits
+/// with `code` and prints `stderr`.
+async fn log_of_run(code: i32, stderr: &str) -> (String, String) {
+    let fx = Fixture::new();
+    let secrets = fx.secrets_dir(&[("jira-token", SENTINEL)]);
+    fx.observer("true\n", &[("jira-token", "JIRA_TOKEN")]);
+    let mut options = fx.options();
+    options.secrets_dir = Some(secrets);
+    let worker = Worker::new(fx.api(), FakeRunner::exiting(code, "", stderr), options);
+    let buffer = LogBuffer::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer({
+            let buffer = buffer.clone();
+            move || buffer.clone()
+        })
+        .with_ansi(false)
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let handled = worker.run_once().await.unwrap().expect("a run was due");
+    (handled.run_id.to_string(), buffer.text())
+}
+
+#[tokio::test]
+async fn a_failed_script_writes_one_bounded_masked_warning_with_its_exit_code() {
+    let stderr = format!(
+        "first {SENTINEL}\nsecond\nthird\nfourth-line\nfifth-line\n{}",
+        "x".repeat(2000)
+    );
+
+    let (run_id, log) = log_of_run(3, &stderr).await;
+
+    let warnings: Vec<&str> = log
+        .lines()
+        .filter(|line| line.contains("WARN") && line.contains("script"))
+        .collect();
+    assert_eq!(warnings.len(), 1, "{log}");
+    let line = warnings[0];
+    assert!(line.contains(&run_id), "{line}");
+    assert!(line.contains("exit code 3"), "{line}");
+    assert!(line.contains("second"), "{line}");
+    assert!(!line.contains("fourth-line"), "{line}");
+    assert!(!line.contains(SENTINEL), "{line}");
+    assert!(line.contains(MASK), "{line}");
+    assert!(line.len() < 700, "{} characters", line.len());
+}
+
+#[tokio::test]
+async fn a_successful_script_writes_no_failure_warning() {
+    let (_, log) = log_of_run(0, "noise\n").await;
+
+    assert!(!log.contains("WARN"), "{log}");
+}

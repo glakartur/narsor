@@ -644,7 +644,16 @@ impl<A: WorkerApi, R: ScriptRunner> Worker<A, R> {
         let exit = self.runner.run(spec).await;
         drop(run_dir);
         match exit {
-            Ok(exit) => report_of(exit, &masker),
+            Ok(exit) => {
+                let report = report_of(exit, &masker);
+                if let Some(failure) = failure_summary(&report) {
+                    tracing::warn!(
+                        run_id = %run.run_id,
+                        "observer worker: the script failed ({failure})"
+                    );
+                }
+                report
+            }
             Err(error) => worker_error(&masker, &format!("cannot start the script: {error}")),
         }
     }
@@ -826,6 +835,33 @@ fn report_of(exit: ScriptExit, masker: &Masker) -> ObserverRunReport {
         stdout,
         stderr,
     }
+}
+
+/// The most of a failed script's stderr that the worker's log line shows.
+const LOG_STDERR_LINES: usize = 3;
+const LOG_STDERR_BYTES: usize = 500;
+
+/// For a script that failed, what the log line says: the outcome and the
+/// first lines of its stderr, already masked in `report`, cut short. `None`
+/// for a script that exited with 0.
+fn failure_summary(report: &ObserverRunReport) -> Option<String> {
+    let outcome = match &report.outcome {
+        ObserverRunOutcome::Exited { exit_code: 0 } => return None,
+        ObserverRunOutcome::Exited { exit_code } => format!("exit code {exit_code}"),
+        ObserverRunOutcome::OutputTooLarge { exit_code } => {
+            format!("output too large, exit code {exit_code}")
+        }
+        ObserverRunOutcome::TimedOut => "timed out".to_string(),
+        ObserverRunOutcome::WorkerError { .. } | ObserverRunOutcome::Unrecognized => return None,
+    };
+    let lines: Vec<&str> = report.stderr.lines().take(LOG_STDERR_LINES).collect();
+    let stderr = lines.join(" | ");
+    let stderr = cut(&stderr, LOG_STDERR_BYTES);
+    Some(if stderr.is_empty() {
+        outcome
+    } else {
+        format!("{outcome}, stderr: {stderr}")
+    })
 }
 
 /// `text` cut to at most `max` bytes, on a character boundary.
