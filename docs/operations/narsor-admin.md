@@ -1,6 +1,6 @@
 # `narsor-admin` reference
 
-`narsor-admin` is the Narsor administrator's tool for a multi-user
+`narsor-admin` is the platform administrator's tool for a multi-user
 Kubernetes platform. It adds a user's instance with one command that ends
 with a URL and a claim code (or, with `--owner`, a URL and the owner
 value), checks the instance namespace against the
@@ -479,6 +479,6 @@ restart is needed (the kubelet updates the mounted file within a minute).
   [Cluster contract](cluster-contract.md)), or accept a hardening outcome
   with `--accept <outcome>`, then rerun `add`. For an unverified outcome,
   check your rights first (see
-  [The rights the Narsor administrator needs](../install/kubernetes.md#4-the-rights-of-the-narsor-administrator)).
+  [The rights the platform administrator needs](../install/kubernetes.md#4-the-rights-of-the-platform-administrator)).
 - **`narsor-admin` refuses `admin.yaml` because of `network_policies_enforced`.**
   The setting was removed; delete it.

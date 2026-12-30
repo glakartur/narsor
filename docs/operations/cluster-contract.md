@@ -111,7 +111,9 @@ the controller and the largest task together; otherwise tasks fail at
 start with a quota error. The largest task is `max_task_resources` of the
 controller's `backend.yaml`, else its `default_task_resources`
 (`backend.maxResources` and `backend.defaultResources` of the instance
-chart); a task requests and is limited to its size, never above that.
+chart). A task is limited to its size, never above that. Its request is
+the request of `default_task_resources` capped at that size, else the size
+(see [Pod resources](instance-chart.md#pod-resources)).
 
 `doctor` adds the requests and the limits of the `narsor-server` and
 `narsor-controller` Deployments to the largest task. The demand of a Pod is,
@@ -121,7 +123,10 @@ container. `doctor` compares the sums with every ResourceQuota's `cpu`,
 `limits.memory`. A LimitRange whose `max` for a
 `Container` or a `Pod` is below the largest task is not delivered too.
 Other quota keys, the scopes of a quota, and what other Pods in the
-namespace already use, are not checked.
+namespace already use, are not checked. `doctor` does not count the
+automation workers, the readers or more than one task. For the minimum
+quota of `N` parallel tasks, see
+[The Pods of an instance](instance-chart.md#the-pods-of-an-instance).
 
 #### A quota without a LimitRange
 
@@ -269,7 +274,7 @@ whose `podSelector` selects task Pods by their labels
 A NetworkPolicy without `Egress` in its `policyTypes` limits only
 ingress. Whether the
 network plugin enforces it cannot be seen from the namespace: confirm that
-with the cluster administrators, or test it as
+with the platform administrator, or test it as
 [Install on Kubernetes](../install/kubernetes.md#do-networkpolicies-work) shows.
 
 ## Optional: separate instance and task namespaces
@@ -282,7 +287,7 @@ listeners). Narsor does not require it.
 ## The rights `doctor` needs
 
 `doctor` runs with the installer's own rights (see
-[The rights of the Narsor administrator](../install/kubernetes.md#4-the-rights-of-the-narsor-administrator)):
+[The rights of the platform administrator](../install/kubernetes.md#4-the-rights-of-the-platform-administrator)):
 
 - `get` on StorageClasses, for `task-storage-deletes`;
 - `impersonate` on the namespace's `narsor-controller` service account,
@@ -341,7 +346,7 @@ Two limits of this check:
 
 ## Example: ValidatingAdmissionPolicies
 
-A cluster administrator installs these policies once per cluster
+A platform administrator installs these policies once per cluster
 (Kubernetes 1.30+). They take no parameters. Replace `narsor-delete` with
 your task StorageClass. The bindings select the namespaces labelled
 `narsor.dev/policy: enforce`; the [vanilla site profile](../../deploy/site-profiles/vanilla/admin.yaml)
