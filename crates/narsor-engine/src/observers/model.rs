@@ -401,8 +401,9 @@ pub enum RunStatus {
 ///
 /// Written only for a run that did not succeed (a failure, an invalid
 /// output, a time-out, a worker error) or was lost. A successful run leaves
-/// no file. The store keeps the newest [`super::store::KEPT_RUN_FAILURES`]
-/// of each pair, and only the newest of each queue entry (R23).
+/// no file. The store keeps one error per level: the newest of the pair's
+/// runs with no queue entry, and the newest of each queue entry still on
+/// the pair's queue; a successful run of the level clears it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunFailure {
     /// Schema version, [`RUN_FAILURE_VERSION`].

@@ -7,7 +7,9 @@
 //!     state.lock          per-pair mutation lock
 //!     errors/{seq:08}.json
 //!                         RunFailure of a failed or lost run (atomic replace;
-//!                         the newest 20 kept, the newest one per queue entry)
+//!                         one per level: the newest of the pair's runs with
+//!                         no entry, and the newest of each queue entry still
+//!                         on the pair's queue)
 //! {state}/observer-queues/entries.lock
 //!                         additions and removals of queue entries
 //! {state}/observer-queues/entries/{entry}.json
@@ -40,8 +42,8 @@
 //! `state.json`, which no listing reports and the next save reuses.
 //!
 //! A run in progress lives in the record only (`active_run`). A run leaves
-//! a file only when it fails or is lost; a successful run changes the
-//! record and nothing else.
+//! a file only when it fails or is lost. An error is state, not history: a
+//! successful run of the same level clears it ([`ObserverStore::clear_failures`]).
 
 use super::model::{
     AutomationRecord, QueueEntry, RunFailure, AUTOMATION_RECORD_VERSION, QUEUE_ENTRY_VERSION,
@@ -59,12 +61,9 @@ use crate::persistence::paths::{
 use crate::persistence::PersistenceError;
 use chrono::{DateTime, Utc};
 use narsor_protocol::controller::OwnerRef;
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-
-/// How many execution errors of a pair the store keeps: writing one more
-/// deletes the oldest.
-pub const KEPT_RUN_FAILURES: usize = 20;
 
 /// Proof that the caller holds one pair's lock. Released when dropped.
 #[derive(Debug)]
@@ -250,29 +249,68 @@ impl ObserverStore {
 
     // -- run failures -------------------------------------------------------
 
-    /// Writes the execution error of a failed or lost run, then deletes the
-    /// older errors of the same queue entry (a new error replaces the old
-    /// one, R23) and the oldest errors beyond [`KEPT_RUN_FAILURES`].
-    /// Writing the same run's error again replaces it.
+    /// Writes the execution error of a failed or lost run, which replaces
+    /// the error of its level: the pair's runs with no queue entry, or one
+    /// queue entry ([`Self::tidy_failures`]). Writing the same run's error
+    /// again replaces it.
     pub fn record_failure(&self, lock: &AutomationLock, failure: &RunFailure) -> Result<()> {
         lock.require(&failure.key)?;
         let key = &failure.key;
-        let file = |sequence| {
-            self.paths
-                .automation_error_file(&key.queue, &key.automation, sequence)
-        };
-        write_json_atomic(&file(failure.sequence), failure)?;
-        if failure.entry_id.is_some() {
-            for older in self.list_failures(key)? {
-                if older.sequence != failure.sequence && older.entry_id == failure.entry_id {
-                    remove_file_if_exists(&file(older.sequence))?;
-                }
+        write_json_atomic(
+            &self
+                .paths
+                .automation_error_file(&key.queue, &key.automation, failure.sequence),
+            failure,
+        )?;
+        self.tidy_failures(key)
+    }
+
+    /// Deletes the error of one level of the pair `key`: its runs with no
+    /// queue entry (`entry_id` is `None`), or the queue entry `entry_id`.
+    /// A successful run of that level, or the entry leaving its queue,
+    /// calls it. Tidies the pair's other errors too.
+    pub fn clear_failures(
+        &self,
+        lock: &AutomationLock,
+        key: &AutomationKey,
+        entry_id: Option<&str>,
+    ) -> Result<()> {
+        lock.require(key)?;
+        for failure in self.list_failures(key)? {
+            if failure.entry_id.as_deref() == entry_id {
+                remove_file_if_exists(&self.paths.automation_error_file(
+                    &key.queue,
+                    &key.automation,
+                    failure.sequence,
+                ))?;
             }
         }
-        let sequences = self.failure_sequences(key)?;
-        let surplus = sequences.len().saturating_sub(KEPT_RUN_FAILURES);
-        for sequence in &sequences[..surplus] {
-            remove_file_if_exists(&file(*sequence))?;
+        self.tidy_failures(key)
+    }
+
+    /// Keeps the newest error of each level of `key` and deletes the rest,
+    /// with the errors of queue entries that are no longer on the pair's
+    /// queue (the entry file is gone, or names another queue). An entry
+    /// file that cannot be read counts as present. This also shrinks a
+    /// directory from a build that kept more errors per pair.
+    fn tidy_failures(&self, key: &AutomationKey) -> Result<()> {
+        let mut levels = HashSet::new();
+        for failure in self.list_failures(key)? {
+            let newest_of_level = levels.insert(failure.entry_id.clone());
+            let on_queue = || match &failure.entry_id {
+                None => true,
+                Some(entry_id) => match self.queue_entry(entry_id) {
+                    Ok(entry) => entry.is_some_and(|entry| entry.queue == key.queue),
+                    Err(_) => true,
+                },
+            };
+            if !newest_of_level || !on_queue() {
+                remove_file_if_exists(&self.paths.automation_error_file(
+                    &key.queue,
+                    &key.automation,
+                    failure.sequence,
+                ))?;
+            }
         }
         Ok(())
     }
