@@ -634,10 +634,13 @@ impl ExecutionBackend for LocalBackend {
             .await
     }
 
-    /// The runner's process group (`kill -KILL`) while it is still the
-    /// workload's, or the container (`docker rm -f`) its record names, each
-    /// with the workload directory the archive also removes (`rm -rf`); else
-    /// that directory alone. The storage directory (`rm -rf`).
+    /// The runner's process group (`kill -s KILL`, a form `sh` and `bash`
+    /// both accept) while it is still the workload's, or the container
+    /// (`docker rm -f`) its record names, each followed by the workload
+    /// directory the archive also removes (`rm -rf`); else that directory
+    /// alone. The directory goes only after the kill or `docker rm -f`
+    /// succeeds (`&&`): it holds the record the controller needs to finish
+    /// the removal itself. The storage directory (`rm -rf`).
     fn remaining(&self, task: &TaskResources, part: ResourcePart) -> RemainingResource {
         let directory = |dir: PathBuf| {
             let dir = dir.display().to_string();
@@ -664,14 +667,14 @@ impl ExecutionBackend for LocalBackend {
                         {
                             (
                                 format!("{runner} process group {pid} and {dir_name}"),
-                                format!("kill -KILL -- -{pid}; {dir_removal}"),
+                                format!("kill -s KILL -- -{pid} && {dir_removal}"),
                             )
                         }
                         WorkloadKind::Process { .. } => (dir_name, dir_removal),
                         WorkloadKind::Container { container } => (
                             format!("container {} and {dir_name}", container.name),
                             format!(
-                                "docker rm -f {}; {dir_removal}",
+                                "docker rm -f {} && {dir_removal}",
                                 super::shell_quoted(&container.name)
                             ),
                         ),
@@ -795,6 +798,27 @@ mod tests {
             serde_json::json!({"name": "narsor-uid-1", "control_plane": "http://cp"}),
         )
         .unwrap();
+        // A child in its own group with the workload's mark stands in for
+        // what a dead runner left; it is killed and reaped when the test ends.
+        struct Reaped(std::process::Child);
+        impl Drop for Reaped {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let member = Reaped({
+            use std::os::unix::process::CommandExt;
+            std::process::Command::new("sleep")
+                .arg("60")
+                .process_group(0)
+                .env(super::super::workload::WORKLOAD_MARK_ENV, "uid-1")
+                .spawn()
+                .expect("a group member")
+        });
+        let leader = member.0.id();
+        let leader_ticks =
+            super::super::process::process_start_ticks(leader).expect("a start time");
         let cases = [
             (
                 "a live runner: its group and its directory",
@@ -803,7 +827,16 @@ mod tests {
                     start_ticks: Some(ticks),
                 },
                 format!("runner process group {pid} and directory {workload}"),
-                format!("kill -KILL -- -{pid}; rm -rf '{workload}'"),
+                format!("kill -s KILL -- -{pid} && rm -rf '{workload}'"),
+            ),
+            (
+                "a dead runner with a marked member left: its group and its directory",
+                WorkloadKind::Process {
+                    pid: leader,
+                    start_ticks: Some(leader_ticks + 1),
+                },
+                format!("runner process group {leader} and directory {workload}"),
+                format!("kill -s KILL -- -{leader} && rm -rf '{workload}'"),
             ),
             (
                 "a reused pid: never signalled, only the directory",
@@ -818,7 +851,7 @@ mod tests {
                 "a container and its directory",
                 WorkloadKind::Container { container },
                 format!("container narsor-uid-1 and directory {workload}"),
-                format!("docker rm -f 'narsor-uid-1'; rm -rf '{workload}'"),
+                format!("docker rm -f 'narsor-uid-1' && rm -rf '{workload}'"),
             ),
         ];
         for (case, kind, name, command) in cases {
