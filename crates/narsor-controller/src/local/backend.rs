@@ -640,7 +640,8 @@ impl ExecutionBackend for LocalBackend {
     /// directory the archive also removes (`rm -rf`); else that directory
     /// alone. The directory goes only after the kill or `docker rm -f`
     /// succeeds (`&&`): it holds the record the controller needs to finish
-    /// the removal itself. The storage directory (`rm -rf`).
+    /// the removal itself. The storage part is the storage directory alone
+    /// (`rm -rf`).
     fn remaining(&self, task: &TaskResources, part: ResourcePart) -> RemainingResource {
         let directory = |dir: PathBuf| {
             let dir = dir.display().to_string();
