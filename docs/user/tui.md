@@ -129,8 +129,11 @@ and conductor proposals.
 - For an agent question with options, choose an option and, if you want, add
   a note. To write freely, use *Chat*.
 
-**Write to the agent** is the first choice of each panel. The server decides
-what it does, and the description next to it tells you:
+**Write to the agent** is the first choice of the answer panel. A failed
+provisioning is different: no agent runs yet, so its panel shows only the
+actions the server offers (see
+[Failed provisioning](tasks.md#failed-provisioning)). The server decides what
+your message does, and the description next to it tells you:
 
 | The task | Your message |
 |---|---|
@@ -153,10 +156,10 @@ confirmation (`y` / `n`).
 | *Release slot* | Stops a task that waits for you now, to free its slot. | `task pause` |
 | *Choose exit* | Ends the current step with a declared exit of the workflow. | `task transition` |
 | *Change step* | Moves a stopped task to any step. For an agent step, you can add a comment for the agent. | `task select-step` |
-| *Start again* | Starts again a script step, an interrupted task, a failed provisioning, or a `human` gate that waits or is stopped. | `task start` (an interrupted task, a failed provisioning) or `task restart-step` (a script step, a gate) |
+| *Start again* | Starts again a script step, an interrupted task, a failed provisioning (it also assembles the environment again; see [Failed provisioning](tasks.md#failed-provisioning)), or a `human` gate that waits or is stopped. | `task start` (an interrupted task, a failed provisioning) or `task restart-step` (a script step, a gate) |
 | *Refresh environment* | Reads the approved image, its secrets and the profile again for the next start. | `task refresh-env` |
 | *Clone* | Opens the new-task form filled from this task. | — |
-| *Archive* `!` | Deletes the workload and storage. The task goes to *History*. Only for a task in a terminal state. A stuck task is archived with `task archive --force`; *History* shows ` (forced)` in its outcome. | `task archive` |
+| *Archive* `!` | Deletes the workload and storage. The task goes to *History*. Only for a task in a terminal state, or one that never started (no execution). A stuck task is archived with `task archive --force`; *History* shows ` (forced)` in its outcome. | `task archive` |
 | *Open the link* | Opens a pull request in the browser (also `o`). | — |
 
 A stopped task does not keep a slot and does not resume by itself. Continue it

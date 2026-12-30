@@ -121,6 +121,7 @@ impl Fixture {
                     storage_present: !remaining.is_empty(),
                     runner_status: None,
                     detail: detail.map(str::to_string),
+                    cause: None,
                     remaining,
                 },
                 observed_at: Utc::now(),

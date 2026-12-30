@@ -28,7 +28,9 @@
 //! which a Pod that never started — an image that will not pull, a launch
 //! Secret that never arrived — counts as terminated), `Running` is
 //! `Running`, `Succeeded`/`Failed` are `Exited` with the runner container's
-//! exit code. `Unknown` (the node stopped reporting) is an observation
+//! exit code. While a Pod is `Pending`, an image it cannot pull or a
+//! `PodScheduled=False` condition is its start problem ([`start_problem`]),
+//! kept after the timeout so the loss names it. `Unknown` (the node stopped reporting) is an observation
 //! failure: the controller then reports the task Unknown rather than
 //! guessing it dead while a partitioned node may still run it.
 //!
@@ -108,8 +110,9 @@ use self::objects::{PersistentVolumeClaim, Pod};
 use crate::ssh_host_keys::SshHostKeys;
 use narsor_controller_runtime::backend::{
     ArchiveProgress, BackendError, BackendResult, ExecutionBackend, PreLaunch, Provisioned,
-    ReaderStart, Removal, StorageState, TaskObservation, TaskResources, WakeListener, WakeSignal,
-    WorkerInstance, WorkerLaunch, WorkerSpec, WorkloadLaunch, WorkloadPhase, WorkloadState,
+    ProvisioningFailureCause, ReaderStart, Removal, StartProblem, StorageState, TaskObservation,
+    TaskResources, WakeListener, WakeSignal, WorkerInstance, WorkerLaunch, WorkerSpec,
+    WorkloadLaunch, WorkloadPhase, WorkloadState,
 };
 use narsor_controller_runtime::component_start::ComponentCopy;
 use narsor_model::domain::TaskId;
@@ -280,6 +283,7 @@ impl KubernetesBackend {
             incarnation,
             launch_generation,
             phase,
+            problem: start_problem(pod),
         })
     }
 
@@ -746,4 +750,43 @@ pub fn launched_under_epoch(pod: &Value) -> Option<u64> {
     ))
     .and_then(Value::as_str)
     .and_then(|value| value.parse().ok())
+}
+
+/// Why the Pending Pod `pod` does not start, when Kubernetes says it in a
+/// way the owner can act on: an image it cannot pull, or no node for it
+/// (#308). Kept after the start timeout, so the loss names it.
+pub fn start_problem(pod: &Pod) -> Option<StartProblem> {
+    let status = &pod.status;
+    if !matches!(status.phase.as_deref(), None | Some("Pending")) {
+        return None;
+    }
+    let said = |reason: Option<&str>, message: Option<&str>| {
+        let message = crate::automation_worker::last_line(message);
+        match (reason, message) {
+            (Some(reason), Some(message)) => format!("{reason}: {message}"),
+            (Some(said), None) | (None, Some(said)) => said.to_string(),
+            (None, None) => "no reason given".to_string(),
+        }
+    };
+    if let Some(waiting) = status.waiting().filter(|waiting| {
+        matches!(
+            waiting.reason.as_deref(),
+            Some("ErrImagePull" | "ImagePullBackOff" | "InvalidImageName" | "ErrImageNeverPull")
+        )
+    }) {
+        return Some(StartProblem {
+            cause: ProvisioningFailureCause::ImageUnavailable,
+            message: said(waiting.reason.as_deref(), waiting.message.as_deref()),
+        });
+    }
+    let unscheduled = status
+        .unscheduled()
+        .filter(|condition| matches!(condition.reason.as_deref(), None | Some("Unschedulable")))?;
+    Some(StartProblem {
+        cause: ProvisioningFailureCause::Unschedulable,
+        message: said(
+            unscheduled.reason.as_deref(),
+            unscheduled.message.as_deref(),
+        ),
+    })
 }

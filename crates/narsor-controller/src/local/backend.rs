@@ -308,12 +308,14 @@ impl LocalBackend {
             }
             None => record,
         };
+        let problem = record.start_problem();
         Ok(phase.map(|phase| WorkloadState {
             uid: record.uid,
             resource_generation: record.resource_generation,
             incarnation: record.incarnation,
             launch_generation: record.launch_generation,
             phase,
+            problem,
         }))
     }
 

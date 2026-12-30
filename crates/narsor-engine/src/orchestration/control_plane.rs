@@ -1174,6 +1174,7 @@ impl ControlPlane {
                             at: now,
                             lease_epoch: report.lease.epoch,
                             reason: report.summary.detail.clone(),
+                            cause: report.summary.cause,
                         });
                     }
                     if next == RunnerState::Interrupted {

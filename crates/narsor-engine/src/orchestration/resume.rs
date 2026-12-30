@@ -7,6 +7,7 @@
 //! | loss                                              | count     | next attempt          |
 //! |---------------------------------------------------|-----------|-----------------------|
 //! | from `PauseRequested`                             | unchanged | none (owner decides)  |
+//! | with a permanent provisioning cause (quota, image, refused) | unchanged | none (exhausted at once) |
 //! | reported under a newer lease epoch than the launch | unchanged | now (at most `limit` in a row, then counted) |
 //! | from `Provisioning`, or ready shorter than the window | +1     | delay of that attempt, or exhausted past the limit |
 //! | ready at least the stability window               | 1         | now                   |
@@ -207,6 +208,20 @@ pub(crate) fn count_loss(record: &mut TaskRecord, policy: &ResumePolicy, now: Da
         });
         return;
     }
+    // The backend refused the workload for a cause another attempt does not
+    // change (a quota, an image, a refused spec): give up at once, so the
+    // owner sees why and decides (#308).
+    if loss
+        .cause
+        .is_some_and(narsor_protocol::controller::ProvisioningFailureCause::is_permanent)
+    {
+        resume.exhausted = Some(ResumeExhaustion {
+            reason: exhaustion_reason(loss.reason.as_deref()),
+            at: now,
+            announced: false,
+        });
+        return;
+    }
     // A runner that stayed up starts the count anew, whatever lost it.
     if started_successfully {
         resume.consecutive_losses = 0;
@@ -265,11 +280,12 @@ pub(crate) fn loss_from_history(record: &TaskRecord, events: &[TaskEvent]) -> Wo
         .windows(2)
         .rev()
         .find(|pair| lost(pair[1].runner_state) && !lost(pair[0].runner_state));
-    let reason = record
+    let lost_report = record
         .observed
         .as_ref()
-        .filter(|observed| matches!(observed.observation, Observation::WorkloadLost { .. }))
-        .and_then(|observed| observed.summary.detail.clone());
+        .filter(|observed| matches!(observed.observation, Observation::WorkloadLost { .. }));
+    let reason = lost_report.and_then(|observed| observed.summary.detail.clone());
+    let cause = lost_report.and_then(|observed| observed.summary.cause);
     match entered {
         Some(pair) => WorkloadLoss {
             from: pair[0].runner_state,
@@ -279,12 +295,14 @@ pub(crate) fn loss_from_history(record: &TaskRecord, events: &[TaskEvent]) -> Wo
                 _ => record.last_report_epoch.unwrap_or(0),
             },
             reason,
+            cause,
         },
         None => WorkloadLoss {
             from: RunnerState::Running,
             at: record.last_event.at,
             lease_epoch: record.last_report_epoch.unwrap_or(0),
             reason,
+            cause,
         },
     }
 }

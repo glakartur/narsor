@@ -163,8 +163,9 @@ interface does not know opens *Tasks*.
   with text that was not sent.
 - **Actions:** what you can do with the task now, as the server offers it
   (pause, resume, select a step, archive …). Irreversible actions say so and
-  ask for confirmation. Archive is offered only when the run reached a
-  terminal state of its workflow; move a stuck task there first. The comment
+  ask for confirmation. Archive is offered when the run reached a terminal
+  state of its workflow or the task never started; move a stuck task to a
+  terminal state first (see [Archive](tasks.md#archive)). The comment
   you type for a selected `agent` or `profile` step goes to the end of the
   prompt of the first agent attempt of that step, under "Operator recovery
   note:", and does not stay for later runs.

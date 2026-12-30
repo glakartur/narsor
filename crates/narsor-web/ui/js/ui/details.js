@@ -4,7 +4,7 @@
 
 import { html } from '../lib.js';
 import {
-  branchText, notice, pullRequest, queueEntryMark, queueText, readiness, secondsBetween, shortAge,
+  branchText, notice, provisioningFailure, pullRequest, queueEntryMark, queueText, readiness, secondsBetween, shortAge,
   shortIdentifier, stateIcon, statusWord, stepIcon, titleOf,
 } from '../model.js';
 import { STORAGE_DELETED, sumUsage, usageLine } from '../text.js';
@@ -99,6 +99,7 @@ function DetailsBody({ store, state, task, now, onBack, onActions, onQueue }) {
   const api = store.api;
   const mark = queueEntryMark(task);
   const note = notice(task);
+  const provisioning = provisioningFailure(task);
   const started = readiness(task) === 'started';
   const timelineRead = useRead(
     (signal) => (started ? api.timeline(task.task_id, signal) : Promise.resolve(null)),
@@ -135,6 +136,9 @@ function DetailsBody({ store, state, task, now, onBack, onActions, onQueue }) {
           </${StatusRow}>
           ${usage && html`<div class="usage-row muted mono">${usage}</div>`}
           ${note && html`<p class=${`notice role-${note.role}`}>${note.text}</p>`}
+          ${provisioning?.explanation && html`<p class="notice role-problem">${provisioning.explanation}</p>`}
+          ${provisioning?.nextStep && html`<p class="notice role-attention">Next step: ${provisioning.nextStep}</p>`}
+          ${provisioning?.detail && html`<p class="notice small-text pre-line">Detail: ${provisioning.detail}</p>`}
           ${timelineRead.error && html`<p class="tab-note role-attention">${timelineRead.error}</p>`}
         </div>
         <div class="tabs" role="tablist" aria-label="Tabs">

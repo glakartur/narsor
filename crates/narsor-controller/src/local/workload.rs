@@ -53,7 +53,8 @@ use serde::{Deserialize, Serialize};
 use super::container::StartRecord;
 use super::paths::{ControllerStatePaths, ControllerWorkPaths};
 use narsor_controller_runtime::backend::{
-    BackendError, BackendResult, RunnerCredential, TaskResources, WorkloadLaunch, WorkloadPhase,
+    BackendError, BackendResult, ProvisioningFailureCause, RunnerCredential, StartProblem,
+    TaskResources, WorkloadLaunch, WorkloadPhase,
 };
 
 /// The environment variable every runner gets, set to its workload's uid:
@@ -100,6 +101,20 @@ pub(super) struct WorkloadRecord {
     pub(super) exited: Option<ExitRecord>,
 }
 
+impl WorkloadRecord {
+    /// Why the workload could not start, when it ended for a known cause:
+    /// the loss carries that cause (#308).
+    pub(super) fn start_problem(&self) -> Option<StartProblem> {
+        let WorkloadKind::Container { container } = &self.kind else {
+            return None;
+        };
+        Some(StartProblem {
+            cause: container.cause?,
+            message: container.problem.clone()?,
+        })
+    }
+}
+
 /// The two kinds of workload. A record without a `container` is a process:
 /// what every record written before the Docker work mode is.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -141,6 +156,10 @@ pub(super) struct ContainerRecord {
     /// Why the workload ended without its runner, when it did.
     #[serde(default)]
     pub(super) problem: Option<String>,
+    /// The cause of `problem`, when it is known (an image that cannot be
+    /// pulled).
+    #[serde(default)]
+    pub(super) cause: Option<ProvisioningFailureCause>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -428,7 +447,8 @@ mod tests {
                     control_plane: "http://127.0.0.1:9".into(),
                     start: StartRecord::default(),
                     image_outdated: false,
-                    problem: None,
+                    problem: Some("the image cannot be pulled".into()),
+                    cause: Some(ProvisioningFailureCause::ImageUnavailable),
                 },
             },
             ..record

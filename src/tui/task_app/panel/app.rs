@@ -340,6 +340,25 @@ impl TaskApp {
     /// Turns a chosen action into a request, unless the connection or the
     /// action's own rules say no.
     fn submit_answer(&mut self, id: &str, submission: &Submission) -> Request {
+        let clone = self
+            .detail
+            .views
+            .get(id)
+            .is_some_and(|view| view.waiting.chooses_clone(submission));
+        if clone {
+            if let Some(task) = self
+                .list
+                .tasks()
+                .iter()
+                .find(|task| task.task_id.as_str() == id)
+            {
+                return Request::OpenClone(crate::tui::task_app::new_task::CloneSource {
+                    task_id: id.to_string(),
+                    title: crate::tui::task_app::list::title_of(task),
+                });
+            }
+            return Request::None;
+        }
         self.submit_with(id, |waiting, task| waiting.prepare(task, submission))
     }
 

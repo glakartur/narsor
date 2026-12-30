@@ -1,6 +1,7 @@
 use crate::api::HumanInputDeliveryDto;
 use chrono::Utc;
 
+use super::ProvisioningFailureCause;
 use super::{usage_window_length, HarnessUsageReport, UsageLimit, UsageStatus};
 use super::{
     AttentionItem, AttentionKind, ConductorReadQuery, ControllerListResponse, ControllerView,
@@ -15,6 +16,7 @@ use super::{
     ValidateWorkflowResponse, WorkflowInputType, WorkflowInputView, WorkflowListResponse,
     WorkflowSource, WorkflowView, WorkspaceRequest,
 };
+use serde_json::json;
 
 #[test]
 fn a_profile_step_is_sent_as_profile_and_an_unknown_kind_falls_back() {
@@ -379,6 +381,7 @@ fn owner_observation_and_queue_views_keep_their_shapes() {
             storage_present: true,
             runner_status: Some(crate::api::ExecutionStatusDto::Running),
             detail: None,
+            cause: None,
             remaining: Vec::new(),
         },
         resource: Some(ResourceIdentity {
@@ -1030,4 +1033,33 @@ fn an_environment_refresh_outcome_decodes_from_raw_json_and_tolerates_newer_kind
         serde_json::from_value(serde_json::json!({ "type": "deferred", "until": "later" }))
             .unwrap();
     assert_eq!(newer, EnvironmentRefreshResult::Unrecognized);
+}
+
+/// #308: the cause of a failed provisioning is optional on the wire; an older
+/// peer leaves it out, and a cause this build does not know reads as unknown.
+#[test]
+fn a_provisioning_cause_is_optional_and_an_unknown_one_reads_as_unknown() {
+    let summary = |cause: serde_json::Value| -> ObservedSummary {
+        let mut value = json!({
+            "workload_present": false,
+            "storage_present": true,
+            "runner_status": null,
+            "detail": "refused",
+        });
+        if !cause.is_null() {
+            value["cause"] = cause;
+        }
+        serde_json::from_value(value).unwrap()
+    };
+    assert_eq!(summary(serde_json::Value::Null).cause, None);
+    assert_eq!(
+        summary(json!("quota_exceeded")).cause,
+        Some(ProvisioningFailureCause::QuotaExceeded)
+    );
+    assert_eq!(
+        summary(json!("node_on_fire")).cause,
+        Some(ProvisioningFailureCause::Unknown)
+    );
+    let older = serde_json::to_value(summary(serde_json::Value::Null)).unwrap();
+    assert!(older.get("cause").is_none(), "{older}");
 }

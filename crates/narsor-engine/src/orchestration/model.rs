@@ -23,9 +23,10 @@ pub use narsor_protocol::controller::{
     ArchiveTombstone, AttentionItem, AttentionKind, CommandActor, CommandReceipt,
     ConversationAttemptSummary, ConversationAvailability, ExecutionCursor, GateAutomationPhase,
     GateWatch, HarnessUnavailable, InputStatus, InputUpdate, MaterialChange, Observation,
-    ObservedSummary, OperatorCommand, OperatorCommandStatus, OwnerCommand, OwnerRef, QueueReason,
-    ResourceIdentity, ResumeExhaustion, ResumeMessage, ResumeState, RunnerProblem, RunnerState,
-    SlotReleaseReason, TaskEvent, TaskEventKind, TaskProvenance, TaskState, WorkloadLoss,
+    ObservedSummary, OperatorCommand, OperatorCommandStatus, OwnerCommand, OwnerRef,
+    ProvisioningFailureCause, QueueReason, ResourceIdentity, ResumeExhaustion, ResumeMessage,
+    ResumeState, RunnerProblem, RunnerState, SlotReleaseReason, TaskEvent, TaskEventKind,
+    TaskProvenance, TaskState, WorkloadLoss,
 };
 
 /// Current schema version of [`TaskRecord`]. Version 4 keeps the timeline

@@ -858,8 +858,8 @@ fn an_empty_message_is_not_sent() {
 
 // -- the send lock, the notice of a changed form, the window of a rebuild ----
 
-/// A task whose runner failed to provision: the owner's panel, with `Start`
-/// first and the irreversible `Archive` after it.
+/// A task whose runner failed to provision: the server's offer, with
+/// `Start again` first, `Clone`, and the irreversible `Archive` last.
 fn provisioning_failed() -> TaskSummary {
     waiting_on(
         task("a", "interrupted", 1),
@@ -867,6 +867,72 @@ fn provisioning_failed() -> TaskSummary {
         "provisioning-1",
         None,
     )
+}
+
+/// #308: the panel of a failed provisioning and the `.` menu show the same
+/// actions, labels and descriptions: the server's offer, and nothing of the
+/// client's own (no message to the agent, no refresh of the environment).
+#[test]
+fn a_failed_provisioning_shows_the_servers_offer_in_the_panel_and_the_menu_alike() {
+    let task = provisioning_failed();
+    let served: Vec<_> = task
+        .actions
+        .iter()
+        .flatten()
+        .map(|offer| (offer.id, offer.label.clone(), offer.description.clone()))
+        .collect();
+    let ids: Vec<_> = served.iter().map(|(id, _, _)| *id).collect();
+    assert_eq!(
+        ids,
+        [
+            TaskActionId::Restart,
+            TaskActionId::Clone,
+            TaskActionId::Archive
+        ]
+    );
+    let served: Vec<_> = served
+        .into_iter()
+        .map(|(_, label, description)| (label.unwrap(), description.unwrap()))
+        .collect();
+    let drawn = |items: &[narsor::tui::chooser::ChooserItem]| -> Vec<(String, String)> {
+        items
+            .iter()
+            .map(|item| (item.label.clone(), item.description.clone()))
+            .collect()
+    };
+
+    let app = opened(task.clone());
+    let panel = drawn(
+        app.detail()
+            .view("a")
+            .unwrap()
+            .waiting()
+            .chooser()
+            .expect("the panel of the wait")
+            .items(),
+    );
+
+    let mut menu = self::app();
+    menu.load(listing(vec![titled(task, "NAR-12")], "c"));
+    key(&mut menu, KeyCode::Char('.'));
+    let menu = drawn(
+        menu.overlay()
+            .and_then(Overlay::actions)
+            .expect("the `.` menu")
+            .form()
+            .chooser()
+            .items(),
+    );
+
+    assert_eq!(panel, served);
+    assert_eq!(menu, served);
+
+    // Clone from the panel opens the new-task form, as from the menu.
+    let mut app = app;
+    key(&mut app, KeyCode::Down);
+    let opened_clone =
+        (0..4).any(|_| matches!(key(&mut app, KeyCode::Enter), Request::OpenClone(_)));
+    assert!(opened_clone, "Clone opens the new-task form");
 }
 
 #[test]
@@ -927,6 +993,8 @@ fn the_panel_says_the_save_is_running_while_the_first_send_is_not_settled() {
 #[test]
 fn an_irreversible_action_that_the_operator_declines_can_be_prepared_again() {
     let mut app = opened(provisioning_failed());
+    // Start again, Clone, then the irreversible Archive.
+    key(&mut app, KeyCode::Down);
     key(&mut app, KeyCode::Down);
     assert_eq!(key(&mut app, KeyCode::Enter), Request::None);
     assert!(

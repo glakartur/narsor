@@ -272,6 +272,7 @@ impl<B: ExecutionBackend> Probed<B> {
                 return Err(BackendError {
                     kind,
                     message: "injected launch failure".into(),
+                    cause: None,
                 });
             }
         }
@@ -484,6 +485,7 @@ impl<B: ExecutionBackend> ExecutionBackend for Probed<B> {
                 return Err(BackendError {
                     kind,
                     message: "injected reader start failure".into(),
+                    cause: None,
                 });
             }
         }

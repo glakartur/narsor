@@ -1187,11 +1187,13 @@ mod containers {
     #[tokio::test]
     async fn the_docker_mode_refuses_what_it_cannot_run_without_a_host_fallback() {
         use narsor_controller_runtime::backend::BackendErrorKind::{Rejected, Transient};
+        use narsor_controller_runtime::backend::ProvisioningFailureCause::ImageUnavailable;
         type Setup = fn(&Fixture);
         let healthy: Setup = |fixture| fixture.store().set("claude-token", "t").unwrap();
         type Launch = Box<dyn Fn(&Fixture) -> WorkloadLaunch>;
         let default: fn() -> Launch = || Box::new(|fixture| fixture.default_launch("task-1"));
-        let cases: Vec<(&str, Setup, Launch, &str, _)> = vec![
+        // #308: an image the daemon cannot give is named as such.
+        let cases: Vec<(&str, Setup, Launch, &str, _, _)> = vec![
             (
                 "docker not installed",
                 |fixture| {
@@ -1201,6 +1203,7 @@ mod containers {
                 default(),
                 "docker not found",
                 Rejected,
+                None,
             ),
             (
                 "rootless docker",
@@ -1211,6 +1214,7 @@ mod containers {
                 default(),
                 "rootless",
                 Rejected,
+                None,
             ),
             (
                 "unreachable daemon",
@@ -1221,6 +1225,7 @@ mod containers {
                 default(),
                 "cannot be reached",
                 Transient,
+                None,
             ),
             (
                 "no task image",
@@ -1230,6 +1235,7 @@ mod containers {
                 }),
                 "then run `narsor-cli task refresh-env task-1`",
                 Rejected,
+                Some(ImageUnavailable),
             ),
             (
                 "a published local image that is not in the daemon",
@@ -1240,6 +1246,7 @@ mod containers {
                 }),
                 "approve the catalogue again, which builds it",
                 Rejected,
+                Some(ImageUnavailable),
             ),
             (
                 "a sealed definition without an image of it (KTD5)",
@@ -1251,6 +1258,7 @@ mod containers {
                 }),
                 "then run `narsor-cli task refresh-env task-1`",
                 Rejected,
+                Some(ImageUnavailable),
             ),
             (
                 "a secret missing from the store",
@@ -1258,6 +1266,7 @@ mod containers {
                 default(),
                 "narsor-cli secret set claude-token --runtime runner",
                 Rejected,
+                None,
             ),
             (
                 "a local workspace source over the controller's directory",
@@ -1268,6 +1277,7 @@ mod containers {
                 }),
                 "overlaps Narsor's protected directory",
                 Rejected,
+                None,
             ),
             (
                 "a local workspace source that holds the automations' secrets",
@@ -1282,9 +1292,10 @@ mod containers {
                 }),
                 "overlaps Narsor's protected directory",
                 Rejected,
+                None,
             ),
         ];
-        for (case, setup, launch, expected, kind) in cases {
+        for (case, setup, launch, expected, kind, cause) in cases {
             let fixture = Fixture::new();
             setup(&fixture);
             let task = fixture.task("task-1");
@@ -1297,6 +1308,7 @@ mod containers {
                 .expect_err(case);
 
             assert_eq!(refused.kind, kind, "{case}");
+            assert_eq!(refused.cause, cause, "{case}");
             assert!(refused.message.contains(expected), "{case}: {refused}");
             let backend = fixture.backend_ref();
             assert!(!backend.storage_dir(&task).exists(), "{case}: no storage");
@@ -1879,20 +1891,6 @@ mod containers {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         }
-
-        /// The problem the container record of `task` holds.
-        fn problem(&self, task: &TaskResources) -> Option<String> {
-            let record = self
-                .backend_ref()
-                .store
-                .read_record(task, Role::Work)
-                .unwrap()
-                .unwrap();
-            let WorkloadKind::Container { container } = record.kind else {
-                panic!("a container record");
-            };
-            container.problem
-        }
     }
 
     /// AE1 (R1, R2): a registry that refuses pulls for a while delays the
@@ -1920,8 +1918,9 @@ mod containers {
 
     /// AE2-AE4 (R3, R5, R6): a pull the registry refuses for the whole
     /// window ends the waiting task with the registry's error, as a lost
-    /// workload (exited, storage present). The failure is not kept: a new
-    /// launch of the image pulls again once the registry works.
+    /// workload (exited, storage present) whose image is unavailable, so
+    /// it is not resumed automatically (#308). The failure is not kept: a
+    /// new launch of the image pulls again once the registry works.
     #[tokio::test]
     async fn a_refused_pull_ends_the_task_after_its_window_and_a_new_launch_pulls_again() {
         let fixture = Fixture::new();
@@ -1945,14 +1944,47 @@ mod containers {
         );
         let observed = fixture.backend_ref().observe(&task).await.unwrap();
         assert_eq!(observed.storage, StorageState::Present, "a lost workload");
-        let problem = fixture.problem(&task).expect("why it ended");
-        assert!(problem.contains(&reference), "{problem}");
-        assert!(problem.contains("unauthorized"), "{problem}");
+        let problem = state.problem.expect("why it ended");
+        assert_eq!(problem.cause, ProvisioningFailureCause::ImageUnavailable);
+        assert!(problem.message.contains(&reference), "{problem:?}");
+        assert!(problem.message.contains("unauthorized"), "{problem:?}");
 
         fixture.docker.fail_pulls(None);
         let again = fixture.provision_on("task-2", &reference, &digest).await;
         let state = fixture.settled(&again).await.unwrap();
         assert_eq!(state.phase, WorkloadPhase::Running);
+    }
+
+    /// #308: a container that still waits for its image, whose spec fetched
+    /// again after a restart names a sealed definition with no image left,
+    /// ends as a lost workload whose image is unavailable, so it is not
+    /// resumed automatically.
+    #[tokio::test]
+    async fn a_waiting_container_whose_run_image_is_gone_after_a_restart_ends_with_the_cause() {
+        let mut fixture = Fixture::new();
+        fixture.store().set("claude-token", "t").unwrap();
+        let (reference, digest) = registry_image();
+        let task = fixture.provision_on("task-1", &reference, &digest).await;
+
+        fixture.use_backend(true);
+        let mut environment = ResolvedEnvironment::harness_only("claude-code");
+        environment.task_image = Some(fixture.sealed_image());
+        let spec = fixture.launch("task-1", environment).launch_spec;
+        let specs = fixture.backend_ref().launch_specs().expect("shared");
+        specs.insert(&task.task_id, 1, spec);
+        let state = fixture.settled(&task).await.unwrap();
+
+        assert!(
+            matches!(state.phase, WorkloadPhase::Exited { .. }),
+            "{state:?}"
+        );
+        let problem = state.problem.expect("why it ended");
+        assert_eq!(problem.cause, ProvisioningFailureCause::ImageUnavailable);
+        assert!(
+            problem.message.contains("no image of it is left"),
+            "{problem:?}"
+        );
+        assert!(fixture.docker.runs().is_empty(), "no container");
     }
 
     /// AE5 (R8): a daemon that does not answer the pull keeps the task

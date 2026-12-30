@@ -54,8 +54,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use narsor_controller_runtime::backend::{
-    BackendError, BackendErrorKind, BackendResult, TaskResources, WakeSignal, WorkloadLaunch,
-    WorkloadPhase, WorkloadState,
+    BackendError, BackendErrorKind, BackendResult, ProvisioningFailureCause, TaskResources,
+    WakeSignal, WorkloadLaunch, WorkloadPhase, WorkloadState,
 };
 use narsor_controller_runtime::LaunchSpecs;
 use narsor_model::domain::{SecretGrant, TaskImage, TaskLaunchSpec, TaskRepositorySource};
@@ -328,9 +328,12 @@ impl ContainerRunners {
              `narsor-cli task refresh-env {task_id}`, or set controller.local.mode to 'process'"
         );
         let Some(sealed) = &environment.task_image else {
-            return Err(BackendError::rejected(format!(
-                "the docker work mode needs a task image, and this task has none: {refresh}"
-            )));
+            return Err(BackendError::rejected_with(
+                ProvisioningFailureCause::ImageUnavailable,
+                format!(
+                    "the docker work mode needs a task image, and this task has none: {refresh}"
+                ),
+            ));
         };
         let recorded = self
             .store
@@ -342,10 +345,13 @@ impl ContainerRunners {
         }
         match mode.images.sealed_image(sealed) {
             Ok(Some(id)) => Ok(id),
-            Ok(None) => Err(BackendError::rejected(format!(
-                "this task was created with a task image definition that this controller no \
-                 longer builds, and no image of it is left: {refresh}"
-            ))),
+            Ok(None) => Err(BackendError::rejected_with(
+                ProvisioningFailureCause::ImageUnavailable,
+                format!(
+                    "this task was created with a task image definition that this controller no \
+                     longer builds, and no image of it is left: {refresh}"
+                ),
+            )),
             Err(error) => Err(docker_error(&error)),
         }
     }
@@ -367,7 +373,12 @@ impl ContainerRunners {
             // A pull runs, or runs again soon; the workload waits for it.
             ImageState::Pending => None,
             ImageState::Ready(id) => Some(id),
-            ImageState::Failed(problem) => return Err(BackendError::rejected(problem)),
+            ImageState::Failed(problem) => {
+                return Err(BackendError::rejected_with(
+                    ProvisioningFailureCause::ImageUnavailable,
+                    problem,
+                ))
+            }
         };
         let components = &launch.start.components;
         let changes = self.components.lock();
@@ -388,6 +399,7 @@ impl ContainerRunners {
                     start: StartRecord::new(launch.start.version.as_ref(), components),
                     image_outdated: launch.start.image_outdated,
                     problem: None,
+                    cause: None,
                 },
             },
             exited: None,
@@ -405,6 +417,7 @@ impl ContainerRunners {
             incarnation: record.incarnation,
             launch_generation: record.launch_generation,
             phase: WorkloadPhase::Starting,
+            problem: None,
         })
     }
 
@@ -457,14 +470,17 @@ impl ContainerRunners {
                 let image = match self.run_image(mode, task, &spec) {
                     Ok(image) => image,
                     Err(error) if error.kind == BackendErrorKind::Transient => return Err(error),
-                    Err(error) => return Ok(ended(task, record, None, error.message)),
+                    Err(error) => return Ok(refused(task, record, error.cause, error.message)),
                 };
                 match mode
                     .images
                     .prepare(RuntimeKind::Runner, &image, ImageRequest::Waiting)
                 {
                     ImageState::Pending => return Ok(Look::phase(WorkloadPhase::Starting)),
-                    ImageState::Failed(problem) => return Ok(ended(task, record, None, problem)),
+                    ImageState::Failed(problem) => {
+                        let cause = Some(ProvisioningFailureCause::ImageUnavailable);
+                        return Ok(refused(task, record, cause, problem));
+                    }
                     ImageState::Ready(id) => id,
                 }
             }
@@ -905,6 +921,26 @@ fn ended(
         phase: Some(WorkloadPhase::Exited { code }),
         updated: Some(updated),
     }
+}
+
+/// [`ended`] for a workload refused before its container started, with the
+/// `cause` of the refusal when it is known: the loss carries it, as a
+/// refusal at the launch does (#308).
+fn refused(
+    task: &TaskResources,
+    record: &WorkloadRecord,
+    cause: Option<ProvisioningFailureCause>,
+    problem: String,
+) -> Look {
+    let mut look = ended(task, record, None, problem);
+    if let Some(WorkloadRecord {
+        kind: WorkloadKind::Container { container },
+        ..
+    }) = &mut look.updated
+    {
+        container.cause = cause;
+    }
+    look
 }
 
 fn mount(path: &Path, read_only: bool) -> Mount {

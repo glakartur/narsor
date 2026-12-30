@@ -115,15 +115,14 @@ pub(super) fn task_attention(record: &TaskRecord) -> Vec<AttentionItem> {
         .cloned()
         .collect();
     // The backend gave up before any execution existed: the runner (if one
-    // ever reported) never got as far as creating one.
-    let has_execution = record
-        .runner
-        .as_ref()
-        .is_some_and(|runner| runner.snapshot.execution_cursor.execution_id.is_some());
+    // ever reported) never got as far as creating one, and no runner of the
+    // current launch was ready. A runner lost after it was ready is a lost
+    // runner, not a failed provisioning, whether or not it reported an
+    // execution.
     if matches!(
         record.runner_state,
         RunnerState::Interrupted | RunnerState::Unknown
-    ) && !has_execution
+    ) && never_started(record)
     {
         items.push(AttentionItem {
             kind: AttentionKind::ProvisioningFailed,
@@ -137,6 +136,43 @@ pub(super) fn task_attention(record: &TaskRecord) -> Vec<AttentionItem> {
     }
     items.sort_by_key(|item| item.since);
     items
+}
+
+/// Whether a runner of the task ever reported an execution of its workflow.
+/// A task without one never ran a step: it is queued, or its provisioning
+/// failed.
+pub(crate) fn has_execution(record: &TaskRecord) -> bool {
+    record
+        .runner
+        .as_ref()
+        .is_some_and(|runner| runner.snapshot.execution_cursor.execution_id.is_some())
+}
+
+/// Whether Start again of the task also assembles its environment again
+/// (#308): its provisioning failed (`provisioning_failed`: no execution was
+/// reported and no runner of the launch was ready, [`never_started`]) and
+/// its workload is gone (`Interrupted`). An `Unknown` task
+/// with no execution reads as a failed provisioning too, but its
+/// environment is not refreshed ([`environment_refresh_refusal`]), so it
+/// starts with the environment it has. The one rule for the offer's text
+/// and for the command, so the two cannot disagree.
+///
+/// [`environment_refresh_refusal`]: crate::orchestration::environment_refresh_refusal
+pub(crate) fn start_again_refreshes(runner_state: RunnerState, provisioning_failed: bool) -> bool {
+    runner_state == RunnerState::Interrupted && provisioning_failed
+}
+
+/// Whether the task never started: no execution was reported, no runner of
+/// its current launch was ready, and no workload is wanted or may run (it is
+/// queued, or its provisioning failed). Its archive cuts no work (#118,
+/// #308).
+pub(crate) fn never_started(record: &TaskRecord) -> bool {
+    !has_execution(record)
+        && record.running_since.is_none()
+        && matches!(
+            record.runner_state,
+            RunnerState::Queued | RunnerState::Interrupted | RunnerState::Unknown
+        )
 }
 
 /// The label of the attempt under way — in progress or awaiting a decision

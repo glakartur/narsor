@@ -181,6 +181,7 @@ impl Fixture {
                     storage_present: true,
                     runner_status: None,
                     detail: None,
+                    cause: None,
                     remaining: Vec::new(),
                 },
                 observed_at: Utc::now(),

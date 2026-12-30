@@ -6007,6 +6007,17 @@ mod task_app_waiting_render {
         );
         assert!(screen.contains('!'), "the irreversible action is marked");
 
+        // #308: the cause says what it means and what to do next; the
+        // backend's own message stays below as the detail.
+        let mut app = opened(crate::task_app_support::quota_refused("a"));
+        let screen = draw_app(&mut app, 160, 50, false);
+        assert!(
+            screen.contains("The cluster quota has no room for the workload of this task."),
+            "{screen}"
+        );
+        assert!(screen.contains("Next step: Free resources"), "{screen}");
+        assert!(screen.contains("Detail: pods"), "{screen}");
+
         let mut hostile = gate();
         hostile["instruction"] = json!("pytanie\u{1b}[31m\u{202e}ewil\u{7}");
         let mut app = opened(with_pending(running(), hostile));

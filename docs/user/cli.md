@@ -108,7 +108,9 @@ Everything checkable without touching the disk (a well-formed remote, the
 existence of a local path) is checked before the task is queued. The clone or
 copy happens only after scheduler admission, in storage owned by that task's
 controller. If provisioning fails before an execution exists, the task records
-the failure; no synthetic execution is created.
+the failure; no synthetic execution is created. `task show` prints the cause,
+the next step and the backend message (see
+[Failed provisioning](tasks.md#failed-provisioning)).
 
 The admitted runner uses the sealed workflow snapshot stored with the task,
 not a mutable definition path, so a later `input` does not need the original
@@ -305,7 +307,7 @@ narsor-cli task events <task> [--follow]
 narsor-cli task watch [--cursor C]                 # every task, reconnecting from the cursor
 
 # steer
-narsor-cli task pause|resume|start|archive <task> [--expected-generation N]   # archive (only at a terminal state) deletes the workload and its storage
+narsor-cli task pause|resume|start|archive <task> [--expected-generation N]   # archive (at a terminal state, or for a task that never started) deletes the workload and its storage
 narsor-cli task archive <task> --force [--yes] [--wait-secs N]               # a stuck task, in any state: see "Archive a stuck task by force"
 narsor-cli task move <task> --before <other> | --after <other> | --top | --bottom
 narsor-cli task refresh-env <task>                 # a stopped task gets its environment assembled again at the next start; `task events` shows whether it changed

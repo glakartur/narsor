@@ -28,7 +28,7 @@ use std::time::Duration;
 pub use reqwest::{Method, StatusCode};
 use serde_json::Value;
 
-use narsor_controller_runtime::backend::{BackendError, BackendResult};
+use narsor_controller_runtime::backend::{BackendError, BackendResult, ProvisioningFailureCause};
 pub use narsor_shared::kube_access::{ClusterAccess, TokenSource, SERVICE_ACCOUNT_DIR};
 
 /// Longest a single API request may take before it counts as a transient
@@ -489,7 +489,20 @@ fn failure(what: &str, path: &str, status: StatusCode, body: &Value) -> BackendE
     if transient {
         BackendError::transient(text)
     } else {
-        BackendError::rejected(text)
+        BackendError::rejected_with(refusal_cause(status, body, message), text)
+    }
+}
+
+/// Which provisioning failure a refusal of the API server is: a quota's
+/// admission refuses with 403 Forbidden and says `exceeded quota`.
+fn refusal_cause(status: StatusCode, body: &Value, message: &str) -> ProvisioningFailureCause {
+    if status == StatusCode::FORBIDDEN
+        && reason(body) == Some("Forbidden")
+        && message.contains("exceeded quota")
+    {
+        ProvisioningFailureCause::QuotaExceeded
+    } else {
+        ProvisioningFailureCause::Refused
     }
 }
 

@@ -30,8 +30,9 @@ use narsor_controller::kubernetes::{
     automation_worker, launched_under_epoch, names, KubernetesBackend, OwnerPod,
 };
 use narsor_controller_runtime::backend::{
-    BackendErrorKind, ExecutionBackend, Removal, RunnerCredential, StorageState, TaskResources,
-    WorkerInstance, WorkerLaunch, WorkerPhase, WorkerSpec, WorkloadLaunch, WorkloadPhase,
+    BackendErrorKind, ExecutionBackend, ProvisioningFailureCause, Removal, RunnerCredential,
+    StorageState, TaskResources, WorkerInstance, WorkerLaunch, WorkerPhase, WorkerSpec,
+    WorkloadLaunch, WorkloadPhase,
 };
 use narsor_controller_runtime::component_start::{ComponentCopy, LaunchStart};
 use narsor_engine::domain::{
@@ -1409,6 +1410,81 @@ fn the_end_of_a_worker_pod_is_told_by_the_most_specific_reason() {
         let pod = serde_json::from_value(serde_json::json!({"status": status})).unwrap();
         let problem = automation_worker::end_of(&pod, 60);
         assert!(problem.contains(expected), "{expected}: {problem}");
+    }
+}
+
+/// #308: a namespace quota that has no room refuses the Pod with 403; the
+/// launch fails as a quota, any other refusal as refused.
+#[tokio::test]
+async fn a_pod_the_quota_refuses_fails_as_quota_exceeded() {
+    let quiet = Quiet::new();
+    let task = task_resources(&quiet.backend, "task-1");
+    quiet.cluster.refuse_pods_for_quota(true);
+
+    let refused = quiet
+        .backend
+        .provision(&task, &launch_of("task-1", 1, spec()))
+        .await
+        .expect_err("the quota refuses the Pod");
+
+    assert_eq!(refused.kind, BackendErrorKind::Rejected);
+    assert_eq!(refused.cause, Some(ProvisioningFailureCause::QuotaExceeded));
+    assert!(refused.message.contains("exceeded quota"), "{refused}");
+}
+
+/// #308: why a task Pod does not start is its start problem, while it waits
+/// and after the start timeout made it a loss.
+#[tokio::test]
+async fn a_task_pod_that_cannot_start_names_its_cause_before_and_after_the_timeout() {
+    let image = serde_json::json!({"phase": "Pending", "containerStatuses": [{
+        "name": manifest::RUNNER_CONTAINER,
+        "state": {"waiting": {"reason": "ImagePullBackOff", "message": "Back-off pulling image"}},
+    }]});
+    let unschedulable = serde_json::json!({"phase": "Pending", "conditions": [{
+        "type": "PodScheduled", "status": "False", "reason": "Unschedulable",
+        "message": "0/3 nodes are available: 3 Insufficient memory.",
+    }]});
+    let cases = [
+        (
+            image,
+            ProvisioningFailureCause::ImageUnavailable,
+            "Back-off pulling image",
+        ),
+        (
+            unschedulable,
+            ProvisioningFailureCause::Unschedulable,
+            "Insufficient memory",
+        ),
+    ];
+    for (status, cause, said) in cases {
+        for (timeout, phase) in [
+            (3600, WorkloadPhase::Starting),
+            (0, WorkloadPhase::Exited { code: None }),
+        ] {
+            let mut config = config();
+            config.start_timeout_secs = timeout;
+            let quiet = Quiet::with(config);
+            let task = task_resources(&quiet.backend, "task-1");
+            quiet
+                .backend
+                .provision(&task, &launch_of("task-1", 1, spec()))
+                .await
+                .expect("provision");
+            assert!(quiet.cluster.set_pod_status(&task.workload, status.clone()));
+
+            let workload = quiet
+                .backend
+                .observe(&task)
+                .await
+                .unwrap()
+                .workload
+                .unwrap();
+
+            assert_eq!(workload.phase, phase, "{cause:?}");
+            let problem = workload.problem.expect("the start problem");
+            assert_eq!(problem.cause, cause);
+            assert!(problem.message.contains(said), "{}", problem.message);
+        }
     }
 }
 

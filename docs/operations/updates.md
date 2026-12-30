@@ -4,6 +4,32 @@ This page tells you what to do before and after an update that changes the
 protocol between the processes or the stored data. Updates that are not
 listed here need no special order.
 
+## Update to the cause of a failed provisioning
+
+The observation of a workload and the record of a loss carry an optional
+`cause`: `quota_exceeded`, `image_unavailable`, `unschedulable`, `refused` or
+`unknown`. The field is optional, and a cause that a build does not know
+reads as `unknown`. Nothing is migrated.
+
+### What changes
+
+| Area | Before | After |
+| --- | --- | --- |
+| A loss with `quota_exceeded`, `image_unavailable` or `refused` | The resume policy retried it. | No automatic retry. The task shows a failed provisioning at once. |
+| Actions of a failed provisioning | *Write to the agent*, *Start again*, *Refresh environment*, *Clone* | *Start again*, *Clone*, *Archive*. See [Failed provisioning](../user/tasks.md#failed-provisioning). |
+| Archive of a task with no execution | Refused. | Allowed. |
+| Reason of a Pod that cannot start | A runner timeout. | The platform's reason, with its cause. |
+
+### Update order
+
+Update the controller, the server and the clients in any order. An older
+client shows the backend message without the cause. An older server ignores
+the field and keeps the automatic retries.
+
+### Rollback
+
+The previous build ignores the field. Stored records stay readable.
+
 ## Update to runtime image tags by origin
 
 New runtime images get the tag `<origin>-<hash12>-<id12>`: the origin is

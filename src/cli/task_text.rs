@@ -32,7 +32,9 @@ use narsor_protocol::controller::{
 use narsor_protocol::controller::{
     ResourcePart, TaskOutcomeKind, TaskOutcomeView, TerminalStatusView,
 };
-use narsor_protocol::display::{exhaustion_loss, loss_state, LossState, WorkspaceHeader};
+use narsor_protocol::display::{
+    exhaustion_loss, loss_state, task_provisioning_guidance, LossState, WorkspaceHeader,
+};
 
 /// Soft cap on the raw bytes of one relayed conversation page.
 pub const PAGE_BYTE_BUDGET: u64 = 64 * 1024;
@@ -529,6 +531,41 @@ pub fn attention_lines(task: &TaskSummary) -> Vec<ToneLine> {
         .collect()
 }
 
+/// What a failed provisioning means and what to do next, from the cause
+/// the backend named, with its own message as the detail (#308). Empty for
+/// a task whose provisioning did not fail.
+pub fn provisioning_lines(task: &TaskSummary) -> Vec<ToneLine> {
+    let failed = task
+        .attention
+        .iter()
+        .any(|item| item.kind == AttentionKind::ProvisioningFailed);
+    if !failed {
+        return Vec::new();
+    }
+    let mut lines = Vec::new();
+    if let Some(guidance) = task_provisioning_guidance(task) {
+        lines.push(ToneLine::new(
+            format!("Cause      {}", guidance.explanation),
+            Tone::Error,
+        ));
+        lines.push(ToneLine::new(
+            format!("Next step  {}", guidance.next_step),
+            Tone::Warning,
+        ));
+    }
+    if let Some(detail) = task
+        .observation
+        .as_ref()
+        .and_then(|observed| observed.summary.detail.as_deref())
+    {
+        lines.push(ToneLine::new(
+            format!("Detail     {}", without_unsafe_chars(detail)),
+            Tone::Muted,
+        ));
+    }
+    lines
+}
+
 fn attention_glyph(kind: AttentionKind) -> char {
     match kind {
         AttentionKind::Question | AttentionKind::Approval | AttentionKind::ConductorProposal => '?',
@@ -924,6 +961,7 @@ pub fn detail_lines(
         lines.push(hint);
     }
     lines.extend(attention_lines(task));
+    lines.extend(provisioning_lines(task));
     lines.extend(gate_lines(task));
 
     match &task.controller {

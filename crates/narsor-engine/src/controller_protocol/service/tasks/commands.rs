@@ -23,6 +23,33 @@ pub(crate) fn refuse_reserved_key(key: &str) -> ProtocolResult<()> {
     }
 }
 
+/// The generation a repeated Start again (`command`, a Start or an older
+/// client's Resume) with `idempotency_key` is to expect, so that it gets its
+/// receipt. The first send of a Start again of a failed provisioning stored
+/// the generation the environment refresh moved to, one more than the owner
+/// sent ([`ProtocolService::refresh_failed_provisioning`]). The same send
+/// again carries the owner's generation: it is matched to that receipt. Any
+/// other generation is left to the control plane, which refuses a key used
+/// for another request (`idempotency_key_reused`).
+fn refreshed_start_generation(
+    record: &crate::orchestration::TaskRecord,
+    command: crate::orchestration::OwnerCommand,
+    idempotency_key: &str,
+    expected_generation: Option<u64>,
+) -> Option<u64> {
+    let refreshed = expected_generation.and_then(|generation| generation.checked_add(1));
+    let matches_refreshed_start = record.receipt(idempotency_key).is_some_and(|receipt| {
+        receipt.command == command
+            && refreshed.is_some()
+            && receipt.expected_generation == refreshed
+    });
+    if matches_refreshed_start {
+        refreshed
+    } else {
+        expected_generation
+    }
+}
+
 impl ProtocolService {
     /// Applies an owner command.
     pub fn command(
@@ -69,12 +96,35 @@ impl ProtocolService {
                 )?;
             }
         }
+        let mut expected_generation = request.expected_generation;
+        if is_retry {
+            // The task may have moved on since the first send, so the repeat
+            // is matched by its stored receipt, not by the state now.
+            if matches!(
+                command,
+                crate::orchestration::OwnerCommand::Start
+                    | crate::orchestration::OwnerCommand::Resume
+            ) {
+                expected_generation = refreshed_start_generation(
+                    &record,
+                    command,
+                    &request.idempotency_key,
+                    expected_generation,
+                );
+            }
+        } else if super::actions::owner_action(command, &record) == TaskActionId::Restart {
+            // Decided by the action, not the command id: an older client's
+            // Resume of an interrupted task is the same Start again, and
+            // refreshes the environment as the offer says (#308).
+            expected_generation =
+                self.refresh_failed_provisioning(owner, &record, expected_generation)?;
+        }
         let outcome = self.apply_command_on(
             &record.task_id,
             CommandRequest {
                 command,
                 idempotency_key: request.idempotency_key,
-                expected_generation: request.expected_generation,
+                expected_generation,
                 actor: CommandActor::Owner,
                 force: request.force,
             },
@@ -88,6 +138,31 @@ impl ProtocolService {
             replayed: outcome.replayed,
             queued_for_slot,
         })
+    }
+
+    /// Start again of a failed provisioning also assembles the environment
+    /// again (#308): a refresh is requested first, so the start runs with
+    /// what the catalog has now. Gives the generation the start is to expect:
+    /// the refresh moves it on. Any other task is left as it is.
+    fn refresh_failed_provisioning(
+        &self,
+        owner: &OwnerRef,
+        record: &crate::orchestration::TaskRecord,
+        expected_generation: Option<u64>,
+    ) -> ProtocolResult<Option<u64>> {
+        let refreshes = super::view::start_again_refreshes(
+            record.runner_state,
+            super::view::never_started(record),
+        );
+        if !refreshes || record.environment_refresh_refusal().is_some() {
+            return Ok(expected_generation);
+        }
+        let refreshed = self.control.request_environment_refresh(
+            &record.task_id,
+            owner.clone(),
+            expected_generation,
+        )?;
+        Ok(expected_generation.map(|_| refreshed.generation))
     }
 
     /// Applies a command through the control plane with every effect that

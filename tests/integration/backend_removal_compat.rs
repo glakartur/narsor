@@ -143,6 +143,7 @@ fn report(control: &ControlPlane, task: &TaskId, lease: &BackendLease, observati
                 storage_present: true,
                 runner_status: None,
                 detail: None,
+                cause: None,
                 remaining: Vec::new(),
             },
             observed_at: chrono::Utc::now(),
