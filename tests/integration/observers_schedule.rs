@@ -602,3 +602,40 @@ fn no_entry_comes_back_for_an_episode_that_ended() {
         .unwrap()
         .is_empty());
 }
+
+#[test]
+fn a_pair_keeps_only_its_newest_check_error_until_a_success_clears_it() {
+    // An error is the state of its level, not a history: a second failure
+    // replaces the first, a success clears it.
+    let fx = Fixture::new();
+    let id = fx.active("jira-new", "always", "{interval_secs: 60}");
+    let errors = || {
+        let kept: Vec<u64> = fx
+            .service
+            .observers()
+            .list_failures(&id)
+            .unwrap()
+            .iter()
+            .map(|error| error.sequence)
+            .collect();
+        let view = fx
+            .service
+            .observer_queue(&OwnerRef::new("owner"), "jira-new")
+            .unwrap();
+        assert_eq!(view.automations[0].errors.len(), kept.len());
+        kept
+    };
+    let run_once = |exit_code| {
+        fx.advance(Duration::hours(1));
+        run_periodic_pass(&fx.service);
+        let run = fx.claim().expect("a run");
+        fx.finish(&run, exit_code);
+    };
+
+    run_once(3);
+    run_once(3);
+    assert_eq!(errors(), vec![2], "only the second failure");
+
+    run_once(0);
+    assert!(errors().is_empty(), "the success cleared the error");
+}

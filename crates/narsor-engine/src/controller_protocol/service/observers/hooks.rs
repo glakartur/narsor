@@ -428,7 +428,8 @@ impl ProtocolService {
     }
 
     /// Ends the hook run `active` of `record` (its lock held): its error
-    /// file when it failed, the slot cleared and the pair's record saved
+    /// file when it failed (the entry's error deleted when it succeeded),
+    /// the slot cleared and the pair's record saved
     /// first, then the attempt (a success with no `failure`) goes to the
     /// task.
     fn end_hook(
@@ -439,8 +440,13 @@ impl ProtocolService {
         failure: Option<RunFailure>,
         now: DateTime<Utc>,
     ) -> Result<(), ObserverError> {
-        if let (Some(failure), Some(_)) = (&failure, &active.entry) {
-            self.observers.record_failure(lock, failure)?;
+        if let Some(entry) = &active.entry {
+            match &failure {
+                Some(failure) => self.observers.record_failure(lock, failure)?,
+                None => self
+                    .observers
+                    .clear_failures(lock, &record.key, Some(&entry.entry_id))?,
+            }
         }
         record.active_hook = None;
         self.observers.save(lock, record, now)?;
