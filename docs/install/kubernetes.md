@@ -1,6 +1,6 @@
 # Install on Kubernetes
 
-This guide takes a Narsor administrator from an empty cluster (or a
+This guide takes a platform administrator from an empty cluster (or a
 Rancher project) to a first working user instance on a multi-user
 platform:
 
@@ -15,7 +15,7 @@ platform:
 ```mermaid
 flowchart TB
     user["user's computer<br/>narsor · narsor-cli · narsor-web"]
-    admin["Narsor administrator<br/>narsor-admin"]
+    admin["platform administrator<br/>narsor-admin"]
     idp["OIDC identity provider"]
     subgraph cluster["Kubernetes cluster"]
         ing["Ingress *.narsor.example.com"]
@@ -60,7 +60,7 @@ shows both where they differ:
 | Cluster | plain Kubernetes 1.30+ | a Rancher project on a cluster with Kyverno |
 | Your rights | namespace `admin`, plus create and delete Namespaces | Project Owner only |
 | Instance namespace | `narsor-admin` creates it | you create it in the project |
-| Admission rules | ValidatingAdmissionPolicies the cluster administrator installs | a namespaced Kyverno `Policy` in the profile's `manifests/` |
+| Admission rules | ValidatingAdmissionPolicies the platform administrator installs | a namespaced Kyverno `Policy` in the profile's `manifests/` |
 | Quota | `ResourceQuota` and `LimitRange` in `manifests/` | Rancher project quotas |
 
 The examples use these placeholder values. Replace them with yours:
@@ -75,17 +75,20 @@ The examples use these placeholder values. Replace them with yours:
 
 ## Roles
 
-The Narsor **administrator** installs and keeps the instances; the **user**
-(a developer) configures and uses their own instance. A **cluster
-administrator** delivers the cluster-scoped part of the cluster contract
-(the task StorageClass and, on clusters without a namespaced policy engine,
-the admission policies). Adding a user needs no cluster administrator.
+The **platform administrator** runs the cluster, gives each user a
+namespace and sets its `ResourceQuota` and `LimitRange`. The **user** (a
+developer) owns their instance and its tasks, and manages the namespace,
+`backend.yaml` and the work on tasks. Some organisations give the
+cluster-scoped objects (the task StorageClass and, on clusters without a
+namespaced policy engine, the admission policies) to a separate team; the
+platform administrator then asks that team for them. Adding a user needs
+no cluster-scoped right.
 
-| The user, with the built-in `admin` role bound in their namespace | The Narsor administrator (protects the cluster and shared cost) |
+| The user, with the built-in `admin` role bound in their namespace | The platform administrator (protects the cluster and shared cost) |
 | --- | --- |
 | Secrets: the task Secret `narsor-task-secrets` (Git tokens, any secret their images or profiles need), harness profile | the instance namespace and its labels and annotations (or the platform, in the `existing` namespace mode) |
 | the catalogue: profiles, workflows, automations, queues, repositories; the images of the tasks and of the automation scripts, which they approve from their own computer | `ResourceQuota` and `LimitRange`, the cost ceiling (or the platform's quotas) |
-| task resources (`backend.yaml` of the controller), within the quota | the site profile: its admission rules, its task egress NetworkPolicy, its quota objects |
+| task, automation worker and reader resources (`backend.yaml` of the controller), within the quota | the site profile: its admission rules, its task egress NetworkPolicy, its quota objects |
 | images, `imagePullSecret`s, restarts, logs | the gateway, the Ingress, the Narsor version (with it the runtime bundle of the task Pods) and fleet updates |
 
 Which images and which Secrets a task may use is not a Narsor setting: the
@@ -166,12 +169,12 @@ kubectl delete ns np-test
 - `wget` stops with a timeout: NetworkPolicies work.
 - `wget` prints the page: the network plugin does not enforce
   NetworkPolicies, and task egress is not limited even when `doctor`
-  reports `task-egress-limited` as delivered. Ask the cluster
-  administrators for a network plugin that enforces them.
+  reports `task-egress-limited` as delivered. Ask the platform administrator for a network plugin that enforces them.
 
-## 3. Ask the cluster administrators
+## 3. Ask for what you cannot do yourself
 
-Send one message with what you cannot do yourself:
+Send one message to the team that owns the cluster-scoped objects (often
+you, sometimes a separate team) with what you cannot do yourself:
 
 1. A wildcard DNS record `*.narsor.example.com` to the address of the
    cluster's ingress, and a wildcard certificate for it as the TLS Secret
@@ -190,7 +193,7 @@ Send one message with what you cannot do yourself:
 4. Optional: a larger namespace quota (see
    [Fit the tasks into the quota](#fit-the-tasks-into-the-quota)).
 
-## 4. The rights of the Narsor administrator
+## 4. The rights of the platform administrator
 
 In the system namespace (`narsor-system`) and in every instance namespace,
 you need the built-in `admin` role, or the same rights. `narsor-admin`
@@ -402,11 +405,15 @@ namespace quota together. A Rancher project gives each namespace a default
 quota (for example 2 CPU and 2048Mi of memory), so the `rancher-kyverno`
 profile limits a task to 1 CPU and 512Mi and runs one task at a time.
 
-A task may need more. Then ask the cluster administrators to raise the
+A task may need more. Then ask the platform administrator to raise the
 namespace quota, and raise `backend.maxResources` (`max_task_resources` of
 the seeded `backend.yaml`) after they do; or lower
 the task resources further. `narsor-admin doctor` reports the outcome
 `quota-fits-task` and names the quota that is too small.
+
+The automation workers and the readers also count against the quota, and
+`doctor` does not count them (see
+[The Pods of an instance](../operations/instance-chart.md#the-pods-of-an-instance)).
 
 Some Rancher projects set a quota but no LimitRange. Kubernetes then refuses
 a Pod when one of its containers lacks a value that the quota constrains.

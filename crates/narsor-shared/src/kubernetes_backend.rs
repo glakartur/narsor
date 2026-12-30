@@ -16,6 +16,9 @@ use crate::dns_name::{is_dns_label, is_dns_subdomain};
 /// storage_class: narsor-delete
 /// storage_mib: 10240
 /// workload_service_account: narsor-task
+/// default_task_resources:
+///   limits: { cpu_millicores: 1000, memory_mib: 2048 }
+///   requests: { cpu_millicores: 250, memory_mib: 1024 }
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -65,12 +68,23 @@ pub struct KubernetesBackendConfig {
     /// that never starts.
     #[serde(default = "default_task_secret")]
     pub task_secret: String,
-    /// What a task gets when its owner asks for no resources.
+    /// What a task gets when its owner asks for no resources: its limits.
+    /// Its requests, when set, are the requests of every task, capped at the
+    /// task's limits.
     #[serde(default = "default_task_resources")]
-    pub default_task_resources: TaskResourceSettings,
-    /// The most one task may ask for; not set: the default.
+    pub default_task_resources: ResourceSettings,
+    /// The most one task may ask for (its limits); not set: the default
+    /// limits. Always flat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_task_resources: Option<TaskResourceSettings>,
+    /// Resources of an automation worker Pod and its `runtime-bundle` init
+    /// container; not set: `default_task_resources`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automation_worker_resources: Option<ResourceSettings>,
+    /// Resources of a reader Pod; not set: 250m CPU and 512Mi, requests
+    /// equal to limits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reader_resources: Option<ResourceSettings>,
     /// The log level of every automation worker, a `tracing` filter such as
     /// `info` or `narsor=debug`. The controller gives it to each worker Pod
     /// as `RUST_LOG`; not set: the worker logs at `info`. A change takes
@@ -89,15 +103,129 @@ pub struct TaskResourceSettings {
     pub memory_mib: u64,
 }
 
+/// Limits, and optionally requests, of one kind of Pod. It reads either
+/// `{ limits: {..}, requests: {..} }` (`requests` is optional) or the flat
+/// `{ cpu_millicores, memory_mib }`, which means requests = limits. It writes
+/// the flat shape when it has no requests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "ResourceFields", into = "ResourceShapes")]
+pub struct ResourceSettings {
+    pub limits: TaskResourceSettings,
+    /// Not set: the limits.
+    pub requests: Option<TaskResourceSettings>,
+}
+
+/// Every key either shape may hold. One struct, not an untagged enum, so a
+/// wrong key is named in the parse error.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResourceFields {
+    #[serde(default)]
+    cpu_millicores: Option<u32>,
+    #[serde(default)]
+    memory_mib: Option<u64>,
+    #[serde(default)]
+    limits: Option<TaskResourceSettings>,
+    #[serde(default)]
+    requests: Option<TaskResourceSettings>,
+}
+
+impl TryFrom<ResourceFields> for ResourceSettings {
+    type Error = String;
+
+    fn try_from(fields: ResourceFields) -> Result<Self, Self::Error> {
+        let flat = fields.cpu_millicores.is_some() || fields.memory_mib.is_some();
+        match (fields.limits, flat) {
+            (Some(_), true) => Err(
+                "use either `limits` (and `requests`) or `cpu_millicores` and `memory_mib`, not both"
+                    .to_string(),
+            ),
+            (Some(limits), false) => Ok(Self {
+                limits,
+                requests: fields.requests,
+            }),
+            (None, _) if fields.requests.is_some() => {
+                Err("`requests` needs `limits`".to_string())
+            }
+            (None, _) => match (fields.cpu_millicores, fields.memory_mib) {
+                (Some(cpu_millicores), Some(memory_mib)) => Ok(Self::flat(TaskResourceSettings {
+                    cpu_millicores,
+                    memory_mib,
+                })),
+                (None, _) => Err("missing field `cpu_millicores`".to_string()),
+                (_, None) => Err("missing field `memory_mib`".to_string()),
+            },
+        }
+    }
+}
+
+/// The written shape: flat without requests, nested with them.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum ResourceShapes {
+    Nested(NestedResources),
+    Flat(TaskResourceSettings),
+}
+
+#[derive(Serialize)]
+struct NestedResources {
+    limits: TaskResourceSettings,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    requests: Option<TaskResourceSettings>,
+}
+
+impl From<ResourceSettings> for ResourceShapes {
+    fn from(settings: ResourceSettings) -> Self {
+        match settings.requests {
+            Some(requests) => Self::Nested(NestedResources {
+                limits: settings.limits,
+                requests: Some(requests),
+            }),
+            None => Self::Flat(settings.limits),
+        }
+    }
+}
+
+impl ResourceSettings {
+    /// Requests equal to the limits.
+    pub fn flat(limits: TaskResourceSettings) -> Self {
+        Self {
+            limits,
+            requests: None,
+        }
+    }
+
+    /// The requests and the limits of a Pod: a missing request is the limit.
+    pub fn pair(&self) -> ResourcePair {
+        ResourcePair {
+            requests: self.requests.unwrap_or(self.limits),
+            limits: self.limits,
+        }
+    }
+}
+
+/// What a Pod requests and what it may use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResourcePair {
+    pub requests: TaskResourceSettings,
+    pub limits: TaskResourceSettings,
+}
+
+/// The reader Pod's size when `reader_resources` is not set.
+const READER_DEFAULT: TaskResourceSettings = TaskResourceSettings {
+    cpu_millicores: 250,
+    memory_mib: 512,
+};
+
 fn default_task_secret() -> String {
     "narsor-task-secrets".to_string()
 }
 
-fn default_task_resources() -> TaskResourceSettings {
-    TaskResourceSettings {
+fn default_task_resources() -> ResourceSettings {
+    ResourceSettings::flat(TaskResourceSettings {
         cpu_millicores: 1000,
         memory_mib: 2048,
-    }
+    })
 }
 
 fn default_storage_mib() -> u64 {
@@ -133,15 +261,45 @@ impl KubernetesBackendConfig {
             task_secret: default_task_secret(),
             default_task_resources: default_task_resources(),
             max_task_resources: None,
+            automation_worker_resources: None,
+            reader_resources: None,
             automation_worker_log: None,
         }
     }
 
-    /// The most one task may ask for: [`Self::max_task_resources`], else the
-    /// default.
+    /// The most one task may ask for (its limits): [`Self::max_task_resources`],
+    /// else the default limits.
     pub fn max_task_resources(&self) -> TaskResourceSettings {
         self.max_task_resources
+            .unwrap_or(self.default_task_resources.limits)
+    }
+
+    /// Requests and limits of an automation worker Pod:
+    /// `automation_worker_resources`, else `default_task_resources`.
+    pub fn automation_worker_resources(&self) -> ResourcePair {
+        self.automation_worker_resources
             .unwrap_or(self.default_task_resources)
+            .pair()
+    }
+
+    /// Requests and limits of a reader Pod: `reader_resources`, else 250m and
+    /// 512Mi.
+    pub fn reader_resources(&self) -> ResourcePair {
+        self.reader_resources
+            .unwrap_or(ResourceSettings::flat(READER_DEFAULT))
+            .pair()
+    }
+
+    /// What a task Pod with the limits `limit` requests: the default request,
+    /// each value capped at the limit; without a default request, the limit.
+    pub fn task_requests(&self, limit: TaskResourceSettings) -> TaskResourceSettings {
+        match self.default_task_resources.requests {
+            Some(request) => TaskResourceSettings {
+                cpu_millicores: request.cpu_millicores.min(limit.cpu_millicores),
+                memory_mib: request.memory_mib.min(limit.memory_mib),
+            },
+            None => limit,
+        }
     }
 
     /// Every problem with the configuration, empty when it is usable. The
@@ -187,16 +345,51 @@ impl KubernetesBackendConfig {
                 self.task_secret
             ));
         }
-        let default = self.default_task_resources;
+        let default = self.default_task_resources.limits;
         let max = self.max_task_resources();
-        if default.cpu_millicores == 0 || default.memory_mib == 0 {
-            problems.push("default_task_resources must ask for some CPU and memory".to_string());
-        }
         if default.cpu_millicores > max.cpu_millicores || default.memory_mib > max.memory_mib {
             problems
                 .push("default_task_resources must not be above max_task_resources".to_string());
         }
+        resource_problems(
+            "default_task_resources",
+            &self.default_task_resources,
+            &mut problems,
+        );
+        for (key, settings) in [
+            (
+                "automation_worker_resources",
+                &self.automation_worker_resources,
+            ),
+            ("reader_resources", &self.reader_resources),
+        ] {
+            if let Some(settings) = settings {
+                resource_problems(key, settings, &mut problems);
+            }
+        }
         problems
+    }
+}
+
+/// Zero values, and a request above its limit, of the resource key `key`.
+fn resource_problems(key: &str, settings: &ResourceSettings, problems: &mut Vec<String>) {
+    let ResourcePair { requests, limits } = settings.pair();
+    for (what, amount) in [("limits", limits), ("requests", requests)] {
+        if amount.cpu_millicores == 0 || amount.memory_mib == 0 {
+            problems.push(format!(
+                "{key}: the {what} must ask for some CPU and memory"
+            ));
+        }
+    }
+    if requests.cpu_millicores > limits.cpu_millicores {
+        problems.push(format!(
+            "{key}: the CPU request must not be above the CPU limit"
+        ));
+    }
+    if requests.memory_mib > limits.memory_mib {
+        problems.push(format!(
+            "{key}: the memory request must not be above the memory limit"
+        ));
     }
 }
 
@@ -267,6 +460,157 @@ mod tests {
                 "{extra:?}: {problems:?}"
             );
         }
+    }
+
+    fn parse(extra: &str) -> KubernetesBackendConfig {
+        serde_yaml::from_str(&format!("{VALID}{extra}")).expect("parses")
+    }
+
+    fn amount(cpu_millicores: u32, memory_mib: u64) -> TaskResourceSettings {
+        TaskResourceSettings {
+            cpu_millicores,
+            memory_mib,
+        }
+    }
+
+    fn pair(requests: TaskResourceSettings, limits: TaskResourceSettings) -> ResourcePair {
+        ResourcePair { requests, limits }
+    }
+
+    #[test]
+    fn resource_keys_take_the_flat_and_the_nested_shape() {
+        const NESTED: &str = "  limits: { cpu_millicores: 250, memory_mib: 256 }\n";
+        // (key, its text, resolved requests and limits)
+        let cases = [
+            (
+                "reader_resources",
+                "reader_resources: { cpu_millicores: 100, memory_mib: 128 }\n".to_string(),
+                pair(amount(100, 128), amount(100, 128)),
+            ),
+            (
+                "reader_resources",
+                format!(
+                    "reader_resources:\n{NESTED}  requests: {{ cpu_millicores: 50, memory_mib: 64 }}\n"
+                ),
+                pair(amount(50, 64), amount(250, 256)),
+            ),
+            (
+                "automation_worker_resources",
+                format!("automation_worker_resources:\n{NESTED}"),
+                pair(amount(250, 256), amount(250, 256)),
+            ),
+        ];
+        for (key, text, expected) in cases {
+            let config = parse(&text);
+            let resolved = match key {
+                "reader_resources" => config.reader_resources(),
+                _ => config.automation_worker_resources(),
+            };
+            assert_eq!(resolved, expected, "{text}");
+        }
+
+        let nested_default = parse(
+            "default_task_resources:\n  limits: { cpu_millicores: 1000, memory_mib: 2048 }\n  requests: { cpu_millicores: 250, memory_mib: 1024 }\n",
+        );
+        assert_eq!(nested_default.max_task_resources(), amount(1000, 2048));
+
+        // (text, what the problem must name)
+        let wrong_shapes = [
+            (
+                "reader_resources:\n  limits: { cpu_millicores: 1, memory_mib: 1, gpu: 1 }\n",
+                "unknown field `gpu`",
+            ),
+            (
+                "default_task_resources: { cpu_millicores: 1, memory: 1 }\n",
+                "unknown field `memory`",
+            ),
+            (
+                "default_task_resources: { cpu_millicores: 1 }\n",
+                "missing field `memory_mib`",
+            ),
+            (
+                "reader_resources:\n  cpu_millicores: 1\n  limits: { cpu_millicores: 1, memory_mib: 1 }\n",
+                "not both",
+            ),
+            (
+                "reader_resources:\n  requests: { cpu_millicores: 1, memory_mib: 1 }\n",
+                "`requests` needs `limits`",
+            ),
+        ];
+        for (text, named) in wrong_shapes {
+            let problems = problems_of(text);
+            assert_eq!(problems.len(), 1, "{text}");
+            assert!(
+                problems[0].starts_with("not a valid backend configuration")
+                    && problems[0].contains(named),
+                "{text}: {problems:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn without_their_keys_the_worker_takes_the_task_default_and_the_reader_its_fixed_size() {
+        let flat = parse("");
+        assert_eq!(
+            flat.automation_worker_resources(),
+            pair(amount(1000, 2048), amount(1000, 2048))
+        );
+        assert_eq!(
+            flat.reader_resources(),
+            pair(amount(250, 512), amount(250, 512))
+        );
+
+        let nested = parse(
+            "default_task_resources:\n  limits: { cpu_millicores: 1000, memory_mib: 2048 }\n  requests: { cpu_millicores: 250, memory_mib: 1024 }\n",
+        );
+        assert_eq!(
+            nested.automation_worker_resources(),
+            pair(amount(250, 1024), amount(1000, 2048))
+        );
+    }
+
+    #[test]
+    fn the_task_request_is_the_default_request_capped_at_the_task_limit() {
+        let with_requests = parse(
+            "default_task_resources:\n  limits: { cpu_millicores: 1000, memory_mib: 2048 }\n  requests: { cpu_millicores: 250, memory_mib: 1024 }\n",
+        );
+        // (task limit, task request)
+        let cases = [
+            (amount(1000, 2048), amount(250, 1024)),
+            (amount(200, 3000), amount(200, 1024)),
+        ];
+        for (limit, request) in cases {
+            assert_eq!(with_requests.task_requests(limit), request);
+        }
+        assert_eq!(
+            parse("").task_requests(amount(1500, 3072)),
+            amount(1500, 3072)
+        );
+    }
+
+    #[test]
+    fn resource_rules_name_the_key_of_each_unsafe_value() {
+        // (extra setting, text the problem names)
+        let cases = [
+            ("default_task_resources:\n  limits: { cpu_millicores: 1000, memory_mib: 2048 }\n  requests: { cpu_millicores: 1001, memory_mib: 1 }\n", "default_task_resources: the CPU request must not be above"),
+            ("automation_worker_resources:\n  limits: { cpu_millicores: 100, memory_mib: 128 }\n  requests: { cpu_millicores: 200, memory_mib: 64 }\n", "automation_worker_resources: the CPU request must not be above"),
+            ("reader_resources:\n  limits: { cpu_millicores: 100, memory_mib: 128 }\n  requests: { cpu_millicores: 50, memory_mib: 129 }\n", "reader_resources: the memory request must not be above"),
+            ("automation_worker_resources:\n  limits: { cpu_millicores: 100, memory_mib: 128 }\n  requests: { cpu_millicores: 0, memory_mib: 64 }\n", "automation_worker_resources: the requests must ask for some"),
+            ("reader_resources: { cpu_millicores: 0, memory_mib: 128 }\n", "reader_resources: the limits must ask for some"),
+        ];
+        for (extra, named) in cases {
+            let problems = problems_of(extra);
+            assert!(
+                problems.iter().any(|problem| problem.contains(named)),
+                "{extra:?}: {problems:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn nested_resources_with_requests_at_or_below_limits_have_no_problems() {
+        let all = "default_task_resources:\n  limits: { cpu_millicores: 1000, memory_mib: 2048 }\n  requests: { cpu_millicores: 250, memory_mib: 1024 }\nautomation_worker_resources:\n  limits: { cpu_millicores: 250, memory_mib: 256 }\n  requests: { cpu_millicores: 250, memory_mib: 64 }\nreader_resources:\n  limits: { cpu_millicores: 250, memory_mib: 512 }\n";
+        assert_eq!(problems_of(all), Vec::<String>::new());
     }
 
     #[test]
