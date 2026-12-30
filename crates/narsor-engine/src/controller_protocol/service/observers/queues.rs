@@ -174,12 +174,30 @@ impl ProtocolService {
         name: &str,
         queue: &'a Queue,
     ) -> ProtocolResult<Vec<PairState<'a>>> {
+        // An error of an entry that left the queue is not current, even
+        // while its file is still on disk.
+        let on_queue: BTreeSet<String> = self
+            .observers
+            .list_queue_entries()?
+            .into_iter()
+            .filter(|entry| entry.queue == name)
+            .map(|entry| entry.entry_id)
+            .collect();
         let mut pairs = Vec::new();
         for automation in &queue.automations {
             let (record, errors) = match AutomationKey::new(name, automation.as_str()) {
                 Ok(key) => (
                     self.observers.load(&key)?,
-                    self.observers.list_failures(&key)?,
+                    self.observers
+                        .list_failures(&key)?
+                        .into_iter()
+                        .filter(|error| {
+                            error
+                                .entry_id
+                                .as_ref()
+                                .is_none_or(|entry_id| on_queue.contains(entry_id))
+                        })
+                        .collect(),
                 ),
                 Err(_) => (None, Vec::new()),
             };

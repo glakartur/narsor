@@ -105,6 +105,8 @@ pub enum Context {
     Queues,
     /// One queue: its automations and its entries.
     QueueDetail,
+    /// The kept errors of one automation of a queue, with their output.
+    QueueErrors,
     /// The view menu under the view name in the header: it takes every key
     /// while it is open, so it inherits no global key.
     ViewMenu,
@@ -122,7 +124,7 @@ pub enum Context {
 
 impl Context {
     /// Every context, in the order help and tests walk them.
-    pub const ALL: [Context; 24] = [
+    pub const ALL: [Context; 25] = [
         Context::Global,
         Context::List,
         Context::Details,
@@ -142,6 +144,7 @@ impl Context {
         Context::Conductor,
         Context::Queues,
         Context::QueueDetail,
+        Context::QueueErrors,
         Context::ViewMenu,
         Context::Help,
         Context::RepositoryEdits,
@@ -170,6 +173,7 @@ impl Context {
             Self::Conductor => "conductor",
             Self::Queues => "queues",
             Self::QueueDetail => "queue",
+            Self::QueueErrors => "queue: errors",
             Self::ViewMenu => "view menu",
             Self::Help => "help",
             Self::RepositoryEdits => "repositories: edits",
@@ -1764,6 +1768,13 @@ pub static BINDINGS: &[Binding] = &[
     ),
     bind(
         Context::QueueDetail,
+        Key::code(KeyCode::Enter),
+        Action::Open,
+        "errors",
+        "show the kept errors of the selected automation with their stderr and stdout",
+    ),
+    bind(
+        Context::QueueDetail,
         Key::code(KeyCode::Down),
         Action::Down,
         "",
@@ -1796,6 +1807,55 @@ pub static BINDINGS: &[Binding] = &[
         Action::PageUp,
         "",
         "scroll the entries up",
+    ),
+    bind(
+        Context::QueueErrors,
+        Key::code(KeyCode::Esc),
+        Action::Back,
+        "queue",
+        "back to the queue",
+    ),
+    bind(
+        Context::QueueErrors,
+        Key::code(KeyCode::Down),
+        Action::Down,
+        "",
+        "scroll down a line",
+    ),
+    bind(
+        Context::QueueErrors,
+        Key::code(KeyCode::Up),
+        Action::Up,
+        "",
+        "scroll up a line",
+    ),
+    bind(
+        Context::QueueErrors,
+        Key::code(KeyCode::PageDown),
+        Action::PageDown,
+        "",
+        "scroll down a page",
+    ),
+    bind(
+        Context::QueueErrors,
+        Key::code(KeyCode::PageUp),
+        Action::PageUp,
+        "",
+        "scroll up a page",
+    ),
+    bind(
+        Context::QueueErrors,
+        Key::code(KeyCode::Home),
+        Action::Top,
+        "",
+        "to the first line",
+    ),
+    bind(
+        Context::QueueErrors,
+        Key::code(KeyCode::End),
+        Action::Bottom,
+        "",
+        "to the last line",
     ),
     // The view menu: it takes every key while it is open (the modal
     // contract), so it lists its own `q` and `Alt+1…5`.

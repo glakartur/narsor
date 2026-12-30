@@ -3,7 +3,7 @@
 //! | command | what |
 //! | --- | --- |
 //! | `queue list [--json]` | the catalogue's queues with mode, schedule, automations and entry counts, and the catalogue files that cannot be used |
-//! | `queue show NAME [--json]` | one queue: its automations (scripts, state, runs, errors) and its entries |
+//! | `queue show NAME [--errors] [--json]` | one queue: its automations (scripts, state, runs, errors) and its entries; `--errors` adds the stderr and stdout of each printed error |
 //!
 //! Queues and automations are catalogue files: no command creates, changes
 //! or deletes them (R21, R22). The commands go through [`QueueApi`],
@@ -43,6 +43,10 @@ pub enum QueueCommand {
         /// The queue's name.
         #[arg(value_name = "QUEUE")]
         queue: String,
+        /// Print the stderr and stdout of each printed error under it (the
+        /// JSON holds them anyway).
+        #[arg(long)]
+        errors: bool,
         /// Print the queue view as JSON instead.
         #[arg(long)]
         json: bool,
@@ -113,7 +117,11 @@ where
             }
             Ok(queue_list_output(&listing))
         }
-        QueueCommand::Show { queue, json } => {
+        QueueCommand::Show {
+            queue,
+            errors,
+            json,
+        } => {
             let view = api.observer_queue(&queue).await.map_err(|error| {
                 failure(
                     &format!("Could not read queue '{}'", without_unsafe_chars(&queue)),
@@ -123,7 +131,7 @@ where
             if json {
                 return safe_json_output(&view);
             }
-            Ok(queue_show_output(&view, now()))
+            Ok(queue_show_output(&view, now(), errors))
         }
     }
 }
