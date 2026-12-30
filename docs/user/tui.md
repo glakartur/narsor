@@ -129,8 +129,11 @@ and conductor proposals.
 - For an agent question with options, choose an option and, if you want, add
   a note. To write freely, use *Chat*.
 
-**Write to the agent** is the first choice of each panel. The server decides
-what it does, and the description next to it tells you:
+**Write to the agent** is the first choice of the answer panel. A failed
+provisioning is different: no agent runs yet, so its panel shows only the
+actions the server offers (see
+[Failed provisioning](tasks.md#failed-provisioning)). The server decides what
+your message does, and the description next to it tells you:
 
 | The task | Your message |
 |---|---|
