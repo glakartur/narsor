@@ -39,22 +39,7 @@ use narsor_shared::catalog_paths::CatalogPaths;
 use narsor_shared::config::local_controller::ContainerEngine;
 use narsor_shared::config::Resolved;
 
-use super::{Built, EngineError, ImageEngine, RuntimeWork, Upstream, Work};
-
-/// The repository name of a runner image, below the registry prefix when it
-/// is pushed.
-const RUNNER_IMAGE_NAME: &str = "narsor-runner-image";
-/// The repository name of an automation image.
-const AUTOMATION_IMAGE_NAME: &str = "narsor-automation-image";
-
-/// The repository name of the images of a runtime kind. A set's runtime goes
-/// to the repository of its kind.
-fn repository_name(kind: RuntimeKind) -> &'static str {
-    match kind {
-        RuntimeKind::Runner => RUNNER_IMAGE_NAME,
-        RuntimeKind::Automation => AUTOMATION_IMAGE_NAME,
-    }
-}
+use super::{repository_name, Built, EngineError, ImageEngine, RuntimeWork, Upstream, Work};
 
 /// What the owner sets about the builds of this computer.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

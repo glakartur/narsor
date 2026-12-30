@@ -30,6 +30,4 @@ pub use contract::{
 pub use model::*;
 pub use narsor_catalog::automations::definition::*;
 pub use schedule_expr::{CronSchedule, MAX_CRON_LEN};
-pub use store::{
-    AutomationLock, EntryScan, EntryWrite, ObserverStore, QueueEntriesLock, KEPT_RUN_FAILURES,
-};
+pub use store::{AutomationLock, EntryScan, EntryWrite, ObserverStore, QueueEntriesLock};

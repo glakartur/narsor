@@ -410,7 +410,8 @@ async fn run_kubernetes(args: KubernetesArgs) -> Result<(), ControllerError> {
 }
 
 /// Reads and parses the backend configuration file. Its rules are not
-/// checked: the cluster's admission policy enforces them, and
+/// checked, except that `automation_worker_log` is a valid log filter: the
+/// cluster's admission policy enforces the others, and
 /// `narsor_shared::kubernetes_backend::config_problems` reports them.
 pub fn read_backend_config(path: &Path) -> Result<KubernetesBackendConfig, ControllerError> {
     let text = fs::read_to_string(path).map_err(|error| {
@@ -426,7 +427,25 @@ pub fn read_backend_config(path: &Path) -> Result<KubernetesBackendConfig, Contr
 
 /// Parses the backend configuration text.
 pub fn parse_backend_config(text: &str) -> Result<KubernetesBackendConfig, serde_yaml::Error> {
-    serde_yaml::from_str(text)
+    let config: KubernetesBackendConfig = serde_yaml::from_str(text)?;
+    if let Some(filter) = &config.automation_worker_log {
+        // An empty filter parses (it shows only errors), and a line break
+        // would not survive as an environment value of the Pod's manifest.
+        let problem = if filter.trim().is_empty() || filter.contains(['\n', '\r']) {
+            Some("it is empty or has a line break".to_string())
+        } else {
+            tracing_subscriber::EnvFilter::builder()
+                .parse(filter)
+                .err()
+                .map(|error| error.to_string())
+        };
+        if let Some(problem) = problem {
+            return Err(<serde_yaml::Error as serde::de::Error>::custom(format!(
+                "automation_worker_log '{filter}' is not a log filter: {problem}"
+            )));
+        }
+    }
+    Ok(config)
 }
 
 fn cluster_access(
@@ -511,5 +530,30 @@ mod tests {
             .unwrap_err();
 
         assert!(error.to_string().contains("allowed_secrets"), "{error}");
+    }
+
+    #[test]
+    fn a_backend_config_with_a_bad_worker_log_filter_is_refused_by_name() {
+        for filter in ["narsor=nonsense[", "", "info\ndebug"] {
+            let text = format!(
+                "storage_class: narsor-delete\nautomation_worker_log: {}\n",
+                serde_json::to_string(filter).unwrap()
+            );
+
+            let error = parse_backend_config(&text).unwrap_err();
+
+            assert!(
+                error.to_string().contains("automation_worker_log"),
+                "{filter:?}: {error}"
+            );
+        }
+        let config = parse_backend_config(
+            "storage_class: narsor-delete\nautomation_worker_log: narsor=debug,info\n",
+        )
+        .unwrap();
+        assert_eq!(
+            config.automation_worker_log.as_deref(),
+            Some("narsor=debug,info")
+        );
     }
 }

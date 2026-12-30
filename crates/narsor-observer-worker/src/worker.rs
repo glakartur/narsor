@@ -644,7 +644,16 @@ impl<A: WorkerApi, R: ScriptRunner> Worker<A, R> {
         let exit = self.runner.run(spec).await;
         drop(run_dir);
         match exit {
-            Ok(exit) => report_of(exit, &masker),
+            Ok(exit) => {
+                let report = report_of(exit, &masker);
+                if let Some(failure) = failure_summary(&report) {
+                    tracing::warn!(
+                        run_id = %run.run_id,
+                        "observer worker: the script failed ({failure})"
+                    );
+                }
+                report
+            }
             Err(error) => worker_error(&masker, &format!("cannot start the script: {error}")),
         }
     }
@@ -826,6 +835,33 @@ fn report_of(exit: ScriptExit, masker: &Masker) -> ObserverRunReport {
         stdout,
         stderr,
     }
+}
+
+/// The most of a failed script's stderr that the worker's log line shows.
+const LOG_STDERR_LINES: usize = 3;
+const LOG_STDERR_BYTES: usize = 500;
+
+/// For a script that failed, what the log line says: the outcome and the
+/// first lines of its stderr, already masked in `report`, cut short. `None`
+/// for a script that exited with 0.
+fn failure_summary(report: &ObserverRunReport) -> Option<String> {
+    let outcome = match &report.outcome {
+        ObserverRunOutcome::Exited { exit_code: 0 } => return None,
+        ObserverRunOutcome::Exited { exit_code } => format!("exit code {exit_code}"),
+        ObserverRunOutcome::OutputTooLarge { exit_code } => {
+            format!("output too large, exit code {exit_code}")
+        }
+        ObserverRunOutcome::TimedOut => "timed out".to_string(),
+        ObserverRunOutcome::WorkerError { .. } | ObserverRunOutcome::Unrecognized => return None,
+    };
+    let lines: Vec<&str> = report.stderr.lines().take(LOG_STDERR_LINES).collect();
+    let stderr = lines.join(" | ");
+    let stderr = cut(&stderr, LOG_STDERR_BYTES);
+    Some(if stderr.is_empty() {
+        outcome
+    } else {
+        format!("{outcome}, stderr: {stderr}")
+    })
 }
 
 /// `text` cut to at most `max` bytes, on a character boundary.
@@ -1413,6 +1449,51 @@ fn drop_inherited_privileges() -> io::Result<()> {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+
+    /// What the failure log line says for each outcome; none for a success
+    /// and for a failure the worker logs elsewhere.
+    #[test]
+    fn failure_summary_names_each_failed_outcome() {
+        let report = |outcome, stderr: &str| ObserverRunReport {
+            outcome,
+            stdout: String::new(),
+            stderr: stderr.to_string(),
+        };
+        let cases = [
+            (
+                report(ObserverRunOutcome::Exited { exit_code: 0 }, "x"),
+                None,
+            ),
+            (
+                report(ObserverRunOutcome::TimedOut, "a\nb"),
+                Some("timed out, stderr: a | b"),
+            ),
+            (
+                report(ObserverRunOutcome::OutputTooLarge { exit_code: 1 }, ""),
+                Some("output too large, exit code 1"),
+            ),
+            (
+                report(ObserverRunOutcome::Exited { exit_code: 2 }, ""),
+                Some("exit code 2"),
+            ),
+            (
+                report(ObserverRunOutcome::Exited { exit_code: 3 }, "a\nb\nc\nd"),
+                Some("exit code 3, stderr: a | b | c"),
+            ),
+            (
+                report(
+                    ObserverRunOutcome::WorkerError {
+                        message: "m".into(),
+                    },
+                    "x",
+                ),
+                None,
+            ),
+        ];
+        for (report, expected) in cases {
+            assert_eq!(failure_summary(&report).as_deref(), expected, "{report:?}");
+        }
+    }
 
     /// The child clears its capability sets, and `capget` confirms it, or
     /// the spawn fails. Run inside `unshare -r` too: there the child starts

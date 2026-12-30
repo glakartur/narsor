@@ -159,7 +159,7 @@ its new one; the program still starts on the values it found.
 | Path | Variable | Built-in |
 |---|---|---|
 | `global.root` | `NARSOR_GLOBAL__ROOT` (flag `--root`) | `./.narsor` |
-| `global.log_level` | `NARSOR_GLOBAL__LOG_LEVEL` | `off` |
+| `global.log_level` | `NARSOR_GLOBAL__LOG_LEVEL` | `off`; `warn` for `narsor-server` |
 | `server.state` | `NARSOR_SERVER__STATE` | `state` (below the root) |
 | `server.work` | `NARSOR_SERVER__WORK` | `work` (below the root) |
 | `server.agent_harness` | `NARSOR_SERVER__AGENT_HARNESS` | `claude-code` |

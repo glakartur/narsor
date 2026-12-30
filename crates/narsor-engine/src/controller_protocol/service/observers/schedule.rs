@@ -465,6 +465,16 @@ fn run_lost(run_id: &RunId) -> ProtocolError {
     )
 }
 
+/// How many of the last lines of a failed run's stderr its log event holds.
+const LOGGED_STDERR_LINES: usize = 20;
+
+/// The last [`LOGGED_STDERR_LINES`] lines of `stderr`, without the empty
+/// line after its last newline.
+fn stderr_tail(stderr: &str) -> String {
+    let lines: Vec<&str> = stderr.trim_end_matches('\n').split('\n').collect();
+    lines[lines.len().saturating_sub(LOGGED_STDERR_LINES)..].join("\n")
+}
+
 /// What a claim starts: the script phase, the queue entry it runs for and,
 /// for `out`, how the gate was left.
 pub(super) struct RunPlan<'a> {
@@ -491,6 +501,38 @@ pub(super) fn round_waits_from(record: &mut AutomationRecord, now: DateTime<Utc>
 }
 
 impl ProtocolService {
+    /// Writes the error of a failed or lost run (`lock` held), which
+    /// replaces the error of its level, then logs it as one `warn` event:
+    /// the history of failures is the server log's, not the state's.
+    ///
+    /// `task` is the task of the run's queue entry, when it has one. The
+    /// stderr tail comes from the stored error only: masked and bounded by
+    /// the worker. The error text and the tail are written in their Debug
+    /// form, because the script controls both: an event stays one line, and
+    /// a script cannot forge log lines or send escape sequences.
+    pub(super) fn record_run_failure(
+        &self,
+        lock: &AutomationLock,
+        failure: &RunFailure,
+        task: Option<&TaskId>,
+    ) -> Result<(), ObserverError> {
+        self.observers.record_failure(lock, failure)?;
+        tracing::warn!(
+            run = %failure.run_id(),
+            queue = %failure.key.queue,
+            automation = %failure.key.automation,
+            phase = %failure.phase,
+            status = %failure.status.as_str(),
+            exit_code = failure.exit_code,
+            task = task.map(TaskId::as_str),
+            entry = failure.entry_id.as_deref(),
+            error = ?failure.error,
+            stderr_tail = ?stderr_tail(failure.stderr.as_deref().unwrap_or_default()),
+            "automations: a run failed"
+        );
+        Ok(())
+    }
+
     /// The automations and queues of `catalogue`. A change in the list of
     /// files that cannot be used is logged, once per change.
     pub(crate) fn automation_catalog(
@@ -606,6 +648,7 @@ impl ProtocolService {
             }
         }
         self.end_runs_of_stopped_gates(records.values());
+        self.forget_left_entries();
         // Ticks flagged, runs lost, retry times come: a waiting claim looks.
         self.wake_observer_claims();
         pass
@@ -625,11 +668,13 @@ impl ProtocolService {
     pub fn claim_observer_run(&self) -> ProtocolResult<Option<ClaimedObserverRun>> {
         let catalogue = self.catalogue();
         let holds = self.automation_holds(&catalogue);
-        self.claim_where(&catalogue, &|automation| {
+        let claimed = self.claim_where(&catalogue, &|automation| {
             holds
                 .get(&catalogue.automation_runtime_of(automation))
                 .is_some_and(Option::is_none)
-        })
+        });
+        self.forget_left_entries();
+        claimed
     }
 
     /// [`Self::claim_observer_run`] of the runs whose automation `may_run`
@@ -699,7 +744,7 @@ impl ProtocolService {
             .authenticate_observer_worker(bearer)
             .ok_or(ProtocolError::Unauthorized)?;
         let catalogue = self.catalogue();
-        match scope {
+        let claimed = match scope {
             WorkerScope::Every => {
                 // The server's own worker gets nothing of a runtime.
                 self.forget_worker_claims();
@@ -718,7 +763,9 @@ impl ProtocolService {
                     hold.is_none() && catalogue.automation_runtime_of(automation) == key
                 })
             }
-        }
+        };
+        self.forget_left_entries();
+        claimed
     }
 
     /// Clears a queued run while scripts may not run
@@ -740,16 +787,17 @@ impl ProtocolService {
     /// Records the worker's result of a run and applies it to the pair.
     ///
     /// For a run of an `always` queue, exit code 0 with a valid output
-    /// document saves the new state, marks the first run done and clears
-    /// the failure count; it writes no file. Any other result writes the
+    /// document saves the new state, marks the first run done, clears the
+    /// failure count and deletes the pair's error of runs with no entry. Any other result writes the
     /// run's error file, keeps the state, counts a failure and waits
     /// `interval × 2^failures` (at most 1 h); after
     /// [`MAX_CONSECUTIVE_FAILURES`] the pair goes to `error` (R14, R16).
     ///
-    /// For a run for a queue entry, exit code 0 is the only success. Any
-    /// other result writes the run's error file, which replaces the older
-    /// error of the same entry (R23), and neither counts a failure nor moves
-    /// the pair to `error` (R14). The entry stays on its queue either way.
+    /// For a run for a queue entry, exit code 0 is the only success; it
+    /// deletes the entry's error. Any other result writes the run's error
+    /// file, which replaces the older error of the same entry (R23), and
+    /// neither counts a failure nor moves the pair to `error` (R14). The
+    /// entry stays on its queue either way.
     ///
     /// The run's token stops working. A run already ended, or past its
     /// deadline (it is then recorded as lost), is refused with a conflict.
@@ -772,6 +820,8 @@ impl ProtocolService {
     ) -> ProtocolResult<LastRun> {
         self.refuse_other_runtime(scope, run_id)?;
         let finished = self.record_observer_run_result(run_id, report);
+        // An `out` that ended may have taken its entry off the queue.
+        self.forget_left_entries();
         // The pair is free again: its round's next entry, or the task's
         // next entry or exit script, may be due now.
         self.wake_observer_claims();
@@ -837,11 +887,20 @@ impl ProtocolService {
                 (verdict.status, verdict.exit_code, verdict.error)
             }
         };
-        if let Some(message) = &error {
-            let failure =
-                RunFailure::for_run(key, &active, now, status, exit_code, message.clone())
-                    .with_output(bounded(&report.stdout), bounded(&report.stderr));
-            self.observers.record_failure(&lock, &failure)?;
+        match &error {
+            Some(message) => {
+                let failure =
+                    RunFailure::for_run(key, &active, now, status, exit_code, message.clone())
+                        .with_output(bounded(&report.stdout), bounded(&report.stderr));
+                let task = active.entry.as_ref().map(|entry| &entry.task_id);
+                self.record_run_failure(&lock, &failure, task)?;
+            }
+            // A success clears the error of its level only.
+            None => self.observers.clear_failures(
+                &lock,
+                key,
+                active.entry.as_ref().map(|entry| entry.entry_id.as_str()),
+            )?,
         }
         record.active_run = None;
         if let Some(entry) = &active.entry {
@@ -1035,6 +1094,7 @@ impl ProtocolService {
                 }
             }
         }
+        self.forget_left_entries();
         Ok(())
     }
 
@@ -1274,9 +1334,10 @@ impl ProtocolService {
         now: DateTime<Utc>,
         message: &str,
     ) -> Result<(), ObserverError> {
-        self.observers.record_failure(
+        self.record_run_failure(
             lock,
             &RunFailure::for_run(&record.key, active, now, RunStatus::Lost, None, message),
+            active.entry.as_ref().map(|entry| &entry.task_id),
         )?;
         record.active_run = None;
         if let Some(entry) = &active.entry {
@@ -1343,6 +1404,8 @@ impl ProtocolService {
                 Ok(starts.then_some(claimed))
             }
             Err(failure) => {
+                let task = entry.as_ref().map(|entry| &entry.task_id);
+                self.record_run_failure(&lock, &failure, task)?;
                 self.fail_unreadable_script(&lock, &mut record, queue, automation, failure, now)?;
                 Ok(None)
             }
@@ -1435,6 +1498,7 @@ impl ProtocolService {
     /// not be read at the claim (`failure`): a failed run with the reason,
     /// as if the script had failed (a failure of an `always` pair counts
     /// towards its backoff; one for an entry is recorded for the entry).
+    /// The caller has written the run's error ([`Self::record_run_failure`]).
     fn fail_unreadable_script(
         &self,
         lock: &AutomationLock,
@@ -1444,7 +1508,6 @@ impl ProtocolService {
         failure: Box<RunFailure>,
         now: DateTime<Utc>,
     ) -> Result<(), ObserverError> {
-        self.observers.record_failure(lock, &failure)?;
         match &failure.entry_id {
             Some(entry_id) => {
                 record.entry_last_runs.insert(entry_id.clone(), now);
@@ -1498,6 +1561,7 @@ impl ProtocolService {
                 EntryWait::Gone => {
                     let lock = self.observers.lock_queue_entries()?;
                     if self.observers.remove_queue_entry(&lock, &entry.entry_id)? {
+                        self.note_left_entry(&entry.queue, &entry.entry_id);
                         tracing::info!(task = %entry.task_id, episode = %entry.episode, "automations: the task no longer waits in the episode of a queue entry; the entry is removed, not run");
                     }
                 }
@@ -1564,6 +1628,7 @@ impl ProtocolService {
             let lock = self.observers.lock_queue_entries()?;
             for entry in &gone {
                 if self.observers.remove_queue_entry(&lock, &entry.entry_id)? {
+                    self.note_left_entry(&entry.queue, &entry.entry_id);
                     pass.entries_removed += 1;
                 }
             }
