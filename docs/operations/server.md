@@ -151,6 +151,24 @@ Rules for the claim of an owner rule:
 On Kubernetes, `narsor-admin instance add --owner` sets the owner rule for
 each instance (see [`owner`](narsor-admin.md#owner)).
 
+## Server log
+
+`narsor-server` writes its log to stderr. Without a `log_level` setting it
+logs `warn`; `log_level: off` turns the log off, and `RUST_LOG` wins over
+the setting. Each failed or lost automation run writes one warning with the
+last 20 lines of masked stderr (see
+[Errors](../user/automations.md#8-states-failures-and-changes)). The
+clients stay silent by default.
+
+| How the server runs | Where you read the log |
+| --- | --- |
+| Kubernetes | `kubectl logs -n NAMESPACE deploy/DEPLOYMENT` |
+| Docker | `docker logs CONTAINER` |
+| systemd service | `journalctl -u UNIT` |
+| Started by a client (autostart) | `{state}/run/narsor-server.log` |
+
+Narsor does not rotate `narsor-server.log`.
+
 ## One controller per server
 
 The daemon serves the control plane and runs no workflow itself. A server

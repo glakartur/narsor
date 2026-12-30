@@ -572,9 +572,17 @@ scripts are not part of the schedule.
   of an entry is not counted. An `in` or `out` attempt never changes the
   schedule, the failure count or the state of the pair.
 - **Errors.** Narsor keeps a record only of a run that failed or was lost:
-  the reason, the exit code, and stdout and stderr (masked). It keeps the
-  20 newest records of each pair, and the newest record of each entry. A
-  successful run changes only the state and the time of the last run.
+  the reason, the exit code, and stdout and stderr (masked). It keeps one
+  error for each level: one for the runs of a pair with no entry, and one
+  for each entry of the queue. A failed or lost run replaces the error of
+  its level. A successful run of any phase (`in`, `check` or `out`) at the
+  same level deletes it. The error of an entry is deleted when the entry
+  leaves the queue.
+- **Log.** Each failed or lost run also writes one warning to the log of
+  `narsor-server`: run id, queue, automation, phase, status, exit code,
+  task or entry, the error, and the last 20 lines of stderr (masked). The
+  log keeps the history that the errors do not. See
+  [Server log](../operations/server.md#server-log).
 - **Lost runs.** When a worker does not report a run before its deadline
   (the time limit plus 1 minute), the run is lost. Its token stops working.
   A lost `check` run keeps the state and is not a failure of the script; a
@@ -609,10 +617,16 @@ file in the catalogue.
   automations (description, scripts, state, last and next run, errors,
   secret names), its entries (task, step, episode, start, params, and for
   each automation how it handled the entry), and the problem of its file.
+  Under each error the description shows the last 5 lines of stderr.
+  `Enter` on the highlighted automation opens its errors: each kept error
+  with its full stderr and stdout, or `No kept errors.` when there are
+  none. `PageUp` and `PageDown` scroll. `Esc` returns to the queue with the
+  same automation highlighted. `?` lists the keys.
 - **WebUI**: the *Automations* page (`#/automations`, from the view menu in the header). It shows
   the same data.
 - **CLI**: `narsor-cli queue list` and `narsor-cli queue show QUEUE`
-  ([CLI reference](cli.md#queue)).
+  ([CLI reference](cli.md#queue)). Add `--errors` to print the full stderr
+  and stdout of each error.
 
 The task list shows one mark on a task while the current wait episode of
 the task has a queue entry. The task view shows what section 4 says: the
