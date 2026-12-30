@@ -96,12 +96,14 @@ pub const SECRETS: &str = "narsor-observer-secrets";
 /// Annotation: the pinned image the Pod was created from.
 const IMAGE_ANNOTATION: &str = "narsor.dev/task-image";
 
+/// Annotation: the log filter the Pod was made with
+/// (`automation_worker_log`); absent when none was set. It is not part of
+/// the worker's identity: the server knows that as the definition and gives
+/// scripts only to a worker with it.
+const LOG_ANNOTATION: &str = "narsor.dev/automation-worker-log";
+
 /// Annotation: the identity of the definition
 /// ([`WorkerSpec::identity`](narsor_controller_runtime::backend::WorkerSpec::identity)) the Pod was created for.
-/// The log filter the Pod was made with (`automation_worker_log`); absent
-/// when none was set. It is not part of the worker's identity: the server
-/// knows that as the definition and gives scripts only to a worker with it.
-const LOG_ANNOTATION: &str = "narsor.dev/automation-worker-log";
 const IDENTITY_ANNOTATION: &str = "narsor.dev/automation-worker-identity";
 
 /// The worker's writable HOME, in memory: scripts keep tool logins there.
