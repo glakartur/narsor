@@ -4,6 +4,20 @@ This page tells you what to do before and after an update that changes the
 protocol between the processes or the stored data. Updates that are not
 listed here need no special order.
 
+## Update to runtime image tags by origin
+
+New runtime images get the tag `<origin>-<hash12>-<id12>`: the origin is
+`local` for the owner's runtimes and the set prefix for a set's runtimes. The
+tag no longer has the runtime kind; the repository shows it. See
+[The image names in a registry](../user/task-image.md#the-image-names-in-a-registry).
+
+- Images that are already pushed keep their old tags and still work. An
+  active version stores the reference, and nothing reads the tag back.
+- Nothing is re-tagged or removed. Remove old tags in your registry by hand
+  if you want to.
+- The prefix `local` is now reserved. A set registered as `local` gets an
+  entry problem. Register it with another prefix.
+
 ## Update to runtime image repositories by kind
 
 An approval pushes each runtime image to the repository of its kind, below
