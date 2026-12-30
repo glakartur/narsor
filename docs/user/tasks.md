@@ -67,7 +67,10 @@ state, and it wins over every other transition.
   runner was ready for less than 10 minutes (or never, e.g. a refused
   launch); a loss found after the controller restarted (a newer lease epoch)
   uses up no attempt — at most 5 of those in a row, after which a controller
-  that keeps restarting has its losses counted like any other. Each resume leaves an `AutoResumed` event; when the
+  that keeps restarting has its losses counted like any other. A loss with a
+  permanent cause (`quota_exceeded`, `image_unavailable`, `refused`) gets no
+  automatic resume: the task shows a [failed provisioning](#failed-provisioning)
+  at once. Each resume leaves an `AutoResumed` event; when the
   attempts run out the task stays `Interrupted` with "could not resume
   automatically: …" and an `AutoResumeExhausted` event. Still waiting for the
   owner (`resume`, `start` or `archive`): a task lost while pausing, a task
@@ -81,8 +84,9 @@ state, and it wins over every other transition.
   On a local controller a runner is marked with `NARSOR_LOCAL_WORKLOAD_UID`;
   before a resume the controller kills what is left of a dead runner's process
   group, but only while a live member of the group still carries that mark.
-* **Archive** is offered only when the run reached a state that its
-  workflow marks terminal (D80); elsewhere the server refuses it with
+* **Archive** is offered when the run reached a state that its
+  workflow marks terminal (D80), or when the task never started (it has no
+  execution: queued, or a failed provisioning). Elsewhere the server refuses it with
   `action_unavailable`. It stops everything and deletes the Pod **and the
   PVC**, and cannot be undone. The archive keeps the step rows and the
   workspace headers for the history. There is no automatic retention
@@ -206,6 +210,42 @@ may idle before the control plane ends its lease and the controller removes
 it. Each is 1 to 86400 seconds. The server reads them at start, so a change
 applies after a restart.
 
+## Failed provisioning
+
+When the backend cannot start the workload of a task, the task shows a
+*Failed provisioning* attention item. The TUI, the web interface and
+`narsor-cli task show` print the cause, the next step and the message of the
+backend as a detail:
+
+```console
+Cause      The cluster quota has no room for the workload of this task.
+Next step  Free resources (pause or archive other tasks) or ask an administrator to raise the quota, then start the task again.
+Detail     the backend refused the workload: exceeded quota: narsor-quota
+```
+
+| Cause | Meaning | Automatic retry | What to do |
+|---|---|---|---|
+| `quota_exceeded` | A resource quota has no room for the workload. | No | Free resources or raise the quota, then *Start again*. |
+| `image_unavailable` | The image cannot be pulled or does not exist. | No | Check the image and the registry access, then *Start again*. |
+| `refused` | The backend refused the workload for another reason. | No | Read the detail, fix its cause, then *Start again*. |
+| `unschedulable` | No node can take the workload now. | Yes | Wait. If it keeps failing, ask an administrator to check the cluster capacity. |
+| `unknown` | The backend did not say why. Only the detail shows. | Yes | Read the detail. |
+
+The local process backend reports only `refused` or `unknown`.
+
+The panel (`.`) offers these actions, with the same labels and descriptions
+in the TUI and the web interface:
+
+| Action | What it does |
+|---|---|
+| *Start again* | Assembles the environment from the current catalogue again and tries once more on the same storage. |
+| *Clone* | Opens the new-task form filled from this task. |
+| *Archive* | Deletes the storage of the task. The task goes to *History*. |
+
+*Refresh environment* and a message to the agent are not offered: *Start
+again* assembles the environment again, and no agent runs yet. A retry that
+fails for the same cause shows that cause again.
+
 ## A wait for a harness usage limit
 
 When an agent step stops
@@ -306,8 +346,9 @@ in the TUI or the browser interface, stop the task and use *Change step*.
 
 ### Archive
 
-*Archive* is available only when the run reached a terminal state of its
-workflow (see [Lifecycle](#lifecycle)). To archive a task that is stuck in
+*Archive* is available when the run reached a terminal state of its
+workflow (see [Lifecycle](#lifecycle)), or when the task never started and
+has no execution. It deletes the storage and the workload of such a task. To archive a task that is stuck in
 another state, move it to a terminal state first with *Choose exit* or
 *Change step*.
 
