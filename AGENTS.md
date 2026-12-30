@@ -34,6 +34,9 @@ Rust 2021, Cargo workspace.
 - `tests/` — integration tests. `deploy/` — deployment manifests.
   `dist/` — packaging scripts.
 
+The roles (platform administrator, user) are defined in the "Roles" section
+of `docs/install/kubernetes.md`; use those terms.
+
 Start with `docs/dev/architecture.md` and `docs/dev/components.md`, then
 `docs/dev/domain-model.md` and `docs/dev/workflow-schema.md`.
 

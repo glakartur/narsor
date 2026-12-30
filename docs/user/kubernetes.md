@@ -1,6 +1,6 @@
 # Your instance on Kubernetes
 
-On a multi-user Kubernetes platform, the Narsor administrator gives you an
+On a multi-user Kubernetes platform, the platform administrator gives you an
 instance of your own: a server and a controller in a namespace of yours
 (`narsor-u-<user>` by default). Your tasks run there as Pods, and you use
 the instance from your own computer with `narsor-cli`, `narsor` or
