@@ -210,6 +210,40 @@ secrets does not run. To go back, rewrite the file and approve it.
 Install the previous version. Then restore the version that you approved before
 the update, or write the list form again and approve it.
 
+## Update to the forced archive of a stuck task
+
+`narsor-cli task archive TASK --force` archives a task in every state. The
+wire fields are additive. Nothing is converted.
+
+### What changes
+
+| Area | After |
+| --- | --- |
+| Owner command `archive` | Takes the optional field `force`. `force` with another command is refused with `400 force_not_applicable`. |
+| Archive record | `forced` is `true` after a forced archive. |
+| Task summary | `observation.summary.remaining` lists the parts that an archive has not deleted, with a removal command for each. |
+| History outcome | Has `forced`. The CLI, the TUI and the web UI show ` (forced)`. |
+
+### Update order
+
+1. Update the server (control plane).
+2. Update the controllers.
+3. Update the clients.
+
+An older server ignores `force` and refuses the archive of a task that is not
+at a terminal state with `action_unavailable`. The command says to update the
+control plane first. The task does not change. An older controller does not
+report `remaining`: the command then prints that the controller has not
+reported what remains.
+
+### Rollback
+
+Install the previous version. A task that is archiving by force then finishes
+as an archive, but the previous version does not know `forced`. At a gate, it
+can run the gate's `out` scripts once, and the task can lose the marker. To
+prevent this, wait until no task is archiving by force before you roll back.
+A client that does not know `forced` shows the outcome without the marker.
+
 ## Update to a stop that cancels the exit of a gate
 
 *Stop* at a gate that watches a queue now cancels an exit that the task has not

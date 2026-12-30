@@ -43,7 +43,9 @@ stateDiagram-v2
 ```
 
 Archive is possible from every state once the workflow reached a terminal
-state, and it wins over every other transition.
+state, and it wins over every other transition. A task that never reaches a
+terminal state is archived with `narsor-cli task archive --force` (see
+[A task that is stuck](#a-task-that-is-stuck)).
 
 * **First start: the environment.** At the first start of a task the
   controller assembles its environment (image, runtime bundle, profile,
@@ -83,7 +85,9 @@ state, and it wins over every other transition.
   group, but only while a live member of the group still carries that mark.
 * **Archive** is offered only when the run reached a state that its
   workflow marks terminal (D80); elsewhere the server refuses it with
-  `action_unavailable`. It stops everything and deletes the Pod **and the
+  `action_unavailable`. The owner archives a stuck task with
+  `narsor-cli task archive --force` (see
+  [A task that is stuck](#a-task-that-is-stuck)). It stops everything and deletes the Pod **and the
   PVC**, and cannot be undone. The archive keeps the step rows and the
   workspace headers for the history. There is no automatic retention
   cleanup.
@@ -306,10 +310,51 @@ in the TUI or the browser interface, stop the task and use *Change step*.
 
 ### Archive
 
-*Archive* is available only when the run reached a terminal state of its
-workflow (see [Lifecycle](#lifecycle)). To archive a task that is stuck in
-another state, move it to a terminal state first with *Choose exit* or
-*Change step*.
+*Archive* in the TUI and the web UI is available only when the run reached a
+terminal state of its workflow (see [Lifecycle](#lifecycle)). To archive a
+task that is stuck in another state, move it to a terminal state first with
+*Choose exit* or *Change step*, or archive it by force (below).
+
+### A task that is stuck
+
+A task is stuck when it cannot reach a terminal state: a quota refusal at
+provisioning, a runner that does not answer, a lost node. Archive it by force
+from the CLI:
+
+```bash
+narsor-cli task archive TASK --force [--yes] [--wait-secs N]
+```
+
+| What | Behaviour |
+| --- | --- |
+| Who | The owner of the task. A task of another owner answers `not found`. |
+| States | Every state, also failed provisioning and `Unknown`. The runner is not needed. |
+| Deleted | The workload and the storage, for good. Nothing is restored. |
+| Gate | The gate's `out` scripts do not run, and the task leaves the queue at once. The task view shows them as `skipped`. |
+| Confirmation | Names the task and says what is deleted. `--yes` skips it. Without a terminal and without `--yes`, the command refuses. |
+| History | The task goes to *History* only after the controller confirms the deletion. The outcome keeps its kind and shows ` (forced)`. |
+
+```mermaid
+flowchart LR
+    a["task archive --force"] --> b["Archiving<br/>(slot held)"]
+    b --> c{"Controller deleted<br/>workload and storage?"}
+    c -- yes --> d["Archived<br/>(History, slot freed)"]
+    c -- "not in --wait-secs" --> e["Command exits non-zero<br/>names what remains"]
+    e --> f["Remove by hand,<br/>run the command again"]
+    f --> c
+    class a,b,f narsor
+    class c,d focal
+    class e ext
+    classDef narsor fill:#c7d2fe,stroke:#3730a3,color:#111827
+    classDef focal fill:#fde68a,stroke:#ea580c,color:#111827
+    classDef ext fill:#e5e7eb,stroke:#6b7280,color:#111827
+```
+
+When the controller cannot delete a part, the command lists it with a
+`remove by hand:` command. See
+[Archive a stuck task by force](cli.md#archive-a-stuck-task-by-force) for the
+options, the output and the manual cleanup. The TUI and the web UI offer no
+forced archive.
 
 ### Clone
 

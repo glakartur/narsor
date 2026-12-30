@@ -24,6 +24,18 @@ pub fn is_available() -> bool {
     io::stdin().is_terminal() && io::stderr().is_terminal()
 }
 
+/// Asks a yes/no `prompt` on stderr and reads the answer from stdin: yes
+/// only for `y`, `Y` or `yes`.
+pub fn confirm(prompt: &str) -> Result<bool> {
+    eprint!("{prompt}");
+    let _ = io::stderr().flush();
+    let mut answer = String::new();
+    io::stdin()
+        .read_line(&mut answer)
+        .map_err(|error| CliError::failure(format!("cannot read the answer: {error}")))?;
+    Ok(matches!(answer.trim(), "y" | "Y" | "yes"))
+}
+
 struct RawMode;
 
 impl RawMode {

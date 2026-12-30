@@ -32,6 +32,12 @@ impl ProtocolService {
         request: OwnerCommandRequest,
     ) -> ProtocolResult<OwnerCommandResponse> {
         let record = self.owned_task(owner, task_id)?;
+        if request.force && request.command != crate::orchestration::OwnerCommand::Archive {
+            return Err(ProtocolError::bad_request(
+                "force_not_applicable",
+                "only an archive can be forced",
+            ));
+        }
         if request.idempotency_key.trim().is_empty() {
             return Err(ProtocolError::bad_request(
                 "missing_idempotency_key",
@@ -53,7 +59,15 @@ impl ProtocolService {
             ) {
                 crate::controller_protocol::service::operator::refuse_unrunnable(&record)?;
             }
-            self.require_owner_command_available(&record, command, request.expected_generation)?;
+            // A forced archive (`narsor-cli task archive --force`) skips the
+            // offer: the control plane takes an archive in any state (D115).
+            if !request.force {
+                self.require_owner_command_available(
+                    &record,
+                    command,
+                    request.expected_generation,
+                )?;
+            }
         }
         let outcome = self.apply_command_on(
             &record.task_id,
@@ -62,6 +76,7 @@ impl ProtocolService {
                 idempotency_key: request.idempotency_key,
                 expected_generation: request.expected_generation,
                 actor: CommandActor::Owner,
+                force: request.force,
             },
         )?;
         let task = outcome.task;
@@ -77,8 +92,8 @@ impl ProtocolService {
 
     /// Applies a command through the control plane with every effect that
     /// follows it, without the owner's offer check. Its only production
-    /// caller is [`Self::command`], which checks the offer first (through
-    /// [`Self::apply_command_on`]); tests call it to reach what the control
+    /// caller is [`Self::command`], which checks the offer first unless the
+    /// archive is forced (through [`Self::apply_command_on`]); tests call it to reach what the control
     /// plane still takes but the owner's offer no longer allows, such as an
     /// archive at a gate, which runs the gate's exit scripts once (D78, D80).
     pub fn apply_command(
@@ -107,7 +122,8 @@ impl ProtocolService {
             // says whether its exit scripts still run once (R18): their
             // entry then stays until they did.
             self.drop_queue_entry_of(&outcome.task);
-            // A task archived at a gate with exit scripts runs them once.
+            // A task archived at a gate with exit scripts runs them once
+            // (not after a forced archive, D115).
             self.wake_observer_claims();
         }
         if outcome.replayed {

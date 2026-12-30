@@ -55,7 +55,8 @@ use narsor_controller_runtime::environment::{
 use narsor_controller_runtime::LaunchSpecs;
 use narsor_model::domain::{ResolvedEnvironment, TaskId, TaskLaunchSpec};
 use narsor_protocol::controller::{
-    ActiveRuntime, ImageCapability, ImageUser, InstanceId, KeptImages, RuntimeKey,
+    ActiveRuntime, ImageCapability, ImageUser, InstanceId, KeptImages, RemainingResource,
+    ResourcePart, RuntimeKey,
 };
 
 use super::container::docker::DockerTransport;
@@ -633,6 +634,64 @@ impl ExecutionBackend for LocalBackend {
             .await
     }
 
+    /// The runner's process group (`kill -s KILL`, a form `sh` and `bash`
+    /// both accept) while it is still the workload's, or the container
+    /// (`docker rm -f`) its record names, each followed by the workload
+    /// directory the archive also removes (`rm -rf`); else that directory
+    /// alone. The directory goes only after the kill or `docker rm -f`
+    /// succeeds (`&&`): it holds the record the controller needs to finish
+    /// the removal itself. The storage part is the storage directory alone
+    /// (`rm -rf`).
+    fn remaining(&self, task: &TaskResources, part: ResourcePart) -> RemainingResource {
+        let directory = |dir: PathBuf| {
+            let dir = dir.display().to_string();
+            let removal = format!("rm -rf {}", super::shell_quoted(&dir));
+            (format!("directory {dir}"), removal)
+        };
+        let (name, removal) = match part {
+            ResourcePart::Workload | ResourcePart::Reader => {
+                let (role, runner) = match part {
+                    ResourcePart::Reader => (Role::Read, "reader"),
+                    _ => (Role::Work, "runner"),
+                };
+                let (dir_name, dir_removal) = directory(self.store.workload_dir(task, role));
+                match self.store.read_record(task, role) {
+                    Ok(Some(record)) => match &record.kind {
+                        // A pid whose group is no longer the workload's may
+                        // name another process by now: never signal it.
+                        WorkloadKind::Process { pid, start_ticks }
+                            if super::process::workload_group_alive(
+                                &record,
+                                *pid,
+                                *start_ticks,
+                            ) =>
+                        {
+                            (
+                                format!("{runner} process group {pid} and {dir_name}"),
+                                format!("kill -s KILL -- -{pid} && {dir_removal}"),
+                            )
+                        }
+                        WorkloadKind::Process { .. } => (dir_name, dir_removal),
+                        WorkloadKind::Container { container } => (
+                            format!("container {} and {dir_name}", container.name),
+                            format!(
+                                "docker rm -f {} && {dir_removal}",
+                                super::shell_quoted(&container.name)
+                            ),
+                        ),
+                    },
+                    _ => (dir_name, dir_removal),
+                }
+            }
+            ResourcePart::Storage | ResourcePart::Unrecognized => directory(self.storage_dir(task)),
+        };
+        RemainingResource {
+            part,
+            name,
+            removal: Some(removal),
+        }
+    }
+
     async fn stop_reader(&self, task: &TaskResources) -> BackendResult<Removal> {
         let task = task.clone();
         self.off_thread(move |backend| backend.remove_workload(&task, Role::Read))
@@ -703,6 +762,108 @@ impl ExecutionBackend for LocalBackend {
 mod tests {
     use super::*;
     use crate::local::test_support::Scratch;
+
+    #[test]
+    fn removal_commands_fit_the_work_mode() {
+        use narsor_protocol::controller::ResourcePart;
+        let scratch = Scratch::new();
+        let task = scratch.task();
+        let record = |kind| WorkloadRecord {
+            uid: "uid-1".into(),
+            resource_generation: 1,
+            incarnation: "task-1-g1".into(),
+            launch_generation: 1,
+            kind,
+            exited: None,
+        };
+        let removal = |part| {
+            let remaining = scratch.backend.remaining(&task, part);
+            (remaining.name, remaining.removal.expect("a command"))
+        };
+        let storage = scratch.backend.storage_dir(&task).display().to_string();
+        let workload = scratch.backend.store.workload_dir(&task, Role::Work);
+        fs::create_dir_all(&workload).unwrap();
+        let workload = workload.display().to_string();
+        assert_eq!(
+            removal(ResourcePart::Storage),
+            (
+                format!("directory {storage}"),
+                format!("rm -rf '{storage}'")
+            )
+        );
+
+        // A live pid stands in for a runner that did not go.
+        let pid = std::process::id();
+        let ticks = super::super::process::process_start_ticks(pid).expect("a start time");
+        let container: super::super::workload::ContainerRecord = serde_json::from_value(
+            serde_json::json!({"name": "narsor-uid-1", "control_plane": "http://cp"}),
+        )
+        .unwrap();
+        // A child in its own group with the workload's mark stands in for
+        // what a dead runner left; it is killed and reaped when the test ends.
+        struct Reaped(std::process::Child);
+        impl Drop for Reaped {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let member = Reaped({
+            use std::os::unix::process::CommandExt;
+            std::process::Command::new("sleep")
+                .arg("60")
+                .process_group(0)
+                .env(super::super::workload::WORKLOAD_MARK_ENV, "uid-1")
+                .spawn()
+                .expect("a group member")
+        });
+        let leader = member.0.id();
+        let leader_ticks =
+            super::super::process::process_start_ticks(leader).expect("a start time");
+        let cases = [
+            (
+                "a live runner: its group and its directory",
+                WorkloadKind::Process {
+                    pid,
+                    start_ticks: Some(ticks),
+                },
+                format!("runner process group {pid} and directory {workload}"),
+                format!("kill -s KILL -- -{pid} && rm -rf '{workload}'"),
+            ),
+            (
+                "a dead runner with a marked member left: its group and its directory",
+                WorkloadKind::Process {
+                    pid: leader,
+                    start_ticks: Some(leader_ticks + 1),
+                },
+                format!("runner process group {leader} and directory {workload}"),
+                format!("kill -s KILL -- -{leader} && rm -rf '{workload}'"),
+            ),
+            (
+                "a reused pid: never signalled, only the directory",
+                WorkloadKind::Process {
+                    pid,
+                    start_ticks: Some(ticks + 1),
+                },
+                format!("directory {workload}"),
+                format!("rm -rf '{workload}'"),
+            ),
+            (
+                "a container and its directory",
+                WorkloadKind::Container { container },
+                format!("container narsor-uid-1 and directory {workload}"),
+                format!("docker rm -f 'narsor-uid-1' && rm -rf '{workload}'"),
+            ),
+        ];
+        for (case, kind, name, command) in cases {
+            scratch
+                .backend
+                .store
+                .write_record(&task, Role::Work, &record(kind))
+                .unwrap();
+            assert_eq!(removal(ResourcePart::Workload), (name, command), "{case}");
+        }
+    }
 
     #[tokio::test]
     async fn a_reader_needs_storage_and_never_creates_it() {

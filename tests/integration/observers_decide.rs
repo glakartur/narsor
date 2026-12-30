@@ -589,6 +589,7 @@ fn a_script_answer_resumes_a_paused_task() {
                 command: OwnerCommand::Pause,
                 idempotency_key: "pause-1".into(),
                 expected_generation: None,
+                force: false,
             },
         )
         .unwrap();

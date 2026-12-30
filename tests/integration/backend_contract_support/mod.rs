@@ -426,6 +426,7 @@ impl<T: ContractTarget> Harness<T> {
                 command,
                 idempotency_key: key.to_string(),
                 expected_generation: None,
+                force: false,
             },
         )
     }

@@ -122,6 +122,7 @@ impl ProtocolService {
                     idempotency_key: resume_key.clone(),
                     expected_generation: Some(current.generation),
                     actor: CommandActor::Owner,
+                    force: false,
                 },
                 || self.scheduling_policy(),
             );

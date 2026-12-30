@@ -29,6 +29,9 @@ use narsor_protocol::controller::{
     OperatorCommand, OwnerCommand, PauseReason, QueueReason, RunnerState, SlotReleaseReason,
     TaskEvent, TaskEventKind, TaskState,
 };
+use narsor_protocol::controller::{
+    ResourcePart, TaskOutcomeKind, TaskOutcomeView, TerminalStatusView,
+};
 use narsor_protocol::display::{exhaustion_loss, loss_state, LossState, WorkspaceHeader};
 
 /// Soft cap on the raw bytes of one relayed conversation page.
@@ -297,9 +300,9 @@ pub fn status_badge(task: &TaskSummary) -> ToneLine {
 }
 
 /// One row of `narsor task list`: id, the attention mark (`?` asks,
-/// `!` is wrong), the status and the title, or else the task id. The place in
-/// the queue is not shown: the order of the rows, which the server sets, is
-/// the queue.
+/// `!` is wrong), the status and the title, or else the task id, and for an
+/// archived task how it ended ([`outcome_label`]). The place in the queue is
+/// not shown: the order of the rows, which the server sets, is the queue.
 pub fn list_line(task: &TaskSummary) -> String {
     let title = display_title(task);
     let title = if title.is_empty() {
@@ -307,12 +310,127 @@ pub fn list_line(task: &TaskSummary) -> String {
     } else {
         format!(" — {title}")
     };
+    let outcome = task
+        .archived_run
+        .as_ref()
+        .map(|run| format!(" · {}", outcome_label(run.outcome.as_ref())))
+        .unwrap_or_default();
     without_unsafe_chars(&format!(
-        "{:<28} {} {}{title}",
+        "{:<28} {} {}{title}{outcome}",
         task.task_id,
         attention_of(task).glyph(),
         status_badge(task).text
     ))
+}
+
+/// How an archived task ended: the status of the terminal state it ended
+/// in, `ended` for a terminal state without a declared status, `stopped`,
+/// `error`, `in <state>` (`unfinished` without a state) for a task archived
+/// before it ended, and `unknown` when the server recorded none or sent one
+/// this client does not know. ` (forced)` follows for a forced archive.
+pub fn outcome_label(outcome: Option<&TaskOutcomeView>) -> String {
+    let Some(outcome) = outcome else {
+        return "unknown".to_string();
+    };
+    let text = match (outcome.kind, outcome.status, outcome.state.as_deref()) {
+        (TaskOutcomeKind::Terminal, Some(TerminalStatusView::Completed), _) => "completed".into(),
+        (TaskOutcomeKind::Terminal, Some(TerminalStatusView::Failed), _) => "failed".into(),
+        (TaskOutcomeKind::Terminal, Some(TerminalStatusView::Cancelled), _) => "cancelled".into(),
+        (TaskOutcomeKind::Stopped, _, _) => "stopped".into(),
+        (TaskOutcomeKind::Error, _, _) => "error".into(),
+        (TaskOutcomeKind::Terminal, None, _) => "ended".into(),
+        (TaskOutcomeKind::Unfinished, _, Some(state)) => format!("in {state}"),
+        (TaskOutcomeKind::Unfinished, _, None) => "unfinished".into(),
+        _ => "unknown".into(),
+    };
+    if outcome.forced {
+        format!("{text} (forced)")
+    } else {
+        text
+    }
+}
+
+/// The question `narsor task archive --force` asks before it sends: which
+/// task, and what is lost for good.
+pub fn force_archive_question(task: &TaskSummary) -> String {
+    let title = safe_title(task)
+        .map(|title| format!(" ({title})"))
+        .unwrap_or_default();
+    without_unsafe_chars(&format!(
+        "Archive task {}{title} by force? Its workload and storage are deleted and cannot be \
+         restored. The gate's out scripts will not run. [y/N] ",
+        task.task_id
+    ))
+}
+
+/// What `narsor task archive --force` reports when the controller has not
+/// confirmed the deletion in time: the parts the controller says remain,
+/// each with its removal command, its last report, whether a controller is
+/// there at all, and how to wait again.
+pub fn archiving_report_lines(task: &TaskSummary) -> Vec<String> {
+    let id = &task.task_id;
+    let mut lines = vec![format!(
+        "Task {id} is still archiving: the controller has not confirmed that its workload and \
+         storage are deleted."
+    )];
+    let summary = task
+        .observation
+        .as_ref()
+        .map(|observation| &observation.summary);
+    let remaining = summary
+        .map(|summary| summary.remaining.as_slice())
+        .unwrap_or_default();
+    if remaining.is_empty() {
+        lines.push("The controller has not reported what remains.".into());
+    } else {
+        lines.push("What remains:".into());
+        for part in remaining {
+            let kind = match part.part {
+                ResourcePart::Workload => "workload",
+                ResourcePart::Storage => "storage",
+                ResourcePart::Reader => "reader",
+                ResourcePart::Unrecognized => "other",
+            };
+            lines.push(format!("  {kind}: {}", part.name));
+            if let Some(removal) = &part.removal {
+                lines.push(format!("    remove by hand: {removal}"));
+            }
+        }
+    }
+    if let Some(detail) = summary.and_then(|summary| summary.detail.as_deref()) {
+        lines.push(format!("Last controller report: {detail}"));
+    }
+    match &task.controller {
+        Some(controller) if controller.freshness == Freshness::Live => {}
+        Some(controller) => lines.push(format!(
+            "The controller {} has not reported since {}: nothing deletes the task's resources \
+             until it is back.",
+            controller.controller_id,
+            controller
+                .last_heartbeat_at
+                .map(|at| format!("{} ago", age(task.as_of, at)))
+                .unwrap_or_else(|| "it started".into())
+        )),
+        None => lines.push(
+            "No controller holds the lease: nothing deletes the task's resources until one does."
+                .into(),
+        ),
+    }
+    if !remaining.is_empty() {
+        lines.push(
+            "Run the commands where you have access to the backend (on a shared cluster, give \
+             them to its administrator)."
+                .into(),
+        );
+    }
+    lines.push(format!(
+        "The task holds its slot until the controller confirms. Run `narsor-cli task archive \
+         {id} --force` again to wait for it."
+    ));
+    lines
+        .into_iter()
+        .map(|line| without_unsafe_chars(&line))
+        .collect()
 }
 
 /// The task's own title made safe to print; `None` when it has none.
@@ -795,6 +913,12 @@ pub fn detail_lines(
             Tone::Normal,
         ),
     ];
+    if let Some(run) = &task.archived_run {
+        lines.push(ToneLine::new(
+            format!("Outcome    {}", outcome_label(run.outcome.as_ref())),
+            Tone::Normal,
+        ));
+    }
     lines.splice(1..1, header_lines(task));
     if let Some(hint) = state_hint(task) {
         lines.push(hint);

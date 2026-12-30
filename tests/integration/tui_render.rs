@@ -7446,6 +7446,7 @@ mod task_app_create_render {
                 kind,
                 state: state.map(str::to_string),
                 status,
+                forced: false,
             });
             task
         };
@@ -7467,6 +7468,18 @@ mod task_app_create_render {
                     None,
                 ),
                 archived_with_run("four", None, Some(1.0)),
+                {
+                    // Archived by force (`narsor-cli task archive --force`).
+                    let mut task = ended("five", TaskOutcomeKind::Stopped, None, None);
+                    task.archived_run
+                        .as_mut()
+                        .unwrap()
+                        .outcome
+                        .as_mut()
+                        .unwrap()
+                        .forced = true;
+                    task
+                },
             ],
             "c",
         ));
@@ -7478,6 +7491,7 @@ mod task_app_create_render {
             ("two", "stopped"),
             ("three", "in implement"),
             ("four", "unknown"),
+            ("five", "stopped (forced)"),
         ] {
             let row = list_line(&screen, &format!("Raport {id}"), list);
             assert!(row.contains(expected), "{id}: {row}");

@@ -265,6 +265,45 @@ fn runner_args(pod: &Value) -> Vec<String> {
         .collect()
 }
 
+#[test]
+fn removal_commands_name_the_namespace_and_the_resource() {
+    use narsor_protocol::controller::ResourcePart;
+    let quiet = Quiet::new();
+    let task = task_resources(&quiet.backend, "t-1");
+    let removal = |part| {
+        let remaining = quiet.backend.remaining(&task, part);
+        (remaining.name, remaining.removal.expect("a command"))
+    };
+
+    assert_eq!(
+        removal(ResourcePart::Workload),
+        (
+            format!("Pod {}", task.workload),
+            format!(
+                "kubectl -n {NAMESPACE} delete pod {} --grace-period=0 --force",
+                task.workload
+            )
+        )
+    );
+    assert_eq!(
+        removal(ResourcePart::Reader),
+        (
+            format!("Pod {}", task.reader),
+            format!(
+                "kubectl -n {NAMESPACE} delete pod {} --grace-period=0 --force",
+                task.reader
+            )
+        )
+    );
+    assert_eq!(
+        removal(ResourcePart::Storage),
+        (
+            format!("PVC {}", task.storage),
+            format!("kubectl -n {NAMESPACE} delete pvc {}", task.storage)
+        )
+    );
+}
+
 /// Every Pod's runner gets the private HOME, with or without a Claude
 /// profile, and no harness directory of its own.
 #[test]

@@ -306,6 +306,7 @@ narsor-cli task watch [--cursor C]                 # every task, reconnecting fr
 
 # steer
 narsor-cli task pause|resume|start|archive <task> [--expected-generation N]   # archive (only at a terminal state) deletes the workload and its storage
+narsor-cli task archive <task> --force [--yes] [--wait-secs N]               # a stuck task, in any state: see "Archive a stuck task by force"
 narsor-cli task move <task> --before <other> | --after <other> | --top | --bottom
 narsor-cli task refresh-env <task>                 # a stopped task gets its environment assembled again at the next start; `task events` shows whether it changed
 narsor-cli task input <task> --field reason=ok [--artifact name=path] [--variable k=v] \
@@ -335,6 +336,48 @@ tokens, subagents, cost and conductor cost the harness reported. A figure the
 harness did not report is left out, never shown as `$0`. A task archived
 without any reported timeline prints `Timeline   storage deleted at archive,
 no steps were kept`.
+
+For an archived task, `task show` prints `Outcome    <how it ended>`, and `task list --archived` ends each row with ` · <how it ended>`: `completed`, `failed`, `cancelled`, `ended`, `stopped`, `error`, `in <state>`, `unfinished` or `unknown`. A forced archive adds ` (forced)`, for example `in running (forced)`.
+
+### Archive a stuck task by force
+
+`task archive --force` archives your own task in every state: queued,
+starting, running, waiting, stopped, failed, interrupted, `Unknown` and failed
+provisioning. It does not need the runner. A task of another owner answers
+`not found`. How the archive works is in
+[Tasks](tasks.md#a-task-that-is-stuck).
+
+| Option | Meaning |
+| --- | --- |
+| `--force` | Archive in any state. Skips the check that the run is finished. Asks for confirmation. |
+| `--yes` | Do not ask (needs `--force`). Without a terminal and without `--yes`, the command refuses (`refusing to archive by force without a terminal: add --yes`) and the task does not change. |
+| `--wait-secs N` | How long to wait until the controller confirms the deletion. Default `60` (needs `--force`). |
+| `--expected-generation N`, `--idempotency-key K` | As for `archive` without `--force`. |
+
+```console
+$ narsor-cli task archive T-42 --force
+Archive task T-42 (Fix login) by force? Its workload and storage are deleted and cannot be restored. The gate's out scripts will not run. [y/N] y
+Task T-42 is archiving; waiting for the controller to delete its workload and storage.
+Task T-42 is archived: its workload and storage are deleted.
+```
+
+The question names the task. Only `y`, `Y` and `yes` confirm. Any other
+answer ends the command with `Cancelled: the task was not archived.`
+
+If the controller does not confirm in time, the command exits non-zero and
+prints which part remains (workload, storage or reader) with its name, a
+`remove by hand:` command (`kubectl` on Kubernetes; `kill`, `docker rm -f` or
+`rm -rf` on a local controller), and the last controller report. The task
+stays archiving and keeps its slot. Run the removal commands where you have
+access to the backend. A local command joins its steps with `&&`: if the `kill`
+or `docker rm -f` step fails, the `rm -rf` step does not run and the task keeps
+its record. Then run the same command again: it waits and reports
+again. A task that is already archived answers `already archived` and exits
+with `0`.
+
+An older control plane does not know `--force`. It refuses the archive with
+`action_unavailable`, and the command tells you to update the control plane
+first (see [Updates](../operations/updates.md#update-to-the-forced-archive-of-a-stuck-task)).
 
 Every action of the TUI and the browser interface is one of these commands:
 `move` (`+` / `-`), `pause` / `resume`, `interrupt`, `transition`, `start`,

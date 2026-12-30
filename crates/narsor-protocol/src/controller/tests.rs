@@ -379,6 +379,7 @@ fn owner_observation_and_queue_views_keep_their_shapes() {
             storage_present: true,
             runner_status: Some(crate::api::ExecutionStatusDto::Running),
             detail: None,
+            remaining: Vec::new(),
         },
         resource: Some(ResourceIdentity {
             uid: "pod-uid".into(),
@@ -638,6 +639,7 @@ fn owner_request_values_keep_their_wire_shape() {
         command: OwnerCommand::Pause,
         idempotency_key: "cmd-1".into(),
         expected_generation: Some(7),
+        force: false,
     };
     assert_eq!(
         serde_json::to_value(owner).unwrap(),

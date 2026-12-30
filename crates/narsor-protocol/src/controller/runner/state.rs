@@ -62,6 +62,39 @@ pub struct ObservedSummary {
     pub storage_present: bool,
     pub runner_status: Option<ExecutionStatusDto>,
     pub detail: Option<String>,
+    /// Parts an archive could not delete yet, as the controller found them.
+    /// Empty outside an archive that has not completed, and from an older
+    /// controller.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remaining: Vec<RemainingResource>,
+}
+
+/// A task resource an archive has not deleted yet.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RemainingResource {
+    pub part: ResourcePart,
+    /// What the backend calls it, for example `Pod narsor-…` or
+    /// `directory /…`.
+    pub name: String,
+    /// A command that removes it by hand, for a person with access to the
+    /// backend.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removal: Option<String>,
+}
+
+/// The kind of a [`RemainingResource`]. A part a client does not know
+/// reads as `Unrecognized`.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum ResourcePart {
+    /// The runner's Pod, container or process.
+    Workload,
+    /// The task's volume or directory.
+    Storage,
+    /// The read-only reader that keeps the storage mounted.
+    Reader,
+    #[serde(other)]
+    Unrecognized,
 }
 
 /// Archive tombstone recording the accepted request and resource cleanup.
@@ -72,6 +105,10 @@ pub struct ArchiveTombstone {
     pub requested_at: DateTime<Utc>,
     pub completed_at: Option<DateTime<Utc>>,
     pub resources_never_created: bool,
+    /// The owner archived by force: the offer check and the gate's `out`
+    /// scripts were skipped. Absent when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub forced: bool,
 }
 
 /// Resume-policy state for a task after workload loss.
@@ -196,4 +233,70 @@ pub fn newer_of_contact(
     last_contact_at: Option<DateTime<Utc>>,
 ) -> DateTime<Utc> {
     last_contact_at.map_or(observed_at, |contact| contact.max(observed_at))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A summary of an older controller has no parts, a part of a newer
+    /// controller does not fail the summary, and an empty list is not sent.
+    #[test]
+    fn remaining_parts_read_back_from_old_and_newer_controllers() {
+        let old: ObservedSummary = serde_json::from_str(
+            r#"{"workload_present":false,"storage_present":true,"runner_status":null,"detail":null}"#,
+        )
+        .unwrap();
+        assert!(old.remaining.is_empty());
+        assert!(serde_json::to_value(&old)
+            .unwrap()
+            .get("remaining")
+            .is_none());
+
+        let summary = ObservedSummary {
+            remaining: vec![
+                RemainingResource {
+                    part: ResourcePart::Workload,
+                    name: "Pod narsor-t-1".into(),
+                    removal: Some("kubectl delete pod narsor-t-1".into()),
+                },
+                RemainingResource {
+                    part: ResourcePart::Storage,
+                    name: "PVC narsor-t-1".into(),
+                    removal: None,
+                },
+                RemainingResource {
+                    part: ResourcePart::Reader,
+                    name: "Pod narsor-t-1-reader".into(),
+                    removal: None,
+                },
+            ],
+            ..old
+        };
+        let json = serde_json::to_string(&summary).unwrap();
+        assert_eq!(
+            serde_json::from_str::<ObservedSummary>(&json).unwrap(),
+            summary
+        );
+
+        let newer: ObservedSummary = serde_json::from_str(
+            r#"{"workload_present":false,"storage_present":false,"runner_status":null,"detail":null,
+                "remaining":[{"part":"gpu","name":"GPU 0"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(newer.remaining[0].part, ResourcePart::Unrecognized);
+        assert_eq!(newer.remaining[0].name, "GPU 0");
+    }
+
+    /// The forced marker is absent from an unforced tombstone, so an
+    /// older record reads as unforced.
+    #[test]
+    fn an_unforced_tombstone_keeps_its_shape() {
+        let old: ArchiveTombstone = serde_json::from_str(
+            r#"{"idempotency_key":"k","generation":1,"requested_at":"2026-01-01T00:00:00Z","completed_at":null,"resources_never_created":false}"#,
+        )
+        .unwrap();
+        assert!(!old.forced);
+        assert!(serde_json::to_value(&old).unwrap().get("forced").is_none());
+    }
 }

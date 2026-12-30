@@ -132,9 +132,9 @@ use narsor_protocol::controller::{
     AckResponse, ActiveRuntime, ActiveRuntimeQuery, CatalogueVersionId, CommandAck,
     CommandsResponse, DesiredAction, DesiredCommand, EnvironmentReport, EnvironmentReportResponse,
     HeartbeatRequest, HeartbeatResponse, ImageCapability, LeaseView, Observation, ObservedSummary,
-    ObserverWorkerCredentialRequest, ObserverWorkerCredentialResponse, ReportRequest,
-    ReportResponse, ResourceIdentity, RunnerCredentialRequest, RunnerCredentialResponse,
-    RunnerState, RuntimeKind,
+    ObserverWorkerCredentialRequest, ObserverWorkerCredentialResponse, RemainingResource,
+    ReportRequest, ReportResponse, ResourceIdentity, ResourcePart, RunnerCredentialRequest,
+    RunnerCredentialResponse, RunnerState, RuntimeKind,
 };
 use narsor_protocol::identifier::TaskId;
 use narsor_protocol::launch::unrunnable_launch_spec_version;
@@ -1132,9 +1132,15 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
         if matches!(
             command.action,
             DesiredAction::Start | DesiredAction::Provision | DesiredAction::Archive
-        ) && !self.clear_reader(&context).await
-        {
-            return Ok(Progress::Settling);
+        ) {
+            if let Err(why) = self.reader_cleared(&context).await {
+                // A reader that stays keeps the storage too: an archive
+                // says so, the other actions wait in silence.
+                if command.action == DesiredAction::Archive {
+                    self.report_archive_held_by_reader(&context, &why).await?;
+                }
+                return Ok(Progress::Settling);
+            }
         }
         match command.action {
             DesiredAction::Start => self.start(&context).await,
@@ -1725,18 +1731,48 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
     /// Removes the task's reader and says whether it is gone — confirmed,
     /// not merely asked to go. A task with no reader is remembered as such.
     async fn clear_reader(&mut self, context: &TaskContext<'_>) -> bool {
+        self.reader_cleared(context).await.is_ok()
+    }
+
+    /// [`Self::clear_reader`], with why the reader is not gone yet: the
+    /// backend's error, or that its deletion has not finished.
+    async fn reader_cleared(&mut self, context: &TaskContext<'_>) -> Result<(), String> {
         let task_id = &context.command.task_id;
         if self.readers_clear.contains(task_id) {
-            return true;
+            return Ok(());
         }
-        let gone = self
-            .stop_reader(context)
+        match self.backend.stop_reader(&context.task).await {
+            Ok(removal) if removal.is_complete() => {
+                self.readers_clear.insert(task_id.clone());
+                Ok(())
+            }
+            Ok(_) => Err("still being deleted".to_string()),
+            Err(error) => {
+                tracing::warn!(task = %task_id, %error, "controller: removing the reader failed");
+                Err(error.message)
+            }
+        }
+    }
+
+    /// An archive waits for a reader that does not go: the owner learns
+    /// which part holds it.
+    async fn report_archive_held_by_reader(
+        &mut self,
+        context: &TaskContext<'_>,
+        why: &str,
+    ) -> Result<(), Interrupt> {
+        let observed = self
+            .backend
+            .observe(&context.task)
             .await
-            .is_some_and(Removal::is_complete);
-        if gone {
-            self.readers_clear.insert(task_id.clone());
-        }
-        gone
+            .unwrap_or(TaskObservation {
+                workload: None,
+                storage: crate::backend::StorageState::Present,
+            });
+        let remaining = vec![self.backend.remaining(&context.task, ResourcePart::Reader)];
+        let detail = format!("archive waiting for the reader: {why}");
+        self.report_status_with(context, &observed, &detail, remaining)
+            .await
     }
 
     /// Removes the task's reader; `None` when the backend failed.
@@ -1774,17 +1810,62 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
                 .await?;
                 Ok(Progress::Settled)
             }
-            Ok(_) => Ok(Progress::Settling),
+            Ok(progress) => {
+                // A deletion that does not finish (a Pod stuck terminating)
+                // is reported once, with the parts still there.
+                let mut parts = Vec::new();
+                if !progress.workload.is_complete() {
+                    parts.push(ResourcePart::Workload);
+                }
+                if !progress.storage.is_complete() {
+                    parts.push(ResourcePart::Storage);
+                }
+                let observed = TaskObservation {
+                    workload: None,
+                    storage: if progress.storage.is_complete() {
+                        crate::backend::StorageState::Absent
+                    } else {
+                        crate::backend::StorageState::Deleting
+                    },
+                };
+                let detail = format!(
+                    "archive in progress: {} still being deleted",
+                    parts_text(&parts)
+                );
+                let remaining = self.remaining_parts(context, &parts);
+                self.report_status_with(context, &observed, &detail, remaining)
+                    .await?;
+                Ok(Progress::Settling)
+            }
             Err(error) => {
                 // Visible to the owner instead of a silent retry loop: a
-                // refused deletion is a cleanup failure, not a success.
+                // refused deletion is a cleanup failure, not a success. What
+                // is still there is observed, so the owner learns which part
+                // remains; both when that fails too.
                 tracing::warn!(task = %context.command.task_id, %error, "controller: archive failed");
-                let failed = TaskObservation {
-                    workload: None,
-                    storage: crate::backend::StorageState::Present,
+                let (observed, parts) = match self.backend.observe(&context.task).await {
+                    Ok(observed) => {
+                        let mut parts = Vec::new();
+                        if observed.workload.is_some() {
+                            parts.push(ResourcePart::Workload);
+                        }
+                        if observed.storage.exists() {
+                            parts.push(ResourcePart::Storage);
+                        }
+                        (observed, parts)
+                    }
+                    Err(_) => (
+                        TaskObservation {
+                            workload: None,
+                            storage: crate::backend::StorageState::Present,
+                        },
+                        vec![ResourcePart::Workload, ResourcePart::Storage],
+                    ),
                 };
                 let detail = format!("archive incomplete: {}", error.message);
-                self.report_status(context, &failed, &detail).await?;
+                let remaining = self.remaining_parts(context, &parts);
+                self.report_status_with(context, &observed, &detail, remaining)
+                    .await?;
                 Ok(Progress::Settling)
             }
         }
@@ -2112,7 +2193,42 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
         observed: &TaskObservation,
         detail: &str,
     ) -> Result<(), Interrupt> {
-        let summary = summary(observed, detail);
+        self.report_status_with(context, observed, detail, Vec::new())
+            .await
+    }
+
+    /// The backend's name and removal command of each of `parts`.
+    fn remaining_parts(
+        &self,
+        context: &TaskContext<'_>,
+        parts: &[ResourcePart],
+    ) -> Vec<RemainingResource> {
+        parts
+            .iter()
+            .map(|part| self.backend.remaining(&context.task, *part))
+            .collect()
+    }
+
+    /// [`Self::report_status`] with the parts an archive left behind; a
+    /// repeat of the same summary is dropped too.
+    async fn report_status_with(
+        &mut self,
+        context: &TaskContext<'_>,
+        observed: &TaskObservation,
+        detail: &str,
+        remaining: Vec<RemainingResource>,
+    ) -> Result<(), Interrupt> {
+        // A workload whose deletion has not finished is still there, even
+        // when the backend gives no state for it.
+        let workload_present = observed.workload.is_some()
+            || remaining
+                .iter()
+                .any(|resource| resource.part == ResourcePart::Workload);
+        let summary = ObservedSummary {
+            workload_present,
+            remaining,
+            ..summary(observed, detail)
+        };
         let resource = observed.workload.as_ref().map(resource_identity);
         let key = (context.command.generation, summary.clone(), resource);
         if self.last_status.get(&context.command.task_id) == Some(&key) {
@@ -2241,6 +2357,19 @@ fn resource_identity(workload: &WorkloadState) -> ResourceIdentity {
     }
 }
 
+/// "the workload", "the storage" or "the workload and the storage".
+fn parts_text(parts: &[ResourcePart]) -> String {
+    let names: Vec<&str> = parts
+        .iter()
+        .map(|part| match part {
+            ResourcePart::Workload => "the workload",
+            ResourcePart::Reader => "the reader",
+            ResourcePart::Storage | ResourcePart::Unrecognized => "the storage",
+        })
+        .collect();
+    names.join(" and ")
+}
+
 /// The normalized, platform-free summary of an observation (KTD4).
 fn summary(observed: &TaskObservation, detail: &str) -> ObservedSummary {
     ObservedSummary {
@@ -2248,6 +2377,7 @@ fn summary(observed: &TaskObservation, detail: &str) -> ObservedSummary {
         storage_present: observed.storage.exists(),
         runner_status: None,
         detail: Some(detail.to_string()),
+        remaining: Vec::new(),
     }
 }
 
@@ -2352,6 +2482,12 @@ mod tests {
         worker_unknown: bool,
         /// Whether the creation of a worker never answers.
         worker_creation_hangs: bool,
+        /// What every archive answers instead of removing both parts.
+        archive_answer: Option<BackendResult<ArchiveProgress>>,
+        /// What every observation fails with.
+        observe_error: Option<BackendError>,
+        /// What every reader removal fails with.
+        reader_stop_error: Option<BackendError>,
     }
 
     impl StubBackend {
@@ -2383,6 +2519,9 @@ mod tests {
                     worker_error: None,
                     worker_unknown: false,
                     worker_creation_hangs: false,
+                    archive_answer: None,
+                    observe_error: None,
+                    reader_stop_error: None,
                 })),
                 specs: LaunchSpecs::default(),
             }
@@ -2507,6 +2646,9 @@ mod tests {
         }
         async fn observe(&self, _task: &TaskResources) -> BackendResult<TaskObservation> {
             self.state().observed += 1;
+            if let Some(error) = self.state().observe_error.clone() {
+                return Err(error);
+            }
             Ok(TaskObservation {
                 workload: self.state().work.clone(),
                 storage: StorageState::Present,
@@ -2548,6 +2690,9 @@ mod tests {
         }
         async fn archive(&self, _task: &TaskResources) -> BackendResult<ArchiveProgress> {
             self.say("archive");
+            if let Some(answer) = self.state().archive_answer.clone() {
+                return answer;
+            }
             self.state().work = None;
             Ok(ArchiveProgress {
                 workload: Removal::AlreadyAbsent,
@@ -2582,9 +2727,24 @@ mod tests {
         async fn changed(&self) {
             self.listener.woken().await;
         }
+        fn remaining(&self, task: &TaskResources, part: ResourcePart) -> RemainingResource {
+            let name = match part {
+                ResourcePart::Workload => &task.workload,
+                ResourcePart::Reader => &task.reader,
+                _ => &task.storage,
+            };
+            RemainingResource {
+                part,
+                name: name.clone(),
+                removal: Some(format!("remove {name}")),
+            }
+        }
         async fn stop_reader(&self, _task: &TaskResources) -> BackendResult<Removal> {
             self.say("stop_reader");
             let mut state = self.state();
+            if let Some(error) = state.reader_stop_error.clone() {
+                return Err(error);
+            }
             if state.reader.is_none() {
                 return Ok(Removal::AlreadyAbsent);
             }
@@ -2791,6 +2951,20 @@ mod tests {
             self.say(&format!("report {:?}", report.observation));
             if let Some(detail) = &report.summary.detail {
                 self.say(&format!("detail {detail}"));
+            }
+            if !report.summary.remaining.is_empty() {
+                self.say(&format!(
+                    "workload_present {}",
+                    report.summary.workload_present
+                ));
+            }
+            for part in &report.summary.remaining {
+                self.say(&format!(
+                    "remaining {:?} {} | {}",
+                    part.part,
+                    part.name,
+                    part.removal.as_deref().unwrap_or("")
+                ));
             }
             Ok(ReportResponse {
                 applied: true,
@@ -3602,6 +3776,122 @@ mod tests {
             .unwrap();
         assert!(removed < position(&rig.log, "archive").expect("archived"));
         assert!(position(&rig.log, "report ResourcesDeleted").is_some());
+    }
+
+    /// The `remaining` lines of every report.
+    fn remaining_said(log: &Log) -> Vec<String> {
+        said(log)
+            .into_iter()
+            .filter(|line| line.starts_with("remaining "))
+            .collect()
+    }
+
+    fn archiving() -> Rig {
+        Rig::new(desired(
+            RunnerState::Archiving,
+            DesiredAction::Archive,
+            false,
+        ))
+    }
+
+    #[tokio::test]
+    async fn a_failed_archive_reports_the_parts_that_remain_with_the_error() {
+        // Covers AE4 (data part).
+        let rig = archiving();
+        rig.backend.state().archive_answer = Some(Err(BackendError::rejected("permission denied")));
+        let mut rig = rig;
+
+        rig.controller.step().await;
+
+        assert_eq!(count(&rig.log, "report Status"), 1);
+        assert_eq!(
+            count(&rig.log, "detail archive incomplete: permission denied"),
+            1
+        );
+        assert_eq!(count(&rig.log, "workload_present false"), 1);
+        assert_eq!(
+            remaining_said(&rig.log),
+            ["remaining Storage s-task-1 | remove s-task-1"]
+        );
+        assert_eq!(count(&rig.log, "report ResourcesDeleted"), 0);
+    }
+
+    #[tokio::test]
+    async fn a_failed_archive_that_cannot_observe_lists_both_parts() {
+        let mut rig = archiving();
+        rig.backend.state().archive_answer = Some(Err(BackendError::transient("no answer")));
+        rig.backend.state().observe_error = Some(BackendError::transient("no answer"));
+
+        rig.controller.step().await;
+
+        assert_eq!(
+            remaining_said(&rig.log),
+            [
+                "remaining Workload w-task-1 | remove w-task-1",
+                "remaining Storage s-task-1 | remove s-task-1"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_archive_stuck_on_its_workload_reports_it_once() {
+        let mut rig = archiving();
+        rig.backend.state().archive_answer = Some(Ok(ArchiveProgress {
+            workload: Removal::InProgress,
+            storage: Removal::InProgress,
+        }));
+
+        rig.controller.step().await;
+        rig.controller.step().await;
+
+        assert_eq!(count(&rig.log, "report Status"), 1, "{:?}", said(&rig.log));
+        assert!(said(&rig.log)
+            .iter()
+            .any(|line| line.starts_with("detail archive in progress: ")));
+        // The workload is still being deleted, so it is still there.
+        assert_eq!(count(&rig.log, "workload_present true"), 1);
+        assert_eq!(
+            remaining_said(&rig.log),
+            [
+                "remaining Workload w-task-1 | remove w-task-1",
+                "remaining Storage s-task-1 | remove s-task-1"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_archive_held_by_a_reader_that_will_not_go_reports_the_reader() {
+        let mut rig = archiving();
+        rig.backend.state().reader = Some(workload(2, WorkloadPhase::Running));
+        rig.backend.state().reader_stop_error = Some(BackendError::rejected("node gone"));
+
+        rig.controller.step().await;
+        rig.controller.step().await;
+
+        assert_eq!(count(&rig.log, "archive"), 0);
+        assert_eq!(count(&rig.log, "report Status"), 1, "{:?}", said(&rig.log));
+        assert_eq!(
+            count(&rig.log, "detail archive waiting for the reader: node gone"),
+            1
+        );
+        assert_eq!(
+            remaining_said(&rig.log),
+            ["remaining Reader r-task-1 | remove r-task-1"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_complete_archive_still_reports_resources_deleted() {
+        // Covers AE1, AE2 (controller part): a workload whose runner does
+        // not answer is deleted with the storage, and no runner is asked.
+        let mut rig = archiving();
+        rig.backend.state().work = Some(workload(2, WorkloadPhase::Running));
+
+        rig.controller.step().await;
+
+        assert!(position(&rig.log, "report ResourcesDeleted").is_some());
+        assert!(remaining_said(&rig.log).is_empty());
+        assert_eq!(count(&rig.log, "report Status"), 0);
     }
 
     #[tokio::test]

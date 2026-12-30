@@ -18,9 +18,7 @@ use chrono::{DateTime, Local, Utc};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
-use crate::controller_protocol::{
-    TaskOutcomeKind, TaskOutcomeView, TaskSummary, TerminalStatusView,
-};
+use crate::controller_protocol::TaskSummary;
 use crate::task_usage_text::{cost_cell, CostForm};
 
 use super::super::style::{Role, Styles};
@@ -78,7 +76,7 @@ pub struct HistoryRow {
     pub ticket: String,
     pub name: String,
     pub workflow: String,
-    /// How the task ended ([`outcome_label`]).
+    /// How the task ended ([`crate::cli::task_text::outcome_label`]).
     pub outcome: String,
     pub start: String,
     pub end: String,
@@ -98,7 +96,7 @@ impl HistoryRow {
             ticket: task.ticket.clone().unwrap_or_default(),
             name: title_of(task),
             workflow: task.workflow_id.clone(),
-            outcome: outcome_label(
+            outcome: crate::cli::task_text::outcome_label(
                 task.archived_run
                     .as_ref()
                     .and_then(|run| run.outcome.as_ref()),
@@ -117,29 +115,6 @@ impl HistoryRow {
             CostForm::Money => &self.cost[2],
         }
     }
-}
-
-/// The outcome cell: the status of the terminal state the task ended in,
-/// `ended` for a terminal state without a declared status, `stopped`,
-/// `error`, `in <state>` (`unfinished` without a state) for a task archived
-/// before it ended, and `unknown` when the server recorded none or sent one
-/// this client does not know.
-pub fn outcome_label(outcome: Option<&TaskOutcomeView>) -> String {
-    let Some(outcome) = outcome else {
-        return "unknown".to_string();
-    };
-    let text = match (outcome.kind, outcome.status, outcome.state.as_deref()) {
-        (TaskOutcomeKind::Terminal, Some(TerminalStatusView::Completed), _) => "completed",
-        (TaskOutcomeKind::Terminal, Some(TerminalStatusView::Failed), _) => "failed",
-        (TaskOutcomeKind::Terminal, Some(TerminalStatusView::Cancelled), _) => "cancelled",
-        (TaskOutcomeKind::Stopped, _, _) => "stopped",
-        (TaskOutcomeKind::Error, _, _) => "error",
-        (TaskOutcomeKind::Terminal, None, _) => "ended",
-        (TaskOutcomeKind::Unfinished, _, Some(state)) => return format!("in {state}"),
-        (TaskOutcomeKind::Unfinished, _, None) => "unfinished",
-        _ => "unknown",
-    };
-    text.to_string()
 }
 
 /// When the workflow of an archived task ended: the end of its last step, else

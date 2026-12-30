@@ -142,4 +142,39 @@ pub struct OwnerCommandRequest {
     /// Refuse unless the task is still at this generation.
     #[serde(default)]
     pub expected_generation: Option<u64>,
+    /// Archive by force (`narsor-cli task archive --force`): skip the
+    /// owner's offer check and the gate's `out` scripts. Valid only with
+    /// `archive`. Absent when false, so an older server ignores it and
+    /// refuses the archive as it does without it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub force: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An unforced request keeps the old shape, so an older server reads it,
+    /// and a request of an older client reads as unforced.
+    #[test]
+    fn an_archive_request_without_force_is_the_old_shape() {
+        let request = OwnerCommandRequest {
+            command: OwnerCommand::Archive,
+            idempotency_key: "k".into(),
+            expected_generation: None,
+            force: false,
+        };
+        assert_eq!(
+            serde_json::to_value(&request).unwrap(),
+            serde_json::json!({"command": "archive", "idempotency_key": "k", "expected_generation": null})
+        );
+        let old: OwnerCommandRequest =
+            serde_json::from_str(r#"{"command":"archive","idempotency_key":"k"}"#).unwrap();
+        assert_eq!(old, request);
+        let forced = OwnerCommandRequest {
+            force: true,
+            ..request
+        };
+        assert_eq!(serde_json::to_value(&forced).unwrap()["force"], true);
+    }
 }
