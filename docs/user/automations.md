@@ -591,6 +591,8 @@ scripts are not part of the schedule.
   task at a watched gate show the reason. Nothing counts as a failure.
 - **An approval that changes `runtime-automation`** replaces the worker, also
   when only secrets changed. The run in progress is lost with it (see above).
+- **A changed `automation_worker_log`** (Kubernetes) replaces the workers too
+  (see [The worker log](../operations/observer-worker.md#the-worker-log)).
 - **No worker.** When a due run waits for a worker for longer than one tick
   of the schedule, the queue views show `no worker`.
 - **A queue removed from the catalogue** stops running. Its gates wait for

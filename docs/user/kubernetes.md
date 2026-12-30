@@ -50,7 +50,8 @@ With the role `admin` in your namespace you own:
   Podman and pushes them to your registry. It needs no `kubectl`;
 - the controller's settings (`backend.yaml`) in the ConfigMap
   `narsor-controller-config`: the task resources (default and largest),
-  within the namespace quota, and the name of the task Secret;
+  within the namespace quota, the name of the task Secret, and the log level
+  of the automation workers (`automation_worker_log`);
 - Secrets: the task Secret `narsor-task-secrets` (Git tokens and every
   secret that `runtime-runner` or a profile declares, one key per secret
   name; you create it, the chart does not), the Claude Code profile, and

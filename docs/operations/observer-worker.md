@@ -237,11 +237,11 @@ level as `RUST_LOG`.
 | `observer worker: claimed a run` | info | the worker takes a due run |
 | `observer worker: result accepted` | info | the server accepts the result of a run |
 | `observer worker: the script failed (<outcome>[, stderr: <lines>])` with `run_id` | warn | the script exits with a code other than 0, times out, or prints too much output |
-| other warnings and errors | warn, error | always |
+| other warnings and errors | warn, error | at the default level, or when `RUST_LOG` lets them through |
 
 The `failed` line names the outcome (`exit code 3`, `timed out`,
 `output too large, exit code <n>`). It shows the first 3 lines of stderr, at
-most 500 characters, joined with ` | `. The worker masks the secret values
+most 500 bytes, joined with ` | `. The worker masks the secret values
 first, with the masker of its report to the server.
 
 **Read the log on Kubernetes.** The worker of the owner is the Pod
