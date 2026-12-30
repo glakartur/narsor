@@ -23,21 +23,23 @@ pub(crate) fn refuse_reserved_key(key: &str) -> ProtocolResult<()> {
     }
 }
 
-/// The generation a repeated Start with `idempotency_key` is to expect, so
-/// that it gets its receipt. The first send of a Start again of a failed
-/// provisioning stored the generation the environment refresh moved to,
-/// one more than the owner sent ([`ProtocolService::refresh_failed_provisioning`]).
-/// The same send again carries the owner's generation: it is matched to that
-/// receipt. Any other generation is left to the control plane, which refuses
-/// a key used for another request (`idempotency_key_reused`).
+/// The generation a repeated Start again (`command`, a Start or an older
+/// client's Resume) with `idempotency_key` is to expect, so that it gets its
+/// receipt. The first send of a Start again of a failed provisioning stored
+/// the generation the environment refresh moved to, one more than the owner
+/// sent ([`ProtocolService::refresh_failed_provisioning`]). The same send
+/// again carries the owner's generation: it is matched to that receipt. Any
+/// other generation is left to the control plane, which refuses a key used
+/// for another request (`idempotency_key_reused`).
 fn refreshed_start_generation(
     record: &crate::orchestration::TaskRecord,
+    command: crate::orchestration::OwnerCommand,
     idempotency_key: &str,
     expected_generation: Option<u64>,
 ) -> Option<u64> {
     let refreshed = expected_generation.and_then(|generation| generation.checked_add(1));
     let matches_refreshed_start = record.receipt(idempotency_key).is_some_and(|receipt| {
-        receipt.command == crate::orchestration::OwnerCommand::Start
+        receipt.command == command
             && refreshed.is_some()
             && receipt.expected_generation == refreshed
     });
@@ -95,12 +97,27 @@ impl ProtocolService {
             }
         }
         let mut expected_generation = request.expected_generation;
-        if command == crate::orchestration::OwnerCommand::Start {
-            expected_generation = if is_retry {
-                refreshed_start_generation(&record, &request.idempotency_key, expected_generation)
-            } else {
-                self.refresh_failed_provisioning(owner, &record, expected_generation)?
-            };
+        if is_retry {
+            // The task may have moved on since the first send, so the repeat
+            // is matched by its stored receipt, not by the state now.
+            if matches!(
+                command,
+                crate::orchestration::OwnerCommand::Start
+                    | crate::orchestration::OwnerCommand::Resume
+            ) {
+                expected_generation = refreshed_start_generation(
+                    &record,
+                    command,
+                    &request.idempotency_key,
+                    expected_generation,
+                );
+            }
+        } else if super::actions::owner_action(command, &record) == TaskActionId::Restart {
+            // Decided by the action, not the command id: an older client's
+            // Resume of an interrupted task is the same Start again, and
+            // refreshes the environment as the offer says (#308).
+            expected_generation =
+                self.refresh_failed_provisioning(owner, &record, expected_generation)?;
         }
         let outcome = self.apply_command_on(
             &record.task_id,

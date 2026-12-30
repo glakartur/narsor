@@ -21,7 +21,7 @@ use narsor_engine::controller_protocol::{
 use narsor_engine::domain::TaskId;
 use narsor_engine::orchestration::{
     ControlPlane, ControllerReport, LeaseToken, Observation, ObservedSummary, OwnerCommand,
-    OwnerRef, RunnerState, TaskEventKind, TaskRecord,
+    OwnerRef, RunnerSnapshot, RunnerState, TaskEventKind, TaskRecord,
 };
 use narsor_engine::persistence::ServerStatePaths;
 use narsor_protocol::controller::{
@@ -251,6 +251,24 @@ impl Fixture {
 
     fn record(&self) -> TaskRecord {
         self.service.control_plane().task(&task_id()).unwrap()
+    }
+
+    /// The runner of the task's current launch reports that it runs an
+    /// execution of the workflow.
+    fn runner_reports_an_execution(&self) {
+        let snapshot: RunnerSnapshot = serde_json::from_value(serde_json::json!({
+            "snapshot_sequence": 1,
+            "execution_status": "running",
+            "execution_cursor": { "execution_id": "exec-1" },
+            "event_cursor": 0,
+            "safe_point": false,
+            "observed_at": Utc::now(),
+        }))
+        .expect("a snapshot");
+        self.service
+            .control_plane()
+            .record_runner_snapshot(&task_id(), "inc-1", self.record().generation, snapshot)
+            .expect("record the snapshot");
     }
 
     /// The owner approves a new task image of the Docker daemon
@@ -542,8 +560,14 @@ async fn a_task_shows_that_it_still_has_the_secret_of_a_removed_component() {
 
 #[tokio::test]
 async fn a_second_start_keeps_the_pinned_environment_after_a_new_publication() {
+    // The task ran a step before it was lost: a plain Start again, not the
+    // one of a failed provisioning, which assembles the environment again.
     let fx = Fixture::new().await;
-    let (before, lease) = fx.interrupted_task().await;
+    let lease = fx.started_task().await;
+    fx.runner_reports_an_execution();
+    fx.report(&lease, Observation::WorkloadLost { state_known: true });
+    let before = fx.record();
+    assert_eq!(before.runner_state, RunnerState::Interrupted);
     let pinned = before.launch_spec.pinned_environment().unwrap().clone();
     fx.publish(DAEMON, &["glab"]);
 
@@ -873,7 +897,14 @@ async fn an_environment_report_is_refused_unless_the_lease_holder_pins_the_curre
 
 #[tokio::test]
 async fn start_again_of_a_failed_provisioning_assembles_the_environment_again() {
-    // #308: one retry also takes what changed in the catalog.
+    // #308: one retry also takes what changed in the catalog. An older
+    // client's Resume is the same Start again here, so it refreshes too.
+    for command in [OwnerCommand::Start, OwnerCommand::Resume] {
+        start_again_assembles_the_environment_again(command).await;
+    }
+}
+
+async fn start_again_assembles_the_environment_again(command: OwnerCommand) {
     let fx = Fixture::new().await;
     let (before, lease) = fx.interrupted_task().await;
     assert!(
@@ -886,14 +917,14 @@ async fn start_again_of_a_failed_provisioning_assembles_the_environment_again() 
         .control_command(
             TASK,
             &OwnerCommandRequest {
-                command: OwnerCommand::Start,
+                command,
                 idempotency_key: "start-again".to_string(),
                 expected_generation: Some(before.generation),
                 force: false,
             },
         )
         .await
-        .expect("start again is accepted");
+        .unwrap_or_else(|error| panic!("{command:?}: start again is accepted: {error:?}"));
     fx.service.reschedule();
     if fx.record().runner_state == RunnerState::Queued {
         fx.report(&lease, Observation::StartAccepted);
@@ -905,7 +936,10 @@ async fn start_again_of_a_failed_provisioning_assembles_the_environment_again() 
         .await
         .into_iter()
         .any(|kind| matches!(kind, TaskEventKind::EnvironmentRefreshed { .. }));
-    assert!(refreshed, "the start assembled the environment again");
+    assert!(
+        refreshed,
+        "{command:?}: the start assembled the environment again"
+    );
     assert_eq!(fx.record().runner_state, RunnerState::Provisioning);
 }
 
@@ -915,10 +949,16 @@ async fn a_repeated_start_again_of_a_failed_provisioning_gets_its_receipt() {
     // decision again with the same key and generation. The first send's
     // environment refresh moved the generation on, yet the repeat is
     // answered with the stored receipt, not refused as a reused key.
+    for command in [OwnerCommand::Start, OwnerCommand::Resume] {
+        repeated_start_again_gets_its_receipt(command).await;
+    }
+}
+
+async fn repeated_start_again_gets_its_receipt(command: OwnerCommand) {
     let fx = Fixture::new().await;
     let (before, _lease) = fx.interrupted_task().await;
     let request = OwnerCommandRequest {
-        command: OwnerCommand::Start,
+        command,
         idempotency_key: "start-again".to_string(),
         expected_generation: Some(before.generation),
         force: false,
@@ -933,9 +973,9 @@ async fn a_repeated_start_again_of_a_failed_provisioning_gets_its_receipt() {
         .client
         .control_command(TASK, &request)
         .await
-        .expect("the repeat gets the stored receipt");
+        .unwrap_or_else(|error| panic!("{command:?}: the repeat gets the receipt: {error:?}"));
 
     assert!(!first.replayed);
-    assert!(repeat.replayed);
+    assert!(repeat.replayed, "{command:?}");
     assert_eq!(repeat.receipt, first.receipt);
 }
