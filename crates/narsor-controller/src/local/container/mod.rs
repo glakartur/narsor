@@ -399,6 +399,7 @@ impl ContainerRunners {
                     start: StartRecord::new(launch.start.version.as_ref(), components),
                     image_outdated: launch.start.image_outdated,
                     problem: None,
+                    cause: None,
                 },
             },
             exited: None,
@@ -469,14 +470,17 @@ impl ContainerRunners {
                 let image = match self.run_image(mode, task, &spec) {
                     Ok(image) => image,
                     Err(error) if error.kind == BackendErrorKind::Transient => return Err(error),
-                    Err(error) => return Ok(ended(task, record, None, error.message)),
+                    Err(error) => return Ok(refused(task, record, error.cause, error.message)),
                 };
                 match mode
                     .images
                     .prepare(RuntimeKind::Runner, &image, ImageRequest::Waiting)
                 {
                     ImageState::Pending => return Ok(Look::phase(WorkloadPhase::Starting)),
-                    ImageState::Failed(problem) => return Ok(ended(task, record, None, problem)),
+                    ImageState::Failed(problem) => {
+                        let cause = Some(ProvisioningFailureCause::ImageUnavailable);
+                        return Ok(refused(task, record, cause, problem));
+                    }
                     ImageState::Ready(id) => id,
                 }
             }
@@ -917,6 +921,26 @@ fn ended(
         phase: Some(WorkloadPhase::Exited { code }),
         updated: Some(updated),
     }
+}
+
+/// [`ended`] for a workload refused before its container started, with the
+/// `cause` of the refusal when it is known: the loss carries it, as a
+/// refusal at the launch does (#308).
+fn refused(
+    task: &TaskResources,
+    record: &WorkloadRecord,
+    cause: Option<ProvisioningFailureCause>,
+    problem: String,
+) -> Look {
+    let mut look = ended(task, record, None, problem);
+    if let Some(WorkloadRecord {
+        kind: WorkloadKind::Container { container },
+        ..
+    }) = &mut look.updated
+    {
+        container.cause = cause;
+    }
+    look
 }
 
 fn mount(path: &Path, read_only: bool) -> Mount {
