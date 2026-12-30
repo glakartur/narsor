@@ -302,7 +302,7 @@ impl ProtocolService {
                 Ok(Some(claimed))
             }
             Err(failure) => {
-                self.observers.record_failure(&lock, &failure)?;
+                self.record_run_failure(&lock, &failure, Some(&entry.task_id))?;
                 self.observers.save(&lock, &mut record, now)?;
                 self.settle_hook(
                     &entry.task_id,
@@ -388,7 +388,8 @@ impl ProtocolService {
             None,
             super::schedule::REPLACED_MESSAGE,
         );
-        self.observers.record_failure(lock, &failure)?;
+        let task = active.entry.as_ref().map(|entry| &entry.task_id);
+        self.record_run_failure(lock, &failure, task)?;
         record.active_hook = None;
         if let Some(entry) = &active.entry {
             record.entry_last_runs.insert(entry.entry_id.clone(), now);
@@ -442,7 +443,7 @@ impl ProtocolService {
     ) -> Result<(), ObserverError> {
         if let Some(entry) = &active.entry {
             match &failure {
-                Some(failure) => self.observers.record_failure(lock, failure)?,
+                Some(failure) => self.record_run_failure(lock, failure, Some(&entry.task_id))?,
                 None => self
                     .observers
                     .clear_failures(lock, &record.key, Some(&entry.entry_id))?,

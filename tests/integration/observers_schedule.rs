@@ -639,3 +639,141 @@ fn a_pair_keeps_only_its_newest_check_error_until_a_success_clears_it() {
     run_once(0);
     assert!(errors().is_empty(), "the success cleared the error");
 }
+
+/// A writer into a shared buffer, for a captured log.
+#[derive(Clone, Default)]
+struct LogBuffer(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for LogBuffer {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Runs `action` with a `warn` subscriber on this thread: its `WARN` lines.
+fn warnings_of(action: impl FnOnce()) -> Vec<String> {
+    let buffer = LogBuffer::default();
+    let writer = buffer.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_max_level(tracing::Level::WARN)
+        .with_ansi(false)
+        .finish();
+    tracing::subscriber::with_default(subscriber, action);
+    let logs = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
+    logs.lines()
+        .filter(|line| line.contains("WARN"))
+        .map(str::to_string)
+        .collect()
+}
+
+impl Fixture {
+    /// Reports for `run` an exit with `exit_code` and the output given.
+    fn report(
+        &self,
+        run: &narsor_engine::controller_protocol::ClaimedObserverRun,
+        exit_code: i32,
+        stdout: &str,
+        stderr: &str,
+    ) {
+        self.service
+            .finish_observer_run(
+                &run.run_id,
+                RunReport {
+                    outcome: RunOutcome::Exited { exit_code },
+                    stdout: stdout.into(),
+                    stderr: stderr.into(),
+                },
+            )
+            .unwrap();
+    }
+}
+
+#[test]
+fn a_failed_run_logs_one_warning_with_the_tail_of_its_stderr() {
+    let fx = Fixture::new();
+    fx.active("jira-new", "always", "{interval_secs: 60}");
+    run_periodic_pass(&fx.service);
+    let run = fx.claim().expect("a run");
+    let stderr: String = (1..=25).map(|line| format!("line {line:02}\n")).collect();
+
+    let warnings = warnings_of(|| fx.report(&run, 3, "", &stderr));
+
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    let warning = &warnings[0];
+    for field in [
+        format!("run={}", run.run_id),
+        "queue=jira-new".into(),
+        "automation=jira-new".into(),
+        "phase=check".into(),
+        "status=failed".into(),
+        "exit_code=3".into(),
+        "the script exited with code 3".into(),
+        "line 06".into(),
+        "line 25".into(),
+    ] {
+        assert!(warning.contains(&field), "{field} in {warning}");
+    }
+    assert!(!warning.contains("line 05"), "{warning}");
+}
+
+#[test]
+fn a_lost_run_logs_a_warning_and_a_success_logs_none() {
+    let fx = Fixture::new();
+    fx.active("jira-new", "always", "{interval_secs: 60}");
+    run_periodic_pass(&fx.service);
+    let lost = fx.claim().expect("a run");
+
+    fx.advance(Duration::hours(1));
+    let warnings = warnings_of(|| {
+        run_periodic_pass(&fx.service);
+    });
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("status=lost"), "{}", warnings[0]);
+    assert!(warnings[0].contains(&format!("run={}", lost.run_id)));
+
+    fx.advance(Duration::hours(1));
+    run_periodic_pass(&fx.service);
+    let run = fx.claim().expect("a run");
+    assert!(warnings_of(|| fx.finish(&run, 0)).is_empty());
+}
+
+#[test]
+fn the_logged_tail_is_the_stored_output_on_one_line() {
+    // The script writes its stderr and the keys of its stdout: neither may
+    // break the event into lines or reach the log as raw escapes.
+    let fx = Fixture::new();
+    let id = fx.active("jira-new", "always", "{interval_secs: 60}");
+    run_periodic_pass(&fx.service);
+    let run = fx.claim().expect("a run");
+    let stderr = "token [masked]\n\u{1b}[31mforged WARN line\u{1b}[0m\n";
+
+    let warnings = warnings_of(|| fx.report(&run, 3, "", stderr));
+
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(!warnings[0].contains('\u{1b}'), "{}", warnings[0]);
+    let stored = fx.service.observers().list_failures(&id).unwrap()[0]
+        .stderr
+        .clone()
+        .unwrap();
+    let tail = stored.trim_end_matches('\n');
+    assert!(
+        warnings[0].contains(&format!("stderr_tail={tail:?}")),
+        "{}",
+        warnings[0]
+    );
+
+    fx.advance(Duration::hours(1));
+    run_periodic_pass(&fx.service);
+    let run = fx.claim().expect("a run");
+    let stdout = r#"{"state": {}, "x\n\u001b[2J WARN y": 1}"#;
+    let warnings = warnings_of(|| fx.report(&run, 0, stdout, ""));
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("status=invalid_output"));
+    assert!(!warnings[0].contains('\u{1b}'), "{}", warnings[0]);
+}

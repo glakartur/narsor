@@ -396,6 +396,22 @@ pub enum RunStatus {
     Unrecognized,
 }
 
+impl RunStatus {
+    /// The status as the wire and the files write it (`timed_out`, say).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Succeeded => "succeeded",
+            Self::Failed => "failed",
+            Self::TimedOut => "timed_out",
+            Self::InvalidOutput => "invalid_output",
+            Self::WorkerError => "worker_error",
+            Self::Lost => "lost",
+            Self::Unrecognized => "unrecognized",
+        }
+    }
+}
+
 /// The execution error of one run:
 /// `observer-queues/automations/{queue}/{automation}/errors/{sequence:08}.json`.
 ///

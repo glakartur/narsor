@@ -465,6 +465,16 @@ fn run_lost(run_id: &RunId) -> ProtocolError {
     )
 }
 
+/// How many of the last lines of a failed run's stderr its log event holds.
+const LOGGED_STDERR_LINES: usize = 20;
+
+/// The last [`LOGGED_STDERR_LINES`] lines of `stderr`, without the empty
+/// line after its last newline.
+fn stderr_tail(stderr: &str) -> String {
+    let lines: Vec<&str> = stderr.trim_end_matches('\n').split('\n').collect();
+    lines[lines.len().saturating_sub(LOGGED_STDERR_LINES)..].join("\n")
+}
+
 /// What a claim starts: the script phase, the queue entry it runs for and,
 /// for `out`, how the gate was left.
 pub(super) struct RunPlan<'a> {
@@ -491,6 +501,38 @@ pub(super) fn round_waits_from(record: &mut AutomationRecord, now: DateTime<Utc>
 }
 
 impl ProtocolService {
+    /// Writes the error of a failed or lost run (`lock` held), which
+    /// replaces the error of its level, then logs it as one `warn` event:
+    /// the history of failures is the server log's, not the state's.
+    ///
+    /// `task` is the task of the run's queue entry, when it has one. The
+    /// stderr tail comes from the stored error only: masked and bounded by
+    /// the worker. The error text and the tail are written in their Debug
+    /// form, because the script controls both: an event stays one line, and
+    /// a script cannot forge log lines or send escape sequences.
+    pub(super) fn record_run_failure(
+        &self,
+        lock: &AutomationLock,
+        failure: &RunFailure,
+        task: Option<&TaskId>,
+    ) -> Result<(), ObserverError> {
+        self.observers.record_failure(lock, failure)?;
+        tracing::warn!(
+            run = %failure.run_id(),
+            queue = %failure.key.queue,
+            automation = %failure.key.automation,
+            phase = %failure.phase,
+            status = %failure.status.as_str(),
+            exit_code = failure.exit_code,
+            task = task.map(TaskId::as_str),
+            entry = failure.entry_id.as_deref(),
+            error = ?failure.error,
+            stderr_tail = ?stderr_tail(failure.stderr.as_deref().unwrap_or_default()),
+            "automations: a run failed"
+        );
+        Ok(())
+    }
+
     /// The automations and queues of `catalogue`. A change in the list of
     /// files that cannot be used is logged, once per change.
     pub(crate) fn automation_catalog(
@@ -850,7 +892,8 @@ impl ProtocolService {
                 let failure =
                     RunFailure::for_run(key, &active, now, status, exit_code, message.clone())
                         .with_output(bounded(&report.stdout), bounded(&report.stderr));
-                self.observers.record_failure(&lock, &failure)?;
+                let task = active.entry.as_ref().map(|entry| &entry.task_id);
+                self.record_run_failure(&lock, &failure, task)?;
             }
             // A success clears the error of its level only.
             None => self.observers.clear_failures(
@@ -1291,9 +1334,10 @@ impl ProtocolService {
         now: DateTime<Utc>,
         message: &str,
     ) -> Result<(), ObserverError> {
-        self.observers.record_failure(
+        self.record_run_failure(
             lock,
             &RunFailure::for_run(&record.key, active, now, RunStatus::Lost, None, message),
+            active.entry.as_ref().map(|entry| &entry.task_id),
         )?;
         record.active_run = None;
         if let Some(entry) = &active.entry {
@@ -1360,6 +1404,8 @@ impl ProtocolService {
                 Ok(starts.then_some(claimed))
             }
             Err(failure) => {
+                let task = entry.as_ref().map(|entry| &entry.task_id);
+                self.record_run_failure(&lock, &failure, task)?;
                 self.fail_unreadable_script(&lock, &mut record, queue, automation, failure, now)?;
                 Ok(None)
             }
@@ -1452,6 +1498,7 @@ impl ProtocolService {
     /// not be read at the claim (`failure`): a failed run with the reason,
     /// as if the script had failed (a failure of an `always` pair counts
     /// towards its backoff; one for an entry is recorded for the entry).
+    /// The caller has written the run's error ([`Self::record_run_failure`]).
     fn fail_unreadable_script(
         &self,
         lock: &AutomationLock,
@@ -1461,7 +1508,6 @@ impl ProtocolService {
         failure: Box<RunFailure>,
         now: DateTime<Utc>,
     ) -> Result<(), ObserverError> {
-        self.observers.record_failure(lock, &failure)?;
         match &failure.entry_id {
             Some(entry_id) => {
                 record.entry_last_runs.insert(entry_id.clone(), now);
