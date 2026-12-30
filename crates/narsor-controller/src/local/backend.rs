@@ -55,7 +55,8 @@ use narsor_controller_runtime::environment::{
 use narsor_controller_runtime::LaunchSpecs;
 use narsor_model::domain::{ResolvedEnvironment, TaskId, TaskLaunchSpec};
 use narsor_protocol::controller::{
-    ActiveRuntime, ImageCapability, ImageUser, InstanceId, KeptImages, RuntimeKey,
+    ActiveRuntime, ImageCapability, ImageUser, InstanceId, KeptImages, RemainingResource,
+    ResourcePart, RuntimeKey,
 };
 
 use super::container::docker::DockerTransport;
@@ -633,6 +634,42 @@ impl ExecutionBackend for LocalBackend {
             .await
     }
 
+    /// The runner process (`kill`) or container (`docker rm -f`) its record
+    /// names, else its directory; the storage directory (`rm -rf`).
+    fn remaining(&self, task: &TaskResources, part: ResourcePart) -> RemainingResource {
+        let directory = |dir: PathBuf| {
+            let dir = dir.display().to_string();
+            let removal = format!("rm -rf {}", super::shell_quoted(&dir));
+            (format!("directory {dir}"), removal)
+        };
+        let (name, removal) = match part {
+            ResourcePart::Workload | ResourcePart::Reader => {
+                let (role, runner) = match part {
+                    ResourcePart::Reader => (Role::Read, "reader"),
+                    _ => (Role::Work, "runner"),
+                };
+                match self.store.read_record(task, role) {
+                    Ok(Some(record)) => match record.kind {
+                        WorkloadKind::Process { pid, .. } => {
+                            (format!("{runner} process {pid}"), format!("kill {pid}"))
+                        }
+                        WorkloadKind::Container { container } => (
+                            format!("container {}", container.name),
+                            format!("docker rm -f {}", container.name),
+                        ),
+                    },
+                    _ => directory(self.store.workload_dir(task, role)),
+                }
+            }
+            ResourcePart::Storage | ResourcePart::Unrecognized => directory(self.storage_dir(task)),
+        };
+        RemainingResource {
+            part,
+            name,
+            removal: Some(removal),
+        }
+    }
+
     async fn stop_reader(&self, task: &TaskResources) -> BackendResult<Removal> {
         let task = task.clone();
         self.off_thread(move |backend| backend.remove_workload(&task, Role::Read))
@@ -703,6 +740,72 @@ impl ExecutionBackend for LocalBackend {
 mod tests {
     use super::*;
     use crate::local::test_support::Scratch;
+
+    #[test]
+    fn removal_commands_fit_the_work_mode() {
+        use narsor_protocol::controller::ResourcePart;
+        let scratch = Scratch::new();
+        let task = scratch.task();
+        let record = |kind| WorkloadRecord {
+            uid: "uid-1".into(),
+            resource_generation: 1,
+            incarnation: "task-1-g1".into(),
+            launch_generation: 1,
+            kind,
+            exited: None,
+        };
+        let removal = |part| {
+            let remaining = scratch.backend.remaining(&task, part);
+            (remaining.name, remaining.removal.expect("a command"))
+        };
+        let storage = scratch.backend.storage_dir(&task).display().to_string();
+        fs::create_dir_all(scratch.backend.store.workload_dir(&task, Role::Work)).unwrap();
+
+        scratch
+            .backend
+            .store
+            .write_record(
+                &task,
+                Role::Work,
+                &record(WorkloadKind::Process {
+                    pid: 4242,
+                    start_ticks: None,
+                }),
+            )
+            .unwrap();
+        assert_eq!(
+            removal(ResourcePart::Workload),
+            ("runner process 4242".into(), "kill 4242".into())
+        );
+        assert_eq!(
+            removal(ResourcePart::Storage),
+            (
+                format!("directory {storage}"),
+                format!("rm -rf '{storage}'")
+            )
+        );
+
+        let container: super::super::workload::ContainerRecord = serde_json::from_value(
+            serde_json::json!({"name": "narsor-uid-1", "control_plane": "http://cp"}),
+        )
+        .unwrap();
+        scratch
+            .backend
+            .store
+            .write_record(
+                &task,
+                Role::Work,
+                &record(WorkloadKind::Container { container }),
+            )
+            .unwrap();
+        assert_eq!(
+            removal(ResourcePart::Workload),
+            (
+                "container narsor-uid-1".into(),
+                "docker rm -f narsor-uid-1".into()
+            )
+        );
+    }
 
     #[tokio::test]
     async fn a_reader_needs_storage_and_never_creates_it() {

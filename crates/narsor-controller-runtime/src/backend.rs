@@ -14,8 +14,8 @@ use narsor_model::domain::runtime_catalog::start_manifest_problem;
 use narsor_model::domain::{is_reference_name, ResolvedEnvironment, SecretGrant, TaskLaunchSpec};
 use narsor_protocol::controller::{
     is_automation_secret_env, ActiveRuntime, AutomationWorkerReport, CatalogueVersionId,
-    ComponentStartManifest, HeartbeatRequest, ImageCapability, InstanceId, KeptImages, RuntimeKey,
-    WantedAutomationWorker,
+    ComponentStartManifest, HeartbeatRequest, ImageCapability, InstanceId, KeptImages,
+    RemainingResource, ResourcePart, RuntimeKey, WantedAutomationWorker,
 };
 use narsor_protocol::display::without_unsafe_chars;
 use narsor_protocol::identifier::TaskId;
@@ -596,6 +596,24 @@ pub trait ExecutionBackend: Send + Sync + 'static {
         task: &TaskResources,
         launch: &WorkloadLaunch,
     ) -> impl Future<Output = BackendResult<ReaderStart>> + Send;
+
+    /// What a person with access to the platform calls `part` of the task,
+    /// and a command that removes it by hand, for an owner whose archive
+    /// leaves it behind. By default the resource name without a command.
+    fn remaining(&self, task: &TaskResources, part: ResourcePart) -> RemainingResource {
+        let name = match part {
+            ResourcePart::Workload => format!("workload {}", task.workload),
+            ResourcePart::Reader => format!("reader {}", task.reader),
+            ResourcePart::Storage | ResourcePart::Unrecognized => {
+                format!("storage {}", task.storage)
+            }
+        };
+        RemainingResource {
+            part,
+            name,
+            removal: None,
+        }
+    }
 
     /// Removes the task's reader and nothing else: the workload and the
     /// storage stay. Idempotent; complete once the reader is gone.
