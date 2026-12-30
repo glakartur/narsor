@@ -2218,7 +2218,14 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
         detail: &str,
         remaining: Vec<RemainingResource>,
     ) -> Result<(), Interrupt> {
+        // A workload whose deletion has not finished is still there, even
+        // when the backend gives no state for it.
+        let workload_present = observed.workload.is_some()
+            || remaining
+                .iter()
+                .any(|resource| resource.part == ResourcePart::Workload);
         let summary = ObservedSummary {
+            workload_present,
             remaining,
             ..summary(observed, detail)
         };
@@ -2350,7 +2357,6 @@ fn resource_identity(workload: &WorkloadState) -> ResourceIdentity {
     }
 }
 
-/// The normalized, platform-free summary of an observation (KTD4).
 /// "the workload", "the storage" or "the workload and the storage".
 fn parts_text(parts: &[ResourcePart]) -> String {
     let names: Vec<&str> = parts
@@ -2364,6 +2370,7 @@ fn parts_text(parts: &[ResourcePart]) -> String {
     names.join(" and ")
 }
 
+/// The normalized, platform-free summary of an observation (KTD4).
 fn summary(observed: &TaskObservation, detail: &str) -> ObservedSummary {
     ObservedSummary {
         workload_present: observed.workload.is_some(),
@@ -2944,6 +2951,12 @@ mod tests {
             self.say(&format!("report {:?}", report.observation));
             if let Some(detail) = &report.summary.detail {
                 self.say(&format!("detail {detail}"));
+            }
+            if !report.summary.remaining.is_empty() {
+                self.say(&format!(
+                    "workload_present {}",
+                    report.summary.workload_present
+                ));
             }
             for part in &report.summary.remaining {
                 self.say(&format!(
@@ -3795,6 +3808,7 @@ mod tests {
             count(&rig.log, "detail archive incomplete: permission denied"),
             1
         );
+        assert_eq!(count(&rig.log, "workload_present false"), 1);
         assert_eq!(
             remaining_said(&rig.log),
             ["remaining Storage s-task-1 | remove s-task-1"]
@@ -3834,6 +3848,8 @@ mod tests {
         assert!(said(&rig.log)
             .iter()
             .any(|line| line.starts_with("detail archive in progress: ")));
+        // The workload is still being deleted, so it is still there.
+        assert_eq!(count(&rig.log, "workload_present true"), 1);
         assert_eq!(
             remaining_said(&rig.log),
             [
