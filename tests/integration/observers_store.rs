@@ -11,8 +11,8 @@ use narsor_engine::domain::TaskId;
 use narsor_engine::observers::{
     parse_script_output, queue_entry_id, ActiveRun, AutomationKey, AutomationRecord,
     AutomationState, ContractError, EntryWrite, ObserverError, ObserverStore, QueueEntry, RunEntry,
-    RunFailure, RunStatus, ScriptInput, AUTOMATION_RECORD_VERSION, KEPT_RUN_FAILURES,
-    MAX_SCRIPT_OUTPUT_BYTES, RUN_FAILURE_VERSION, SCRIPT_CONTRACT_VERSION,
+    RunFailure, RunStatus, ScriptInput, AUTOMATION_RECORD_VERSION, MAX_SCRIPT_OUTPUT_BYTES,
+    RUN_FAILURE_VERSION, SCRIPT_CONTRACT_VERSION,
 };
 use narsor_engine::orchestration::OwnerRef;
 use narsor_engine::persistence::paths::temp_path_for;
@@ -201,6 +201,16 @@ fn a_record_or_an_error_needs_its_own_pairs_lock() {
         store.record_failure(&other, &failure(&pair, 1)),
         Err(ObserverError::LockMismatch { .. })
     ));
+    let own = store.lock(&pair).unwrap();
+    store.record_failure(&own, &failure(&pair, 1)).unwrap();
+    drop(own);
+    assert!(matches!(
+        store.clear_failures(&other, &pair, None),
+        Err(ObserverError::LockMismatch { .. })
+    ));
+    let own = store.lock(&pair).unwrap();
+    store.clear_failures(&own, &pair, None).unwrap();
+    drop(own);
     assert_eq!(store.load(&pair).unwrap(), None);
     assert!(store.list_failures(&pair).unwrap().is_empty());
 }
@@ -277,38 +287,110 @@ fn a_state_from_a_newer_build_reads_as_unrecognized() {
     assert!(!state.is_stopped());
 }
 
-#[test]
-fn errors_are_kept_newest_first_up_to_the_limit_and_one_per_entry() {
-    // R23: a newer error of an entry replaces the older one.
-    let root = TempRoot::new();
-    let store = root.store();
-    let pair = key("jira-intake", "jira-new");
-    let lock = store.lock(&pair).unwrap();
-    let written = KEPT_RUN_FAILURES as u64 + 5;
-    for sequence in 1..=written {
-        store
-            .record_failure(&lock, &failure(&pair, sequence))
-            .unwrap();
-    }
-    let kept = store.list_failures(&pair).unwrap();
-    assert_eq!(kept.len(), KEPT_RUN_FAILURES);
-    assert_eq!(kept[0], failure(&pair, written));
-    assert_eq!(kept.last().unwrap().sequence, 6);
+/// Adds the queue entry of `task` on `queue` and returns its id.
+fn added_entry(store: &ObserverStore, queue: &str, task: &str) -> String {
+    let lock = store.lock_queue_entries().unwrap();
+    let added = entry(owner(), queue, task, "input-1");
+    store.add_queue_entry(&lock, &added).unwrap();
+    added.entry_id
+}
 
-    let with_entry = |sequence, entry_id: &str| RunFailure {
-        entry_id: Some(entry_id.to_string()),
-        ..failure(&pair, sequence)
-    };
-    store.record_failure(&lock, &with_entry(100, "a")).unwrap();
-    store.record_failure(&lock, &with_entry(101, "a")).unwrap();
-    let of_a: Vec<u64> = store
-        .list_failures(&pair)
+/// The error `sequence` of `key`, for the queue entry `entry_id` or for the
+/// pair when `None`.
+fn failure_of(key: &AutomationKey, sequence: u64, entry_id: Option<&str>) -> RunFailure {
+    RunFailure {
+        entry_id: entry_id.map(str::to_string),
+        ..failure(key, sequence)
+    }
+}
+
+/// (sequence, entry id) of each kept error of `key`, newest first.
+fn kept(store: &ObserverStore, key: &AutomationKey) -> Vec<(u64, Option<String>)> {
+    store
+        .list_failures(key)
         .unwrap()
         .into_iter()
-        .filter(|failure| failure.entry_id.as_deref() == Some("a"))
-        .map(|failure| failure.sequence)
-        .collect();
-    assert_eq!(of_a, vec![101]);
+        .map(|failure| (failure.sequence, failure.entry_id))
+        .collect()
+}
+
+#[test]
+fn a_new_error_replaces_only_the_error_of_its_level() {
+    let root = TempRoot::new();
+    let store = root.store();
+    let pair = key("mr-review", "gitlab-mr");
+    let a = added_entry(&store, "mr-review", "task-1");
+    let lock = store.lock(&pair).unwrap();
+
+    for (sequence, entry_id) in [(1, None), (2, Some(a.as_str())), (3, None), (4, Some(&a))] {
+        store
+            .record_failure(&lock, &failure_of(&pair, sequence, entry_id))
+            .unwrap();
+    }
+
+    assert_eq!(
+        kept(&store, &pair),
+        vec![(4, Some(a.clone())), (3, None)],
+        "the newest error of each level, newest first"
+    );
+}
+
+#[test]
+fn clearing_one_level_keeps_the_others() {
+    let root = TempRoot::new();
+    let store = root.store();
+    let pair = key("mr-review", "gitlab-mr");
+    let a = added_entry(&store, "mr-review", "task-1");
+    let lock = store.lock(&pair).unwrap();
+    store
+        .record_failure(&lock, &failure_of(&pair, 1, None))
+        .unwrap();
+    store
+        .record_failure(&lock, &failure_of(&pair, 2, Some(&a)))
+        .unwrap();
+
+    store.clear_failures(&lock, &pair, None).unwrap();
+    assert_eq!(kept(&store, &pair), vec![(2, Some(a.clone()))]);
+
+    store.clear_failures(&lock, &pair, Some(&a)).unwrap();
+    assert!(kept(&store, &pair).is_empty());
+    let dir = root.paths().automation_errors_dir("mr-review", "gitlab-mr");
+    assert_eq!(fs::read_dir(&dir).map_or(0, |files| files.count()), 0);
+}
+
+#[test]
+fn the_next_write_prunes_old_surplus_and_errors_of_gone_entries() {
+    // A state from the time when 20 errors of a pair were kept.
+    let root = TempRoot::new();
+    let store = root.store();
+    let pair = key("mr-review", "gitlab-mr");
+    let a = added_entry(&store, "mr-review", "task-1");
+    let on_other_queue = added_entry(&store, "other-queue", "task-2");
+    let gone = entry(owner(), "mr-review", "task-3", "input-1").entry_id;
+    let old = |sequence, entry_id: Option<&str>| {
+        let path = root
+            .paths()
+            .automation_error_file("mr-review", "gitlab-mr", sequence);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let failure = failure_of(&pair, sequence, entry_id);
+        fs::write(&path, serde_json::to_vec(&failure).unwrap()).unwrap();
+    };
+    for sequence in 1..=20 {
+        old(sequence, None);
+    }
+    old(21, Some(&a));
+    old(22, Some(&a));
+    old(23, Some(&gone));
+    old(24, Some(&on_other_queue));
+    let lock = store.lock(&pair).unwrap();
+
+    store
+        .record_failure(&lock, &failure_of(&pair, 25, Some(&a)))
+        .unwrap();
+
+    assert_eq!(kept(&store, &pair), vec![(25, Some(a)), (20, None)]);
+    let dir = root.paths().automation_errors_dir("mr-review", "gitlab-mr");
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
 }
 
 #[test]

@@ -90,6 +90,7 @@ repository names are fixed.
 | A component with a script is added, removed or moved, or its `install` or `version` script changed | built |
 | A new version of a tool or of the base, found by a check | built, except when you skip it or leave it out |
 | The tasks run as another user, or the controller cannot run the present image | built |
+| The image is in a repository that is not the one of its kind (for example `<prefix>/narsor-task-image`, from before each kind had its own repository) | built, also without a change; the reason is `the image is in an old repository` |
 | Anything else | [stays](#changes-without-an-image-build) |
 
 ### Changes without an image build

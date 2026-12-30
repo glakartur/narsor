@@ -961,3 +961,92 @@ fn the_summary_has_no_mark_when_the_entry_is_gone() {
 
     assert_eq!(fx.mark(&task), None);
 }
+
+// ---------------------------------------------------------------------------
+// The error of an entry goes with the entry
+// ---------------------------------------------------------------------------
+
+/// The worker's result of `run`: the script exited with `exit_code`.
+fn finish(
+    fx: &Fixture,
+    run: &narsor_engine::controller_protocol::ClaimedObserverRun,
+    exit_code: i32,
+) {
+    fx.service
+        .finish_observer_run(
+            &run.run_id,
+            narsor_engine::controller_protocol::RunReport {
+                outcome: narsor_engine::controller_protocol::RunOutcome::Exited { exit_code },
+                stdout: String::new(),
+                stderr: "the source API is down".into(),
+            },
+        )
+        .unwrap();
+}
+
+/// The error files of `key` on disk.
+fn error_files(fx: &Fixture, key: &AutomationKey) -> usize {
+    let dir = ServerStatePaths::new(&fx.root).automation_errors_dir(&key.queue, &key.automation);
+    fs::read_dir(&dir).map_or(0, |files| files.count())
+}
+
+#[test]
+fn an_entry_that_leaves_the_queue_takes_its_error_with_it() {
+    let fx = Fixture::new();
+    let observer = fx.active("gitlab-mr", QUEUE, ObserverMode::OnEpisodes);
+    let task = fx.task("task-1");
+    wait_at(&fx.service, &task, "input-1", &review_gate(QUEUE));
+    fx.service.observer_pass();
+    let run = fx.service.claim_observer_run().unwrap().expect("a run");
+    finish(&fx, &run, 2);
+    assert_eq!(error_files(&fx, &observer), 1);
+
+    past_gates(&fx.service, &task);
+
+    assert!(fx
+        .service
+        .observers()
+        .list_failures(&observer)
+        .unwrap()
+        .is_empty());
+    assert_eq!(error_files(&fx, &observer), 0);
+    let view = fx.service.observer_queue(&owner(), QUEUE).unwrap();
+    assert!(view.automations[0].errors.is_empty());
+}
+
+#[test]
+fn a_run_that_ends_after_its_entry_left_keeps_no_error() {
+    let fx = Fixture::new();
+    let observer = fx.active("gitlab-mr", QUEUE, ObserverMode::OnEpisodes);
+    let task = fx.task("task-1");
+    wait_at(&fx.service, &task, "input-1", &review_gate(QUEUE));
+    fx.service.observer_pass();
+    let run = fx.service.claim_observer_run().unwrap().expect("a run");
+
+    past_gates(&fx.service, &task);
+    finish(&fx, &run, 2);
+
+    assert_eq!(error_files(&fx, &observer), 0);
+}
+
+#[test]
+fn the_queue_view_hides_the_error_of_an_entry_no_longer_on_the_queue() {
+    // An error file the cleanup missed (a restart between the removal of
+    // the entry and the deletion of its error) is not shown.
+    let fx = Fixture::new();
+    let observer = fx.active("gitlab-mr", QUEUE, ObserverMode::OnEpisodes);
+    let task = fx.task("task-1");
+    wait_at(&fx.service, &task, "input-1", &review_gate(QUEUE));
+    fx.service.observer_pass();
+    let run = fx.service.claim_observer_run().unwrap().expect("a run");
+    finish(&fx, &run, 2);
+    let file = ServerStatePaths::new(&fx.root).automation_error_file(QUEUE, "gitlab-mr", 1);
+    let kept = fs::read(&file).unwrap();
+
+    past_gates(&fx.service, &task);
+    fs::write(&file, kept).unwrap();
+
+    assert_eq!(error_files(&fx, &observer), 1);
+    let view = fx.service.observer_queue(&owner(), QUEUE).unwrap();
+    assert!(view.automations[0].errors.is_empty());
+}

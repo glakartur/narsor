@@ -19,6 +19,7 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use super::scope::Scope;
 use narsor_protocol::harness::{CLAUDE_CODE, HARNESSES};
 
 /// Extra harness arguments by harness name; each value is a sequence of argv tokens.
@@ -58,7 +59,7 @@ pub const MASK: &str = "********";
 ///
 /// A closed set rather than a full `EnvFilter` directive: `RUST_LOG` is the
 /// tool for directives, and it wins over this setting anyway (D-K).
-pub const LOG_LEVELS: [&str; 6] = [LOG_OFF, "error", "warn", "info", "debug", "trace"];
+pub const LOG_LEVELS: [&str; 6] = [LOG_OFF, "error", LOG_WARN, "info", "debug", "trace"];
 
 /// The level that turns logging off entirely.
 ///
@@ -73,6 +74,10 @@ pub const MODEL_TIERS: [&str; 4] = ["small", "medium", "large", "max"];
 pub const EFFORT_SCALE: [&str; 4] = ["low", "medium", "high", "max"];
 
 pub const LOG_OFF: &str = "off";
+
+/// The level `narsor-server` logs at when nothing sets one
+/// ([`SettingKey::built_in_for`]).
+pub const LOG_WARN: &str = "warn";
 
 /// The variable that carries a full `tracing` filter directive.
 ///
@@ -851,6 +856,21 @@ impl SettingKey {
         }
     }
 
+    /// The built-in value of this setting for the binary of `scope`:
+    /// [`Self::built_in`], except that `narsor-server` logs warnings
+    /// (`warn`). The server's log holds the history of failed automation
+    /// runs, and a service manager or container runtime collects its
+    /// stderr. The clients stay silent: a log on stderr would draw over the
+    /// terminal interface.
+    pub fn built_in_for(self, scope: Scope) -> SettingValue {
+        match self {
+            SettingKey::LogLevel if scope == Scope::SERVER => {
+                SettingValue::Text(LOG_WARN.to_string())
+            }
+            _ => self.built_in(),
+        }
+    }
+
     /// The value in force when nothing else provides one (R1).
     ///
     /// The logging level is `off` rather than `info` on purpose: with
@@ -858,6 +878,7 @@ impl SettingKey {
     /// is silent (see `src/main.rs`). A built-in of `info` would turn logging
     /// on for every command at once and make `tui` create a data directory and
     /// a log file on every run — a change of behaviour no requirement asks for.
+    /// Only `narsor-server` logs `warn` by default ([`Self::built_in_for`]).
     ///
     /// The catalogue folder, the state root and the work root are `catalog`,
     /// `state` and `work` below the root (KTD6), so that nothing but the

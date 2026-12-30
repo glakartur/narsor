@@ -136,6 +136,8 @@ fn mr_review() -> ObserverQueueView {
                     "finished_at": at(),
                     "exit_code": 3,
                     "error": "could not resolve host",
+                    "stderr": "err-1\nerr-2\nerr-3\nerr-4\nerr-5\nerr-6\nerr-7\n",
+                    "stdout": "out-1\nout-2\n",
                 }],
             },
         ],
@@ -318,11 +320,15 @@ fn the_queue_view_offers_no_create_edit_approve_pause_or_delete() {
         Action::Pick,
         Action::PageDown,
         Action::PageUp,
+        Action::Top,
+        Action::Bottom,
     ];
-    for binding in keymap::BINDINGS
-        .iter()
-        .filter(|binding| matches!(binding.context, Context::Queues | Context::QueueDetail))
-    {
+    for binding in keymap::BINDINGS.iter().filter(|binding| {
+        matches!(
+            binding.context,
+            Context::Queues | Context::QueueDetail | Context::QueueErrors
+        )
+    }) {
         assert!(
             navigation.contains(&binding.action),
             "a queue key that is not navigation: {binding:?}"
@@ -374,4 +380,156 @@ fn a_task_with_a_queue_entry_shows_one_mark_on_its_row() {
         let id = app.list().row_text(0).id;
         assert!(marked[0].contains(&id), "{id}:\n{screen}");
     }
+}
+
+#[test]
+fn an_automation_description_shows_the_last_stderr_lines_of_each_error() {
+    let mut app = app();
+    open_mr_review(&mut app);
+    press(&mut app, KeyCode::Down);
+
+    let screen = draw_app(&mut app, (130, 50));
+
+    assert_shows(&screen, &["err-3", "err-4", "err-5", "err-6", "err-7"]);
+    for hidden in ["err-1", "err-2", "out-1"] {
+        assert!(!screen.contains(hidden), "{hidden}:\n{screen}");
+    }
+}
+
+/// The automation highlighted in the shown queue.
+fn highlighted(app: &TaskApp) -> Option<String> {
+    let detail = app.queues()?.detail()?;
+    Some(detail.selected_automation()?.automation.clone())
+}
+
+#[test]
+fn enter_on_an_automation_shows_its_errors_and_esc_goes_back_to_it() {
+    for size in [WIDE, NARROW] {
+        let mut app = app();
+        open_mr_review(&mut app);
+        press(&mut app, KeyCode::Down);
+
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.key_context().base, Context::QueueErrors);
+        let screen = draw_app(&mut app, size);
+        assert_shows(
+            &screen,
+            &[
+                "github-pr",
+                "#4 check: failed, exit 3",
+                "no entry",
+                "stderr:",
+                "err-1",
+                "stdout:",
+                "out-1",
+            ],
+        );
+
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.key_context().base, Context::QueueDetail);
+        assert_eq!(highlighted(&app).as_deref(), Some("github-pr"));
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.key_context().base, Context::Queues);
+    }
+}
+
+#[test]
+fn an_automation_without_kept_errors_says_so() {
+    let mut app = app();
+    open_mr_review(&mut app);
+
+    press(&mut app, KeyCode::Enter);
+
+    let screen = draw_app(&mut app, WIDE);
+    assert_shows(&screen, &["gitlab-mr", "No kept errors"]);
+}
+
+#[test]
+fn the_errors_level_scrolls_and_survives_a_refresh() {
+    let mut long = mr_review();
+    let stderr: String = (1..=40).map(|line| format!("long-{line:02}\n")).collect();
+    long.automations[1].errors[0].stderr = Some(stderr);
+    let mut app = app();
+    open_automations(&mut app);
+    app.open_queues(listing_with_problems());
+    app.show_queue(long.clone());
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+    assert!(draw_app(&mut app, NARROW).contains("long-01"));
+
+    press(&mut app, KeyCode::PageDown);
+    let screen = draw_app(&mut app, NARROW);
+    assert!(!screen.contains("long-01"), "{screen}");
+    assert!(screen.contains("long-11"), "{screen}");
+    press(&mut app, KeyCode::End);
+    assert_shows(&draw_app(&mut app, NARROW), &["out-2"]);
+
+    app.show_queue(long.clone());
+    assert_eq!(app.key_context().base, Context::QueueErrors);
+    long.automations.remove(1);
+    app.show_queue(long);
+    assert_eq!(app.key_context().base, Context::QueueDetail);
+}
+
+#[test]
+fn end_on_the_errors_level_reaches_the_last_line_past_wide_lines() {
+    // Lines wider than the panel, with spaces in them, take more rows than
+    // their length suggests if words are kept whole.
+    let word = |letter: char| letter.to_string().repeat(45);
+    let wide = format!("{} {} {}", word('a'), word('b'), word('c'));
+    let mut wide_lines = mr_review();
+    wide_lines.automations[1].errors[0].stderr = Some(format!("{wide}\n").repeat(30));
+    let mut app = app();
+    open_automations(&mut app);
+    app.open_queues(listing_with_problems());
+    app.show_queue(wide_lines);
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+
+    press(&mut app, KeyCode::End);
+
+    assert_shows(&draw_app(&mut app, NARROW), &["out-2"]);
+}
+
+#[test]
+fn the_errors_level_wraps_double_width_characters_instead_of_cutting_them() {
+    // 40 characters, 80 cells: fewer characters than the panel has
+    // columns, but wider than it.
+    let mut wide_chars = mr_review();
+    wide_chars.automations[1].errors[0].stderr = Some(format!("{}終\n", "字".repeat(39)));
+    let mut app = app();
+    open_automations(&mut app);
+    app.open_queues(listing_with_problems());
+    app.show_queue(wide_chars);
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+
+    assert_shows(&draw_app(&mut app, NARROW), &["終"]);
+}
+
+#[test]
+fn the_help_of_the_errors_level_lists_its_keys() {
+    let entries = keymap::help_entries(Context::QueueErrors);
+    let keys_of = |action| {
+        entries
+            .iter()
+            .find(|entry| entry.action == action)
+            .map(|entry| entry.keys.clone())
+    };
+    assert_eq!(keys_of(Action::Back).as_deref(), Some("Esc"));
+    for action in [
+        Action::PageDown,
+        Action::PageUp,
+        Action::Up,
+        Action::Down,
+        Action::Top,
+        Action::Bottom,
+        Action::Help,
+    ] {
+        assert!(keys_of(action).is_some(), "{action:?}: {entries:?}");
+    }
+    let open = keymap::help_entries(Context::QueueDetail);
+    assert!(open
+        .iter()
+        .any(|entry| entry.action == Action::Open && entry.keys == "Enter"));
 }

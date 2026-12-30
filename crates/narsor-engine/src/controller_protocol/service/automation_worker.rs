@@ -3,7 +3,7 @@
 //!
 //! | The controller that starts tasks | Workers |
 //! | --- | --- |
-//! | reports that it can run workers | the controller's: one for each automation runtime with a published image |
+//! | reports that it can run workers | the controller's: one for each automation runtime with a published image that runs at least one automation |
 //! | does not (process mode, an older controller, none yet) | one child process of the server, for every script |
 //!
 //! `server.observer.placement` overrides the table
@@ -41,7 +41,7 @@
 //! still fall due and keep the instance awake, because the controller
 //! replaces the worker by itself.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{MutexGuard, PoisonError};
 
 use chrono::{DateTime, Duration, Utc};
@@ -329,7 +329,8 @@ impl ProtocolService {
     }
 
     /// The workers the controller `controller_id` must keep running: one for
-    /// each automation runtime with a published image; none while somebody
+    /// each automation runtime with a published image that runs at least one
+    /// automation; none while somebody
     /// else runs them, or the server's own worker is not gone yet. When the
     /// state cannot be read the last answer stands, so a passing error ends
     /// no healthy worker.
@@ -362,7 +363,16 @@ impl ProtocolService {
         let Some(version) = catalogue.version() else {
             return Ok(wanted);
         };
+        let in_use: BTreeSet<RuntimeKey> = catalogue
+            .automations()
+            .automations
+            .keys()
+            .map(|name| catalogue.automation_runtime_of(name))
+            .collect();
         for key in version.runtimes_with_image(RuntimeKind::Automation) {
+            if !in_use.contains(&key) {
+                continue;
+            }
             let Some(published) = catalogue.image(&key) else {
                 continue;
             };

@@ -71,6 +71,12 @@ pub struct KubernetesBackendConfig {
     /// The most one task may ask for; not set: the default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_task_resources: Option<TaskResourceSettings>,
+    /// The log level of every automation worker, a `tracing` filter such as
+    /// `info` or `narsor=debug`. The controller gives it to each worker Pod
+    /// as `RUST_LOG`; not set: the worker logs at `info`. A change takes
+    /// effect when the controller restarts, which replaces the worker Pods.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automation_worker_log: Option<String>,
 }
 
 /// CPU and memory of a task Pod.
@@ -127,6 +133,7 @@ impl KubernetesBackendConfig {
             task_secret: default_task_secret(),
             default_task_resources: default_task_resources(),
             max_task_resources: None,
+            automation_worker_log: None,
         }
     }
 

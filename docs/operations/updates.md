@@ -18,6 +18,34 @@ tag no longer has the runtime kind; the repository shows it. See
 - The prefix `local` is now reserved. A set registered as `local` gets an
   entry problem. Register it with another prefix.
 
+## Update to one kept error per automation level
+
+Narsor keeps one error for each level of a queue and automation pair, and
+`narsor-server` logs warnings by default. The format of the error files does
+not change. Nothing is migrated.
+
+### What changes
+
+| Area | Before | After |
+| --- | --- | --- |
+| Kept errors of a pair | The last 20 failed or lost runs | One for the runs with no entry, and one for each entry. A successful run at the same level deletes it. The error of an entry is deleted when the entry leaves the queue. See [States, failures and changes](../user/automations.md#8-states-failures-and-changes). |
+| Old error files | — | The surplus files of a pair are deleted at the next write or clear of that pair |
+| Default log of `narsor-server` | Off | `warn`. `log_level: off` or `RUST_LOG` override it. See [Server log](server.md#server-log). |
+| Log of a failed or lost run | — | One warning with the last 20 lines of masked stderr |
+
+The log now carries masked script output. Give access to the log only to
+the people who can read the state of the control plane.
+
+### Update order
+
+No order is necessary. There is no migration step.
+
+### Rollback
+
+The previous build reads the remaining error files as they are. The deleted
+error files do not come back. To get the silent server again, set
+`global.log_level: off`.
+
 ## Update to runtime image repositories by kind
 
 An approval pushes each runtime image to the repository of its kind, below
@@ -51,7 +79,13 @@ Nothing is migrated.
 ### After the update
 
 The images that you approved before the update keep running. The next
-approval that builds an image pushes it to the new repository. Delete the
+approval rebuilds each runner and automation image (the owner's and those of
+sets) that is still in `<prefix>/narsor-task-image` and pushes it to the
+repository of its kind. The build reason is `the image is in an old
+repository`. An image that did not change is kept only when it is already in
+the repository of its kind. A runtime without installed components runs its
+base image as it is and is not rebuilt. An automation worker Pod runs the new image after
+that approval. Delete the
 old repository `<prefix>/narsor-task-image` only when no task uses its
 images: refresh the environment of each task
 (`narsor-cli task refresh-env <task>`) first.

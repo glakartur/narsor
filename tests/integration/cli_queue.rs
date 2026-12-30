@@ -496,6 +496,43 @@ async fn queue_list_shows_each_queue_with_its_automations_and_a_bad_file_with_it
     );
 }
 
+#[tokio::test]
+async fn queue_show_prints_run_output_only_with_errors_and_keeps_json_unchanged() {
+    let fx = Fixture::new();
+    let (run, _token) = claimed_jira_run(&fx).await;
+    fx.service
+        .finish_observer_run(
+            &RunId::parse(&run).unwrap(),
+            ObserverRunReport {
+                outcome: narsor_protocol::controller::ObserverRunOutcome::Exited { exit_code: 3 },
+                stdout: "run-output".into(),
+                stderr: "boom".into(),
+            },
+        )
+        .unwrap();
+
+    let with_errors = fx.cli(&["show", "jira-intake", "--errors"]).await.unwrap();
+    let plain = fx.cli(&["show", "jira-intake"]).await.unwrap();
+
+    assert!(
+        with_errors.contains("stderr:") && with_errors.contains("boom"),
+        "{with_errors}"
+    );
+    assert!(
+        with_errors.contains("stdout:") && with_errors.contains("run-output"),
+        "{with_errors}"
+    );
+    assert!(
+        !plain.contains("stderr:") && !plain.contains("boom") && !plain.contains("run-output"),
+        "{plain}"
+    );
+    assert_eq!(
+        fx.cli(&["show", "jira-intake", "--errors", "--json"]).await,
+        fx.cli(&["show", "jira-intake", "--json"]).await,
+        "--errors does not change the JSON"
+    );
+}
+
 #[test]
 fn the_text_of_an_untrusted_answer_has_no_control_characters() {
     let effect = ObserverEffectResponse {

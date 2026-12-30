@@ -98,6 +98,7 @@ impl ProtocolService {
                 Some("the queue entry could not be stored; the server log has the cause".into())
             }
         };
+        self.forget_left_entries();
         // An entry added or removed: its entry or exit scripts may be due.
         self.wake_observer_claims();
         let (Some(reason), Some(gate)) = (warning, change.began.as_ref()) else {
@@ -127,6 +128,7 @@ impl ProtocolService {
             &gate.episode,
             "the task ended at the gate",
         );
+        self.forget_left_entries();
     }
 
     /// Removes the queue entry of the episode `episode` of the task
@@ -164,11 +166,20 @@ impl ProtocolService {
             tracing::info!(task = %task_id, %episode, why, "automations: the exit scripts of an episode still run; its queue entry stays until they ended");
             return;
         }
-        match self
+        let entry_id = queue_entry_id(task_id, episode);
+        // Its queue, for the errors of the entry; an unreadable entry
+        // leaves them to the store's tidy and the queue view.
+        let queue = self
             .observers
-            .remove_queue_entry(lock, &queue_entry_id(task_id, episode))
-        {
+            .queue_entry(&entry_id)
+            .ok()
+            .flatten()
+            .map(|entry| entry.queue);
+        match self.observers.remove_queue_entry(lock, &entry_id) {
             Ok(true) => {
+                if let Some(queue) = queue {
+                    self.note_left_entry(&queue, &entry_id);
+                }
                 tracing::info!(task = %task_id, %episode, why, "automations: the queue entry of an episode is removed");
             }
             Ok(false) => {}
@@ -350,6 +361,7 @@ impl ProtocolService {
             // moves to the queue the workflow declares.
             Ok(EntryWrite::Exists(stored)) if stored.queue != entry.queue => {
                 self.observers.remove_queue_entry(&lock, &entry.entry_id)?;
+                self.note_left_entry(&stored.queue, &entry.entry_id);
                 self.observers.add_queue_entry(&lock, &entry)?;
                 tracing::info!(task = %task.task_id, from = %stored.queue, queue = %gate.watch.queue, episode = %gate.episode, "observers: a queue entry moved to the queue its gate declares");
                 Ok(true)
@@ -363,6 +375,51 @@ impl ProtocolService {
                 Ok(replaced)
             }
             Err(error) => Err(error),
+        }
+    }
+
+    /// Notes that the entry `entry_id` left `queue`: its errors are
+    /// deleted by [`Self::forget_left_entries`], when no lock is held.
+    pub(super) fn note_left_entry(&self, queue: &str, entry_id: &str) {
+        self.left_entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push((queue.to_string(), entry_id.to_string()));
+    }
+
+    /// Deletes the errors of the entries that left their queue since the
+    /// last call ([`Self::note_left_entry`]) from every pair of that queue.
+    /// Takes one pair's lock at a time, so the caller must hold no pair
+    /// lock and not `entries.lock`. A failure is logged: the store's tidy
+    /// at the pair's next write, and the queue view, cover what is left.
+    pub(super) fn forget_left_entries(&self) {
+        let left = std::mem::take(
+            &mut *self
+                .left_entries
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        );
+        if left.is_empty() {
+            return;
+        }
+        let records = match self.observers.list_readable() {
+            Ok(records) => records,
+            Err(error) => {
+                tracing::warn!(%error, "automations: cannot list the pairs to delete the errors of entries that left");
+                return;
+            }
+        };
+        for (queue, entry_id) in &left {
+            for record in records.iter().filter(|record| &record.key.queue == queue) {
+                let key = &record.key;
+                let cleared = self
+                    .observers
+                    .lock(key)
+                    .and_then(|lock| self.observers.clear_failures(&lock, key, Some(entry_id)));
+                if let Err(error) = cleared {
+                    tracing::warn!(pair = %key, entry = %entry_id, %error, "automations: cannot delete the error of an entry that left its queue");
+                }
+            }
         }
     }
 

@@ -381,8 +381,9 @@ impl Resolved {
 
     /// The `tracing` filter to install, or `None` for "install nothing".
     ///
-    /// `None` keeps today's behaviour exactly: with nothing configured no
-    /// subscriber is installed and every subcommand is silent (D-N).
+    /// `None` installs no subscriber: with nothing configured every client
+    /// is silent (D-N); `narsor-server` logs `warn`
+    /// ([`SettingKey::built_in_for`]).
     pub fn log_directive(&self) -> Option<String> {
         let directive = self
             .value(SettingKey::LogLevel)
@@ -457,6 +458,7 @@ pub fn resolve_with(
             environment,
             &file_values,
             file_path.as_deref(),
+            scope,
             &mut errors,
         );
         values.insert(setting, (value, source));
@@ -512,6 +514,7 @@ fn resolve_one(
     environment: &Environment,
     file_values: &FileValues,
     file_path: Option<&Path>,
+    scope: Scope,
     errors: &mut Vec<ConfigError>,
 ) -> (SettingValue, Source) {
     if let Some((value, flag)) = flags.value(setting) {
@@ -547,5 +550,5 @@ fn resolve_one(
         return (value.clone(), Source::File(path.to_path_buf()));
     }
 
-    (setting.built_in(), Source::BuiltIn)
+    (setting.built_in_for(scope), Source::BuiltIn)
 }
