@@ -505,7 +505,7 @@ async fn queue_show_prints_run_output_only_with_errors_and_keeps_json_unchanged(
             &RunId::parse(&run).unwrap(),
             ObserverRunReport {
                 outcome: narsor_protocol::controller::ObserverRunOutcome::Exited { exit_code: 3 },
-                stdout: "out".into(),
+                stdout: "run-output".into(),
                 stderr: "boom".into(),
             },
         )
@@ -518,9 +518,12 @@ async fn queue_show_prints_run_output_only_with_errors_and_keeps_json_unchanged(
         with_errors.contains("stderr:") && with_errors.contains("boom"),
         "{with_errors}"
     );
-    assert!(with_errors.contains("stdout:") && with_errors.contains("out"));
     assert!(
-        !plain.contains("stderr:") && !plain.contains("boom"),
+        with_errors.contains("stdout:") && with_errors.contains("run-output"),
+        "{with_errors}"
+    );
+    assert!(
+        !plain.contains("stderr:") && !plain.contains("boom") && !plain.contains("run-output"),
         "{plain}"
     );
     assert_eq!(

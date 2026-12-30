@@ -16,7 +16,7 @@
 //! entry, and the newest of each entry still on the queue.
 
 use ratatui::layout::Rect;
-use ratatui::text::Line;
+use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 
@@ -98,23 +98,34 @@ fn error_lines(detail: &QueueDetail, styles: &Styles) -> Vec<Line<'static>> {
     lines
 }
 
-/// Breaks `line` into rows of at most `width` characters, at the last
-/// space that fits so words stay whole, and inside a word only when the
-/// word alone is wider than a row.
+/// Breaks `line` into rows of at most `width` cells, at the last space
+/// that fits so words stay whole, and inside a word only when the word
+/// alone is wider than a row. Cells, not characters: a double-width
+/// character takes two, and a row wider than the panel would be cut off.
 fn word_rows(line: &str, width: usize) -> Vec<String> {
     let chars: Vec<char> = line.chars().collect();
     let mut rest = chars.as_slice();
     let mut rows = Vec::new();
-    while rest.len() > width {
-        match rest[..=width].iter().rposition(|&c| c == ' ') {
+    loop {
+        // The first character that no longer fits in the row.
+        let mut used = 0;
+        let Some(past) = rest.iter().position(|&c| {
+            used += Span::raw(c.to_string()).width();
+            used > width
+        }) else {
+            break;
+        };
+        match rest[..=past].iter().rposition(|&c| c == ' ') {
             // A break inside the indentation would leave a blank row.
             Some(space) if rest[..space].iter().any(|&c| c != ' ') => {
                 rows.push(rest[..space].iter().collect());
                 rest = &rest[space + 1..];
             }
             _ => {
-                rows.push(rest[..width].iter().collect());
-                rest = &rest[width..];
+                // At least one character, so one wider than a row moves on.
+                let cut = past.max(1);
+                rows.push(rest[..cut].iter().collect());
+                rest = &rest[cut..];
             }
         }
     }

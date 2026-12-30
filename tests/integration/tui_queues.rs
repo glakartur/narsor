@@ -492,6 +492,22 @@ fn end_on_the_errors_level_reaches_the_last_line_past_wide_lines() {
 }
 
 #[test]
+fn the_errors_level_wraps_double_width_characters_instead_of_cutting_them() {
+    // 40 characters, 80 cells: fewer characters than the panel has
+    // columns, but wider than it.
+    let mut wide_chars = mr_review();
+    wide_chars.automations[1].errors[0].stderr = Some(format!("{}終\n", "字".repeat(39)));
+    let mut app = app();
+    open_automations(&mut app);
+    app.open_queues(listing_with_problems());
+    app.show_queue(wide_chars);
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Enter);
+
+    assert_shows(&draw_app(&mut app, NARROW), &["終"]);
+}
+
+#[test]
 fn the_help_of_the_errors_level_lists_its_keys() {
     let entries = keymap::help_entries(Context::QueueErrors);
     let keys_of = |action| {
