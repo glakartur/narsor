@@ -188,7 +188,8 @@ interface does not know opens *Tasks*.
   cost. The outcome is the status the workflow gives the terminal state the
   task reached (*completed*, *failed*, *cancelled*), or *stopped*, *error* or
   *in &lt;state&gt;* for a task archived without reaching one; tasks archived
-  before the server recorded outcomes show *unknown*. One search field
+  before the server recorded outcomes show *unknown*. A task archived by force
+  (`narsor-cli task archive --force`) shows ` (forced)` after the outcome. One search field
   filters by ticket, name and workflow; a click on a column header sorts by
   it, a second click reverses the order. The default order is by end, the
   most recently ended first. The details show the header (title, ticket,

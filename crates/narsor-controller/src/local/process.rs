@@ -482,6 +482,17 @@ fn is_controller_setting(name: &OsStr) -> bool {
         && name != OsStr::new(narsor_shared::config::AGENT_ARGS_ENV)
 }
 
+/// Whether the process group of the runner `pid` of `record` is still the
+/// workload's: the runner itself lives, or a member carries the mark. Only
+/// then is a signal to the group safe (see [`kill_marked_group`]).
+pub(super) fn workload_group_alive(
+    record: &WorkloadRecord,
+    pid: u32,
+    start_ticks: Option<u64>,
+) -> bool {
+    process_alive(pid, start_ticks) || group_marked(pid, &record.uid)
+}
+
 /// Kills what is left of the process group `pgid` when it is the
 /// workload's (a live member carries `uid` as [`WORKLOAD_MARK_ENV`]), and
 /// waits briefly for it to go; true when no marked member is left.

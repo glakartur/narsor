@@ -365,7 +365,7 @@ fn local_forget_command(given_state_root: Option<&Path>) -> String {
 }
 
 /// `text` quoted for a POSIX shell.
-fn shell_quoted(text: &str) -> String {
+pub(crate) fn shell_quoted(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 

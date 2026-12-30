@@ -45,6 +45,7 @@ mod cli_control_text;
 mod cli_conversation_text;
 mod cli_english_sweep;
 mod cli_execution_reads;
+mod cli_force_archive;
 mod cli_queue;
 mod cli_task_create;
 mod cli_task_text;

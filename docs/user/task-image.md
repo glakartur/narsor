@@ -6,8 +6,8 @@ can bring its own two (`team/runtime-runner`, `team/runtime-automation`):
 
 | Runtime | `--runtime` | Definition in your catalogue folder | Who uses the image |
 | --- | --- | --- | --- |
-| `runtime-runner` | `runner` | `{catalog}/runtime/runtime-runner.yaml` | Every task that runs in an image (the local Docker mode, Kubernetes). It is the **task image**. |
-| `runtime-automation` | `automation` | `{catalog}/runtime/runtime-automation.yaml` | The scripts of the [automations](automations.md), in the same work modes. |
+| `runtime-runner` (yours) | `runner` | `{catalog}/runtime/runtime-runner.yaml` | Every task that runs in an image (the local Docker mode, Kubernetes). It is the **task image**. |
+| `runtime-automation` (yours) | `automation` | `{catalog}/runtime/runtime-automation.yaml` | The scripts of the [automations](automations.md), in the same work modes. |
 
 The images are a part of the approved catalogue. An approval builds the images
 that must change on your computer and activates them together with the other
@@ -67,14 +67,16 @@ registries, use one of them.
 
 ### The image names in a registry
 
-Each runtime has its own repository below the registry prefix. The tag shows
-the runtime, the build hash and the image id. The digest pins the image.
+Each runtime has its own repository below the registry prefix. The repository
+shows the runtime kind. The tag shows the origin (`local` for your own
+runtimes, the set prefix for a set), the build hash and the image id. The
+digest pins the image.
 
 | Runtime | Repository | Reference |
 | --- | --- | --- |
-| `runtime-runner` | `narsor-runner-image` | `<prefix>/narsor-runner-image:runner-<hash12>-<id12>@sha256:<digest>` |
-| `runtime-automation` | `narsor-automation-image` | `<prefix>/narsor-automation-image:automation-<hash12>-<id12>@sha256:<digest>` |
-| A runtime of a set, for example `team/runner` | the repository of its kind | `<prefix>/narsor-runner-image:team-runner-<hash12>-<id12>@sha256:<digest>` |
+| `runtime-runner` (yours) | `narsor-runner-image` | `<prefix>/narsor-runner-image:local-<hash12>-<id12>@sha256:<digest>` |
+| `runtime-automation` (yours) | `narsor-automation-image` | `<prefix>/narsor-automation-image:local-<hash12>-<id12>@sha256:<digest>` |
+| A runtime of a set, for example `team/runner` | the repository of its kind | `<prefix>/narsor-runner-image:team-<hash12>-<id12>@sha256:<digest>` |
 
 The registry prefix must make a valid reference with both names. Kubernetes
 Pods use the reference as it is. A reference without a digest is refused. The

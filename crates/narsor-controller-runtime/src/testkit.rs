@@ -506,6 +506,14 @@ impl<B: ExecutionBackend> ExecutionBackend for Probed<B> {
         result
     }
 
+    fn remaining(
+        &self,
+        task: &TaskResources,
+        part: narsor_protocol::controller::ResourcePart,
+    ) -> narsor_protocol::controller::RemainingResource {
+        self.inner.remaining(task, part)
+    }
+
     async fn stop_reader(&self, task: &TaskResources) -> BackendResult<Removal> {
         if self.inner.observe_reader(task).await?.is_none() {
             self.forget(&task.reader);

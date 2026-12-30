@@ -418,7 +418,7 @@ file unusable.
 
 | Field | Meaning |
 | --- | --- |
-| *the key of the entry* | Required. The prefix: the first part of the names of the set's items. 1–32 characters of `[a-z0-9-]`, starting with a letter or a digit. It can occur only once in the file. |
+| *the key of the entry* | Required. The prefix: the first part of the names of the set's items. 1–32 characters of `[a-z0-9-]`, starting with a letter or a digit. It can occur only once in the file. `local` is reserved for your own catalogue and is refused. |
 | `url` | Required. The repository: an `https://` or SSH remote to any host (see [Remotes](#remotes)). |
 | `ref` | A branch, a tag or a full commit id. Without it, the default branch. A commit id needs a git host that allows a fetch of a reachable commit (GitHub and GitLab do). |
 | `file` | Required. The path of the set file in the repository. |

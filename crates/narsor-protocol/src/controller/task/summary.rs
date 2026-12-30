@@ -199,6 +199,11 @@ pub struct TaskOutcomeView {
     pub state: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<TerminalStatusView>,
+    /// The owner archived the task by force. A fact about the archive, not
+    /// about how the run ended, so it sits beside the kind. Absent when
+    /// false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub forced: bool,
 }
 
 /// The kind of a [`TaskOutcomeView`]. A client that meets a kind it does
@@ -489,6 +494,7 @@ mod tests {
             kind: TaskOutcomeKind::Terminal,
             state: Some("rejected".into()),
             status: Some(TerminalStatusView::Failed),
+            forced: false,
         };
         assert_eq!(
             serde_json::to_value(&terminal).unwrap(),
@@ -499,6 +505,7 @@ mod tests {
                 kind: TaskOutcomeKind::Stopped,
                 state: None,
                 status: None,
+                forced: false,
             })
             .unwrap(),
             serde_json::json!({"kind": "stopped"})
@@ -511,6 +518,28 @@ mod tests {
         let outcome = newer.outcome.expect("an outcome");
         assert_eq!(outcome.kind, TaskOutcomeKind::Unrecognized);
         assert_eq!(outcome.status, Some(TerminalStatusView::Unrecognized));
+    }
+
+    /// The forced marker rides on the outcome and is absent when not set,
+    /// so an unforced outcome reads and writes as before.
+    #[test]
+    fn a_forced_outcome_says_so_and_an_unforced_one_looks_as_before() {
+        let outcome = |forced| TaskOutcomeView {
+            kind: TaskOutcomeKind::Stopped,
+            state: None,
+            status: None,
+            forced,
+        };
+        assert_eq!(
+            serde_json::to_value(outcome(true)).unwrap(),
+            serde_json::json!({"kind": "stopped", "forced": true})
+        );
+        assert_eq!(
+            serde_json::to_value(outcome(false)).unwrap(),
+            serde_json::json!({"kind": "stopped"})
+        );
+        let old: TaskOutcomeView = serde_json::from_str(r#"{"kind":"stopped"}"#).unwrap();
+        assert_eq!(old, outcome(false));
     }
 
     /// A queue reason of a newer server, with fields this client does not

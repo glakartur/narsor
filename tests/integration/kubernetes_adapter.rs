@@ -266,6 +266,45 @@ fn runner_args(pod: &Value) -> Vec<String> {
         .collect()
 }
 
+#[test]
+fn removal_commands_name_the_namespace_and_the_resource() {
+    use narsor_protocol::controller::ResourcePart;
+    let quiet = Quiet::new();
+    let task = task_resources(&quiet.backend, "t-1");
+    let removal = |part| {
+        let remaining = quiet.backend.remaining(&task, part);
+        (remaining.name, remaining.removal.expect("a command"))
+    };
+
+    assert_eq!(
+        removal(ResourcePart::Workload),
+        (
+            format!("Pod {}", task.workload),
+            format!(
+                "kubectl -n {NAMESPACE} delete pod {} --grace-period=0 --force",
+                task.workload
+            )
+        )
+    );
+    assert_eq!(
+        removal(ResourcePart::Reader),
+        (
+            format!("Pod {}", task.reader),
+            format!(
+                "kubectl -n {NAMESPACE} delete pod {} --grace-period=0 --force",
+                task.reader
+            )
+        )
+    );
+    assert_eq!(
+        removal(ResourcePart::Storage),
+        (
+            format!("PVC {}", task.storage),
+            format!("kubectl -n {NAMESPACE} delete pvc {}", task.storage)
+        )
+    );
+}
+
 /// Every Pod's runner gets the private HOME, with or without a Claude
 /// profile, and no harness directory of its own.
 #[test]
@@ -458,6 +497,10 @@ fn the_pod_has_one_runner_one_init_container_and_separate_volumes() {
         assert_eq!(security["capabilities"]["drop"], serde_json::json!(["ALL"]));
         assert_eq!(container["resources"]["limits"]["cpu"], "1500m");
         assert_eq!(container["resources"]["limits"]["memory"], "3072Mi");
+        assert_eq!(
+            container["resources"]["requests"], container["resources"]["limits"],
+            "without configured requests, requests equal limits"
+        );
     }
 
     // Labels carry task, generation and lease epoch (KTD2).
@@ -2769,6 +2812,96 @@ fn controller_spec() -> TaskLaunchSpec {
             ..Default::default()
         },
     )
+}
+
+fn config_of(extra: &str) -> KubernetesBackendConfig {
+    serde_yaml::from_str(&format!("storage_class: {DELETE_CLASS}\n{extra}")).unwrap()
+}
+
+/// Requests and limits of every container and init container of `pod`.
+fn container_resources(pod: &Value) -> Vec<(String, Value)> {
+    let spec = &pod["spec"];
+    ["initContainers", "containers"]
+        .iter()
+        .flat_map(|kind| spec[kind].as_array().cloned().unwrap_or_default())
+        .map(|container| {
+            (
+                container["name"].as_str().unwrap().to_string(),
+                container["resources"].clone(),
+            )
+        })
+        .collect()
+}
+
+fn assert_all_resources(pod: &Value, requests: (&str, &str), limits: (&str, &str)) {
+    let all = container_resources(pod);
+    assert!(all.len() >= 2, "{all:?}");
+    for (name, resources) in all {
+        let got = |side: &str| {
+            (
+                resources[side]["cpu"].as_str().unwrap().to_string(),
+                resources[side]["memory"].as_str().unwrap().to_string(),
+            )
+        };
+        assert_eq!(
+            got("requests"),
+            (requests.0.into(), requests.1.into()),
+            "{name}"
+        );
+        assert_eq!(got("limits"), (limits.0.into(), limits.1.into()), "{name}");
+    }
+}
+
+#[test]
+fn the_reader_pod_takes_reader_resources_or_its_fixed_size() {
+    // (configuration, requests, limits)
+    let cases = [
+        (
+            "reader_resources: { cpu_millicores: 100, memory_mib: 128 }\n",
+            ("100m", "128Mi"),
+            ("100m", "128Mi"),
+        ),
+        ("", ("250m", "512Mi"), ("250m", "512Mi")),
+    ];
+    for (extra, requests, limits) in cases {
+        let config = config_of(extra);
+        let (_, task, launch) = generated_pod_with(&config, spec());
+        let plan = manifest::plan(&launch, &config).expect("a valid launch");
+        let reader = manifest::reader_pod(&config, NAMESPACE, &task, &launch, &plan);
+        assert_all_resources(&reader, requests, limits);
+    }
+}
+
+#[test]
+fn a_task_pod_requests_the_default_request_capped_at_its_limit() {
+    let config = KubernetesBackendConfig {
+        runtime_bundle: Some(format!("registry.test/runtime@sha256:{}", "b".repeat(64))),
+        ..config_of(
+            "default_task_resources:\n  limits: { cpu_millicores: 1000, memory_mib: 2048 }\n  requests: { cpu_millicores: 250, memory_mib: 1024 }\nmax_task_resources: { cpu_millicores: 2000, memory_mib: 4096 }\n",
+        )
+    };
+    // (what the task asks for, requests, limits)
+    let cases = [
+        (None, ("250m", "1024Mi"), ("1000m", "2048Mi")),
+        (
+            Some(ResourceProfile::new(200, 3000)),
+            ("200m", "1024Mi"),
+            ("200m", "3000Mi"),
+        ),
+    ];
+    for (asked, requests, limits) in cases {
+        let mut spec = controller_spec();
+        spec.resources = asked;
+        let environment = narsor_controller_runtime::environment::assemble(
+            &spec,
+            &manifest::environment_config(&config),
+            &manifest::image_capability(&config),
+            &active_runtime(&format!("registry.test/base@sha256:{}", "a".repeat(64))),
+        )
+        .expect("assembled from the answer");
+        let (pod, _, _) = generated_pod_with(&config, spec.with_environment(environment));
+        assert_all_resources(&pod, requests, limits);
+    }
 }
 
 #[test]

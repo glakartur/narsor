@@ -2249,6 +2249,7 @@ terminal_states: { completed: completed, cancelled: cancelled }
                     idempotency_key: "archive-1".to_string(),
                     expected_generation: None,
                     actor: crate::orchestration::CommandActor::Owner,
+                    force: false,
                 },
             )
             .unwrap();
@@ -2261,6 +2262,7 @@ terminal_states: { completed: completed, cancelled: cancelled }
                     command: OwnerCommand::Archive,
                     idempotency_key: key.to_string(),
                     expected_generation: None,
+                    force: false,
                 },
             )
         };
@@ -2271,6 +2273,190 @@ terminal_states: { completed: completed, cancelled: cancelled }
         assert!(retry.replayed);
         assert_eq!(retry.receipt, accepted.receipt);
         assert!(again.task.runner_state.is_archival());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// `record` written back to the store, so a command reads it.
+    fn stored(service: &ProtocolService, mut record: TaskRecord) -> TaskRecord {
+        service
+            .control
+            .store()
+            .save_task(
+                &mut record,
+                crate::orchestration::store::TimelineWrite::Keep,
+            )
+            .unwrap();
+        record
+    }
+
+    /// The owner's archive of `task-1`, by force or not, under `key`.
+    fn archive_request(key: &str, force: bool) -> narsor_protocol::controller::OwnerCommandRequest {
+        narsor_protocol::controller::OwnerCommandRequest {
+            command: OwnerCommand::Archive,
+            idempotency_key: key.to_string(),
+            expected_generation: None,
+            force,
+        }
+    }
+
+    #[test]
+    fn a_forced_archive_is_taken_in_every_state_the_offer_refuses() {
+        // Covers AE1, AE2: no runner answers in any case, and the forced
+        // archive does not need one. The same archive without force is
+        // still refused with the D80 reason. A task that never started
+        // (queued, or a failed provisioning) is not here: its plain archive
+        // is accepted (#118, #308).
+        let cases: [(&str, RunnerState, Option<(&str, &str)>, bool); 6] = [
+            (
+                "running with a runner that does not answer",
+                RunnerState::Running,
+                Some(("running", "work")),
+                true,
+            ),
+            (
+                "waiting for input",
+                RunnerState::Running,
+                Some(("input_needed", "work")),
+                true,
+            ),
+            (
+                "stopped",
+                RunnerState::Stopped,
+                Some(("paused", "check")),
+                true,
+            ),
+            (
+                "failed",
+                RunnerState::Stopped,
+                Some(("failed", "work")),
+                true,
+            ),
+            (
+                "interrupted",
+                RunnerState::Interrupted,
+                Some(("running", "work")),
+                true,
+            ),
+            (
+                "unknown",
+                RunnerState::Unknown,
+                Some(("unknown", "work")),
+                true,
+            ),
+        ];
+        for (name, runner_state, report, resources) in cases {
+            let root = temp_root();
+            let (service, mut record) = service_and_record(&root, runner_state);
+            record.resources_may_exist = resources;
+            let record = match report {
+                Some((status, state)) => reported(record, status, state),
+                None => record,
+            };
+            let record = stored(&service, record);
+            let owner = record.owner.clone();
+
+            let refused = service.command(&owner, "task-1", archive_request("plain", false));
+            let forced = service
+                .command(&owner, "task-1", archive_request("forced", true))
+                .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+
+            match refused {
+                Err(ProtocolError::Conflict { code, message }) => {
+                    assert_eq!(code, "action_unavailable", "{name}");
+                    assert_eq!(Some(message), archive_reason(&record), "{name}");
+                }
+                other => panic!("{name}: the plain archive was not refused: {other:?}"),
+            }
+            let expected = if resources {
+                RunnerState::Archiving
+            } else {
+                RunnerState::Archived
+            };
+            assert_eq!(forced.task.runner_state, expected, "{name}");
+            let after = service.control.task(&record.task_id).unwrap();
+            assert!(
+                after.archive.as_ref().is_some_and(|archive| archive.forced),
+                "{name}"
+            );
+            let outcome = crate::controller_protocol::service::tasks::archived_run_totals(&after)
+                .and_then(|totals| totals.outcome)
+                .expect("an outcome");
+            assert!(outcome.forced, "{name}");
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    #[test]
+    fn a_forced_archive_of_another_owners_task_is_not_found() {
+        // Covers AE6.
+        let root = temp_root();
+        let (service, record) = service_and_record(&root, RunnerState::Stopped);
+        let record = stored(&service, record);
+
+        let answer = service.command(
+            &crate::orchestration::OwnerRef::new("oidc:https://issuer|someone-else"),
+            "task-1",
+            archive_request("forced", true),
+        );
+
+        assert!(matches!(answer, Err(ProtocolError::NotFound)), "{answer:?}");
+        let after = service.control.task(&record.task_id).unwrap();
+        assert_eq!(after.revision, record.revision);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn force_with_another_command_is_refused_and_changes_nothing() {
+        let root = temp_root();
+        let (service, record) = service_and_record(&root, RunnerState::Running);
+        let record = stored(&service, reported(record, "running", "work"));
+
+        let answer = service.command(
+            &record.owner,
+            "task-1",
+            narsor_protocol::controller::OwnerCommandRequest {
+                command: OwnerCommand::Pause,
+                idempotency_key: "pause".to_string(),
+                expected_generation: None,
+                force: true,
+            },
+        );
+
+        match answer {
+            Err(ProtocolError::BadRequest { code, .. }) => {
+                assert_eq!(code, "force_not_applicable")
+            }
+            other => panic!("expected a bad request, got {other:?}"),
+        }
+        let after = service.control.task(&record.task_id).unwrap();
+        assert_eq!(after.commands.len(), record.commands.len());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_forced_repeat_of_an_archiving_task_converges_without_marking_it() {
+        let root = temp_root();
+        let (service, mut record) = service_and_record(&root, RunnerState::Stopped);
+        record.resources_may_exist = true;
+        let record = stored(&service, reported(record, "completed", "completed"));
+        let owner = record.owner.clone();
+        service
+            .command(&owner, "task-1", archive_request("plain", false))
+            .expect("a normal archive at a terminal state");
+        let before = service.control.task(&record.task_id).unwrap();
+
+        let again = service
+            .command(&owner, "task-1", archive_request("forced", true))
+            .expect("a converging archive");
+
+        assert_eq!(again.task.runner_state, RunnerState::Archiving);
+        let after = service.control.task(&record.task_id).unwrap();
+        assert!(!after.archive.as_ref().expect("a tombstone").forced);
+        assert_eq!(after.commands.len(), before.commands.len() + 1);
+        let outcome = crate::controller_protocol::service::tasks::archived_run_totals(&after)
+            .and_then(|totals| totals.outcome)
+            .expect("an outcome");
+        assert!(!outcome.forced);
         let _ = std::fs::remove_dir_all(&root);
     }
 

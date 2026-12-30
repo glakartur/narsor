@@ -25,8 +25,14 @@ data:
     start_timeout_secs: {{ int .Values.backend.startTimeoutSecs }}
     # The Secret every task secret comes from; one key per secret name.
     task_secret: {{ .Values.backend.taskSecret | quote }}
-    default_task_resources: { cpu_millicores: {{ int .Values.backend.defaultResources.cpuMillicores }}, memory_mib: {{ int .Values.backend.defaultResources.memoryMib }} }
+    default_task_resources: {{ include "narsor-instance.resources" (dict "name" "backend.defaultResources" "value" .Values.backend.defaultResources) }}
     max_task_resources: { cpu_millicores: {{ int .Values.backend.maxResources.cpuMillicores }}, memory_mib: {{ int .Values.backend.maxResources.memoryMib }} }
+    {{- with .Values.backend.automationWorkerResources }}
+    automation_worker_resources: {{ include "narsor-instance.resources" (dict "name" "backend.automationWorkerResources" "value" .) }}
+    {{- end }}
+    {{- with .Values.backend.readerResources }}
+    reader_resources: {{ include "narsor-instance.resources" (dict "name" "backend.readerResources" "value" .) }}
+    {{- end }}
     {{- with .Values.backend.profileSecret }}
     # The Claude Code profile every Claude Code task Pod mounts read-only.
     claude_profile_secret: {{ . | quote }}

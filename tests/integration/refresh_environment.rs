@@ -202,6 +202,7 @@ impl Fixture {
                     command: OwnerCommand::Resume,
                     idempotency_key: key.to_string(),
                     expected_generation: Some(self.record().generation),
+                    force: false,
                 },
             )
             .await
@@ -241,6 +242,7 @@ impl Fixture {
                     runner_status: None,
                     detail: None,
                     cause: None,
+                    remaining: Vec::new(),
                 },
                 observed_at: Utc::now(),
             })
@@ -887,6 +889,7 @@ async fn start_again_of_a_failed_provisioning_assembles_the_environment_again() 
                 command: OwnerCommand::Start,
                 idempotency_key: "start-again".to_string(),
                 expected_generation: Some(before.generation),
+                force: false,
             },
         )
         .await
@@ -918,6 +921,7 @@ async fn a_repeated_start_again_of_a_failed_provisioning_gets_its_receipt() {
         command: OwnerCommand::Start,
         idempotency_key: "start-again".to_string(),
         expected_generation: Some(before.generation),
+        force: false,
     };
 
     let first = fx

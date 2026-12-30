@@ -66,6 +66,8 @@ test('the outcome reads as the contract says', () => {
     [{ kind: 'error', state: 'build' }, 'error', 'build'],
     [{ kind: 'unfinished', state: 'review' }, 'in review', null],
     [{ kind: 'something_new' }, 'unknown', null],
+    [{ kind: 'stopped', forced: true }, 'stopped (forced)', null],
+    [{ kind: 'terminal', state: 'rejected', status: 'failed', forced: true }, 'failed (forced)', 'rejected'],
   ];
   for (const [outcome, text, detail] of cases) {
     assert.deepEqual(outcomeText(outcome), { text, detail }, JSON.stringify(outcome));

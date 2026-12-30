@@ -116,7 +116,7 @@ use narsor_controller_runtime::backend::{
 };
 use narsor_controller_runtime::component_start::ComponentCopy;
 use narsor_model::domain::TaskId;
-use narsor_protocol::controller::RuntimeKey;
+use narsor_protocol::controller::{RemainingResource, ResourcePart, RuntimeKey};
 
 /// The Kubernetes adapter. Cloning shares the HTTP client and the Pod
 /// watch; each clone is woken by it on its own.
@@ -654,6 +654,31 @@ impl ExecutionBackend for KubernetesBackend {
         launch: &WorkloadLaunch,
     ) -> BackendResult<ReaderStart> {
         self.create_reader(task, launch).await
+    }
+
+    /// The Pod or PVC, and the `kubectl` command that removes it in the
+    /// adapter's namespace.
+    fn remaining(&self, task: &TaskResources, part: ResourcePart) -> RemainingResource {
+        let namespace = self.client.namespace();
+        let pod = |name: &str| {
+            (
+                format!("Pod {name}"),
+                format!("kubectl -n {namespace} delete pod {name} --grace-period=0 --force"),
+            )
+        };
+        let (name, removal) = match part {
+            ResourcePart::Workload => pod(&task.workload),
+            ResourcePart::Reader => pod(&task.reader),
+            ResourcePart::Storage | ResourcePart::Unrecognized => (
+                format!("PVC {}", task.storage),
+                format!("kubectl -n {namespace} delete pvc {}", task.storage),
+            ),
+        };
+        RemainingResource {
+            part,
+            name,
+            removal: Some(removal),
+        }
     }
 
     async fn stop_reader(&self, task: &TaskResources) -> BackendResult<Removal> {

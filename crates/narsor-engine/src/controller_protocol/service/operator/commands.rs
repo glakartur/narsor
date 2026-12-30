@@ -64,6 +64,7 @@ impl ProtocolService {
                     idempotency_key: crate::orchestration::stop_pause_key(&request.idempotency_key),
                     expected_generation,
                     actor: CommandActor::Owner,
+                    force: false,
                 },
                 || self.scheduling_policy(),
             )?;

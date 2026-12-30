@@ -30,6 +30,20 @@ the field and keeps the automatic retries.
 
 The previous build ignores the field. Stored records stay readable.
 
+## Update to runtime image tags by origin
+
+New runtime images get the tag `<origin>-<hash12>-<id12>`: the origin is
+`local` for the owner's runtimes and the set prefix for a set's runtimes. The
+tag no longer has the runtime kind; the repository shows it. See
+[The image names in a registry](../user/task-image.md#the-image-names-in-a-registry).
+
+- Images that are already pushed keep their old tags and still work. An
+  active version stores the reference, and nothing reads the tag back.
+- Nothing is re-tagged or removed. Remove old tags in your registry by hand
+  if you want to.
+- The prefix `local` is now reserved. A set registered as `local` gets an
+  entry problem. Register it with another prefix.
+
 ## Update to one kept error per automation level
 
 Narsor keeps one error for each level of a queue and automation pair, and
@@ -221,6 +235,40 @@ secrets does not run. To go back, rewrite the file and approve it.
 
 Install the previous version. Then restore the version that you approved before
 the update, or write the list form again and approve it.
+
+## Update to the forced archive of a stuck task
+
+`narsor-cli task archive TASK --force` archives a task in every state. The
+wire fields are additive. Nothing is converted.
+
+### What changes
+
+| Area | After |
+| --- | --- |
+| Owner command `archive` | Takes the optional field `force`. `force` with another command is refused with `400 force_not_applicable`. |
+| Archive record | `forced` is `true` after a forced archive. |
+| Task summary | `observation.summary.remaining` lists the parts that an archive has not deleted, with a removal command for each. |
+| History outcome | Has `forced`. The CLI, the TUI and the web UI show ` (forced)`. |
+
+### Update order
+
+1. Update the server (control plane).
+2. Update the controllers.
+3. Update the clients.
+
+An older server ignores `force` and refuses the archive of a task that is not
+at a terminal state with `action_unavailable`. The command says to update the
+control plane first. The task does not change. An older controller does not
+report `remaining`: the command then prints that the controller has not
+reported what remains.
+
+### Rollback
+
+Install the previous version. A task that is archiving by force then finishes
+as an archive, but the previous version does not know `forced`. At a gate, it
+can run the gate's `out` scripts once, and the task can lose the marker. To
+prevent this, wait until no task is archiving by force before you roll back.
+A client that does not know `forced` shows the outcome without the marker.
 
 ## Update to a stop that cancels the exit of a gate
 
@@ -1176,7 +1224,7 @@ Stored tasks need no migration: their launch specs still load and verify.
    `settings` → `settings.json`). Files in subdirectories (skills, agents,
    commands) cannot be part of the profile any more.
 3. **Provide the cluster contract.** The `narsor-platform` chart is gone.
-   A cluster administrator must deliver equivalent policies as the
+   A platform administrator must deliver equivalent policies as the
    [cluster contract](cluster-contract.md) describes: a task StorageClass
    with `reclaimPolicy: Delete`, admission rules for task Pods and for the
    controller's deletes, and, where you want them, a quota and a task
@@ -2520,3 +2568,19 @@ decode the new events (`AutoResumed`, `AutoResumeExhausted`) and
 observations (`LossConfirmed`) in the history and the event stream, so
 upgrade them together with the server; clients of this version and later
 read anything newer as "unrecognised" and keep going.
+
+## Update to requests of the worker, the reader and the task Pods
+
+`backend.yaml` can set requests below limits for the task, automation worker
+and reader Pods (see [Pod resources](instance-chart.md#pod-resources)).
+
+An existing `backend.yaml` stays valid. Its flat values mean requests equal
+limits, as before, and without `automation_worker_resources` and
+`reader_resources` the worker and the reader keep their sizes. The chart
+seeds `backend.yaml` once and does not change it at an upgrade. To use the
+new keys, edit `narsor-controller-config` and restart the controller (steps:
+[Existing instances](instance-chart.md#existing-instances)). Rollback: a
+controller of an older version refuses the new keys and the nested shape,
+and does not start. Before the rollback, delete `automation_worker_resources`
+and `reader_resources`, and make `default_task_resources` flat again: keep
+only its limits, as `{ cpu_millicores, memory_mib }`.

@@ -65,7 +65,13 @@ pub(crate) fn archived_run_totals(record: &TaskRecord) -> Option<ArchivedRunTota
                 .filter_map(|position| position.ended_at)
                 .max()
         }),
-        outcome: record.outcome.as_ref().map(outcome_view),
+        outcome: record.outcome.as_ref().map(|outcome| TaskOutcomeView {
+            forced: record
+                .archive
+                .as_ref()
+                .is_some_and(|archive| archive.forced),
+            ..outcome_view(outcome)
+        }),
     })
 }
 
@@ -85,6 +91,7 @@ fn outcome_view(outcome: &TaskOutcome) -> TaskOutcomeView {
         kind,
         state,
         status,
+        forced: false,
     }
 }
 

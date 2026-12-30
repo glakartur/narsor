@@ -33,9 +33,9 @@ use serde_json::{json, Value};
 use super::client::Created;
 use super::component_copies;
 use super::manifest::{
-    container_security, owner_reference, pod_security, COMPONENT_LABEL, CREDENTIAL_KEY,
-    INCARNATION_ANNOTATION, INSTALL_COMMAND, LAUNCH_MOUNT, MANAGED_BY, RUNTIME_MOUNT,
-    SECRETS_MOUNT,
+    container_resources, container_security, owner_reference, pod_security, COMPONENT_LABEL,
+    CREDENTIAL_KEY, INCARNATION_ANNOTATION, INSTALL_COMMAND, LAUNCH_MOUNT, MANAGED_BY,
+    RUNTIME_MOUNT, SECRETS_MOUNT,
 };
 use super::objects::Pod;
 use super::{names, parse, KubernetesBackend, KubernetesBackendConfig};
@@ -133,12 +133,7 @@ pub fn pod(
     launch: &WorkerLaunch,
 ) -> Value {
     let name = pod_name(key);
-    let size = config.default_task_resources;
-    let amounts = json!({
-        "cpu": format!("{}m", size.cpu_millicores),
-        "memory": format!("{}Mi", size.memory_mib),
-    });
-    let resources = json!({ "requests": amounts, "limits": amounts });
+    let resources = container_resources(config.automation_worker_resources());
     let credential = names::launch_secret(&name, &launch.incarnation);
     let mut args = vec![
         "--server".to_string(),
@@ -473,6 +468,16 @@ mod tests {
     }
 
     fn worker_pod_with_log(key: &RuntimeKey, visible: &[&str], log: Option<&str>) -> Value {
+        let mut config = KubernetesBackendConfig::new("narsor-task-delete");
+        config.automation_worker_log = log.map(str::to_string);
+        worker_pod_with(&config, key, visible)
+    }
+
+    fn worker_pod_with(
+        config: &KubernetesBackendConfig,
+        key: &RuntimeKey,
+        visible: &[&str],
+    ) -> Value {
         let launch = WorkerLaunch {
             incarnation: "worker-1".into(),
             worker: WorkerSpec {
@@ -496,9 +501,7 @@ mod tests {
             uid: "uid-1".into(),
         };
         let bundle = format!("registry.test/runtime@sha256:{}", "b".repeat(64));
-        let mut config = KubernetesBackendConfig::new("narsor-task-delete");
-        config.automation_worker_log = log.map(str::to_string);
-        pod(&config, "narsor", &owner, &bundle, key, &launch)
+        pod(config, "narsor", &owner, &bundle, key, &launch)
     }
 
     /// The keys of the Secret of the automations that `pod` mounts.
@@ -515,6 +518,32 @@ mod tests {
             .iter()
             .map(|item| item["key"].as_str().unwrap().to_string())
             .collect()
+    }
+
+    #[test]
+    fn the_worker_pod_and_its_bundle_init_container_take_the_worker_resources() {
+        let configured: KubernetesBackendConfig = serde_yaml::from_str(
+            "storage_class: narsor-task-delete\nautomation_worker_resources:\n  limits: { cpu_millicores: 250, memory_mib: 256 }\n  requests: { cpu_millicores: 50, memory_mib: 64 }\n",
+        )
+        .unwrap();
+        let unconfigured = KubernetesBackendConfig::new("narsor-task-delete");
+        // (configuration, requests, limits)
+        let cases = [
+            (configured, ("50m", "64Mi"), ("250m", "256Mi")),
+            (unconfigured, ("1000m", "2048Mi"), ("1000m", "2048Mi")),
+        ];
+        for (config, requests, limits) in cases {
+            let pod = worker_pod_with(&config, &RuntimeKey::owner(RuntimeKind::Automation), &["a"]);
+            let init = &pod["spec"]["initContainers"][0];
+            assert_eq!(init["name"], "runtime-bundle");
+            for container in [&pod["spec"]["containers"][0], init] {
+                let resources = &container["resources"];
+                assert_eq!(resources["requests"]["cpu"], requests.0);
+                assert_eq!(resources["requests"]["memory"], requests.1);
+                assert_eq!(resources["limits"]["cpu"], limits.0);
+                assert_eq!(resources["limits"]["memory"], limits.1);
+            }
+        }
     }
 
     #[test]

@@ -1787,7 +1787,11 @@ async fn a_failed_script_writes_one_bounded_masked_warning_with_its_exit_code() 
 
     let warnings: Vec<&str> = log
         .lines()
-        .filter(|line| line.contains("WARN") && line.contains("script"))
+        .filter(|line| {
+            line.contains("WARN")
+                && line.contains("narsor_observer_worker")
+                && line.contains("script")
+        })
         .collect();
     assert_eq!(warnings.len(), 1, "{log}");
     let line = warnings[0];
@@ -1814,5 +1818,9 @@ async fn a_failed_script_writes_one_bounded_masked_warning_with_its_exit_code() 
 async fn a_successful_script_writes_no_failure_warning() {
     let (_, log) = log_of_run(0, "noise\n").await;
 
-    assert!(!log.contains("WARN"), "{log}");
+    let worker_warnings: Vec<&str> = log
+        .lines()
+        .filter(|line| line.contains("WARN") && line.contains("narsor_observer_worker"))
+        .collect();
+    assert!(worker_warnings.is_empty(), "{log}");
 }

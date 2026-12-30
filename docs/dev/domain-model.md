@@ -348,7 +348,8 @@ create`, as the owner does; the tasks belong to the installation owner.
   entry until a person starts, resumes or answers. The entry stays.
 - At a `Stopped` task, a new choice of a person replaces the exit not taken.
 - A finished, archived or deleted task loses it; when it ended at the gate,
-  `out` runs once in the background.
+  `out` runs once in the background, except after a forced archive
+  (`narsor-cli task archive --force`), which runs no `out` (D115).
 - A `check` script answers the gate with `task decide`
   (`POST /observer/v1/runs/{run}/decide`). The answer goes through the same
   validation as the answer of a person and becomes the gate's queued input.

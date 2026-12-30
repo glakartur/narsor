@@ -379,7 +379,11 @@ async fn each_runtime_kind_is_pushed_to_its_own_repository_where_the_owner_says(
         ] {
             let (found, tag, _digest) = parts(&images[&kind.into()].image);
             assert_eq!(found, repository);
-            assert!(tag.starts_with(&format!("{kind}-")), "{tag}");
+            assert!(tag.starts_with("local-"), "{tag}");
+            assert!(
+                !tag.contains("runner-") && !tag.contains("automation-"),
+                "{tag}"
+            );
             let pushed = docker_fake.calls().into_iter().any(
                 |call| matches!(call, DockerCall::Push(tag) if tag.starts_with(&format!("{repository}:"))),
             );
@@ -477,10 +481,9 @@ async fn a_set_automation_runtime_is_pushed_to_the_automation_repository_with_it
         parsed.repository,
         "registry.example/team/narsor-automation-image"
     );
-    assert!(
-        parsed.tag.unwrap().starts_with("team-automation-"),
-        "{reference}"
-    );
+    let tag = parsed.tag.unwrap();
+    assert!(tag.starts_with("team-"), "{reference}");
+    assert!(!tag.contains("automation"), "{reference}");
     assert!(parsed.digest.is_some(), "{reference}");
 }
 

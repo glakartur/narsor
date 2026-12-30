@@ -26,7 +26,7 @@ use narsor_engine::orchestration::{
 use narsor_protocol::api::{PositionUsage, TokenCounts};
 use narsor_protocol::controller::{
     EnvironmentDiff, EnvironmentRefreshResult, NamedChanges, OwnerRef, ProvisioningFailureCause,
-    ValueChange,
+    TaskOutcomeView, ValueChange,
 };
 
 use crate::task_app_support;
@@ -1208,4 +1208,177 @@ fn a_stopped_task_says_its_exit_waits_for_the_resume_not_for_scripts() {
     assert!(text.iter().any(|line| line == expected), "{text:#?}");
     let hint = state_hint(&subject).expect("a hint").text;
     assert!(hint.contains("the exit check_feedback waits"), "{hint}");
+}
+
+// ---------------------------------------------------------------------------
+// The forced archive (`task archive --force`) and its marker in History
+// ---------------------------------------------------------------------------
+
+fn outcome(kind: &str, status: Option<&str>, forced: bool) -> TaskOutcomeView {
+    serde_json::from_value(json!({"kind": kind, "status": status, "forced": forced}))
+        .expect("an outcome")
+}
+
+#[test]
+fn the_force_question_names_the_task_and_what_is_lost() {
+    let subject = titled(task("t-1", "running", 1), "NAR-1 broken build");
+
+    let question = narsor::cli::task_text::force_archive_question(&subject);
+
+    for needle in [
+        "t-1",
+        "NAR-1 broken build",
+        "workload and storage",
+        "cannot be restored",
+        "out scripts will not run",
+        "[y/N]",
+    ] {
+        assert!(question.contains(needle), "{needle}: {question}");
+    }
+}
+
+#[test]
+fn the_timeout_report_names_each_remaining_part() {
+    // Covers AE4.
+    let part = |part: &str, name: &str, removal: &str| json!({"part": part, "name": name, "removal": removal});
+    let storage = part(
+        "storage",
+        "PVC narsor-t-1-storage",
+        "kubectl -n ns delete pvc narsor-t-1-storage",
+    );
+    let workload = part(
+        "workload",
+        "Pod narsor-t-1",
+        "kubectl -n ns delete pod narsor-t-1 --grace-period=0 --force",
+    );
+    let reader = part(
+        "reader",
+        "Pod narsor-t-1-reader",
+        "kubectl -n ns delete pod narsor-t-1-reader --grace-period=0 --force",
+    );
+    let live = json!({"controller_id": "ctl-a", "lease_epoch": 1, "lease_expires_at": at(), "last_heartbeat_at": at(), "freshness": "live"});
+    let stale = json!({"controller_id": "ctl-a", "lease_epoch": 1, "lease_expires_at": at(), "last_heartbeat_at": at() - Duration::minutes(10), "freshness": "stale"});
+    let cases = [
+        (
+            "storage only",
+            Some((
+                "archive incomplete: permission denied",
+                vec![storage.clone()],
+            )),
+            live.clone(),
+            vec![
+                "PVC narsor-t-1-storage",
+                "kubectl -n ns delete pvc narsor-t-1-storage",
+                "archive incomplete: permission denied",
+            ],
+        ),
+        (
+            "workload and storage",
+            Some((
+                "archive in progress: the workload and the storage still being deleted",
+                vec![workload, storage],
+            )),
+            live.clone(),
+            vec![
+                "Pod narsor-t-1",
+                "delete pod narsor-t-1 --grace-period=0 --force",
+                "PVC narsor-t-1-storage",
+            ],
+        ),
+        (
+            "the reader only",
+            Some(("archive waiting for the reader: node gone", vec![reader])),
+            live.clone(),
+            vec![
+                "Pod narsor-t-1-reader",
+                "archive waiting for the reader: node gone",
+            ],
+        ),
+        (
+            "nothing on record",
+            None,
+            live,
+            vec!["controller has not reported what remains"],
+        ),
+        (
+            "a stale controller",
+            None,
+            stale,
+            vec!["controller ctl-a has not reported since", "10m ago"],
+        ),
+    ];
+    for (name, report, controller, needles) in cases {
+        let mut subject = task("t-1", "archiving", 1);
+        subject.controller = Some(serde_json::from_value(controller).unwrap());
+        if let Some((detail, remaining)) = report {
+            subject.observation = Some(serde_json::from_value(json!({
+                "observation": {"kind": "status"},
+                "summary": {"workload_present": false, "storage_present": true, "runner_status": null,
+                            "detail": detail, "remaining": remaining},
+                "resource": null, "observed_at": at(), "received_at": at(), "freshness": "live"
+            })).unwrap());
+        }
+
+        let text = narsor::cli::task_text::archiving_report_lines(&subject).join("\n");
+
+        assert!(text.contains("t-1 is still archiving"), "{name}: {text}");
+        assert!(
+            text.contains("narsor-cli task archive t-1 --force"),
+            "{name}: how to wait again: {text}"
+        );
+        for needle in needles {
+            assert!(text.contains(needle), "{name}: {needle}: {text}");
+        }
+    }
+}
+
+#[test]
+fn the_outcome_label_adds_the_forced_marker() {
+    let cases = [
+        (Some(outcome("stopped", None, true)), "stopped (forced)"),
+        (
+            Some(TaskOutcomeView {
+                state: Some("review".into()),
+                ..outcome("unfinished", None, true)
+            }),
+            "in review (forced)",
+        ),
+        (
+            Some(outcome("terminal", Some("completed"), false)),
+            "completed",
+        ),
+        (None, "unknown"),
+    ];
+    for (outcome, expected) in cases {
+        assert_eq!(
+            narsor::cli::task_text::outcome_label(outcome.as_ref()),
+            expected
+        );
+    }
+}
+
+#[test]
+fn an_archived_task_shows_its_outcome_in_show_and_list() {
+    // Covers AE7 (CLI part).
+    let mut subject = archived("t-9", "NAR-9 done", 1);
+    subject.archived_run = Some(narsor_protocol::controller::ArchivedRunTotals {
+        outcome: Some(outcome("stopped", None, true)),
+        ..Default::default()
+    });
+
+    let show: Vec<String> = detail_lines(&subject, None, None)
+        .into_iter()
+        .map(|line| line.text)
+        .collect();
+
+    assert!(
+        show.iter()
+            .any(|line| line == "Outcome    stopped (forced)"),
+        "{show:#?}"
+    );
+    assert!(
+        list_line(&subject).ends_with("· stopped (forced)"),
+        "{}",
+        list_line(&subject)
+    );
 }

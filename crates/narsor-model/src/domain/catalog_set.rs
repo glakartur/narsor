@@ -430,12 +430,20 @@ impl Registrations {
     }
 }
 
+/// The origin of the owner's own runtimes in an image tag. No set can have it
+/// as its prefix.
+pub const OWNER_ORIGIN: &str = "local";
+
 impl RegisteredSet {
     /// Every problem with this entry alone, empty when it is usable.
     pub fn problems(&self) -> Vec<String> {
         let mut problems = Vec::new();
         if let Some(problem) = set_prefix_problem(&self.prefix) {
             problems.push(format!("prefix: {problem}"));
+        } else if self.prefix == OWNER_ORIGIN {
+            problems.push(format!(
+                "prefix: '{OWNER_ORIGIN}' is reserved for the owner's catalog"
+            ));
         }
         if self.url.trim().is_empty() {
             problems.push("url: blank".to_string());
@@ -614,6 +622,22 @@ mod tests {
         assert!(blank
             .iter()
             .all(|problem| problem.starts_with("sets.team: ")));
+    }
+
+    #[test]
+    fn the_prefix_of_the_owners_catalog_is_reserved() {
+        let parsed = registrations(
+            "sets:\n  team: {url: u, file: f.yaml}\n  local: {url: u, file: f.yaml}\n",
+        );
+
+        let problems = parsed.problems();
+
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(
+            problems[0].starts_with("sets.local: prefix:"),
+            "{problems:?}"
+        );
+        assert!(problems[0].contains("reserved"), "{problems:?}");
     }
 
     #[test]

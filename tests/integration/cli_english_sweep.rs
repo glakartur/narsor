@@ -182,6 +182,7 @@ impl Fixture {
                     runner_status: None,
                     detail: None,
                     cause: None,
+                    remaining: Vec::new(),
                 },
                 observed_at: Utc::now(),
             })
@@ -250,6 +251,7 @@ impl Fixture {
                             command,
                             idempotency_key: format!("sweep-command-{index}"),
                             expected_generation: generation,
+                            force: false,
                         },
                     )
                     .await

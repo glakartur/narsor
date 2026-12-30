@@ -249,10 +249,11 @@ the gate starts to wait ─▶ in (each automation that has one) ─▶ the step
   See [Pause and Stop](tasks.md#pause-and-stop).
 - **The task ends at the gate.** When a task is cancelled, archived or
   deleted while it waits at the gate, `out` runs once in the background.
-  (The owner cannot archive a task that waits at a gate, see
-  [Archive](tasks.md#archive); an archive at the gate comes only from the
-  control plane.) It does not hold the end of the task; a failure is in the
-  task history.
+  It does not hold the end of the task; a failure is in the task history.
+  (The owner's normal archive is offered only at a terminal state of its
+  workflow, not at a gate; a normal archive at the gate comes only from
+  the control plane.) A forced archive (`narsor-cli task archive --force`)
+  can come at a gate too, and it runs no `out`.
 - **No new run.** Pause, an interrupted runner, auto-resume and a restart of
   the runner keep the episode: `in` and `out` do not run again.
 - **Idempotent.** Narsor can run `in` and `out` more than once (a retry, a

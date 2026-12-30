@@ -716,6 +716,7 @@ pub fn archived(id: &str, title: &str, hours: i64) -> TaskSummary {
         requested_at,
         completed_at: Some(requested_at),
         resources_never_created: false,
+        forced: false,
     });
     offered(task)
 }

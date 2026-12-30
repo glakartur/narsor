@@ -447,6 +447,7 @@ impl TaskApp {
                         command,
                         idempotency_key: key,
                         expected_generation: Some(generation),
+                        force: false,
                     },
                 )
                 .await

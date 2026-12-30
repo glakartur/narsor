@@ -245,6 +245,8 @@ Body `OwnerCommandRequest`:
 
 `command` (`OwnerCommand`): `"start"` (retry an interrupted/unknown task), `"pause"`, `"release_slot"` (free the slot of a task that waits for the owner), `"resume"`, `"archive"` (delete workload and storage; cannot be undone).
 
+`force` (optional, default `false`, omitted when false): with `"archive"` only, archive in any state that is not archival without the owner's offer check, and run no gate `out` script (`narsor-cli task archive --force`, D115). The archive's `ArchiveTombstone.forced` is then `true`. An older server ignores the key and refuses the archive with `action_unavailable` as D80 does.
+
 Response 200 `OwnerCommandResponse`:
 
 ```json
@@ -261,7 +263,7 @@ Response 200 `OwnerCommandResponse`:
 ```
 
 `actor`: `"owner"` \| `"policy"`. `queued_for_slot: true` = a resume found the backend full; the task waits at the front of the queue.
-Errors: `409 illegal_command | stale_generation | idempotency_key_reused | task_archived | action_unavailable`, `404`.
+Errors: `409 illegal_command | stale_generation | idempotency_key_reused | task_archived | action_unavailable`, `400 force_not_applicable` (`force` with a command other than `archive`), `404`.
 
 ### T5 `POST /control/v1/tasks/{task_id}/move`
 
@@ -408,7 +410,8 @@ Sub-objects:
 // status: queued | applied | rejected.   `command` is NOT flattened here.
 
 // ArchiveTombstone
-{ "idempotency_key": "…", "generation": 9, "requested_at": "…", "completed_at": null, "resources_never_created": false }
+{ "idempotency_key": "…", "generation": 9, "requested_at": "…", "completed_at": null, "resources_never_created": false,
+  "forced": true }                     // forced: omitted when false (a normal archive)
 
 // ControllerPresence
 { "controller_id": "…", "lease_epoch": 4, "lease_expires_at": "…", "last_heartbeat_at": null, "freshness": "live" }
@@ -416,7 +419,11 @@ Sub-objects:
 
 // ObservationView
 { "observation": { "kind": "runner_ready" },
-  "summary": { "workload_present": true, "storage_present": true, "runner_status": "running", "detail": null },
+  "summary": { "workload_present": true, "storage_present": true, "runner_status": "running", "detail": null,
+               "remaining": [ { "part": "storage", "name": "PVC narsor-…-storage",
+                                "removal": "kubectl -n narsor delete pvc narsor-…-storage" } ] },
+  // remaining: omitted when empty; the parts an archive has not deleted yet, as the controller found them.
+  // part: workload | storage | reader (unknown values read as unrecognized); removal: omitted when unknown
   "resource": { "uid": "…", "resource_generation": 1 },   // or null
   "observed_at": "…", "received_at": "…", "freshness": "live" }
 // observation.kind: start_accepted | runner_ready | paused_at_safe_point | workload_lost {state_known:bool}

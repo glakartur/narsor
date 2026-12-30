@@ -28,6 +28,7 @@ use narsor_docker::task_image::{
     BuiltTaskImage, ScriptError, ScriptRun, BUILT_AT_LABEL, DEFINITION_LABEL, INSTANCE_LABEL,
     MANAGED_LABEL, VERSION_OUTPUT_CAP, VERSION_SCRIPT_TIMEOUT,
 };
+use narsor_model::domain::catalog_set::OWNER_ORIGIN;
 use narsor_model::domain::task_image_record::record_problems;
 use narsor_model::domain::{ImageReference, TaskImage, TaskImageComponent};
 use narsor_protocol::controller::{
@@ -38,6 +39,18 @@ use narsor_shared::cancel::CancelToken;
 use narsor_shared::catalog_paths::CatalogPaths;
 use narsor_shared::config::local_controller::ContainerEngine;
 use narsor_shared::config::Resolved;
+
+/// `<repository of the kind>:<origin>-<hash12>-<id12>`. The origin is the set
+/// prefix or `local`; the repository already says the kind.
+fn image_name(key: &RuntimeKey, hash: &str, id: &str) -> String {
+    format!(
+        "{}:{}-{}-{}",
+        repository_name(key.kind()),
+        key.set().unwrap_or(OWNER_ORIGIN),
+        &hash[..12],
+        &id[..12]
+    )
+}
 
 use super::{repository_name, Built, EngineError, ImageEngine, RuntimeWork, Upstream, Work};
 
@@ -494,14 +507,7 @@ impl Session<'_> {
         // Each build has a tag of its own: a later one that took it would
         // leave the image of a kept version without a name, and a registry
         // may remove such an image.
-        // A set's runtime `team/runner` is `team-runner` in the tag.
-        let name = format!(
-            "{}:{}-{}-{}",
-            repository_name(key.kind()),
-            key.wire().replace('/', "-"),
-            &hash[..12],
-            &id[..12]
-        );
+        let name = image_name(key, &hash, &id);
         let tag = match push {
             Some(prefix) => format!("{prefix}/{name}"),
             None => name,
@@ -613,5 +619,32 @@ fn problem(error: &DockerError) -> String {
             "the `docker` command is Podman; set client.image.engine: podman".to_string()
         }
         other => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tag_tests {
+    use super::*;
+
+    #[test]
+    fn the_tag_names_the_origin_and_not_the_kind() {
+        let hash = "a".repeat(64);
+        let id = "b".repeat(32);
+        let hash12 = "a".repeat(12);
+        let id12 = "b".repeat(12);
+        for kind in [RuntimeKind::Runner, RuntimeKind::Automation] {
+            let owner = image_name(&RuntimeKey::owner(kind), &hash, &id);
+            assert_eq!(
+                owner,
+                format!("{}:local-{hash12}-{id12}", repository_name(kind))
+            );
+            let tag = owner.split_once(':').unwrap().1;
+            assert!(!tag.contains("runner-") && !tag.contains("automation-"));
+            let set = image_name(&RuntimeKey::of_set("team", kind), &hash, &id);
+            assert_eq!(
+                set,
+                format!("{}:team-{hash12}-{id12}", repository_name(kind))
+            );
+        }
     }
 }

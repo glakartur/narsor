@@ -632,6 +632,7 @@ fn a_paused_task_keeps_its_entry() {
                 command: OwnerCommand::Pause,
                 idempotency_key: "pause-1".into(),
                 expected_generation: None,
+                force: false,
             },
         )
         .unwrap();

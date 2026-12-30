@@ -125,6 +125,7 @@ impl Plane {
                     runner_status: None,
                     detail: None,
                     cause: None,
+                    remaining: Vec::new(),
                 },
                 observed_at: chrono::Utc::now(),
             })
@@ -188,6 +189,7 @@ impl Plane {
                     command: OwnerCommand::Archive,
                     idempotency_key: format!("archive-{id}-{}", uuid::Uuid::new_v4()),
                     expected_generation: None,
+                    force: false,
                 },
             )
             .map(|_| ())
@@ -216,6 +218,7 @@ impl Plane {
                     command: OwnerCommand::Pause,
                     idempotency_key: format!("pause-{id}-{}", uuid::Uuid::new_v4()),
                     expected_generation: None,
+                    force: false,
                 },
             )
             .map(|_| ())

@@ -48,6 +48,7 @@ fn running_task(fx: &Fixture) -> (TaskId, RunnerIdentity) {
                     runner_status: None,
                     detail: None,
                     cause: None,
+                    remaining: Vec::new(),
                 },
                 observed_at: fx.now(),
             })
