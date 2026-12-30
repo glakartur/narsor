@@ -35,6 +35,24 @@
 {{- end -}}
 {{- end -}}
 
+{{/* A resource value (`.value`, named `.name` in refusals) as one backend.yaml
+     value. With `limits` it is the nested shape, and the flat cpuMillicores
+     and memoryMib are ignored (Helm merges a user's map into the default
+     one); without `limits` it is the flat shape, requests equal limits.
+     `requests` without `limits` is refused: it would vanish silently. */}}
+{{- define "narsor-instance.resources" -}}
+{{- $value := .value -}}
+{{- if hasKey $value "limits" -}}
+{{- $limits := $value.limits -}}
+{ limits: { cpu_millicores: {{ int $limits.cpuMillicores }}, memory_mib: {{ int $limits.memoryMib }} }
+{{- with $value.requests }}, requests: { cpu_millicores: {{ int .cpuMillicores }}, memory_mib: {{ int .memoryMib }} }{{ end }} }
+{{- else if $value.requests -}}
+{{- fail (printf "%s sets requests without limits: set limits too" $.name) -}}
+{{- else -}}
+{ cpu_millicores: {{ int $value.cpuMillicores }}, memory_mib: {{ int $value.memoryMib }} }
+{{- end -}}
+{{- end -}}
+
 {{/* "true" when the user-owned object `name` is to be rendered: seeding is
      on and no object of that name exists yet. */}}
 {{- define "narsor-instance.seeded" -}}
