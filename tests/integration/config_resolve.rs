@@ -752,3 +752,37 @@ fn the_clients_server_is_normalized_layered_and_refused_when_not_https() {
     // The server does not read the clients' section, so it is not stopped.
     assert!(root.resolve(&Flags::default(), &[], Scope::SERVER).is_ok());
 }
+
+#[test]
+fn the_server_logs_warnings_by_default_and_other_binaries_stay_silent() {
+    // The server's log holds the history of failed automation runs; a
+    // client writing to stderr would draw over the terminal interface.
+    let resolved = resolve_with(
+        &Flags::default(),
+        &environment(&[]),
+        &nowhere(),
+        Scope::SERVER,
+    );
+    assert_eq!(resolved.log_directive(), Some("warn".to_string()));
+    assert_eq!(resolved.source(SettingKey::LogLevel), &Source::BuiltIn);
+
+    for scope in [Scope::CLI, Scope::TUI, Scope::WEB, Scope::ALL] {
+        let resolved = resolve_with(&Flags::default(), &environment(&[]), &nowhere(), scope);
+        assert_eq!(resolved.log_directive(), None, "{scope:?}");
+    }
+}
+
+#[test]
+fn log_level_off_or_rust_log_still_decides_for_the_server() {
+    let root = TempRoot::new();
+    root.user_config("global:\n  log_level: off\n");
+    let off = root.resolve(&Flags::default(), &[], Scope::SERVER);
+    assert_eq!(off.log_directive(), None);
+
+    let rust_log = root.resolve(
+        &Flags::default(),
+        &[("RUST_LOG", "narsor=debug")],
+        Scope::SERVER,
+    );
+    assert_eq!(rust_log.log_directive(), Some("narsor=debug".to_string()));
+}
