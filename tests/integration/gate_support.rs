@@ -161,6 +161,7 @@ pub fn observe(
                 storage_present: true,
                 runner_status: None,
                 detail: None,
+                cause: None,
             },
             observed_at: Utc::now(),
         })

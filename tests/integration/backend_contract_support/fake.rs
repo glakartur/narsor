@@ -227,6 +227,7 @@ impl FakeBackend {
             incarnation: launch.incarnation.clone(),
             launch_generation: launch.generation,
             phase: WorkloadPhase::Starting,
+            problem: None,
         };
         let runner = self.simulate_runners.then(|| {
             tokio::spawn(simulated_runner(
@@ -377,6 +378,7 @@ impl ExecutionBackend for FakeBackend {
             incarnation: launch.incarnation.clone(),
             launch_generation: launch.generation,
             phase: WorkloadPhase::Starting,
+            problem: None,
         };
         let runner = self.simulate_runners.then(|| {
             tokio::spawn(simulated_reader(

@@ -25,7 +25,7 @@ use narsor_protocol::controller::{
 use narsor_protocol::display::{loss_state, LossState};
 use serde::Deserialize as _;
 
-use super::view::at_workflow_terminal_state;
+use super::view::{at_workflow_terminal_state, never_started};
 use crate::controller_protocol::error::{ProtocolError, ProtocolResult};
 use crate::controller_protocol::service::ProtocolService;
 use crate::orchestration::{
@@ -166,11 +166,18 @@ fn describe(task: &TaskSummary, id: TaskActionId) -> TaskActionOffer {
                 failure_key: None,
             }),
         ),
+        // A failed provisioning: the start also asks for its environment
+        // again, so one retry takes what changed in the catalog (#308).
+        TaskActionId::Restart if provisioning_failed(task) => leaf(
+            "Start again",
+            "Assembles the environment of the task again from the current catalog and tries \
+             the preparation once more on the same storage."
+                .to_string(),
+            TaskActionSend::owner(OwnerCommand::Start),
+        ),
         TaskActionId::Restart => leaf(
             "Start again",
-            "Starts an interrupted task again, or retries a failed provisioning on the same \
-             storage."
-                .to_string(),
+            "Starts the interrupted task again on the same storage.".to_string(),
             TaskActionSend::owner(OwnerCommand::Start),
         ),
         TaskActionId::RefreshEnvironment => leaf(
@@ -470,6 +477,11 @@ pub(super) fn unavailable_reason(task: &TaskSummary, id: TaskActionId) -> Option
             Some("the task is being archived".to_string())
         }
         TaskActionId::Archive => None,
+        // Start again of a failed provisioning already assembles the
+        // environment again: one action, not two (#308).
+        TaskActionId::RefreshEnvironment if provisioning_failed(task) => Some(
+            "the provisioning failed — Start again assembles the environment again".to_string(),
+        ),
         // The command's own rule, so the offer and the send agree.
         TaskActionId::RefreshEnvironment => {
             environment_refresh_refusal(task.runner_state, task.state, task.holds_slot)
@@ -733,9 +745,12 @@ fn comment_effect(task: &TaskSummary) -> &'static str {
 /// runs, or stopped on a failed execution. A lost or unknown workload takes
 /// the comment only while its execution can go on with a step (running,
 /// paused, unknown or failed), not while it waits for an event or has ended.
-/// A task the runner never reported on stays open to the comment, with the
-/// warning that the agent session cannot be resumed.
+/// A failed provisioning never had an execution, so no agent takes the
+/// comment (#308).
 fn stopped_by_loss_or_failure(task: &TaskSummary) -> bool {
+    if provisioning_failed(task) {
+        return false;
+    }
     match (task.state, task.runner_state) {
         (TaskState::Paused | TaskState::Error, RunnerState::Interrupted)
         | (TaskState::Error, RunnerState::Unknown) => task.runner.as_ref().is_none_or(|runner| {
@@ -804,14 +819,16 @@ fn provisioning_failed(task: &TaskSummary) -> bool {
 
 /// Why the task cannot be archived for what its record says (D80): only an
 /// execution that sits in a terminal state of its workflow is archived. A
-/// stuck task gets there by a manual transition first. Read from the record,
-/// since the summary does not carry the `terminal` flag of the state.
+/// stuck task gets there by a manual transition first. A task that never
+/// started ([`never_started`]: queued, or its provisioning failed) has no
+/// workflow to cut and is archived at once (#118, #308). Read from the record, since the summary does
+/// not carry the `terminal` flag of the state.
 ///
 /// An archiving or archived task is not this function's case: its callers
 /// settle it first ([`unavailable_reason`] refuses it, and a repeated
 /// archive converges in the control plane).
 pub(super) fn archive_reason(record: &TaskRecord) -> Option<String> {
-    if at_workflow_terminal_state(record) {
+    if never_started(record) || at_workflow_terminal_state(record) {
         return None;
     }
     Some(
@@ -2039,7 +2056,9 @@ terminal_states: { completed: completed, cancelled: cancelled }
     #[test]
     fn archive_is_offered_and_taken_only_at_a_terminal_state_of_the_workflow() {
         // Covers AE1: the offer and the dispatch agree in every case.
-        let cases: [(&str, RunnerState, Option<(&str, &str)>, bool); 6] = [
+        // A task with no execution never ran a step: nothing of the workflow
+        // is cut by its archive (#118, #308).
+        let cases: [(&str, RunnerState, Option<(&str, &str)>, bool); 7] = [
             (
                 "completed in a terminal state",
                 RunnerState::Stopped,
@@ -2058,7 +2077,13 @@ terminal_states: { completed: completed, cancelled: cancelled }
                 Some(("running", "work")),
                 false,
             ),
-            ("queued", RunnerState::Queued, None, false),
+            ("queued, no execution", RunnerState::Queued, None, true),
+            (
+                "never started (interrupted, no execution)",
+                RunnerState::Interrupted,
+                None,
+                true,
+            ),
             (
                 "stopped mid-workflow",
                 RunnerState::Stopped,
@@ -2099,6 +2124,53 @@ terminal_states: { completed: completed, cancelled: cancelled }
             }
             let _ = std::fs::remove_dir_all(&root);
         }
+    }
+
+    #[test]
+    fn a_failed_provisioning_offers_only_start_again_clone_and_archive_and_each_is_accepted() {
+        // #308: the backend refused the workload before any execution
+        // existed. Only actions that can work are offered, each described,
+        // and the send of each one is accepted (archive too: #118).
+        let root = temp_root();
+        let (service, record) = service_and_record(&root, RunnerState::Interrupted);
+        let served = service.summarize(&record).unwrap();
+        assert!(
+            served
+                .attention
+                .iter()
+                .any(|item| item.kind == AttentionKind::ProvisioningFailed),
+            "the task reads as a failed provisioning"
+        );
+
+        let actions = served.actions.clone().unwrap_or_default();
+        let ids: Vec<_> = actions.iter().map(|offer| offer.id).collect();
+        assert_eq!(
+            ids,
+            [
+                TaskActionId::Restart,
+                TaskActionId::Clone,
+                TaskActionId::Archive
+            ]
+        );
+        for offer in &actions {
+            assert!(
+                offer
+                    .description
+                    .as_deref()
+                    .is_some_and(|text| !text.is_empty()),
+                "{offer:?}"
+            );
+            assert!(
+                service
+                    .require_available(&record, offer.id, Some(record.generation))
+                    .is_ok(),
+                "{offer:?}"
+            );
+        }
+        assert!(service
+            .require_owner_command_available(&record, OwnerCommand::Archive, None)
+            .is_ok());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

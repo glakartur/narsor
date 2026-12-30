@@ -103,6 +103,30 @@ pub struct PodStatus {
     pub container_statuses: Vec<ContainerStatus>,
 }
 
+impl PodStatus {
+    /// What a container of the Pod waits for, the first one that says more
+    /// than what every container says while another one is waited for.
+    pub fn waiting(&self) -> Option<&Waiting> {
+        self.init_container_statuses
+            .iter()
+            .chain(&self.container_statuses)
+            .filter_map(|container| container.state.waiting.as_ref())
+            .find(|waiting| {
+                !matches!(
+                    waiting.reason.as_deref(),
+                    Some("PodInitializing" | "ContainerCreating")
+                )
+            })
+    }
+
+    /// The `PodScheduled` condition of a Pod no node took yet.
+    pub fn unscheduled(&self) -> Option<&PodCondition> {
+        self.conditions
+            .iter()
+            .find(|condition| condition.kind == "PodScheduled" && condition.status == "False")
+    }
+}
+
 /// One entry of `status.conditions`.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
@@ -112,6 +136,8 @@ pub struct PodCondition {
     pub kind: String,
     /// `True`, `False` or `Unknown`.
     pub status: String,
+    /// What keeps it from being `True`, as one word (`Unschedulable`).
+    pub reason: Option<String>,
     /// What keeps it from being `True`.
     pub message: Option<String>,
 }

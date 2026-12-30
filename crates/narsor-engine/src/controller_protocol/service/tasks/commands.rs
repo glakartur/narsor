@@ -55,12 +55,17 @@ impl ProtocolService {
             }
             self.require_owner_command_available(&record, command, request.expected_generation)?;
         }
+        let mut expected_generation = request.expected_generation;
+        if !is_retry && command == crate::orchestration::OwnerCommand::Start {
+            expected_generation =
+                self.refresh_failed_provisioning(owner, &record, expected_generation)?;
+        }
         let outcome = self.apply_command_on(
             &record.task_id,
             CommandRequest {
                 command,
                 idempotency_key: request.idempotency_key,
-                expected_generation: request.expected_generation,
+                expected_generation,
                 actor: CommandActor::Owner,
             },
         )?;
@@ -73,6 +78,29 @@ impl ProtocolService {
             replayed: outcome.replayed,
             queued_for_slot,
         })
+    }
+
+    /// Start again of a failed provisioning also assembles the environment
+    /// again (#308): a refresh is requested first, so the start runs with
+    /// what the catalog has now. Gives the generation the start is to expect:
+    /// the refresh moves it on. Any other task is left as it is.
+    fn refresh_failed_provisioning(
+        &self,
+        owner: &OwnerRef,
+        record: &crate::orchestration::TaskRecord,
+        expected_generation: Option<u64>,
+    ) -> ProtocolResult<Option<u64>> {
+        let failed_provisioning =
+            record.runner_state == RunnerState::Interrupted && !super::view::has_execution(record);
+        if !failed_provisioning || record.environment_refresh_refusal().is_some() {
+            return Ok(expected_generation);
+        }
+        let refreshed = self.control.request_environment_refresh(
+            &record.task_id,
+            owner.clone(),
+            expected_generation,
+        )?;
+        Ok(expected_generation.map(|_| refreshed.generation))
     }
 
     /// Applies a command through the control plane with every effect that

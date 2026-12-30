@@ -360,6 +360,7 @@ impl ProcessRunners {
             incarnation: record.incarnation,
             launch_generation: record.launch_generation,
             phase: WorkloadPhase::Running,
+            problem: None,
         })
     }
 

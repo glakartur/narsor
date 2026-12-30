@@ -103,6 +103,7 @@ struct ClusterState {
     hold_pod_deletion: bool,
     kubelet: bool,
     fail_requests: u32,
+    refuse_pods_for_quota: bool,
     /// Every Pod change as a watch event, by its resourceVersion.
     pod_events: Vec<(u64, Value)>,
     /// A watch from a version below this one is answered 410 Gone.
@@ -390,6 +391,25 @@ impl MockCluster {
         true
     }
 
+    /// Sets the `status` of a Pod, as its node and the scheduler report it.
+    pub fn set_pod_status(&self, name: &str, pod_status: Value) -> bool {
+        let mut state = self.lock();
+        let Some(pod) = state.pods.get_mut(name) else {
+            return false;
+        };
+        pod["status"] = pod_status;
+        pod_changed(&mut state, "MODIFIED", name);
+        drop(state);
+        self.watch_notify.notify_waiters();
+        true
+    }
+
+    /// While set, a Pod create is refused as a namespace ResourceQuota
+    /// without room refuses it.
+    pub fn refuse_pods_for_quota(&self, refuse: bool) {
+        self.lock().refuse_pods_for_quota = refuse;
+    }
+
     /// Ends every open Pod watch, as an API server restart would.
     pub fn end_pod_watches(&self) {
         self.lock().watch_ends += 1;
@@ -605,6 +625,12 @@ impl MockCluster {
             // The controller may only create Secrets (its Role): it never reads
             // or updates one, the profile Secret included.
             ("secrets", _, _) => forbidden(),
+            ("pods", Method::POST, None) if state.refuse_pods_for_quota => status(
+                StatusCode::FORBIDDEN,
+                "Forbidden",
+                "pods \"task-1\" is forbidden: exceeded quota: narsor-quota, requested: \
+                 limits.memory=512Mi, used: limits.memory=1792Mi, limited: limits.memory=2Gi",
+            ),
             ("pods" | "persistentvolumeclaims" | "configmaps", Method::POST, None) => {
                 self.create(state, plural, body)
             }

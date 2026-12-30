@@ -67,6 +67,7 @@ impl Store {
                     storage_present: false,
                     runner_status: None,
                     detail: None,
+                    cause: None,
                 },
                 observed_at: Utc::now(),
             })

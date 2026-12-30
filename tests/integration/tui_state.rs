@@ -8232,16 +8232,22 @@ mod task_app_actions {
                 "p-1",
                 None,
             );
-            // D80: the server offers archive only once the run reached a
-            // terminal state; the panel shows what it is given.
-            assert!(offers(finished("a", 1), "Archive"));
+            // D80: the server offers archive once the run reached a terminal
+            // state, or when no execution ever started (#118, #308); the
+            // panel shows what it is given.
             for task in [
+                finished("a", 1),
                 runner_state("interrupted"),
-                failed,
-                running("a", 1),
                 queued("a", 1),
-                runner_state("paused"),
             ] {
+                let state = task.runner_state;
+                assert!(offers(task, "Archive"), "{state:?}");
+            }
+            // A workload may be getting ready: not yet.
+            assert!(!offers(failed, "Archive"), "provisioning");
+            let stopped_mid_run =
+                with_runner(runner_state("paused"), ExecutionStatus::Paused, "review");
+            for task in [running("a", 1), stopped_mid_run] {
                 let state = task.runner_state;
                 assert!(!offers(task, "Archive"), "{state:?}");
             }

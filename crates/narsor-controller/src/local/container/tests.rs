@@ -1187,11 +1187,13 @@ mod containers {
     #[tokio::test]
     async fn the_docker_mode_refuses_what_it_cannot_run_without_a_host_fallback() {
         use narsor_controller_runtime::backend::BackendErrorKind::{Rejected, Transient};
+        use narsor_controller_runtime::backend::ProvisioningFailureCause::ImageUnavailable;
         type Setup = fn(&Fixture);
         let healthy: Setup = |fixture| fixture.store().set("claude-token", "t").unwrap();
         type Launch = Box<dyn Fn(&Fixture) -> WorkloadLaunch>;
         let default: fn() -> Launch = || Box::new(|fixture| fixture.default_launch("task-1"));
-        let cases: Vec<(&str, Setup, Launch, &str, _)> = vec![
+        // #308: an image the daemon cannot give is named as such.
+        let cases: Vec<(&str, Setup, Launch, &str, _, _)> = vec![
             (
                 "docker not installed",
                 |fixture| {
@@ -1201,6 +1203,7 @@ mod containers {
                 default(),
                 "docker not found",
                 Rejected,
+                None,
             ),
             (
                 "rootless docker",
@@ -1211,6 +1214,7 @@ mod containers {
                 default(),
                 "rootless",
                 Rejected,
+                None,
             ),
             (
                 "unreachable daemon",
@@ -1221,6 +1225,7 @@ mod containers {
                 default(),
                 "cannot be reached",
                 Transient,
+                None,
             ),
             (
                 "no task image",
@@ -1230,6 +1235,7 @@ mod containers {
                 }),
                 "then run `narsor-cli task refresh-env task-1`",
                 Rejected,
+                Some(ImageUnavailable),
             ),
             (
                 "a published local image that is not in the daemon",
@@ -1240,6 +1246,7 @@ mod containers {
                 }),
                 "approve the catalogue again, which builds it",
                 Rejected,
+                Some(ImageUnavailable),
             ),
             (
                 "a sealed definition without an image of it (KTD5)",
@@ -1251,6 +1258,7 @@ mod containers {
                 }),
                 "then run `narsor-cli task refresh-env task-1`",
                 Rejected,
+                Some(ImageUnavailable),
             ),
             (
                 "a secret missing from the store",
@@ -1258,6 +1266,7 @@ mod containers {
                 default(),
                 "narsor-cli secret set claude-token --runtime runner",
                 Rejected,
+                None,
             ),
             (
                 "a local workspace source over the controller's directory",
@@ -1268,6 +1277,7 @@ mod containers {
                 }),
                 "overlaps Narsor's protected directory",
                 Rejected,
+                None,
             ),
             (
                 "a local workspace source that holds the automations' secrets",
@@ -1282,9 +1292,10 @@ mod containers {
                 }),
                 "overlaps Narsor's protected directory",
                 Rejected,
+                None,
             ),
         ];
-        for (case, setup, launch, expected, kind) in cases {
+        for (case, setup, launch, expected, kind, cause) in cases {
             let fixture = Fixture::new();
             setup(&fixture);
             let task = fixture.task("task-1");
@@ -1297,6 +1308,7 @@ mod containers {
                 .expect_err(case);
 
             assert_eq!(refused.kind, kind, "{case}");
+            assert_eq!(refused.cause, cause, "{case}");
             assert!(refused.message.contains(expected), "{case}: {refused}");
             let backend = fixture.backend_ref();
             assert!(!backend.storage_dir(&task).exists(), "{case}: no storage");

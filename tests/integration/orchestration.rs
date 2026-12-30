@@ -10,9 +10,10 @@ use narsor_engine::orchestration::scheduler::{LimitStopDecision, TaskLoad};
 use narsor_engine::orchestration::{
     exhaustion_loss, loss_state, work_resume_key, BackendLease, Clock, CommandActor,
     CommandRequest, ControlPlane, ControllerReport, LossState, MoveTarget, NewTask, Observation,
-    ObservedSummary, OrchestrationError, OwnerCommand, OwnerRef, QueueReason, ResourceIdentity,
-    ResumeExhaustion, ResumePolicy, ResumeState, RunnerSnapshot, RunnerState, SchedulingPolicy,
-    TaskEventKind, TaskOutcome, TaskRecord, WorkloadLoss, TASK_RECORD_VERSION,
+    ObservedSummary, OrchestrationError, OwnerCommand, OwnerRef, ProvisioningFailureCause,
+    QueueReason, ResourceIdentity, ResumeExhaustion, ResumePolicy, ResumeState, RunnerSnapshot,
+    RunnerState, SchedulingPolicy, TaskEventKind, TaskOutcome, TaskRecord, WorkloadLoss,
+    TASK_RECORD_VERSION,
 };
 use narsor_engine::persistence::paths::{temp_path_for, ServerStatePaths};
 use narsor_engine::persistence::ExecutionStore;
@@ -231,6 +232,7 @@ fn report(
             storage_present: true,
             runner_status: None,
             detail: None,
+            cause: None,
         },
         observed_at: Utc.with_ymd_and_hms(2026, 10, 3, 12, 0, 0).unwrap(),
     }
@@ -3834,6 +3836,7 @@ fn a_full_resume_state_round_trips() {
             at,
             lease_epoch: 3,
             reason: Some("pod deleted".to_string()),
+            cause: None,
         }),
         exhausted: Some(ResumeExhaustion {
             reason: "could not resume automatically: pod deleted".to_string(),
@@ -4129,6 +4132,107 @@ fn a_loss_while_provisioning_counts_and_follows_the_delay_table() {
         assert_eq!(lost.resume.next_attempt_at, Some(fx.clock.now() + delay));
         assert_eq!(lost.resume.exhausted, None, "attempt {count} is planned");
     }
+}
+
+/// [`lose`] with the provisioning failure `cause` the backend named.
+fn lose_with_cause(
+    fx: &Fixture,
+    id: &str,
+    lease: &BackendLease,
+    cause: ProvisioningFailureCause,
+    detail: &str,
+) -> TaskRecord {
+    let generation = fx.control.task(&task(id)).unwrap().generation;
+    let mut loss = report(
+        id,
+        lease,
+        generation,
+        Observation::WorkloadLost { state_known: true },
+        None,
+    );
+    loss.summary.detail = Some(detail.to_string());
+    loss.summary.cause = Some(cause);
+    fx.control.report(loss).expect("loss report").task
+}
+
+#[test]
+fn a_permanent_provisioning_failure_is_not_retried_and_a_passing_one_is() {
+    // #308: another attempt fails the same way until somebody acts.
+    let cases = [
+        (ProvisioningFailureCause::QuotaExceeded, false),
+        (ProvisioningFailureCause::ImageUnavailable, false),
+        (ProvisioningFailureCause::Refused, false),
+        (ProvisioningFailureCause::Unschedulable, true),
+        (ProvisioningFailureCause::Unknown, true),
+    ];
+    for (cause, retried) in cases {
+        let fx = Fixture::new();
+        let lease = long_lease(&fx, "controller-a");
+        fx.create("task-1");
+        fx.observe("task-1", &lease, Observation::StartAccepted)
+            .unwrap();
+
+        let lost = lose_with_cause(&fx, "task-1", &lease, cause, "pods is forbidden");
+
+        assert_eq!(lost.runner_state, RunnerState::Interrupted, "{cause:?}");
+        assert_eq!(
+            lost.resume.last_loss.as_ref().unwrap().cause,
+            Some(cause),
+            "{cause:?}"
+        );
+        assert_eq!(lost.auto_resume_due(fx.clock.now()), retried, "{cause:?}");
+        if retried {
+            assert_eq!(
+                lost.resume.next_attempt_at,
+                Some(fx.clock.now()),
+                "{cause:?}"
+            );
+            assert_eq!(lost.resume.exhausted, None, "{cause:?}");
+        } else {
+            assert_eq!(lost.resume.next_attempt_at, None, "{cause:?}");
+            let exhausted = lost.resume.exhausted.expect("the owner decides");
+            assert_eq!(
+                exhausted.reason, "could not resume automatically: pods is forbidden",
+                "{cause:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_quota_refusal_after_the_owners_start_shows_the_quota_again_and_is_not_retried() {
+    let fx = Fixture::new();
+    let lease = long_lease(&fx, "controller-a");
+    fx.create("task-1");
+    fx.observe("task-1", &lease, Observation::StartAccepted)
+        .unwrap();
+    let quota = ProvisioningFailureCause::QuotaExceeded;
+    lose_with_cause(&fx, "task-1", &lease, quota, "exceeded quota: first");
+
+    fx.command("task-1", OwnerCommand::Start, "owner-start");
+    fx.observe("task-1", &lease, Observation::StartAccepted)
+        .unwrap();
+    let second = lose_with_cause(&fx, "task-1", &lease, quota, "exceeded quota: second");
+
+    assert_eq!(second.runner_state, RunnerState::Interrupted);
+    assert_eq!(second.observed.unwrap().summary.cause, Some(quota));
+    assert_eq!(second.resume.last_loss.unwrap().cause, Some(quota));
+    assert_eq!(
+        second.resume.exhausted.unwrap().reason,
+        "could not resume automatically: exceeded quota: second"
+    );
+    assert!(!fx
+        .control
+        .task(&task("task-1"))
+        .unwrap()
+        .auto_resume_due(fx.clock.now()));
+    let resumed_by_policy = fx
+        .control
+        .events_since(&task("task-1"), 0)
+        .unwrap()
+        .into_iter()
+        .any(|event| matches!(event.kind, TaskEventKind::AutoResumed { .. }));
+    assert!(!resumed_by_policy, "the policy never retried the quota");
 }
 
 #[test]

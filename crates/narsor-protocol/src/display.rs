@@ -1,8 +1,9 @@
 //! What a client shows about a task: the header values of its workspaces
-//! ([`WorkspaceHeader`]), the loss states of an interrupted task, and the
-//! sanitizers that make text from outside safe to print.
+//! ([`WorkspaceHeader`]), the loss states of an interrupted task, what a
+//! failed provisioning means ([`provisioning_guidance`]), and the sanitizers
+//! that make text from outside safe to print.
 
-use crate::controller::{ResumeState, RunnerState};
+use crate::controller::{ProvisioningFailureCause, ResumeState, RunnerState, TaskSummary};
 use serde::{Deserialize, Serialize};
 
 /// Appended to captured output when the server truncates it at the byte cap.
@@ -66,6 +67,54 @@ pub fn loss_state(runner_state: RunnerState, resume: &ResumeState) -> Option<Los
         Some(loss) if loss.from == RunnerState::PauseRequested => Some(LossState::LostWhilePausing),
         _ => None,
     }
+}
+
+/// What a failed provisioning with a cause means and what the owner can do
+/// next, as every client shows it above the backend's own message (#308).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProvisioningGuidance {
+    pub explanation: &'static str,
+    pub next_step: &'static str,
+}
+
+/// Why the provisioning of `task` failed, as the backend named it: in the
+/// last observation, or in the loss the resume policy remembers.
+pub fn provisioning_cause(task: &TaskSummary) -> Option<ProvisioningFailureCause> {
+    task.observation
+        .as_ref()
+        .and_then(|observed| observed.summary.cause)
+        .or_else(|| task.resume.last_loss.as_ref().and_then(|loss| loss.cause))
+}
+
+/// The [`ProvisioningGuidance`] of `cause`; `None` for
+/// [`ProvisioningFailureCause::Unknown`], where the backend's message is all
+/// there is.
+pub fn provisioning_guidance(cause: ProvisioningFailureCause) -> Option<ProvisioningGuidance> {
+    let (explanation, next_step) = match cause {
+        ProvisioningFailureCause::QuotaExceeded => (
+            "The cluster quota has no room for the workload of this task.",
+            "Free resources (pause or archive other tasks) or ask an administrator to raise \
+             the quota, then start the task again.",
+        ),
+        ProvisioningFailureCause::ImageUnavailable => (
+            "The image of the workload cannot be pulled or does not exist.",
+            "Check the image in the catalog and the registry access, then start the task again.",
+        ),
+        ProvisioningFailureCause::Unschedulable => (
+            "No node of the cluster can take the workload now.",
+            "Narsor tries again by itself. If it keeps failing, ask an administrator to check \
+             the cluster capacity.",
+        ),
+        ProvisioningFailureCause::Refused => (
+            "The backend refused the workload of this task.",
+            "Read the message below, fix its cause, then start the task again.",
+        ),
+        ProvisioningFailureCause::Unknown => return None,
+    };
+    Some(ProvisioningGuidance {
+        explanation,
+        next_step,
+    })
 }
 
 /// What a task shows about one of its workspaces: the fixed header values a

@@ -303,6 +303,44 @@ export function pauseReasonText(task) {
   return `usage limit of ${reason.harness} — resumes at ${time}`;
 }
 
+/**
+ * What a failed provisioning with a cause means and what to do next (#308).
+ * The same words as `narsor_protocol::display::provisioning_guidance`; an
+ * unknown cause has none, and the backend's message is all there is.
+ */
+const PROVISIONING_GUIDANCE = {
+  quota_exceeded: {
+    explanation: 'The cluster quota has no room for the workload of this task.',
+    nextStep: 'Free resources (pause or archive other tasks) or ask an administrator to raise the quota, then start the task again.',
+  },
+  image_unavailable: {
+    explanation: 'The image of the workload cannot be pulled or does not exist.',
+    nextStep: 'Check the image in the catalog and the registry access, then start the task again.',
+  },
+  unschedulable: {
+    explanation: 'No node of the cluster can take the workload now.',
+    nextStep: 'Narsor tries again by itself. If it keeps failing, ask an administrator to check the cluster capacity.',
+  },
+  refused: {
+    explanation: 'The backend refused the workload of this task.',
+    nextStep: 'Read the message below, fix its cause, then start the task again.',
+  },
+};
+
+/**
+ * Why the provisioning of `task` failed: the explanation and the next step of
+ * its cause (when the backend named a known one) and the backend's own
+ * message as the detail. `null` for a task whose provisioning did not fail.
+ */
+export function provisioningFailure(task) {
+  if (!(task.attention ?? []).some((item) => item.kind === 'provisioning_failed')) return null;
+  const cause = task.observation?.summary?.cause ?? task.resume?.last_loss?.cause ?? null;
+  const guidance = PROVISIONING_GUIDANCE[cause] ?? null;
+  const detail = task.observation?.summary?.detail ?? null;
+  if (!guidance && !detail) return null;
+  return { explanation: guidance?.explanation ?? null, nextStep: guidance?.nextStep ?? null, detail };
+}
+
 /** The line under the header for a lost task, a task the control plane paused or an unavailable harness. */
 export function notice(task) {
   const loss = lossState(task);

@@ -58,15 +58,26 @@ pub fn task(id: &str, runner_state: &str, rank: u32) -> TaskSummary {
 /// builder below that changes what the offer depends on.
 ///
 /// The server offers archive only at a terminal state of the workflow (D80),
-/// which it reads from the record. A summary built by hand has no workflow,
-/// so a terminal execution status stands for that state here.
+/// which it reads from the record, or for a task that never started (#118). A
+/// summary built by hand has no workflow, so a terminal execution status
+/// stands for that state here.
 pub fn offered(mut task: TaskSummary) -> TaskSummary {
     let mut actions = narsor_engine::controller_protocol::task_actions(&task);
+    let has_execution = task
+        .runner
+        .as_ref()
+        .is_some_and(|runner| runner.execution_cursor.execution_id.is_some());
     let at_terminal_state = task
         .runner
         .as_ref()
         .is_some_and(|runner| runner.execution_status.is_terminal());
-    if !at_terminal_state {
+    // `never_started` of the server, as far as a summary shows it.
+    let never_started = !has_execution
+        && matches!(
+            task.runner_state,
+            RunnerState::Queued | RunnerState::Interrupted | RunnerState::Unknown
+        );
+    if !never_started && !at_terminal_state {
         actions
             .retain(|offer| offer.id != narsor_engine::controller_protocol::TaskActionId::Archive);
     }
@@ -769,6 +780,7 @@ pub fn interrupted(id: &str, from: RunnerState, losses: u32, planned: bool) -> T
             at: at(),
             lease_epoch: 1,
             reason: None,
+            cause: None,
         }),
         ..ResumeState::default()
     };
@@ -861,4 +873,40 @@ pub fn with_owner_folder(app: narsor::tui::task_app::TaskApp) -> narsor::tui::ta
         crate::catalogue_approval::Computer::new(&root.0, "a", std::sync::Arc::new(offline));
     std::fs::create_dir_all(&computer.folder).unwrap();
     app.with_catalogue(computer.client, None)
+}
+
+/// The backend's message of [`quota_refused`].
+pub const QUOTA_MESSAGE: &str = "pods \"narsor-task-a\" is forbidden: exceeded quota: narsor-quota";
+
+/// A task whose Pod a namespace quota refused (#308): a failed provisioning
+/// the resume policy does not retry, its cause and the backend's message in
+/// the last observation.
+pub fn quota_refused(id: &str) -> TaskSummary {
+    let mut task = exhausted(
+        task(id, "interrupted", 1),
+        &format!("could not resume automatically: {QUOTA_MESSAGE}"),
+    );
+    task.observation = Some(
+        serde_json::from_value(serde_json::json!({
+            "observation": {"kind": "workload_lost", "state_known": true},
+            "summary": {
+                "workload_present": false,
+                "storage_present": true,
+                "runner_status": null,
+                "detail": QUOTA_MESSAGE,
+                "cause": "quota_exceeded",
+            },
+            "resource": null,
+            "observed_at": at(),
+            "received_at": at(),
+            "freshness": "live",
+        }))
+        .expect("an observation"),
+    );
+    waiting_on(
+        task,
+        AttentionKind::ProvisioningFailed,
+        "provisioning-1",
+        None,
+    )
 }

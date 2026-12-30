@@ -240,6 +240,7 @@ impl Fixture {
                     storage_present: true,
                     runner_status: None,
                     detail: None,
+                    cause: None,
                 },
                 observed_at: Utc::now(),
             })
@@ -593,7 +594,7 @@ async fn a_refresh_reads_no_image_and_the_controller_names_one_it_cannot_run_at_
 }
 
 #[tokio::test]
-async fn the_offer_and_the_refresh_refuse_a_running_task_and_allow_it_once_the_workload_is_gone() {
+async fn the_refresh_is_refused_for_a_running_task_and_accepted_once_the_workload_is_gone() {
     let fx = Fixture::new().await;
     let lease = fx.started_task().await;
     let offers_refresh = |task: &TaskSummary| {
@@ -623,7 +624,10 @@ async fn the_offer_and_the_refresh_refuse_a_running_task_and_allow_it_once_the_w
 
     fx.report(&lease, Observation::WorkloadLost { state_known: true });
     let interrupted = fx.client.control_task(TASK).await.unwrap();
-    assert!(offers_refresh(&interrupted), "{:?}", interrupted.actions);
+    // No runner reported an execution: a failed provisioning, whose Start
+    // again assembles the environment itself (#308). An older client's
+    // refresh is still accepted.
+    assert!(!offers_refresh(&interrupted), "{:?}", interrupted.actions);
     let accepted = fx
         .client
         .control_refresh_environment(
@@ -863,4 +867,41 @@ async fn an_environment_report_is_refused_unless_the_lease_holder_pins_the_curre
             },
         )
         .expect("pinned");
+}
+
+#[tokio::test]
+async fn start_again_of_a_failed_provisioning_assembles_the_environment_again() {
+    // #308: one retry also takes what changed in the catalog.
+    let fx = Fixture::new().await;
+    let (before, lease) = fx.interrupted_task().await;
+    assert!(
+        before.runner.is_none(),
+        "no execution: a failed provisioning"
+    );
+    fx.publish(DAEMON, &["glab"]);
+
+    fx.client
+        .control_command(
+            TASK,
+            &OwnerCommandRequest {
+                command: OwnerCommand::Start,
+                idempotency_key: "start-again".to_string(),
+                expected_generation: Some(before.generation),
+            },
+        )
+        .await
+        .expect("start again is accepted");
+    fx.service.reschedule();
+    if fx.record().runner_state == RunnerState::Queued {
+        fx.report(&lease, Observation::StartAccepted);
+    }
+    fx.assemble(&lease).expect("assembled");
+
+    let refreshed = fx
+        .events_after(before.revision)
+        .await
+        .into_iter()
+        .any(|kind| matches!(kind, TaskEventKind::EnvironmentRefreshed { .. }));
+    assert!(refreshed, "the start assembled the environment again");
+    assert_eq!(fx.record().runner_state, RunnerState::Provisioning);
 }

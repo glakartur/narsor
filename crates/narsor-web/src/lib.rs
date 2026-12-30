@@ -156,6 +156,20 @@ mod tests {
         );
     }
 
+    /// #308: the web UI explains each cause of a failed provisioning in the
+    /// same words as the TUI and the CLI.
+    #[test]
+    fn the_web_ui_explains_each_provisioning_cause_like_the_other_clients() {
+        use narsor_protocol::controller::ProvisioningFailureCause::*;
+        use narsor_protocol::display::provisioning_guidance;
+        let model = include_str!("../ui/js/model.js");
+        for cause in [QuotaExceeded, ImageUnavailable, Unschedulable, Refused] {
+            let guidance = provisioning_guidance(cause).expect("a known cause");
+            assert!(model.contains(guidance.explanation), "{cause:?}");
+            assert!(model.contains(guidance.next_step), "{cause:?}");
+        }
+    }
+
     #[tokio::test]
     async fn serves_modules_as_javascript() {
         let response = get_path("/ui/js/main.js").await;

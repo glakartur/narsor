@@ -9,8 +9,9 @@
 //!   form the runner reported with the task ([`InputPanel`]);
 //! * a failed step and a proposal of the conductor's — the conductor's own
 //!   state, read on demand like the other tabs ([`OperatorPanel`]);
-//! * a failed provisioning and a problem of the runner's — the owner commands
-//!   `start` and `archive` ([`OwnerPanel`]).
+//! * a failed provisioning — the server's offer of actions, as the `.` menu
+//!   shows it, and a problem of the runner's — the owner command `start`
+//!   ([`OwnerPanel`]).
 //!
 //! Each waiting is an [`Entry`]: its context, a [`Chooser`] holding what the
 //! operator typed, and how a chosen action is sent. Entries live as long as
@@ -56,7 +57,7 @@ use crate::tui::task_app::idempotency_key;
 use crate::tui::task_app::list::title_of;
 use crate::tui::transcript::{FOLDED_MARKER, UNFOLDED_MARKER};
 
-use super::legacy::OwnerPanel;
+use super::legacy::{OwnerPanel, OwnerSend};
 use super::request::{AnswerRequest, PanelEffect, Submit, SyncEffect};
 
 /// The fewest rows of detail content the panel leaves below the header and
@@ -137,6 +138,12 @@ impl Model {
         }
     }
 
+    /// Whether the entry list starts with action 0, the text to the agent:
+    /// not where the server's offer is the list.
+    fn has_action_zero(&self) -> bool {
+        !matches!(self, Self::Owner(panel) if panel.offered)
+    }
+
     fn has_composer(&self) -> bool {
         matches!(self, Self::Input(panel) if panel.composer_spec().is_some())
     }
@@ -209,7 +216,8 @@ impl Entry {
             // One note for the whole menu: it goes with the option chosen.
             chooser = chooser.sharing_fields();
         }
-        let chooser = chooser.selecting(model.selected() + usize::from(!forms));
+        let chooser =
+            chooser.selecting(model.selected() + usize::from(!forms && model.has_action_zero()));
         let composer = model.composer_item().map(|item| {
             Chooser::new(vec![item])
                 .with_inputs_layout()
@@ -358,14 +366,14 @@ impl Entry {
     /// Where the model's entries start in the chooser: after action 0, when
     /// there is one.
     fn offset(&self) -> usize {
-        usize::from(!self.forms)
+        usize::from(!self.forms && self.model.has_action_zero())
     }
 
     /// The entries of the chooser: action 0, then what the waiting offers.
     /// Action 0 is the field of the composer when the waiting has one (Z3),
     /// and has its own field when it has none.
     fn items_of(model: &Model, task: &TaskSummary, forms: bool) -> Vec<ChooserItem> {
-        if forms {
+        if forms || !model.has_action_zero() {
             return model.items();
         }
         let mut items = vec![write_to_agent_item(task, !model.has_composer())];
@@ -1308,7 +1316,7 @@ impl WaitingPanel {
             ChooserAction::Cancel => PanelEffect::Collapse,
             ChooserAction::Blocked(reason) => PanelEffect::Notice(reason),
             ChooserAction::Submit(mut submission) => {
-                if submission.index == 0 && !entry.forms {
+                if submission.index == 0 && entry.offset() == 1 {
                     // Action 0: the field of the composer takes the focus, or
                     // the text of its own field goes to the agent.
                     if let Some(composer) = entry.composer.as_mut() {
@@ -1486,6 +1494,18 @@ impl WaitingPanel {
         PanelEffect::None
     }
 
+    /// Whether `submission` on the waiting shown is *Clone*, which sends
+    /// nothing: the new-task form opens filled from the task.
+    pub fn chooses_clone(&self, submission: &Submission) -> bool {
+        let Slot::Entry(index) = self.slot() else {
+            return false;
+        };
+        matches!(
+            self.entries.get(index).map(|entry| &entry.model),
+            Some(Model::Owner(panel)) if panel.send(submission) == Some(OwnerSend::Clone)
+        )
+    }
+
     /// The request for a chosen action of the waiting shown.
     pub fn prepare(
         &mut self,
@@ -1517,15 +1537,15 @@ impl WaitingPanel {
                 ),
                 panel.summary(submission),
             ),
-            Model::Owner(panel) => (
-                Submit::Owner(
-                    *panel
-                        .commands
-                        .get(submission.index)
-                        .ok_or_else(|| "This action does not exist.".to_string())?,
-                ),
-                panel.summary(submission),
-            ),
+            Model::Owner(panel) => match panel.send(submission) {
+                Some(OwnerSend::Command(command)) => {
+                    (Submit::Owner(command), panel.summary(submission))
+                }
+                // Opened by the caller before it prepares a send
+                // ([`Self::chooses_clone`]).
+                Some(OwnerSend::Clone) => return Err("Clone opens the new-task form.".to_string()),
+                None => return Err("This action does not exist.".to_string()),
+            },
             Model::Missing => return Err("The text of the wait has not arrived yet.".to_string()),
         };
         let key = entry.key.get_or_insert_with(idempotency_key).clone();

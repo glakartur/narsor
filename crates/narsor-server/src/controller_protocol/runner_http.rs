@@ -867,6 +867,7 @@ fn start_task(fx: &Fixture, runner: &Runner) {
                     storage_present: true,
                     runner_status: None,
                     detail: None,
+                    cause: None,
                 },
                 observed_at: Utc::now(),
             })
@@ -1110,6 +1111,7 @@ async fn stop_task(fx: &Fixture, runner: &Runner) {
                 storage_present: true,
                 runner_status: None,
                 detail: None,
+                cause: None,
             },
             observed_at: Utc::now(),
         })
@@ -1617,6 +1619,7 @@ fn archive_task(fx: &Fixture, runner: &Runner) {
                 storage_present: false,
                 runner_status: None,
                 detail: None,
+                cause: None,
             },
             observed_at: Utc::now(),
         })

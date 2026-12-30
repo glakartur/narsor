@@ -121,8 +121,8 @@ use tokio::time::Instant;
 
 use crate::automation_worker::AutomationWorkers;
 use crate::backend::{
-    BackendError, BackendErrorKind, ExecutionBackend, PreLaunch, Removal, RunnerCredential,
-    TaskObservation, TaskResources, WorkloadLaunch, WorkloadPhase, WorkloadState,
+    BackendError, BackendErrorKind, ExecutionBackend, PreLaunch, ProvisioningFailureCause, Removal,
+    RunnerCredential, TaskObservation, TaskResources, WorkloadLaunch, WorkloadPhase, WorkloadState,
 };
 use crate::component_start::{ComponentCopy, ComponentFiles, FetchProblem, LaunchStart};
 use crate::environment::{published_image, requested_profile};
@@ -1202,10 +1202,17 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
         match &observed.workload {
             Some(workload) if workload.launch_generation == generation => {
                 if !workload.phase.is_alive() {
-                    let detail = format!(
-                        "the runner's workload {} before it was ready",
-                        workload.phase
-                    );
+                    // The platform's reason the workload never started is
+                    // the loss's reason, not the timeout (#308).
+                    let detail = match &workload.problem {
+                        Some(problem) => {
+                            format!("the runner's workload could not start: {}", problem.message)
+                        }
+                        None => format!(
+                            "the runner's workload {} before it was ready",
+                            workload.phase
+                        ),
+                    };
                     return self.lost(context, &observed, true, detail).await;
                 }
                 if runner_reported(context.command, workload) {
@@ -1218,8 +1225,11 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
                     .await?;
                     return Ok(Progress::Settled);
                 }
-                self.report_status(context, &observed, "waiting for the runner")
-                    .await?;
+                let detail = match &workload.problem {
+                    Some(problem) => format!("waiting for the runner: {}", problem.message),
+                    None => "waiting for the runner".to_string(),
+                };
+                self.report_status(context, &observed, &detail).await?;
                 Ok(Progress::Settling)
             }
             Some(workload) if workload.launch_generation < generation => {
@@ -1383,7 +1393,10 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
             }
             BackendErrorKind::Rejected => {
                 let detail = format!("the backend refused the workload: {}", error.message);
-                self.lost(context, observed, true, detail).await
+                // A refusal whose cause the backend did not name is resumed
+                // as before; a named one decides the resume policy (#308).
+                self.lost_with_cause(context, observed, true, detail, error.cause)
+                    .await
             }
             BackendErrorKind::StorageMissing => {
                 self.lost(context, observed, false, error.message).await
@@ -2094,12 +2107,28 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
         state_known: bool,
         detail: String,
     ) -> Result<Progress, Interrupt> {
-        tracing::warn!(task = %context.command.task_id, %detail, "controller: workload lost");
+        self.lost_with_cause(context, observed, state_known, detail, None)
+            .await
+    }
+
+    /// [`Self::lost`] naming why the backend could not provision the
+    /// workload; `None` keeps the cause the observed workload carries.
+    async fn lost_with_cause(
+        &mut self,
+        context: &TaskContext<'_>,
+        observed: &TaskObservation,
+        state_known: bool,
+        detail: String,
+        cause: Option<ProvisioningFailureCause>,
+    ) -> Result<Progress, Interrupt> {
+        tracing::warn!(task = %context.command.task_id, %detail, ?cause, "controller: workload lost");
+        let mut summary = summary(observed, &detail);
+        summary.cause = cause.or(summary.cause);
         self.report(
             context,
             Observation::WorkloadLost { state_known },
             observed.workload.as_ref(),
-            summary(observed, &detail),
+            summary,
         )
         .await?;
         Ok(Progress::Settled)
@@ -2242,13 +2271,21 @@ fn resource_identity(workload: &WorkloadState) -> ResourceIdentity {
 }
 
 /// The normalized, platform-free summary of an observation (KTD4).
+/// The summary of `observed` with `detail`. It names the cause of the
+/// workload's start problem, when the backend saw one.
 fn summary(observed: &TaskObservation, detail: &str) -> ObservedSummary {
     ObservedSummary {
         workload_present: observed.workload.is_some(),
         storage_present: observed.storage.exists(),
         runner_status: None,
         detail: Some(detail.to_string()),
+        cause: start_problem(observed).map(|problem| problem.cause),
     }
+}
+
+/// Why the observed workload does not start, when the backend said.
+fn start_problem(observed: &TaskObservation) -> Option<&crate::backend::StartProblem> {
+    observed.workload.as_ref()?.problem.as_ref()
 }
 
 #[cfg(test)]
@@ -2297,6 +2334,7 @@ mod tests {
             incarnation: "inc".into(),
             launch_generation,
             phase,
+            problem: None,
         }
     }
 
@@ -2791,6 +2829,9 @@ mod tests {
             self.say(&format!("report {:?}", report.observation));
             if let Some(detail) = &report.summary.detail {
                 self.say(&format!("detail {detail}"));
+            }
+            if let Some(cause) = report.summary.cause {
+                self.say(&format!("cause {cause:?}"));
             }
             Ok(ReportResponse {
                 applied: true,
@@ -4205,6 +4246,66 @@ mod tests {
         assert_eq!(count(&rig.log, "issue_runner_credential"), 0);
         assert_eq!(count(&rig.log, "provision"), 0);
         assert!(said(&rig.log).contains(&"report WorkloadLost { state_known: true }".to_string()));
+    }
+
+    /// #308: the cause of a failed provisioning reaches the control plane
+    /// with the backend's message: from a refused launch, from a workload
+    /// that waits to start, and from one that gave up before it was ready.
+    #[tokio::test]
+    async fn a_failed_provisioning_reports_its_cause_with_the_backends_message() {
+        let mut rig = controller_spec_rig();
+        rig.backend.state().provision_error = Some(BackendError::rejected_with(
+            ProvisioningFailureCause::QuotaExceeded,
+            "exceeded quota: narsor-quota",
+        ));
+        rig.controller.step().await;
+        let said_now = said(&rig.log);
+        assert!(said_now.contains(&"report WorkloadLost { state_known: true }".to_string()));
+        assert!(
+            said_now.contains(&"cause QuotaExceeded".to_string()),
+            "{said_now:?}"
+        );
+
+        let problem = || {
+            Some(crate::backend::StartProblem {
+                cause: ProvisioningFailureCause::ImageUnavailable,
+                message: "ImagePullBackOff: back-off pulling image".into(),
+            })
+        };
+        let cases = [
+            (
+                WorkloadPhase::Starting,
+                "report Status",
+                "detail waiting for the runner: ",
+            ),
+            (
+                WorkloadPhase::Exited { code: None },
+                "report WorkloadLost { state_known: true }",
+                "detail the runner's workload could not start: ",
+            ),
+        ];
+        for (phase, report, detail) in cases {
+            let mut rig = Rig::new(desired(
+                RunnerState::Provisioning,
+                DesiredAction::Provision,
+                false,
+            ));
+            rig.backend.state().work = Some(WorkloadState {
+                problem: problem(),
+                ..workload(2, phase)
+            });
+            rig.controller.step().await;
+            let said_now = said(&rig.log);
+            assert!(said_now.contains(&report.to_string()), "{said_now:?}");
+            assert!(
+                said_now.contains(&format!("{detail}ImagePullBackOff: back-off pulling image")),
+                "{said_now:?}"
+            );
+            assert!(
+                said_now.contains(&"cause ImageUnavailable".to_string()),
+                "{said_now:?}"
+            );
+        }
     }
 
     #[tokio::test]

@@ -62,6 +62,43 @@ pub struct ObservedSummary {
     pub storage_present: bool,
     pub runner_status: Option<ExecutionStatusDto>,
     pub detail: Option<String>,
+    /// Why the backend could not provision the workload, when it knows: on
+    /// a lost workload, and on a status while the workload still waits to
+    /// start. `detail` keeps the backend's own message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause: Option<ProvisioningFailureCause>,
+}
+
+/// Why a backend could not provision a task's workload, in words that do not
+/// depend on the backend (#308). Each backend maps its own errors to it;
+/// nothing outside the controller reads backend error text. A cause this
+/// build does not know reads as [`Self::Unknown`].
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum ProvisioningFailureCause {
+    /// A resource quota of the backend has no room for the workload.
+    QuotaExceeded,
+    /// The image of the workload cannot be pulled or does not exist.
+    ImageUnavailable,
+    /// No node can take the workload now.
+    Unschedulable,
+    /// The backend refused the workload for another reason.
+    Refused,
+    /// The backend did not say why.
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+impl ProvisioningFailureCause {
+    /// Whether another attempt fails the same way until somebody changes
+    /// something: the resume policy does not retry such a loss by itself.
+    pub fn is_permanent(self) -> bool {
+        matches!(
+            self,
+            Self::QuotaExceeded | Self::ImageUnavailable | Self::Refused
+        )
+    }
 }
 
 /// Archive tombstone recording the accepted request and resource cleanup.
@@ -101,6 +138,9 @@ pub struct WorkloadLoss {
     pub lease_epoch: u64,
     #[serde(default)]
     pub reason: Option<String>,
+    /// Why the backend could not provision the workload, when it said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause: Option<ProvisioningFailureCause>,
 }
 
 /// Why the resume policy gave up.

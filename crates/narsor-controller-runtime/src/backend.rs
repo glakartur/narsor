@@ -12,6 +12,7 @@ use crate::launch_specs::LaunchSpecs;
 use narsor_catalog::worker_definition::worker_definition;
 use narsor_model::domain::runtime_catalog::start_manifest_problem;
 use narsor_model::domain::{is_reference_name, ResolvedEnvironment, SecretGrant, TaskLaunchSpec};
+pub use narsor_protocol::controller::ProvisioningFailureCause;
 use narsor_protocol::controller::{
     is_automation_secret_env, ActiveRuntime, AutomationWorkerReport, CatalogueVersionId,
     ComponentStartManifest, HeartbeatRequest, ImageCapability, InstanceId, KeptImages, RuntimeKey,
@@ -97,6 +98,20 @@ pub struct WorkloadState {
     pub launch_generation: u64,
     /// Where it stands.
     pub phase: WorkloadPhase,
+    /// Why it does not start, when the platform says (an image it cannot
+    /// pull, no node for it): read while it is `Starting`, and kept when it
+    /// gives up before it was ready.
+    pub problem: Option<StartProblem>,
+}
+
+/// Why a workload does not start, in the backend-neutral cause and the
+/// platform's own words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartProblem {
+    /// What kind of problem it is.
+    pub cause: ProvisioningFailureCause,
+    /// The platform's message, for humans; holds no secret.
+    pub message: String,
 }
 
 /// Whether task storage exists.
@@ -464,6 +479,9 @@ pub struct BackendError {
     pub kind: BackendErrorKind,
     /// What happened.
     pub message: String,
+    /// Why a workload could not be provisioned, when the backend knows: set
+    /// on a [`BackendErrorKind::Rejected`] launch.
+    pub cause: Option<ProvisioningFailureCause>,
 }
 
 impl BackendError {
@@ -472,6 +490,7 @@ impl BackendError {
         Self {
             kind: BackendErrorKind::Transient,
             message: message.into(),
+            cause: None,
         }
     }
 
@@ -480,6 +499,15 @@ impl BackendError {
         Self {
             kind: BackendErrorKind::Rejected,
             message: message.into(),
+            cause: None,
+        }
+    }
+
+    /// A permanent refusal whose cause the backend knows.
+    pub fn rejected_with(cause: ProvisioningFailureCause, message: impl Into<String>) -> Self {
+        Self {
+            cause: Some(cause),
+            ..Self::rejected(message)
         }
     }
 
@@ -488,6 +516,7 @@ impl BackendError {
         Self {
             kind: BackendErrorKind::StorageMissing,
             message: message.into(),
+            cause: None,
         }
     }
 
@@ -496,6 +525,7 @@ impl BackendError {
         Self {
             kind: BackendErrorKind::Waiting,
             message: message.into(),
+            cause: None,
         }
     }
 }

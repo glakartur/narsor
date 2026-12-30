@@ -191,3 +191,21 @@ test('an archived task without a timeline says its storage was deleted, a failed
     text: 'no connection to the server',
   });
 });
+
+test('a failed provisioning says what its cause means, what to do next and keeps the message', () => {
+  // #308.
+  const failed = (cause) => task({
+    runner_state: 'interrupted',
+    state: 'error',
+    attention: [{ kind: 'provisioning_failed' }],
+    observation: { summary: { detail: 'pods is forbidden: exceeded quota: q', ...(cause ? { cause } : {}) } },
+  });
+  const quota = model.provisioningFailure(failed('quota_exceeded'));
+  assert.equal(quota.explanation, 'The cluster quota has no room for the workload of this task.');
+  assert.match(quota.nextStep, /^Free resources/);
+  assert.equal(quota.detail, 'pods is forbidden: exceeded quota: q');
+  const unknown = model.provisioningFailure(failed(null));
+  assert.equal(unknown.explanation, null, 'no cause: only the message');
+  assert.equal(unknown.detail, 'pods is forbidden: exceeded quota: q');
+  assert.equal(model.provisioningFailure(task()), null);
+});

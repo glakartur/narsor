@@ -415,21 +415,12 @@ pub fn end_of(pod: &Pod, timeout_secs: u64) -> String {
                 |said| format!("its Pod ended: {said}"),
             );
     }
-    let waits_for = containers()
-        .filter_map(|container| container.state.waiting.as_ref())
-        // What every container says while another one is waited for.
-        .find(|waiting| {
-            !matches!(
-                waiting.reason.as_deref(),
-                Some("PodInitializing" | "ContainerCreating")
-            )
-        })
+    let waits_for = status
+        .waiting()
         .and_then(|waiting| last_line(waiting.message.as_deref()).or(waiting.reason.as_deref()))
         .or_else(|| {
             status
-                .conditions
-                .iter()
-                .find(|condition| condition.kind == "PodScheduled" && condition.status == "False")
+                .unscheduled()
                 .and_then(|condition| condition.message.as_deref())
         });
     match waits_for {
