@@ -225,8 +225,10 @@ reported what remains.
 ### Rollback
 
 Install the previous version. A task that is archiving by force then finishes
-as an archive. A client that does not know `forced` shows the outcome without
-the marker.
+as an archive, but the previous version does not know `forced`. At a gate, it
+can run the gate's `out` scripts once, and the task can lose the marker. To
+prevent this, wait until no task is archiving by force before you roll back.
+A client that does not know `forced` shows the outcome without the marker.
 
 ## Update to a stop that cancels the exit of a gate
 
