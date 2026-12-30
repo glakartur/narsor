@@ -115,11 +115,14 @@ pub(super) fn task_attention(record: &TaskRecord) -> Vec<AttentionItem> {
         .cloned()
         .collect();
     // The backend gave up before any execution existed: the runner (if one
-    // ever reported) never got as far as creating one.
+    // ever reported) never got as far as creating one, and no runner of the
+    // current launch was ready. A runner lost after it was ready is a lost
+    // runner, not a failed provisioning, whether or not it reported an
+    // execution.
     if matches!(
         record.runner_state,
         RunnerState::Interrupted | RunnerState::Unknown
-    ) && !has_execution(record)
+    ) && never_started(record)
     {
         items.push(AttentionItem {
             kind: AttentionKind::ProvisioningFailed,
@@ -147,7 +150,8 @@ pub(crate) fn has_execution(record: &TaskRecord) -> bool {
 
 /// Whether Start again of the task also assembles its environment again
 /// (#308): its provisioning failed (`provisioning_failed`: no execution was
-/// reported) and its workload is gone (`Interrupted`). An `Unknown` task
+/// reported and no runner of the launch was ready, [`never_started`]) and
+/// its workload is gone (`Interrupted`). An `Unknown` task
 /// with no execution reads as a failed provisioning too, but its
 /// environment is not refreshed ([`environment_refresh_refusal`]), so it
 /// starts with the environment it has. The one rule for the offer's text

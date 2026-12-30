@@ -152,7 +152,7 @@ impl ProtocolService {
     ) -> ProtocolResult<Option<u64>> {
         let refreshes = super::view::start_again_refreshes(
             record.runner_state,
-            !super::view::has_execution(record),
+            super::view::never_started(record),
         );
         if !refreshes || record.environment_refresh_refusal().is_some() {
             return Ok(expected_generation);
