@@ -199,7 +199,7 @@ and the controller start. In order, `add`:
 1. **Checks before the install.** It renders the chart with
    `helm template` and reads `backend.yaml` from the rendered ConfigMaps.
    The largest allowed task is `max_task_resources` of `backend.yaml`, else
-   `default_task_resources`. It runs the configuration rules of
+   the limits of `default_task_resources`. It runs the configuration rules of
    `backend.yaml`; a broken rule stops the command.
    It checks `task-storage-deletes`. When that outcome is not delivered,
    `add` prints the report and stops: nothing was written.
@@ -284,7 +284,8 @@ Cluster contract of narsor-u-alice:
 
 `doctor` takes the namespace from the registry. It reads `backend.yaml`
 from the live ConfigMap `narsor-controller-config` (the largest allowed
-task is its `max_task_resources`, else `default_task_resources`), the
+task is its `max_task_resources`, else the limits of
+`default_task_resources`), the
 resources of the `narsor-server` and `narsor-controller` Deployments, and
 the runtime bundle of the controller: `NARSOR_RUNTIME_BUNDLE` of the
 `narsor-controller` Deployment, else `runtime_bundle` of `backend.yaml`.

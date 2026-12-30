@@ -2472,5 +2472,7 @@ limits, as before, and without `automation_worker_resources` and
 seeds `backend.yaml` once and does not change it at an upgrade. To use the
 new keys, edit `narsor-controller-config` and restart the controller (steps:
 [Existing instances](instance-chart.md#existing-instances)). Rollback: a
-controller of an older version refuses the new keys and names the key, so
-delete them first.
+controller of an older version refuses the new keys and the nested shape,
+and does not start. Before the rollback, delete `automation_worker_resources`
+and `reader_resources`, and make `default_task_resources` flat again: keep
+only its limits, as `{ cpu_millicores, memory_mib }`.

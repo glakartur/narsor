@@ -88,7 +88,7 @@ no cluster-scoped right.
 | --- | --- |
 | Secrets: the task Secret `narsor-task-secrets` (Git tokens, any secret their images or profiles need), harness profile | the instance namespace and its labels and annotations (or the platform, in the `existing` namespace mode) |
 | the catalogue: profiles, workflows, automations, queues, repositories; the images of the tasks and of the automation scripts, which they approve from their own computer | `ResourceQuota` and `LimitRange`, the cost ceiling (or the platform's quotas) |
-| task resources (`backend.yaml` of the controller), within the quota | the site profile: its admission rules, its task egress NetworkPolicy, its quota objects |
+| task, automation worker and reader resources (`backend.yaml` of the controller), within the quota | the site profile: its admission rules, its task egress NetworkPolicy, its quota objects |
 | images, `imagePullSecret`s, restarts, logs | the gateway, the Ingress, the Narsor version (with it the runtime bundle of the task Pods) and fleet updates |
 
 Which images and which Secrets a task may use is not a Narsor setting: the
@@ -410,6 +410,10 @@ namespace quota, and raise `backend.maxResources` (`max_task_resources` of
 the seeded `backend.yaml`) after they do; or lower
 the task resources further. `narsor-admin doctor` reports the outcome
 `quota-fits-task` and names the quota that is too small.
+
+The automation workers and the readers also count against the quota, and
+`doctor` does not count them (see
+[The Pods of an instance](../operations/instance-chart.md#the-pods-of-an-instance)).
 
 Some Rancher projects set a quota but no LimitRange. Kubernetes then refuses
 a Pod when one of its containers lacks a value that the quota constrains.

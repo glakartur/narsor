@@ -296,6 +296,11 @@ value in any of the three keys, and names the key. A Pod whose requests are
 below its limits has the QoS class Burstable. Under memory pressure the node
 may evict it before a Guaranteed Pod.
 
+A LimitRange with `maxLimitRequestRatio` refuses a container whose limit
+divided by its request is above that ratio. Keep each limit within the ratio
+of its request, or ask the platform administrator. `doctor` does not check
+this: its dry-run task Pod requests its limits.
+
 ### The Pods of an instance
 
 | Pod | Count | Resources |
@@ -322,7 +327,8 @@ run time, the user sees the refusal as a rejection of the start.
 
 ### Existing instances
 
-`backend.yaml` is seeded once, so an upgrade does not add the new keys. The
+`backend.yaml` is seeded once, so an upgrade does not add
+`automation_worker_resources`, `reader_resources` or `requests`. The
 flat shape stays valid and means requests equal limits. To change the
 resources of an existing instance, edit the ConfigMap and restart the
 controller:
