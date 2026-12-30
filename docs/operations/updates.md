@@ -37,7 +37,12 @@ Nothing is migrated.
 ### After the update
 
 The images that you approved before the update keep running. The next
-approval that builds an image pushes it to the new repository. Delete the
+approval rebuilds each runner and automation image (the owner's and those of
+sets) that is still in `<prefix>/narsor-task-image` and pushes it to the
+repository of its kind. The build reason is `the image is in an old
+repository`. An image that did not change is kept only when it is already in
+the repository of its kind. An automation worker Pod runs the new image after
+that approval. Delete the
 old repository `<prefix>/narsor-task-image` only when no task uses its
 images: refresh the environment of each task
 (`narsor-cli task refresh-env <task>`) first.

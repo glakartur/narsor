@@ -37,10 +37,19 @@ public port: with `server.internal.bind`, the routes of the worker are only on
 the internal port. A worker that finds no routes stops, and the queue views
 show this reason.
 
-The instance has one worker for the owner's `runtime-automation` and one more
-for each catalog set that brings
-[its own automation runtime](../user/catalogue.md#runtimes-of-a-set) with an
-image. A set worker runs the scripts of the automations and queues of that
+A worker exists only for a source that has automations. The server asks the
+controller for a worker of a runtime only when at least one automation of the
+active catalogue version runs in that runtime. When no automation is left, the
+controller removes the worker.
+
+| Automations of the active version | Workers | Image of the worker |
+| --- | --- | --- |
+| None | None | none |
+| Only in a set that has [its own automation runtime](../user/catalogue.md#runtimes-of-a-set) with an image | The worker of that set | `<prefix>/narsor-automation-image:<tag>@sha256:<digest>` |
+| In the owner's catalogue | The owner's worker | The approved image of the owner's `runtime-automation` |
+| In a set without its own automation image | The owner's worker | The approved image of the owner's `runtime-automation` |
+
+A set worker runs the scripts of the automations and queues of that
 set. It sees only the secrets of its runtime and of those automations. Each set
 worker costs one more container or Pod:
 
