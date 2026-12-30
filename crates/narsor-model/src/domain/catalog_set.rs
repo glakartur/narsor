@@ -637,6 +637,7 @@ mod tests {
             problems[0].starts_with("sets.local: prefix:"),
             "{problems:?}"
         );
+        assert!(problems[0].contains("reserved"), "{problems:?}");
     }
 
     #[test]

@@ -67,9 +67,10 @@ registries, use one of them.
 
 ### The image names in a registry
 
-Each runtime has its own repository below the registry prefix. The tag shows
-the origin (`local` for your own runtimes, the set prefix for a set), the
-build hash and the image id. The repository shows the runtime kind. The digest pins the image.
+Each runtime has its own repository below the registry prefix. The repository
+shows the runtime kind. The tag shows the origin (`local` for your own
+runtimes, the set prefix for a set), the build hash and the image id. The
+digest pins the image.
 
 | Runtime | Repository | Reference |
 | --- | --- | --- |
