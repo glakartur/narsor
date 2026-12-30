@@ -219,7 +219,8 @@ trusted at runtime: the controller does not read StorageClasses.
 The controller refuses to start when `backend.yaml` has any other key and
 names that key. The settings `allowed_registries`, `allowed_secrets`,
 `harness_home`, `claude_profile_files` and `catalog_dir` no longer exist:
-delete them (see [Updates](updates.md)). The controller only parses the file; the
+delete them (see [Updates](updates.md)). The controller parses the file and
+refuses an `automation_worker_log` that is not a valid log filter; the other
 configuration rules (valid names, non-root ids) run in `narsor-admin
 doctor`. A bad value that bypasses `doctor` fails at the Kubernetes API or
 the kubelet.
