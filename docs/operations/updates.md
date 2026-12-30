@@ -1182,7 +1182,7 @@ Stored tasks need no migration: their launch specs still load and verify.
    `settings` → `settings.json`). Files in subdirectories (skills, agents,
    commands) cannot be part of the profile any more.
 3. **Provide the cluster contract.** The `narsor-platform` chart is gone.
-   A cluster administrator must deliver equivalent policies as the
+   A platform administrator must deliver equivalent policies as the
    [cluster contract](cluster-contract.md) describes: a task StorageClass
    with `reclaimPolicy: Delete`, admission rules for task Pods and for the
    controller's deletes, and, where you want them, a quota and a task
@@ -2526,3 +2526,19 @@ decode the new events (`AutoResumed`, `AutoResumeExhausted`) and
 observations (`LossConfirmed`) in the history and the event stream, so
 upgrade them together with the server; clients of this version and later
 read anything newer as "unrecognised" and keep going.
+
+## Update to requests of the worker, the reader and the task Pods
+
+`backend.yaml` can set requests below limits for the task, automation worker
+and reader Pods (see [Pod resources](instance-chart.md#pod-resources)).
+
+An existing `backend.yaml` stays valid. Its flat values mean requests equal
+limits, as before, and without `automation_worker_resources` and
+`reader_resources` the worker and the reader keep their sizes. The chart
+seeds `backend.yaml` once and does not change it at an upgrade. To use the
+new keys, edit `narsor-controller-config` and restart the controller (steps:
+[Existing instances](instance-chart.md#existing-instances)). Rollback: a
+controller of an older version refuses the new keys and the nested shape,
+and does not start. Before the rollback, delete `automation_worker_resources`
+and `reader_resources`, and make `default_task_resources` flat again: keep
+only its limits, as `{ cpu_millicores, memory_mib }`.

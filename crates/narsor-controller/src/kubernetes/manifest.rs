@@ -61,6 +61,7 @@ use narsor_model::domain::{ImageReference, ResolvedImage, SecretReference, TaskL
 use narsor_protocol::controller::{ImageCapability, ImageUser};
 use narsor_shared::config::{HarnessHome, AGENT_ARGS_ENV};
 pub use narsor_shared::kubernetes_backend::{split_secret_key, KubernetesBackendConfig};
+use narsor_shared::kubernetes_backend::{ResourcePair, TaskResourceSettings};
 
 use narsor_controller_runtime::environment::{
     task_resources, ControllerKind, EnvironmentConfig, ResourceLimits, SecretLocator,
@@ -82,13 +83,13 @@ pub fn image_capability(config: &KubernetesBackendConfig) -> ImageCapability {
 /// answer of the server: its task resources, its runtime bundle and the task
 /// Secret every declared secret is a key of.
 pub fn environment_config(config: &KubernetesBackendConfig) -> EnvironmentConfig {
-    let profile = |settings: narsor_shared::kubernetes_backend::TaskResourceSettings| {
+    let profile = |settings: TaskResourceSettings| {
         ResourceProfile::new(settings.cpu_millicores, settings.memory_mib)
     };
     EnvironmentConfig {
         kind: ControllerKind::Images {
             resources: ResourceLimits {
-                default: profile(config.default_task_resources),
+                default: profile(config.default_task_resources.limits),
                 max: profile(config.max_task_resources()),
             },
             runtime_bundle: config.runtime_bundle.clone(),
@@ -100,11 +101,17 @@ pub fn environment_config(config: &KubernetesBackendConfig) -> EnvironmentConfig
 /// Component label of a read-only runner's Pod.
 pub const READER_COMPONENT: &str = "reader";
 
-/// What a read-only runner asks of its node. It answers reads of a storage
-/// and does no work, so it needs a fraction of what the task's own profile
-/// gives its working runner.
-const READER_CPU: &str = "250m";
-const READER_MEMORY: &str = "512Mi";
+/// The `resources` of a container: `pair` as Kubernetes quantities. A Pod's
+/// init containers get the same value as its main container.
+pub(super) fn container_resources(pair: ResourcePair) -> Value {
+    let quantities = |amount: TaskResourceSettings| {
+        json!({
+            "cpu": format!("{}m", amount.cpu_millicores),
+            "memory": format!("{}Mi", amount.memory_mib),
+        })
+    };
+    json!({ "requests": quantities(pair.requests), "limits": quantities(pair.limits) })
+}
 
 /// Where the task storage is mounted in the main container.
 pub const TASK_MOUNT: &str = "/task";
@@ -204,10 +211,9 @@ pub struct LaunchPlan {
     pub tools: Vec<ToolBundle>,
     /// Tool and clone credentials, by file.
     pub secrets: Vec<SecretFile>,
-    /// `{cpu}m`.
-    pub cpu: String,
-    /// `{memory}Mi`.
-    pub memory: String,
+    /// What the task Pod requests and may use: the task's size is the limit,
+    /// the request is the configured default request capped at it.
+    pub resources: ResourcePair,
     /// The runner's SSH host key arguments (the forget command text and the
     /// recorded lines of the task's hosts), which the backend adds after
     /// [`plan`]; none by default.
@@ -310,6 +316,10 @@ pub fn plan(
             problems.join("; ")
         )));
     }
+    let limits = TaskResourceSettings {
+        cpu_millicores: resources.cpu_millicores,
+        memory_mib: resources.memory_mib,
+    };
 
     let mut references: Vec<SecretReference> = environment.secrets.clone();
     // Every repository of the task is cloned by the same runner, each with
@@ -387,8 +397,10 @@ pub fn plan(
         runtime_bundle,
         tools,
         secrets: secrets.into_values().collect(),
-        cpu: format!("{}m", resources.cpu_millicores),
-        memory: format!("{}Mi", resources.memory_mib),
+        resources: ResourcePair {
+            requests: config.task_requests(limits),
+            limits,
+        },
         ssh_args: Vec::new(),
     })
 }
@@ -475,10 +487,7 @@ pub fn pod(
     plan: &LaunchPlan,
 ) -> Value {
     let launch_secret = names::launch_secret(&task.workload, &launch.incarnation);
-    let resources = json!({
-        "requests": { "cpu": plan.cpu, "memory": plan.memory },
-        "limits": { "cpu": plan.cpu, "memory": plan.memory },
-    });
+    let resources = container_resources(plan.resources);
 
     let mut labels = labels(task, "workload");
     labels.insert(GENERATION_KEY.into(), launch.generation.to_string().into());
@@ -685,10 +694,7 @@ pub fn reader_pod(
     plan: &LaunchPlan,
 ) -> Value {
     let launch_secret = names::launch_secret(&task.reader, &launch.incarnation);
-    let resources = json!({
-        "requests": { "cpu": READER_CPU, "memory": READER_MEMORY },
-        "limits": { "cpu": READER_CPU, "memory": READER_MEMORY },
-    });
+    let resources = container_resources(config.reader_resources());
     let mut labels = labels(task, READER_COMPONENT);
     labels.insert(GENERATION_KEY.into(), launch.generation.to_string().into());
     labels.insert(EPOCH_KEY.into(), launch.lease_epoch.to_string().into());

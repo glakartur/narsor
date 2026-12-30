@@ -74,9 +74,19 @@ backend:
   # server.max_concurrent_tasks of the server configuration.
   maxConcurrentTasks: 2
   # The resources of a task whose owner asks for none, and the most one task
-  # may ask for.
+  # may ask for. A resource value is either flat (requests equal limits):
+  #   {cpuMillicores: 1000, memoryMib: 2048}
+  # or nested, with requests below limits (requests is optional):
+  #   {limits: {cpuMillicores: 1000, memoryMib: 2048},
+  #    requests: {cpuMillicores: 250, memoryMib: 1024}}
+  # `maxResources` is always flat: it caps the size (the limits) of a task.
   defaultResources: {cpuMillicores: 1000, memoryMib: 2048}
   maxResources: {cpuMillicores: 2000, memoryMib: 4096}
+  # The resources of an automation worker Pod and of a reader Pod, in either
+  # shape. Unset: the worker takes defaultResources and the reader 250m and
+  # 512Mi (requests equal limits), and the seeded backend.yaml has no key.
+  automationWorkerResources: {}
+  readerResources: {}
   storageMib: 10240
   startTimeoutSecs: 900
   # Optional name of the read-only Claude profile Secret.

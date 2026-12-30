@@ -84,7 +84,9 @@ refuses a release in the instance namespace.
 | `persistence.serverSize`, `persistence.controllerSize` | `1Gi`, `16Mi` | PVCs |
 | `storageClass` | `narsor-delete` | task PVCs: `storage_class` of the seeded `backend.yaml`; must have `reclaimPolicy: Delete` |
 | `backend.maxConcurrentTasks` | `2` | `server.max_concurrent_tasks` of the server configuration |
-| `backend.defaultResources`, `backend.maxResources` | `{cpuMillicores: 1000, memoryMib: 2048}`, `{cpuMillicores: 2000, memoryMib: 4096}` | `default_task_resources`, `max_task_resources` of the seeded `backend.yaml` |
+| `backend.defaultResources` | `{cpuMillicores: 1000, memoryMib: 2048}` | `default_task_resources` of the seeded `backend.yaml`; flat, or `{limits: {…}, requests: {…}}` (see [Pod resources](#pod-resources)) |
+| `backend.maxResources` | `{cpuMillicores: 2000, memoryMib: 4096}` | `max_task_resources`; always flat: it caps the size (the limits) of a task |
+| `backend.automationWorkerResources`, `backend.readerResources` | unset (the seeded `backend.yaml` has no key) | `automation_worker_resources`, `reader_resources`; flat or nested like `backend.defaultResources` |
 | `backend.storageMib`, `backend.startTimeoutSecs` | `10240`, `900` | `storage_mib`, `start_timeout_secs` of the seeded `backend.yaml` |
 | `backend.profileSecret` | `""` | `claude_profile_secret` of the seeded `backend.yaml` |
 | `backend.taskSecret` | `narsor-task-secrets` | `task_secret` of the seeded `backend.yaml`; the chart does not create the Secret (see [The task Secret](#the-task-secret)) |
@@ -212,8 +214,10 @@ trusted at runtime: the controller does not read StorageClasses.
 | `start_timeout_secs` | `900` | how long a Pod may take to report ready before it counts as lost |
 | `runtime_bundle` | none | the runtime bundle of the task Pods, by digest, for an install without Helm. `NARSOR_RUNTIME_BUNDLE` of the controller (or `--runtime-bundle`) wins over it |
 | `task_secret` | `narsor-task-secrets` | the Secret of the task namespace that task credentials come from: each key is a secret name (see [The task Secret](#the-task-secret)) |
-| `default_task_resources` | `{cpu_millicores: 1000, memory_mib: 2048}` | what a task gets when its owner asks for no resources |
-| `max_task_resources` | `default_task_resources` | the most one task may ask for; a larger request stops the task at start. `narsor-admin doctor` checks the quota against it |
+| `default_task_resources` | `{cpu_millicores: 1000, memory_mib: 2048}` | the limits of a task whose owner asks for no resources, and, when it has `requests`, the requests of every task (see [Pod resources](#pod-resources)) |
+| `max_task_resources` | the limits of `default_task_resources` | the most one task may ask for (its limits); a larger request stops the task at start. Always flat. `narsor-admin doctor` checks the quota against it |
+| `automation_worker_resources` | `default_task_resources` | requests and limits of an automation worker Pod and of its init container `runtime-bundle` |
+| `reader_resources` | `{cpu_millicores: 250, memory_mib: 512}` | requests and limits of a reader Pod |
 | `automation_worker_log` | none | the log level of every automation worker: a `tracing` filter such as `info` or `narsor=debug`, given to the worker Pods as `RUST_LOG`. Without it the worker logs at `info`. A change replaces the worker Pods (see [The worker log](observer-worker.md#the-worker-log)) |
 
 The controller refuses to start when `backend.yaml` has any other key and
@@ -263,6 +267,88 @@ so a missing key does not keep the Pod from starting: the runner checks
 every declared secret before any work and reports the missing one, and the
 task stops with a problem that names it. The controller has no right to
 read the Secret. See [Secrets](../user/catalogue.md#secrets).
+
+## Pod resources
+
+`default_task_resources`, `automation_worker_resources` and
+`reader_resources` take one of two shapes:
+
+```yaml
+# flat: requests equal limits
+reader_resources: { cpu_millicores: 100, memory_mib: 128 }
+# nested: requests below limits (requests is optional)
+automation_worker_resources:
+  limits: { cpu_millicores: 250, memory_mib: 256 }
+  requests: { cpu_millicores: 50, memory_mib: 64 }
+```
+
+| Pod | Limits | Requests |
+| --- | --- | --- |
+| Task | the size the user asks for, else the limits of `default_task_resources`; never above `max_task_resources` | the requests of `default_task_resources`, each value capped at the limit of the task; without requests: the limits |
+| Automation worker (and its init container) | `automation_worker_resources`, else `default_task_resources` | the same sources; a missing request is the limit |
+| Reader | `reader_resources`, else `250m` and `512Mi` | the same sources; a missing request is the limit |
+
+For example, with limits `1000m/2048Mi` and requests `250m/1024Mi` in
+`default_task_resources`, a task that asks for nothing gets requests
+`250m/1024Mi` and limits `1000m/2048Mi`. A task that asks for `200m/3000Mi`
+gets requests `200m/1024Mi` and limits `200m/3000Mi`.
+
+A key with a wrong shape fails with `not a valid backend configuration` and
+the reason:
+
+| Reason | Cause |
+| --- | --- |
+| `unknown field` and the name | a key other than `cpu_millicores`, `memory_mib`, `limits`, `requests` |
+| `missing field` and the name | `cpu_millicores` or `memory_mib` is absent |
+| ``use either `limits` (and `requests`) or `cpu_millicores` and `memory_mib`, not both`` | the two shapes are mixed |
+| `` `requests` needs `limits` `` | `requests` stands without `limits` |
+
+`narsor-admin doctor` fails on a request above its limit and on a zero
+value in any of the three keys, and names the key. A Pod whose requests are
+below its limits has the QoS class Burstable. Under memory pressure the node
+may evict it before a Guaranteed Pod.
+
+A LimitRange with `maxLimitRequestRatio` refuses a container whose limit
+divided by its request is above that ratio. Keep each limit within the ratio
+of its request, or ask the platform administrator. `doctor` does not check
+this: its dry-run task Pod requests its limits.
+
+### The Pods of an instance
+
+| Pod | Count | Resources |
+| --- | --- | --- |
+| `narsor-server` | 1 | `server.resources`; the init container `observer-secrets` adds nothing (see [Values](#values)) |
+| `narsor-controller` | 1 | `controller.resources` |
+| Automation worker | one for each set that has automations | `automation_worker_resources` |
+| Reader | one for each stopped task that is read | `reader_resources` |
+| Task | at most `backend.maxConcurrentTasks` | the task's own (above) |
+
+The namespace quota must admit these Pods when they run together. For `N`
+parallel tasks, `W` workers and `R` readers, count requests and limits
+apart:
+
+| Quota | Minimum |
+| --- | --- |
+| `requests.cpu`, `requests.memory` | server + controller + `W` × worker requests + `R` × reader requests + `N` × task requests |
+| `limits.cpu`, `limits.memory` | server + controller + `W` × worker limits + `R` × reader limits + `N` × `max_task_resources` |
+
+`doctor` counts only the server, the controller and one largest task (see
+[Resource limits admit a task](cluster-contract.md#resource-limits-admit-a-task-quota-fits-task)).
+Count the workers and readers yourself. When the quota refuses a Pod at
+run time, the user sees the refusal as a rejection of the start.
+
+### Existing instances
+
+`backend.yaml` is seeded once, so an upgrade does not add
+`automation_worker_resources`, `reader_resources` or `requests`. The
+flat shape stays valid and means requests equal limits. To change the
+resources of an existing instance, edit the ConfigMap and restart the
+controller:
+
+```bash
+kubectl -n narsor-u-alice edit configmap narsor-controller-config
+kubectl -n narsor-u-alice rollout restart deploy/narsor-controller
+```
 
 ## Enroll the controller by hand
 

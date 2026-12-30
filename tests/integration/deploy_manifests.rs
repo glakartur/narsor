@@ -711,3 +711,85 @@ fn the_frontend_role_installs_the_clients_and_no_part_of_a_server() {
         ["narsor", "narsor-cli", "narsor-web"]
     );
 }
+
+/// The `backend.yaml` the chart seeds with the chart values `extra` merged
+/// over the required ones; `None` when `helm` is not on `PATH`.
+fn seeded_backend_yaml(extra: serde_json::Value) -> Option<Result<String, String>> {
+    let mut values = chart_values("1.4.0");
+    merge(&mut values, &serde_json::json!({ "backend": extra }));
+    Some(helm_template(&values)?.map(|rendered| {
+        serde_yaml::Deserializer::from_str(&rendered)
+            .filter_map(|document| {
+                let value: serde_yaml::Value = serde::Deserialize::deserialize(document).ok()?;
+                let value = serde_json::to_value(value).ok()?;
+                (value["metadata"]["name"] == "narsor-controller-config")
+                    .then(|| value["data"]["backend.yaml"].as_str().map(str::to_owned))?
+            })
+            .next()
+            .expect("the seeded backend.yaml")
+    }))
+}
+
+/// The worker and reader resources reach the seeded `backend.yaml` only
+/// when set, and `backend.defaultResources` takes either shape.
+#[test]
+fn the_chart_seeds_worker_and_reader_resources_only_when_set() {
+    use narsor_shared::kubernetes_backend::{config_problems, KubernetesBackendConfig};
+
+    let Some(unset) = seeded_backend_yaml(serde_json::json!({})) else {
+        eprintln!("skipping: `helm` is not on PATH");
+        return;
+    };
+    let unset = unset.expect("the chart renders");
+    assert!(!unset.contains("automation_worker_resources"), "{unset}");
+    assert!(!unset.contains("reader_resources"), "{unset}");
+
+    let set = seeded_backend_yaml(serde_json::json!({
+        "automationWorkerResources": {
+            "limits": {"cpuMillicores": 250, "memoryMib": 256},
+            "requests": {"cpuMillicores": 50, "memoryMib": 64},
+        },
+        "readerResources": {"cpuMillicores": 100, "memoryMib": 128},
+        "defaultResources": {
+            "limits": {"cpuMillicores": 1000, "memoryMib": 2048},
+            "requests": {"cpuMillicores": 250, "memoryMib": 1024},
+        },
+    }))
+    .unwrap()
+    .expect("the chart renders");
+    assert_eq!(config_problems(&set), Vec::<String>::new(), "{set}");
+    let config: KubernetesBackendConfig = serde_yaml::from_str(&set).unwrap();
+    let pair = |(requests, limits): ((u32, u64), (u32, u64))| {
+        let amount = |(cpu_millicores, memory_mib)| {
+            narsor_shared::kubernetes_backend::TaskResourceSettings {
+                cpu_millicores,
+                memory_mib,
+            }
+        };
+        narsor_shared::kubernetes_backend::ResourcePair {
+            requests: amount(requests),
+            limits: amount(limits),
+        }
+    };
+    assert_eq!(
+        config.automation_worker_resources(),
+        pair(((50, 64), (250, 256)))
+    );
+    assert_eq!(config.reader_resources(), pair(((100, 128), (100, 128))));
+    assert_eq!(
+        config.task_requests(config.max_task_resources()),
+        pair(((250, 1024), (1000, 2048))).requests
+    );
+}
+
+#[test]
+fn the_chart_refuses_requests_without_limits() {
+    let Some(rendered) = seeded_backend_yaml(serde_json::json!({
+        "readerResources": {"requests": {"cpuMillicores": 50, "memoryMib": 64}},
+    })) else {
+        eprintln!("skipping: `helm` is not on PATH");
+        return;
+    };
+    let error = rendered.expect_err("requests without limits");
+    assert!(error.contains("backend.readerResources"), "{error}");
+}

@@ -1,6 +1,6 @@
 # `narsor-admin` reference
 
-`narsor-admin` is the Narsor administrator's tool for a multi-user
+`narsor-admin` is the platform administrator's tool for a multi-user
 Kubernetes platform. It adds a user's instance with one command that ends
 with a URL and a claim code (or, with `--owner`, a URL and the owner
 value), checks the instance namespace against the
@@ -199,7 +199,7 @@ and the controller start. In order, `add`:
 1. **Checks before the install.** It renders the chart with
    `helm template` and reads `backend.yaml` from the rendered ConfigMaps.
    The largest allowed task is `max_task_resources` of `backend.yaml`, else
-   `default_task_resources`. It runs the configuration rules of
+   the limits of `default_task_resources`. It runs the configuration rules of
    `backend.yaml`; a broken rule stops the command.
    It checks `task-storage-deletes`. When that outcome is not delivered,
    `add` prints the report and stops: nothing was written.
@@ -284,7 +284,8 @@ Cluster contract of narsor-u-alice:
 
 `doctor` takes the namespace from the registry. It reads `backend.yaml`
 from the live ConfigMap `narsor-controller-config` (the largest allowed
-task is its `max_task_resources`, else `default_task_resources`), the
+task is its `max_task_resources`, else the limits of
+`default_task_resources`), the
 resources of the `narsor-server` and `narsor-controller` Deployments, and
 the runtime bundle of the controller: `NARSOR_RUNTIME_BUNDLE` of the
 `narsor-controller` Deployment, else `runtime_bundle` of `backend.yaml`.
@@ -479,6 +480,6 @@ restart is needed (the kubelet updates the mounted file within a minute).
   [Cluster contract](cluster-contract.md)), or accept a hardening outcome
   with `--accept <outcome>`, then rerun `add`. For an unverified outcome,
   check your rights first (see
-  [The rights the Narsor administrator needs](../install/kubernetes.md#4-the-rights-of-the-narsor-administrator)).
+  [The rights the platform administrator needs](../install/kubernetes.md#4-the-rights-of-the-platform-administrator)).
 - **`narsor-admin` refuses `admin.yaml` because of `network_policies_enforced`.**
   The setting was removed; delete it.
