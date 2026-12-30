@@ -156,7 +156,7 @@ confirmation (`y` / `n`).
 | *Start again* | Starts again a script step, an interrupted task, a failed provisioning, or a `human` gate that waits or is stopped. | `task start` (an interrupted task, a failed provisioning) or `task restart-step` (a script step, a gate) |
 | *Refresh environment* | Reads the approved image, its secrets and the profile again for the next start. | `task refresh-env` |
 | *Clone* | Opens the new-task form filled from this task. | — |
-| *Archive* `!` | Deletes the workload and storage. The task goes to *History*. Only for a task in a terminal state. | `task archive` |
+| *Archive* `!` | Deletes the workload and storage. The task goes to *History*. Only for a task in a terminal state. A stuck task is archived with `task archive --force`; *History* shows ` (forced)` in its outcome. | `task archive` |
 | *Open the link* | Opens a pull request in the browser (also `o`). | — |
 
 A stopped task does not keep a slot and does not resume by itself. Continue it
