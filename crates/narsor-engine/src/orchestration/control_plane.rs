@@ -524,6 +524,7 @@ impl ControlPlane {
                             previous,
                             steps.as_ref(),
                             &request.idempotency_key,
+                            request.force,
                             now,
                         );
                     }
@@ -1709,12 +1710,14 @@ fn reports_loss(observation: Observation) -> bool {
 }
 
 /// Sets the archive tombstone; completes at once when nothing was created.
-/// `previous` is the runner state the task is archived from.
+/// `previous` is the runner state the task is archived from; `forced` marks
+/// an owner's forced archive.
 fn archive(
     record: &mut TaskRecord,
     previous: RunnerState,
     steps: Option<&Timeline>,
     idempotency_key: &str,
+    forced: bool,
     now: DateTime<Utc>,
 ) {
     let never_created = !record.resources_may_exist;
@@ -1724,7 +1727,7 @@ fn archive(
         requested_at: now,
         completed_at: never_created.then_some(now),
         resources_never_created: never_created,
-        forced: false,
+        forced,
     });
     // Frozen with the tombstone, so no later report reaches it (R8).
     if record.archived_run.is_none() {

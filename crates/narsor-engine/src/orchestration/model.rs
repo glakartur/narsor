@@ -890,8 +890,12 @@ impl TaskRecord {
     /// The gate of `episode` whose exit scripts (`out`) run now (R10,
     /// R18): an episode the task left with exit scripts to run, its watched
     /// gate in phase `exiting`, or the watched gate of a task that ended
-    /// there with exit scripts not yet run (one attempt, R18).
+    /// there with exit scripts not yet run (one attempt, R18). None after a
+    /// forced archive, which skips every exit script (D90).
     pub fn exiting_gate(&self, episode: &str) -> Option<&WatchedGate> {
+        if self.archive.as_ref().is_some_and(|archive| archive.forced) {
+            return None;
+        }
         if let Some(gate) = self
             .exiting_gates
             .iter()
@@ -1939,6 +1943,10 @@ pub struct CommandRequest {
     pub expected_generation: Option<u64>,
     /// Who issues it; recorded on the receipt.
     pub actor: CommandActor,
+    /// A forced archive: marks the tombstone, so the gate's exit scripts
+    /// do not run (D90). Only an archive that is not a converging repeat
+    /// reads it.
+    pub force: bool,
 }
 
 impl CommandRequest {
@@ -1949,6 +1957,7 @@ impl CommandRequest {
             idempotency_key: idempotency_key.into(),
             expected_generation: None,
             actor: CommandActor::Owner,
+            force: false,
         }
     }
 

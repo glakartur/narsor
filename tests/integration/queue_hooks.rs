@@ -812,6 +812,57 @@ fn a_task_archived_at_the_gate_ends_at_once_and_runs_out_once() {
     assert!(!fx.has_entry(&task, EPISODE));
 }
 
+/// The owner's forced archive of `task` (`narsor-cli task archive --force`).
+fn force_archive(fx: &Fixture, task: &TaskId) {
+    fx.service
+        .command(
+            &owner(),
+            task.as_str(),
+            narsor_protocol::controller::OwnerCommandRequest {
+                command: OwnerCommand::Archive,
+                idempotency_key: "forced-1".into(),
+                expected_generation: None,
+                force: true,
+            },
+        )
+        .expect("the forced archive is taken at the gate");
+}
+
+#[test]
+fn a_task_archived_by_force_at_the_gate_runs_no_out_and_drops_its_entry() {
+    // Covers AE3: the task is broken, so its exit scripts do not run.
+    let fx = Fixture::new(&[(LABEL, IN_OUT)]);
+    let task = ready_gate(&fx);
+
+    force_archive(&fx, &task);
+
+    assert!(fx.service.control_plane().task(&task).unwrap().has_ended());
+    assert!(!fx.has_entry(&task, EPISODE), "the entry goes at once");
+    assert!(fx.claim().is_none(), "no out is claimed");
+    fx.advance(Duration::seconds(300));
+    fx.service.observer_pass();
+    assert!(fx.claim().is_none(), "no out later either");
+    assert!(fx.hook_attempts(&task, "out").is_empty());
+}
+
+#[test]
+fn an_out_claimed_before_a_forced_archive_settles_and_starts_nothing_new() {
+    // An exit script already running when the forced archive arrives runs
+    // to its end; its result is recorded and starts nothing.
+    let fx = Fixture::new(&[(LABEL, IN_OUT)]);
+    let task = ready_gate(&fx);
+    past_gates(&fx.service, &task);
+    let out = fx.claim_hook(HookPhase::Out, LABEL, EPISODE);
+
+    force_archive(&fx, &task);
+    fx.finish(&out, 1);
+
+    fx.advance(Duration::seconds(300));
+    fx.service.observer_pass();
+    assert!(fx.claim().is_none(), "no further out is claimed");
+    assert!(!fx.has_entry(&task, EPISODE));
+}
+
 #[test]
 fn out_of_a_left_episode_ends_before_in_of_the_next_one() {
     // Covers AE4: the runner leaves the gate with no held exit (defensive)
