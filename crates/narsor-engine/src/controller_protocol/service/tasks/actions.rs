@@ -2062,50 +2062,80 @@ terminal_states: { completed: completed, cancelled: cancelled }
     #[test]
     fn archive_is_offered_and_taken_only_at_a_terminal_state_of_the_workflow() {
         // Covers AE1: the offer and the dispatch agree in every case.
-        // A task with no execution never ran a step: nothing of the workflow
-        // is cut by its archive (#118, #308).
-        let cases: [(&str, RunnerState, Option<(&str, &str)>, bool); 7] = [
+        // A task with no execution whose runner was never ready never ran a
+        // step: nothing of the workflow is cut by its archive (#118, #308).
+        // A runner that was ready and then lost may hold work (AC2).
+        let cases: [(&str, RunnerState, bool, Option<(&str, &str)>, bool); 9] = [
             (
                 "completed in a terminal state",
                 RunnerState::Stopped,
+                false,
                 Some(("completed", "completed")),
                 true,
             ),
             (
                 "waiting for input",
                 RunnerState::Running,
+                false,
                 Some(("input_needed", "work")),
                 false,
             ),
             (
                 "running",
                 RunnerState::Running,
+                false,
                 Some(("running", "work")),
                 false,
             ),
-            ("queued, no execution", RunnerState::Queued, None, true),
             (
-                "never started (interrupted, no execution)",
-                RunnerState::Interrupted,
+                "queued, no execution",
+                RunnerState::Queued,
+                false,
                 None,
                 true,
             ),
             (
+                "never started (interrupted, no execution)",
+                RunnerState::Interrupted,
+                false,
+                None,
+                true,
+            ),
+            (
+                "never started (unknown, no execution)",
+                RunnerState::Unknown,
+                false,
+                None,
+                true,
+            ),
+            (
+                "runner was ready, then lost (interrupted, no execution)",
+                RunnerState::Interrupted,
+                true,
+                None,
+                false,
+            ),
+            (
                 "stopped mid-workflow",
                 RunnerState::Stopped,
+                false,
                 Some(("paused", "check")),
                 false,
             ),
             (
                 "failed step in a non-terminal state",
                 RunnerState::Stopped,
+                false,
                 Some(("failed", "work")),
                 false,
             ),
         ];
-        for (name, runner_state, report, archivable) in cases {
+        for (name, runner_state, ready, report, archivable) in cases {
             let root = temp_root();
-            let (service, record) = service_and_record(&root, runner_state);
+            let (service, mut record) = service_and_record(&root, runner_state);
+            if ready {
+                record.running_since = Some(chrono::Utc::now());
+            }
             let record = match report {
                 Some((status, state)) => reported(record, status, state),
                 None => record,
