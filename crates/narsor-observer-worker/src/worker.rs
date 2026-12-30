@@ -1450,6 +1450,47 @@ fn drop_inherited_privileges() -> io::Result<()> {
 mod tests {
     use super::*;
 
+    /// What the failure log line says for each outcome; none for a success
+    /// and for a failure the worker logs elsewhere.
+    #[test]
+    fn failure_summary_names_each_failed_outcome() {
+        let report = |outcome, stderr: &str| ObserverRunReport {
+            outcome,
+            stdout: String::new(),
+            stderr: stderr.to_string(),
+        };
+        let cases = [
+            (
+                report(ObserverRunOutcome::Exited { exit_code: 0 }, "x"),
+                None,
+            ),
+            (
+                report(ObserverRunOutcome::TimedOut, "a\nb"),
+                Some("timed out, stderr: a | b"),
+            ),
+            (
+                report(ObserverRunOutcome::OutputTooLarge { exit_code: 1 }, ""),
+                Some("output too large, exit code 1"),
+            ),
+            (
+                report(ObserverRunOutcome::Exited { exit_code: 2 }, ""),
+                Some("exit code 2"),
+            ),
+            (
+                report(
+                    ObserverRunOutcome::WorkerError {
+                        message: "m".into(),
+                    },
+                    "x",
+                ),
+                None,
+            ),
+        ];
+        for (report, expected) in cases {
+            assert_eq!(failure_summary(&report).as_deref(), expected, "{report:?}");
+        }
+    }
+
     /// The child clears its capability sets, and `capget` confirms it, or
     /// the spawn fails. Run inside `unshare -r` too: there the child starts
     /// with every capability and the check is not trivial.
