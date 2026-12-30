@@ -214,6 +214,7 @@ trusted at runtime: the controller does not read StorageClasses.
 | `task_secret` | `narsor-task-secrets` | the Secret of the task namespace that task credentials come from: each key is a secret name (see [The task Secret](#the-task-secret)) |
 | `default_task_resources` | `{cpu_millicores: 1000, memory_mib: 2048}` | what a task gets when its owner asks for no resources |
 | `max_task_resources` | `default_task_resources` | the most one task may ask for; a larger request stops the task at start. `narsor-admin doctor` checks the quota against it |
+| `automation_worker_log` | none | the log level of every automation worker: a `tracing` filter such as `info` or `narsor=debug`, given to the worker Pods as `RUST_LOG`. Without it the worker logs at `info`. A change replaces the worker Pods (see [The worker log](observer-worker.md#the-worker-log)) |
 
 The controller refuses to start when `backend.yaml` has any other key and
 names that key. The settings `allowed_registries`, `allowed_secrets`,

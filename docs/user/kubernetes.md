@@ -56,7 +56,7 @@ With the role `admin` in your namespace you own:
   name; you create it, the chart does not), the Claude Code profile, and
   `narsor-observer-secrets` (every secret that `runtime-automation` or an
   `automation.yaml` declares). `narsor-cli secret set` does not write these;
-- images, `imagePullSecret`s, restarts and logs.
+- images, `imagePullSecret`s, restarts and logs (see [The log of the automation worker](#the-log-of-the-automation-worker)).
 
 The administrator keeps the namespace, its quotas and admission rules, the
 gateway and the Narsor version. The Narsor version also sets the runtime
@@ -75,6 +75,19 @@ How tasks find their secrets, and how to create the task Secret, is in
 [Secrets](catalogue.md#secrets); the
 automation secrets on Kubernetes are in
 [The observer worker](../operations/observer-worker.md#secrets-on-kubernetes).
+
+## The log of the automation worker
+
+Read what an automation script did in the log of the worker Pod:
+
+```bash
+kubectl logs narsor-automation-worker-set-<set>-w
+```
+
+The Pod of the owner is `narsor-automation-worker`. The log shows each run and
+a warning for each failed run. To change the level, set `automation_worker_log`
+in `backend.yaml` and restart the controller. Lines, levels and details are in
+[The worker log](../operations/observer-worker.md#the-worker-log).
 
 ## The Claude Code profile
 
