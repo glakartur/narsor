@@ -2248,6 +2248,7 @@ fn summary(observed: &TaskObservation, detail: &str) -> ObservedSummary {
         storage_present: observed.storage.exists(),
         runner_status: None,
         detail: Some(detail.to_string()),
+        remaining: Vec::new(),
     }
 }
 

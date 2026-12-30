@@ -67,6 +67,7 @@ impl Store {
                     storage_present: false,
                     runner_status: None,
                     detail: None,
+                    remaining: Vec::new(),
                 },
                 observed_at: Utc::now(),
             })
@@ -831,6 +832,7 @@ fn reads_with(archived: usize) -> (Vec<narsor_engine::persistence::read_stats::I
                         command: OwnerCommand::Pause,
                         idempotency_key: "pause-1".into(),
                         expected_generation: None,
+                        force: false,
                     },
                 )
                 .unwrap()
@@ -1056,6 +1058,7 @@ fn a_finished_task_of_the_stored_only_spec_version_reads_refuses_to_run_and_arch
             command: OwnerCommand::Resume,
             idempotency_key: "resume-1".to_string(),
             expected_generation: None,
+            force: false,
         },
     );
     assert_eq!(

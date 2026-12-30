@@ -85,6 +85,7 @@ fn outcome_view(outcome: &TaskOutcome) -> TaskOutcomeView {
         kind,
         state,
         status,
+        forced: false,
     }
 }
 

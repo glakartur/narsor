@@ -2064,6 +2064,7 @@ async fn owner_command(client: &ApiClient, command: OwnerCommand, args: CommandA
             .idempotency_key
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
         expected_generation: args.expected_generation,
+        force: false,
     };
     let result = client.control_command(&args.task_id, &request).await;
     let outcome = command_outcome(command, &result);

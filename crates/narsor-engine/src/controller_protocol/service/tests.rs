@@ -433,6 +433,7 @@ fn an_archived_task_lists_the_outcome_its_record_keeps() {
             kind: TaskOutcomeKind::Terminal,
             state: Some("rejected".into()),
             status: Some(TerminalStatusView::Failed),
+            forced: false,
         })
     );
 }

@@ -2147,6 +2147,7 @@ terminal_states: { completed: completed, cancelled: cancelled }
                     command: OwnerCommand::Archive,
                     idempotency_key: key.to_string(),
                     expected_generation: None,
+                    force: false,
                 },
             )
         };

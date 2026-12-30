@@ -231,6 +231,7 @@ fn report(
             storage_present: true,
             runner_status: None,
             detail: None,
+            remaining: Vec::new(),
         },
         observed_at: Utc.with_ymd_and_hms(2026, 10, 3, 12, 0, 0).unwrap(),
     }
@@ -1128,6 +1129,7 @@ fn archive_freezes_the_step_headers_and_no_later_report_changes_them() {
                     command: OwnerCommand::Archive,
                     idempotency_key: key.into(),
                     expected_generation: None,
+                    force: false,
                 },
             )
             .expect("the owner's archive")
@@ -7301,6 +7303,7 @@ mod usage_wait {
                     command: OwnerCommand::Resume,
                     idempotency_key: "resume-1".to_string(),
                     expected_generation: None,
+                    force: false,
                 },
             )
             .expect("the owner's resume");
@@ -7315,6 +7318,7 @@ mod usage_wait {
                     command: OwnerCommand::Pause,
                     idempotency_key: "usage-resume:9".to_string(),
                     expected_generation: None,
+                    force: false,
                 },
             )
             .unwrap_err();

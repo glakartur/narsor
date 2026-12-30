@@ -1724,6 +1724,7 @@ fn archive(
         requested_at: now,
         completed_at: never_created.then_some(now),
         resources_never_created: never_created,
+        forced: false,
     });
     // Frozen with the tombstone, so no later report reaches it (R8).
     if record.archived_run.is_none() {

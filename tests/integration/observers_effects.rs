@@ -334,6 +334,7 @@ fn an_owner_key_with_the_observer_prefix_is_refused() {
                 command: OwnerCommand::Pause,
                 idempotency_key: "observer:jira-intake~jira-new~1:ABC-1".into(),
                 expected_generation: None,
+                force: false,
             },
         )
         .unwrap_err();

@@ -853,6 +853,7 @@ fn runner_credential(service: &ProtocolService, controller: &ControllerIdentity)
             storage_present: true,
             runner_status: None,
             detail: None,
+            remaining: Vec::new(),
         },
         observed_at: chrono::Utc::now(),
     };

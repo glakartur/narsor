@@ -202,6 +202,7 @@ impl Fixture {
                     command: OwnerCommand::Resume,
                     idempotency_key: key.to_string(),
                     expected_generation: Some(self.record().generation),
+                    force: false,
                 },
             )
             .await
@@ -240,6 +241,7 @@ impl Fixture {
                     storage_present: true,
                     runner_status: None,
                     detail: None,
+                    remaining: Vec::new(),
                 },
                 observed_at: Utc::now(),
             })
