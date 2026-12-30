@@ -330,7 +330,7 @@ narsor-cli task archive TASK --force [--yes] [--wait-secs N]
 | Who | The owner of the task. A task of another owner answers `not found`. |
 | States | Every state, also failed provisioning and `Unknown`. The runner is not needed. |
 | Deleted | The workload and the storage, for good. Nothing is restored. |
-| Gate | The gate's `out` scripts do not run, and the task leaves the queue at once. |
+| Gate | The gate's `out` scripts do not run, and the task leaves the queue at once. The task view shows them as `skipped`. |
 | Confirmation | Names the task and says what is deleted. `--yes` skips it. Without a terminal and without `--yes`, the command refuses. |
 | History | The task goes to *History* only after the controller confirms the deletion. The outcome keeps its kind and shows ` (forced)`. |
 

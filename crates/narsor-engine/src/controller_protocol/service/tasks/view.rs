@@ -1,5 +1,6 @@
 //! The parts of a task summary derived from its record and workflow.
 
+use crate::automations::HookPhase;
 use crate::controller_protocol::wire::*;
 use crate::domain::{
     effective_title, one_line_label, ActionConfig, WorkflowDefinition, WorkspaceHeader,
@@ -13,13 +14,21 @@ use crate::workspace::state::launch_headers;
 
 /// The entry and exit scripts of the watched gate the task waits at (R20),
 /// from [`crate::orchestration::WatchedGate::automation`]; `None` while the
-/// gate has no script.
+/// gate has no script. After a forced archive a pending exit script shows as
+/// skipped: none is claimed any more (D115).
 pub(super) fn gate_automation(record: &TaskRecord) -> Option<TaskGateAutomationView> {
     let gate = record.watched_gate.as_ref()?;
     let automation = gate.automation.as_ref()?;
     if automation.hooks.is_empty() {
         return None;
     }
+    let forced = record
+        .archive
+        .as_ref()
+        .is_some_and(|archive| archive.forced);
+    let skipped_by_force = |hook: &crate::orchestration::GateHook| {
+        forced && hook.hook == HookPhase::Out && hook.status == GateHookStatus::Pending
+    };
     let hooks = automation
         .hooks
         .iter()
@@ -27,6 +36,7 @@ pub(super) fn gate_automation(record: &TaskRecord) -> Option<TaskGateAutomationV
             automation: hook.automation.clone(),
             hook: hook.hook.as_str().to_string(),
             status: match hook.status {
+                GateHookStatus::Pending if skipped_by_force(hook) => "skipped",
                 GateHookStatus::Pending => "pending",
                 GateHookStatus::Succeeded => "succeeded",
                 GateHookStatus::Failed => "failed",
@@ -51,7 +61,7 @@ pub(super) fn gate_automation(record: &TaskRecord) -> Option<TaskGateAutomationV
             waiting_for: hook
                 .waiting_for
                 .clone()
-                .filter(|_| hook.status == GateHookStatus::Pending),
+                .filter(|_| hook.status == GateHookStatus::Pending && !skipped_by_force(hook)),
         })
         .collect();
     Some(TaskGateAutomationView {

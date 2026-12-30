@@ -843,6 +843,19 @@ fn a_task_archived_by_force_at_the_gate_runs_no_out_and_drops_its_entry() {
     fx.service.observer_pass();
     assert!(fx.claim().is_none(), "no out later either");
     assert!(fx.hook_attempts(&task, "out").is_empty());
+    // The task view agrees: the exit script will not run.
+    let view = fx.service.summarize(&record(&fx, &task)).unwrap();
+    let hooks = view.gate_automation.expect("the gate scripts").hooks;
+    let status = |phase: &str| {
+        let hook = hooks.iter().find(|hook| hook.hook == phase).unwrap();
+        (hook.status.as_str(), hook.attempts)
+    };
+    assert_eq!(status("out"), ("skipped", 0));
+    assert_eq!(
+        status("in"),
+        ("succeeded", 1),
+        "the entry script keeps its result"
+    );
 }
 
 #[test]
