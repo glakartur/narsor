@@ -293,6 +293,16 @@ For example, with limits `1000m/2048Mi` and requests `250m/1024Mi` in
 `250m/1024Mi` and limits `1000m/2048Mi`. A task that asks for `200m/3000Mi`
 gets requests `200m/1024Mi` and limits `200m/3000Mi`.
 
+A key with a wrong shape fails with `not a valid backend configuration` and
+the reason:
+
+| Reason | Cause |
+| --- | --- |
+| `unknown field` and the name | a key other than `cpu_millicores`, `memory_mib`, `limits`, `requests` |
+| `missing field` and the name | `cpu_millicores` or `memory_mib` is absent |
+| ``use either `limits` (and `requests`) or `cpu_millicores` and `memory_mib`, not both`` | the two shapes are mixed |
+| `` `requests` needs `limits` `` | `requests` stands without `limits` |
+
 `narsor-admin doctor` fails on a request above its limit and on a zero
 value in any of the three keys, and names the key. A Pod whose requests are
 below its limits has the QoS class Burstable. Under memory pressure the node
