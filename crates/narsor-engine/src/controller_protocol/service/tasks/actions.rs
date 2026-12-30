@@ -2246,6 +2246,61 @@ terminal_states: { completed: completed, cancelled: cancelled }
     }
 
     #[test]
+    fn a_runner_lost_after_it_was_ready_is_not_a_failed_provisioning_and_keeps_its_environment() {
+        // #308, AC2: an interrupted task with no execution failed its
+        // provisioning only if no runner of the launch was ready. A runner
+        // lost after it was ready is a lost runner: no Failed provisioning
+        // attention, and its Start again neither promises nor requests a new
+        // environment.
+        for (ready, provisioning_failed) in [(false, true), (true, false)] {
+            let root = temp_root();
+            let (service, mut record) = service_and_record(&root, RunnerState::Interrupted);
+            if ready {
+                record.running_since = Some(chrono::Utc::now());
+            }
+            let record = stored(&service, record);
+
+            let served = service.summarize(&record).unwrap();
+            let reads_as_failed = served
+                .attention
+                .iter()
+                .any(|item| item.kind == AttentionKind::ProvisioningFailed);
+            let promises_refresh = served
+                .actions
+                .iter()
+                .flatten()
+                .find(|offer| offer.id == TaskActionId::Restart)
+                .expect("Start again is offered")
+                .description
+                .as_deref()
+                .is_some_and(|text| text.contains("environment"));
+            service
+                .command(
+                    &record.owner,
+                    "task-1",
+                    narsor_protocol::controller::OwnerCommandRequest {
+                        command: OwnerCommand::Start,
+                        idempotency_key: "start-again".to_string(),
+                        expected_generation: Some(record.generation),
+                        force: false,
+                    },
+                )
+                .unwrap_or_else(|error| panic!("ready {ready}: {error:?}"));
+            let refresh_requested = service
+                .control
+                .task(&record.task_id)
+                .unwrap()
+                .environment_refresh_requested
+                .is_some();
+
+            assert_eq!(reads_as_failed, provisioning_failed, "ready {ready}");
+            assert_eq!(promises_refresh, provisioning_failed, "ready {ready}");
+            assert_eq!(refresh_requested, provisioning_failed, "ready {ready}");
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    #[test]
     fn a_run_moved_by_hand_to_a_terminal_cancelled_state_can_be_archived() {
         // Covers AE2: a stuck task reaches a terminal state by a manual
         // transition; the runner then reports the run cancelled there.
