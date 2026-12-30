@@ -13,7 +13,7 @@
 //! │ queues/broken.yaml: unknown field `mod`                                    │
 //! ```
 //!
-//! Two levels, one at a time over the whole body (no task list beside it):
+//! Three levels, one at a time over the whole body (no task list beside it):
 //!
 //! * the **list** of queues, each with its number of entries, a mark for a
 //!   queue that does not run, and under it the catalogue files that failed
@@ -21,12 +21,16 @@
 //! * a **queue**: its automations on a list with their description
 //!   (scripts, state, runs, errors, secrets), its entries with, per
 //!   automation, how it processed them, and the problems of its file
-//!   ([`detail`]).
+//!   ([`detail`]);
+//! * the **errors** of one automation of the queue: each kept error with
+//!   its stderr and stdout ([`errors`]). `Enter` on an automation opens it,
+//!   `Esc` goes back to the queue on the same automation.
 //!
 //! This module is plain state and drawing. The application's part — the
 //! keys and the reads as keyed background jobs — is `task_app::queues`.
 
 pub mod detail;
+pub mod errors;
 pub mod list;
 
 use ratatui::layout::Rect;
@@ -180,7 +184,11 @@ pub fn render(
         return;
     }
     if let Some(detail) = queues.detail.as_mut() {
-        detail::render(frame, area, detail, styles, focused);
+        if detail.errors_level().is_some() {
+            errors::render(frame, area, detail, styles, focused);
+        } else {
+            detail::render(frame, area, detail, styles, focused);
+        }
         return;
     }
     list::render(frame, area, queues, styles, focused);

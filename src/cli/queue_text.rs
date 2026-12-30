@@ -102,8 +102,9 @@ pub fn queue_list_output(listing: &ObserverQueueListResponse) -> String {
 
 /// `queue show`: the queue's schedule, its automations with their scripts,
 /// state, runs and errors, then its entries with how each automation
-/// processed them (R23), and the problems of its file.
-pub fn queue_show_output(view: &ObserverQueueView, now: DateTime<Utc>) -> String {
+/// processed them (R23), and the problems of its file. With `errors`
+/// (`--errors`), the stderr and stdout of each printed error follow it.
+pub fn queue_show_output(view: &ObserverQueueView, now: DateTime<Utc>, errors: bool) -> String {
     let mut out = String::new();
     let mut line = |text: String| {
         out.push_str(&text);
@@ -124,7 +125,7 @@ pub fn queue_show_output(view: &ObserverQueueView, now: DateTime<Utc>) -> String
     if !view.automations.is_empty() {
         line("Automations:".to_string());
         for automation in &view.automations {
-            for text in automation_lines(automation, now) {
+            for text in automation_lines(automation, now, errors) {
                 line(text);
             }
         }
@@ -147,8 +148,12 @@ pub fn queue_show_output(view: &ObserverQueueView, now: DateTime<Utc>) -> String
 }
 
 /// One automation of `queue show`: its scripts, state, runs and newest
-/// errors.
-fn automation_lines(automation: &QueueAutomationView, now: DateTime<Utc>) -> Vec<String> {
+/// errors, with their output when `output` is set.
+fn automation_lines(
+    automation: &QueueAutomationView,
+    now: DateTime<Utc>,
+    output: bool,
+) -> Vec<String> {
     let mut lines = vec![format!(
         "  {} ({}): {}",
         clean(&automation.automation),
@@ -199,8 +204,27 @@ fn automation_lines(automation: &QueueAutomationView, now: DateTime<Utc>) -> Vec
     }
     for error in automation.errors.iter().take(SHOWN_ERRORS) {
         lines.push(format!("    error {}", error_line(error, now)));
+        if output {
+            output_lines(&mut lines, "stderr", error.stderr.as_deref());
+            output_lines(&mut lines, "stdout", error.stdout.as_deref());
+        }
     }
     lines
+}
+
+/// The `label:` block of one output of an error (`stderr`, `stdout`), one
+/// cleaned line per line of `text`; `label: (empty)` when there is none.
+fn output_lines(lines: &mut Vec<String>, label: &str, text: Option<&str>) {
+    let text = text.unwrap_or_default().trim_end_matches('\n');
+    if text.is_empty() {
+        lines.push(format!("      {label}: (empty)"));
+        return;
+    }
+    lines.push(format!("      {label}:"));
+    lines.extend(
+        text.split('\n')
+            .map(|line| format!("        {}", clean(line))),
+    );
 }
 
 /// Most errors of one automation `queue show` prints, newest first.

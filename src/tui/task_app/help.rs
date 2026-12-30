@@ -121,6 +121,7 @@ fn place_name(stack: Stack, tab: Option<DetailTab>) -> String {
             Context::Repositories => "Repositories",
             Context::Queues => "Automations",
             Context::QueueDetail => "Queue",
+            Context::QueueErrors => "Queue: errors",
             Context::ViewMenu => "View menu",
             Context::Help => "Help",
             Context::Catalogue => "Catalogue",

@@ -865,6 +865,7 @@ fn a_revoked_controller_loses_its_identity_and_worker_whatever_the_workers_state
 fn the_server_and_a_controller_never_run_a_worker_at_the_same_time() {
     let fx = Fixture::new();
     let controller = fx.enrolled_controller();
+    fx.queue("mr-review", "gitlab-mr-label", ObserverMode::OnEpisodes);
     fx.publish_runtime(RuntimeKind::Automation, json!([]));
     let capable = reporting(Some(AutomationWorkerReport::default()));
     assert!(fx.service.issue_observer_worker_key().is_some());
@@ -1630,4 +1631,73 @@ fn a_run_stays_with_its_worker_when_an_activation_moves_its_automation() {
         "{by_team:?}"
     );
     assert_eq!(by_owner.unwrap().status, RunStatus::Succeeded);
+}
+
+/// Issue #306: a worker is wanted only for a runtime that runs at least one
+/// automation of the active version.
+#[test]
+fn a_worker_is_wanted_only_for_a_runtime_that_runs_automations() {
+    struct Case {
+        name: &'static str,
+        set_automation: bool,
+        set_image: bool,
+        owner: bool,
+        sets: &'static [&'static str],
+    }
+    let cases = [
+        Case {
+            name: "automations only in a set with an image",
+            set_automation: true,
+            set_image: true,
+            owner: false,
+            sets: &["wruw"],
+        },
+        Case {
+            name: "no automations",
+            set_automation: false,
+            set_image: true,
+            owner: false,
+            sets: &[],
+        },
+        Case {
+            name: "automations of a set without an image",
+            set_automation: true,
+            set_image: false,
+            owner: true,
+            sets: &[],
+        },
+    ];
+    for case in cases {
+        let fx = Fixture::new();
+        if case.set_automation {
+            set_automation(&fx, "wruw", "triage", "wruw-token");
+            set_queue(&fx, "wruw", "inbox", "triage");
+        }
+        fx.publish_runtime(RuntimeKind::Automation, json!([]));
+        if case.set_image {
+            fx.publish_runtime(set_runtime("wruw"), json!([]));
+        }
+        let controller = fx.worker_controller();
+
+        let answer = fx
+            .service
+            .heartbeat(
+                &controller,
+                reporting(Some(AutomationWorkerReport::default())),
+            )
+            .unwrap();
+
+        assert_eq!(
+            answer.automation_worker.is_some(),
+            case.owner,
+            "{}: owner",
+            case.name
+        );
+        let sets: Vec<&str> = answer
+            .set_automation_workers
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(sets, case.sets, "{}: sets", case.name);
+    }
 }

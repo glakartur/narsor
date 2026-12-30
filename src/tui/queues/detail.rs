@@ -34,12 +34,25 @@ use super::{problem_text, CATALOGUE_HINT, PROBLEM_MARK};
 /// Most errors of one automation the description shows, newest first.
 pub const SHOWN_ERRORS: usize = 3;
 
+/// Most lines of the stderr of an error the description shows: its end.
+pub const SHOWN_STDERR_LINES: usize = 5;
+
+/// The errors level over a queue: the kept errors of one automation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ErrorsLevel {
+    /// The automation whose errors it shows.
+    pub automation: String,
+    /// The first row shown; clamped when drawn.
+    pub scroll: usize,
+}
+
 /// One queue as the view shows it.
 #[derive(Debug)]
 pub struct QueueDetail {
     view: ObserverQueueView,
     automations: Chooser,
     entries_scroll: usize,
+    errors: Option<ErrorsLevel>,
 }
 
 impl QueueDetail {
@@ -50,12 +63,23 @@ impl QueueDetail {
             view,
             automations,
             entries_scroll: 0,
+            errors: None,
         }
     }
 
     /// Takes a new read of the same queue in; the highlighted automation
-    /// stays.
+    /// stays, and so does the errors level while its automation is still
+    /// in the queue.
     pub fn set_view(&mut self, view: ObserverQueueView) {
+        if let Some(level) = &self.errors {
+            if !view
+                .automations
+                .iter()
+                .any(|automation| automation.automation == level.automation)
+            {
+                self.errors = None;
+            }
+        }
         let kept = self
             .selected_automation()
             .map(|automation| automation.automation.clone());
@@ -90,6 +114,38 @@ impl QueueDetail {
     /// Scrolls the entries by `delta` lines.
     pub fn scroll_entries(&mut self, delta: isize) {
         self.entries_scroll = self.entries_scroll.saturating_add_signed(delta);
+    }
+
+    /// The errors level, when it is open.
+    pub fn errors_level(&self) -> Option<&ErrorsLevel> {
+        self.errors.as_ref()
+    }
+
+    /// The errors level, to scroll it.
+    pub fn errors_level_mut(&mut self) -> Option<&mut ErrorsLevel> {
+        self.errors.as_mut()
+    }
+
+    /// Opens the errors level of the highlighted automation, at its top.
+    pub fn open_errors(&mut self) {
+        self.errors = self.selected_automation().map(|automation| ErrorsLevel {
+            automation: automation.automation.clone(),
+            scroll: 0,
+        });
+    }
+
+    /// Back to the queue; the highlighted automation stays.
+    pub fn close_errors(&mut self) {
+        self.errors = None;
+    }
+
+    /// The automation the errors level shows.
+    pub fn errors_automation(&self) -> Option<&QueueAutomationView> {
+        let level = self.errors.as_ref()?;
+        self.view
+            .automations
+            .iter()
+            .find(|automation| automation.automation == level.automation)
     }
 }
 
@@ -187,7 +243,15 @@ fn automation_description(view: &QueueAutomationView) -> Vec<String> {
     if !view.errors.is_empty() {
         lines.push(String::new());
         lines.push(format!("recent errors ({}):", view.errors.len()));
-        lines.extend(view.errors.iter().take(SHOWN_ERRORS).map(error_text));
+        for error in view.errors.iter().take(SHOWN_ERRORS) {
+            lines.push(error_text(error));
+            lines.extend(
+                stderr_tail(error)
+                    .into_iter()
+                    .map(|line| format!("  {}", one_line(line))),
+            );
+        }
+        lines.push("Enter shows every kept error with its stderr and stdout.".to_string());
     }
     lines.push(String::new());
     let secrets = if view.secrets.is_empty() {
@@ -202,6 +266,18 @@ fn automation_description(view: &QueueAutomationView) -> Vec<String> {
     lines.push(format!("secrets: {secrets}"));
     lines.push(CATALOGUE_HINT.to_string());
     lines
+}
+
+/// The last [`SHOWN_STDERR_LINES`] lines of the stderr of `error`; none
+/// when it is empty.
+fn stderr_tail(error: &ObserverRunErrorView) -> Vec<&str> {
+    let stderr = error.stderr.as_deref().unwrap_or_default();
+    let stderr = stderr.trim_end_matches('\n');
+    if stderr.is_empty() {
+        return Vec::new();
+    }
+    let lines: Vec<&str> = stderr.split('\n').collect();
+    lines[lines.len().saturating_sub(SHOWN_STDERR_LINES)..].to_vec()
 }
 
 /// One kept execution error, on one line.

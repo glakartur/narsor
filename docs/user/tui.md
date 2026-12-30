@@ -49,7 +49,7 @@ Press `?` at any time to see the keys that work where you are.
 |---|---|---|
 | *Tasks* | `Alt+1` | The task list and the details of the selected task. |
 | *History* | `Alt+2` | Archived tasks: outcome, dates, cost, steps. |
-| *Automations* | `Alt+3` | The queues and their automations (read only). See [Automations and queues](automations.md#9-queue-views). |
+| *Automations* | `Alt+3` | The queues and their automations (read only); `Enter` on an automation shows its errors with their output. See [Automations and queues](automations.md#9-queue-views). |
 | *Repositories* | `Alt+4` | The repositories of the approved catalogue. `a` adds one to your catalogue folder, `d` deletes one from it; then [approve the catalogue](#the-catalogue). On a computer without the folder the view is read only. |
 | *Catalogue* | `Alt+5` | What of your catalogue folder waits for an approval, and the approval. See [The catalogue](#the-catalogue). Listed only when the TUI has a catalogue client. |
 

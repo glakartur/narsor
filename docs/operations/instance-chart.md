@@ -218,11 +218,13 @@ trusted at runtime: the controller does not read StorageClasses.
 | `max_task_resources` | the limits of `default_task_resources` | the most one task may ask for (its limits); a larger request stops the task at start. Always flat. `narsor-admin doctor` checks the quota against it |
 | `automation_worker_resources` | `default_task_resources` | requests and limits of an automation worker Pod and of its init container `runtime-bundle` |
 | `reader_resources` | `{cpu_millicores: 250, memory_mib: 512}` | requests and limits of a reader Pod |
+| `automation_worker_log` | none | the log level of every automation worker: a `tracing` filter such as `info` or `narsor=debug`, given to the worker Pods as `RUST_LOG`. Without it the worker logs at `info`. A change replaces the worker Pods (see [The worker log](observer-worker.md#the-worker-log)) |
 
 The controller refuses to start when `backend.yaml` has any other key and
 names that key. The settings `allowed_registries`, `allowed_secrets`,
 `harness_home`, `claude_profile_files` and `catalog_dir` no longer exist:
-delete them (see [Updates](updates.md)). The controller only parses the file; the
+delete them (see [Updates](updates.md)). The controller parses the file and
+refuses an `automation_worker_log` that is not a valid log filter; the other
 configuration rules (valid names, non-root ids) run in `narsor-admin
 doctor`. A bad value that bypasses `doctor` fails at the Kubernetes API or
 the kubelet.

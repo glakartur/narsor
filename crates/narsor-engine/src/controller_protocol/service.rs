@@ -225,6 +225,12 @@ pub struct ProtocolService {
     /// The catalogue problems of automations and queues the log reported
     /// last: a problem is logged once per change, not on every pass.
     logged_catalog_problems: Mutex<Vec<CatalogProblem>>,
+    /// The queue entries removed since the last cleanup of their errors, as
+    /// (queue, entry id), in memory only. A removal often holds a pair's
+    /// lock and `entries.lock`, so it only notes the entry here; the public
+    /// method that removed it deletes the errors once it holds no lock
+    /// ([`ProtocolService::forget_left_entries`]).
+    left_entries: Mutex<Vec<(String, String)>>,
     /// Wakes the observer worker's waiting claim when a run may have become
     /// due; `true` once the server releases waiting claims for good (its
     /// shutdown). See [`ProtocolService::claim_observer_run_waiting`].
@@ -284,6 +290,7 @@ impl ProtocolService {
             observer_worker_key: ObserverWorkerKey::default(),
             installation_owner: Arc::new(|| Some(OwnerRef::new(LOCAL_OWNER))),
             logged_catalog_problems: Mutex::new(Vec::new()),
+            left_entries: Mutex::new(Vec::new()),
             observer_claims: watch::Sender::new(false),
             controller_auth: Arc::new(credentials.clone()),
             runner_auth: Arc::new(credentials.clone()),
