@@ -60,7 +60,7 @@ impl ProtocolService {
                 crate::controller_protocol::service::operator::refuse_unrunnable(&record)?;
             }
             // A forced archive (`narsor-cli task archive --force`) skips the
-            // offer: the control plane takes an archive in any state (D90).
+            // offer: the control plane takes an archive in any state (D115).
             if !request.force {
                 self.require_owner_command_available(
                     &record,
@@ -123,7 +123,7 @@ impl ProtocolService {
             // entry then stays until they did.
             self.drop_queue_entry_of(&outcome.task);
             // A task archived at a gate with exit scripts runs them once
-            // (not after a forced archive, D90).
+            // (not after a forced archive, D115).
             self.wake_observer_claims();
         }
         if outcome.replayed {

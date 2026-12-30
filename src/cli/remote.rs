@@ -2140,7 +2140,7 @@ pub struct ForceArchive {
 
 /// `narsor task archive --force`: archives the owner's task in any state,
 /// skipping the check that its run is finished and its gate's out scripts
-/// (D90), then waits for the controller to confirm that its workload and
+/// (D115), then waits for the controller to confirm that its workload and
 /// storage are deleted. `ask` puts the confirmation question (`None`
 /// without a terminal: the command then needs `yes`); `say` prints a line.
 ///

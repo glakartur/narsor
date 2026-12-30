@@ -891,7 +891,7 @@ impl TaskRecord {
     /// R18): an episode the task left with exit scripts to run, its watched
     /// gate in phase `exiting`, or the watched gate of a task that ended
     /// there with exit scripts not yet run (one attempt, R18). None after a
-    /// forced archive, which skips every exit script (D90).
+    /// forced archive, which skips every exit script (D115).
     pub fn exiting_gate(&self, episode: &str) -> Option<&WatchedGate> {
         if self.archive.as_ref().is_some_and(|archive| archive.forced) {
             return None;
@@ -1944,7 +1944,7 @@ pub struct CommandRequest {
     /// Who issues it; recorded on the receipt.
     pub actor: CommandActor,
     /// A forced archive: marks the tombstone, so the gate's exit scripts
-    /// do not run (D90). Only an archive that is not a converging repeat
+    /// do not run (D115). Only an archive that is not a converging repeat
     /// reads it.
     pub force: bool,
 }

@@ -265,8 +265,6 @@ fn runner_args(pod: &Value) -> Vec<String> {
         .collect()
 }
 
-/// Every Pod's runner gets the private HOME, with or without a Claude
-/// profile, and no harness directory of its own.
 #[test]
 fn removal_commands_name_the_namespace_and_the_resource() {
     use narsor_protocol::controller::ResourcePart;
@@ -306,6 +304,8 @@ fn removal_commands_name_the_namespace_and_the_resource() {
     );
 }
 
+/// Every Pod's runner gets the private HOME, with or without a Claude
+/// profile, and no harness directory of its own.
 #[test]
 fn every_pod_runner_is_told_to_use_the_private_home() {
     let mut profiled = config();
