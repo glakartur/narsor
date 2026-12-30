@@ -135,6 +135,19 @@ pub(crate) fn has_execution(record: &TaskRecord) -> bool {
         .is_some_and(|runner| runner.snapshot.execution_cursor.execution_id.is_some())
 }
 
+/// Whether Start again of the task also assembles its environment again
+/// (#308): its provisioning failed (`provisioning_failed`: no execution was
+/// reported) and its workload is gone (`Interrupted`). An `Unknown` task
+/// with no execution reads as a failed provisioning too, but its
+/// environment is not refreshed ([`environment_refresh_refusal`]), so it
+/// starts with the environment it has. The one rule for the offer's text
+/// and for the command, so the two cannot disagree.
+///
+/// [`environment_refresh_refusal`]: crate::orchestration::environment_refresh_refusal
+pub(crate) fn start_again_refreshes(runner_state: RunnerState, provisioning_failed: bool) -> bool {
+    runner_state == RunnerState::Interrupted && provisioning_failed
+}
+
 /// Whether the task never started: no execution was reported, no runner of
 /// its current launch was ready, and no workload is wanted or may run (it is
 /// queued, or its provisioning failed). Its archive cuts no work (#118,

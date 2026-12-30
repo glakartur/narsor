@@ -30,8 +30,7 @@ use narsor_protocol::controller::{
     TaskEvent, TaskEventKind, TaskState,
 };
 use narsor_protocol::display::{
-    exhaustion_loss, loss_state, provisioning_cause, provisioning_guidance, LossState,
-    WorkspaceHeader,
+    exhaustion_loss, loss_state, task_provisioning_guidance, LossState, WorkspaceHeader,
 };
 
 /// Soft cap on the raw bytes of one relayed conversation page.
@@ -426,7 +425,7 @@ pub fn provisioning_lines(task: &TaskSummary) -> Vec<ToneLine> {
         return Vec::new();
     }
     let mut lines = Vec::new();
-    if let Some(guidance) = provisioning_cause(task).and_then(provisioning_guidance) {
+    if let Some(guidance) = task_provisioning_guidance(task) {
         lines.push(ToneLine::new(
             format!("Cause      {}", guidance.explanation),
             Tone::Error,

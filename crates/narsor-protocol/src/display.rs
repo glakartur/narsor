@@ -1,6 +1,6 @@
 //! What a client shows about a task: the header values of its workspaces
 //! ([`WorkspaceHeader`]), the loss states of an interrupted task, what a
-//! failed provisioning means ([`provisioning_guidance`]), and the sanitizers
+//! failed provisioning means ([`task_provisioning_guidance`]), and the sanitizers
 //! that make text from outside safe to print.
 
 use crate::controller::{ProvisioningFailureCause, ResumeState, RunnerState, TaskSummary};
@@ -86,10 +86,22 @@ pub fn provisioning_cause(task: &TaskSummary) -> Option<ProvisioningFailureCause
         .or_else(|| task.resume.last_loss.as_ref().and_then(|loss| loss.cause))
 }
 
+/// The [`ProvisioningGuidance`] of the failed provisioning of `task`: of its
+/// [`provisioning_cause`], with the next step for whether the resume policy
+/// stopped trying (`resume.exhausted`).
+pub fn task_provisioning_guidance(task: &TaskSummary) -> Option<ProvisioningGuidance> {
+    provisioning_cause(task)
+        .and_then(|cause| provisioning_guidance(cause, task.resume.exhausted.is_some()))
+}
+
 /// The [`ProvisioningGuidance`] of `cause`; `None` for
 /// [`ProvisioningFailureCause::Unknown`], where the backend's message is all
-/// there is.
-pub fn provisioning_guidance(cause: ProvisioningFailureCause) -> Option<ProvisioningGuidance> {
+/// there is. `retries_stopped` says that the resume policy stopped trying:
+/// a cause it retries (unschedulable) then needs the owner's start too.
+pub fn provisioning_guidance(
+    cause: ProvisioningFailureCause,
+    retries_stopped: bool,
+) -> Option<ProvisioningGuidance> {
     let (explanation, next_step) = match cause {
         ProvisioningFailureCause::QuotaExceeded => (
             "The cluster quota has no room for the workload of this task.",
@@ -99,6 +111,11 @@ pub fn provisioning_guidance(cause: ProvisioningFailureCause) -> Option<Provisio
         ProvisioningFailureCause::ImageUnavailable => (
             "The image of the workload cannot be pulled or does not exist.",
             "Check the image in the catalog and the registry access, then start the task again.",
+        ),
+        ProvisioningFailureCause::Unschedulable if retries_stopped => (
+            "No node of the cluster can take the workload now.",
+            "Narsor stopped trying. Ask an administrator to check the cluster capacity, then \
+             start the task again.",
         ),
         ProvisioningFailureCause::Unschedulable => (
             "No node of the cluster can take the workload now.",

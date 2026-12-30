@@ -228,7 +228,7 @@ Detail     the backend refused the workload: exceeded quota: narsor-quota
 | `quota_exceeded` | A resource quota has no room for the workload. | No | Free resources or raise the quota, then *Start again*. |
 | `image_unavailable` | The image cannot be pulled or does not exist. | No | Check the image and the registry access, then *Start again*. |
 | `refused` | The backend refused the workload for another reason. | No | Read the detail, fix its cause, then *Start again*. |
-| `unschedulable` | No node can take the workload now. | Yes | Wait. If it keeps failing, ask an administrator to check the cluster capacity. |
+| `unschedulable` | No node can take the workload now. | Yes | Wait. If it keeps failing, ask an administrator to check the cluster capacity. When the retries are exhausted, *Start again* after the fix. |
 | `unknown` | The backend did not say why. Only the detail shows. | Yes | Read the detail. |
 
 The local process backend reports only `refused` or `unknown`.
@@ -238,7 +238,7 @@ in the TUI and the web interface:
 
 | Action | What it does |
 |---|---|
-| *Start again* | Assembles the environment from the current catalogue again and tries once more on the same storage. |
+| *Start again* | Assembles the environment from the current catalogue again and tries once more on the same storage. A task in the `Unknown` runner state keeps its environment: it starts again without a refresh. |
 | *Clone* | Opens the new-task form filled from this task. |
 | *Archive* | Deletes the storage of the task. The task goes to *History*. |
 

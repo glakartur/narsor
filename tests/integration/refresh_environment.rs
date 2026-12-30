@@ -905,3 +905,33 @@ async fn start_again_of_a_failed_provisioning_assembles_the_environment_again() 
     assert!(refreshed, "the start assembled the environment again");
     assert_eq!(fx.record().runner_state, RunnerState::Provisioning);
 }
+
+#[tokio::test]
+async fn a_repeated_start_again_of_a_failed_provisioning_gets_its_receipt() {
+    // The answer to the first send was lost; the client sends the same
+    // decision again with the same key and generation. The first send's
+    // environment refresh moved the generation on, yet the repeat is
+    // answered with the stored receipt, not refused as a reused key.
+    let fx = Fixture::new().await;
+    let (before, _lease) = fx.interrupted_task().await;
+    let request = OwnerCommandRequest {
+        command: OwnerCommand::Start,
+        idempotency_key: "start-again".to_string(),
+        expected_generation: Some(before.generation),
+    };
+
+    let first = fx
+        .client
+        .control_command(TASK, &request)
+        .await
+        .expect("start again is accepted");
+    let repeat = fx
+        .client
+        .control_command(TASK, &request)
+        .await
+        .expect("the repeat gets the stored receipt");
+
+    assert!(!first.replayed);
+    assert!(repeat.replayed);
+    assert_eq!(repeat.receipt, first.receipt);
+}

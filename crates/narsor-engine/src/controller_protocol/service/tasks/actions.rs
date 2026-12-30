@@ -25,7 +25,7 @@ use narsor_protocol::controller::{
 use narsor_protocol::display::{loss_state, LossState};
 use serde::Deserialize as _;
 
-use super::view::{at_workflow_terminal_state, never_started};
+use super::view::{at_workflow_terminal_state, never_started, start_again_refreshes};
 use crate::controller_protocol::error::{ProtocolError, ProtocolResult};
 use crate::controller_protocol::service::ProtocolService;
 use crate::orchestration::{
@@ -168,7 +168,7 @@ fn describe(task: &TaskSummary, id: TaskActionId) -> TaskActionOffer {
         ),
         // A failed provisioning: the start also asks for its environment
         // again, so one retry takes what changed in the catalog (#308).
-        TaskActionId::Restart if provisioning_failed(task) => leaf(
+        TaskActionId::Restart if refreshes_on_start(task) => leaf(
             "Start again",
             "Assembles the environment of the task again from the current catalog and tries \
              the preparation once more on the same storage."
@@ -479,7 +479,7 @@ pub(super) fn unavailable_reason(task: &TaskSummary, id: TaskActionId) -> Option
         TaskActionId::Archive => None,
         // Start again of a failed provisioning already assembles the
         // environment again: one action, not two (#308).
-        TaskActionId::RefreshEnvironment if provisioning_failed(task) => Some(
+        TaskActionId::RefreshEnvironment if refreshes_on_start(task) => Some(
             "the provisioning failed — Start again assembles the environment again".to_string(),
         ),
         // The command's own rule, so the offer and the send agree.
@@ -815,6 +815,12 @@ fn provisioning_failed(task: &TaskSummary) -> bool {
     task.attention
         .iter()
         .any(|item| item.kind == AttentionKind::ProvisioningFailed)
+}
+
+/// Whether Start again of `task` also assembles its environment again
+/// ([`start_again_refreshes`], the rule the command follows too).
+fn refreshes_on_start(task: &TaskSummary) -> bool {
+    start_again_refreshes(task.runner_state, provisioning_failed(task))
 }
 
 /// Why the task cannot be archived for what its record says (D80): only an
@@ -2171,6 +2177,42 @@ terminal_states: { completed: completed, cancelled: cancelled }
             .require_owner_command_available(&record, OwnerCommand::Archive, None)
             .is_ok());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn start_again_promises_a_new_environment_only_where_the_start_refreshes_it() {
+        // #308: an Unknown task with no execution reads as a failed
+        // provisioning too, but its environment is not refreshed (the
+        // controller cannot see its workload), so its Start again must not
+        // say so.
+        for (runner_state, refreshes) in [
+            (RunnerState::Interrupted, true),
+            (RunnerState::Unknown, false),
+        ] {
+            let root = temp_root();
+            let (service, record) = service_and_record(&root, runner_state);
+            let served = service.summarize(&record).unwrap();
+            assert!(
+                served
+                    .attention
+                    .iter()
+                    .any(|item| item.kind == AttentionKind::ProvisioningFailed),
+                "{runner_state:?}"
+            );
+
+            let restart = served
+                .actions
+                .iter()
+                .flatten()
+                .find(|offer| offer.id == TaskActionId::Restart)
+                .expect("Start again is offered");
+            let promises_refresh = restart
+                .description
+                .as_deref()
+                .is_some_and(|text| text.contains("environment"));
+            assert_eq!(promises_refresh, refreshes, "{runner_state:?}");
+            let _ = std::fs::remove_dir_all(&root);
+        }
     }
 
     #[test]

@@ -320,6 +320,8 @@ const PROVISIONING_GUIDANCE = {
   unschedulable: {
     explanation: 'No node of the cluster can take the workload now.',
     nextStep: 'Narsor tries again by itself. If it keeps failing, ask an administrator to check the cluster capacity.',
+    // Once the resume policy stopped trying (`resume.exhausted`).
+    stoppedNextStep: 'Narsor stopped trying. Ask an administrator to check the cluster capacity, then start the task again.',
   },
   refused: {
     explanation: 'The backend refused the workload of this task.',
@@ -338,7 +340,9 @@ export function provisioningFailure(task) {
   const guidance = PROVISIONING_GUIDANCE[cause] ?? null;
   const detail = task.observation?.summary?.detail ?? null;
   if (!guidance && !detail) return null;
-  return { explanation: guidance?.explanation ?? null, nextStep: guidance?.nextStep ?? null, detail };
+  const stopped = task.resume?.exhausted != null;
+  const nextStep = (stopped && guidance?.stoppedNextStep) || guidance?.nextStep || null;
+  return { explanation: guidance?.explanation ?? null, nextStep, detail };
 }
 
 /** The line under the header for a lost task, a task the control plane paused or an unavailable harness. */

@@ -23,6 +23,31 @@ pub(crate) fn refuse_reserved_key(key: &str) -> ProtocolResult<()> {
     }
 }
 
+/// The generation a repeated Start with `idempotency_key` is to expect, so
+/// that it gets its receipt. The first send of a Start again of a failed
+/// provisioning stored the generation the environment refresh moved to,
+/// one more than the owner sent ([`ProtocolService::refresh_failed_provisioning`]).
+/// The same send again carries the owner's generation: it is matched to that
+/// receipt. Any other generation is left to the control plane, which refuses
+/// a key used for another request (`idempotency_key_reused`).
+fn refreshed_start_generation(
+    record: &crate::orchestration::TaskRecord,
+    idempotency_key: &str,
+    expected_generation: Option<u64>,
+) -> Option<u64> {
+    let refreshed = expected_generation.and_then(|generation| generation.checked_add(1));
+    let matches_refreshed_start = record.receipt(idempotency_key).is_some_and(|receipt| {
+        receipt.command == crate::orchestration::OwnerCommand::Start
+            && refreshed.is_some()
+            && receipt.expected_generation == refreshed
+    });
+    if matches_refreshed_start {
+        refreshed
+    } else {
+        expected_generation
+    }
+}
+
 impl ProtocolService {
     /// Applies an owner command.
     pub fn command(
@@ -56,9 +81,12 @@ impl ProtocolService {
             self.require_owner_command_available(&record, command, request.expected_generation)?;
         }
         let mut expected_generation = request.expected_generation;
-        if !is_retry && command == crate::orchestration::OwnerCommand::Start {
-            expected_generation =
-                self.refresh_failed_provisioning(owner, &record, expected_generation)?;
+        if command == crate::orchestration::OwnerCommand::Start {
+            expected_generation = if is_retry {
+                refreshed_start_generation(&record, &request.idempotency_key, expected_generation)
+            } else {
+                self.refresh_failed_provisioning(owner, &record, expected_generation)?
+            };
         }
         let outcome = self.apply_command_on(
             &record.task_id,
@@ -90,9 +118,11 @@ impl ProtocolService {
         record: &crate::orchestration::TaskRecord,
         expected_generation: Option<u64>,
     ) -> ProtocolResult<Option<u64>> {
-        let failed_provisioning =
-            record.runner_state == RunnerState::Interrupted && !super::view::has_execution(record);
-        if !failed_provisioning || record.environment_refresh_refusal().is_some() {
+        let refreshes = super::view::start_again_refreshes(
+            record.runner_state,
+            !super::view::has_execution(record),
+        );
+        if !refreshes || record.environment_refresh_refusal().is_some() {
             return Ok(expected_generation);
         }
         let refreshed = self.control.request_environment_refresh(

@@ -208,4 +208,8 @@ test('a failed provisioning says what its cause means, what to do next and keeps
   assert.equal(unknown.explanation, null, 'no cause: only the message');
   assert.equal(unknown.detail, 'pods is forbidden: exceeded quota: q');
   assert.equal(model.provisioningFailure(task()), null);
+  const unschedulable = failed('unschedulable');
+  assert.match(model.provisioningFailure(unschedulable).nextStep, /^Narsor tries again by itself/);
+  const stopped = { ...unschedulable, resume: { ...unschedulable.resume, exhausted: { reason: 'r' } } };
+  assert.match(model.provisioningFailure(stopped).nextStep, /^Narsor stopped trying/, 'no retry promised past the limit');
 });

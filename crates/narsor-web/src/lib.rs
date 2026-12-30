@@ -164,9 +164,12 @@ mod tests {
         use narsor_protocol::display::provisioning_guidance;
         let model = include_str!("../ui/js/model.js");
         for cause in [QuotaExceeded, ImageUnavailable, Unschedulable, Refused] {
-            let guidance = provisioning_guidance(cause).expect("a known cause");
-            assert!(model.contains(guidance.explanation), "{cause:?}");
-            assert!(model.contains(guidance.next_step), "{cause:?}");
+            for retries_stopped in [false, true] {
+                let guidance =
+                    provisioning_guidance(cause, retries_stopped).expect("a known cause");
+                assert!(model.contains(guidance.explanation), "{cause:?}");
+                assert!(model.contains(guidance.next_step), "{cause:?}");
+            }
         }
     }
 

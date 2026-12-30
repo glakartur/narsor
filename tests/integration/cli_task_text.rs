@@ -25,7 +25,8 @@ use narsor_engine::orchestration::{
 };
 use narsor_protocol::api::{PositionUsage, TokenCounts};
 use narsor_protocol::controller::{
-    EnvironmentDiff, EnvironmentRefreshResult, NamedChanges, OwnerRef, ValueChange,
+    EnvironmentDiff, EnvironmentRefreshResult, NamedChanges, OwnerRef, ProvisioningFailureCause,
+    ValueChange,
 };
 
 use crate::task_app_support;
@@ -255,6 +256,36 @@ fn a_quota_refusal_says_what_it_means_what_to_do_and_keeps_the_backends_message(
     );
     assert!(has("Next step  Free resources"), "{text:#?}");
     assert!(has(&format!("Detail     {QUOTA_MESSAGE}")), "{text:#?}");
+}
+
+#[test]
+fn an_unschedulable_failure_promises_a_retry_only_while_narsor_still_tries() {
+    // #308: past the resume limit the owner has to start the task.
+    for (retries_stopped, next_step) in [
+        (false, "Next step  Narsor tries again by itself."),
+        (true, "Next step  Narsor stopped trying."),
+    ] {
+        let mut subject = quota_refused("t-1");
+        subject
+            .observation
+            .as_mut()
+            .expect("an observation")
+            .summary
+            .cause = Some(ProvisioningFailureCause::Unschedulable);
+        if !retries_stopped {
+            subject.resume.exhausted = None;
+        }
+
+        let text: Vec<String> = detail_lines(&subject, None, None)
+            .into_iter()
+            .map(|line| line.text)
+            .collect();
+
+        assert!(
+            text.iter().any(|line| line.starts_with(next_step)),
+            "{retries_stopped}: {text:#?}"
+        );
+    }
 }
 
 #[test]

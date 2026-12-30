@@ -13,7 +13,7 @@ use crate::controller_protocol::TaskSummary;
 use narsor_protocol::controller::{
     OwnerCommand, ResolvedActionSend, TaskActionKind, TaskActionSurface,
 };
-use narsor_protocol::display::{provisioning_cause, provisioning_guidance};
+use narsor_protocol::display::task_provisioning_guidance;
 
 use crate::tui::chooser::{ChooserItem, Submission};
 use crate::tui::input_form::ContextLine;
@@ -46,7 +46,7 @@ impl OwnerPanel {
         let mut context = vec![ContextLine::plain(
             "The backend did not prepare the workspace; the task did not start.",
         )];
-        if let Some(guidance) = provisioning_cause(task).and_then(provisioning_guidance) {
+        if let Some(guidance) = task_provisioning_guidance(task) {
             context.push(ContextLine::plain(guidance.explanation));
             context.push(ContextLine::plain(format!(
                 "Next step: {}",
