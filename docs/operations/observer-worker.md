@@ -225,6 +225,54 @@ Kubernetes removes the worker with the controller. The NetworkPolicy for task
 egress does not select it. Narsor does not limit the hosts that scripts can
 reach.
 
+## The worker log
+
+The worker writes its log to stderr. Without `RUST_LOG` it logs at `info`;
+a set `RUST_LOG` wins. A server that runs the worker itself hands on its own
+level as `RUST_LOG`.
+
+| Line | Level | When |
+| --- | --- | --- |
+| `observer worker: started` | info | the worker starts |
+| `observer worker: claimed a run` | info | the worker takes a due run |
+| `observer worker: result accepted` | info | the server accepts the result of a run |
+| `observer worker: the script failed (<outcome>[, stderr: <lines>])` with `run_id` | warn | the script exits with a code other than 0, times out, or prints too much output |
+| other warnings and errors | warn, error | at the default level, or when `RUST_LOG` lets them through |
+
+The `failed` line names the outcome (`exit code 3`, `timed out`,
+`output too large, exit code <n>`). It shows the first 3 lines of stderr, at
+most 500 bytes, joined with ` | `. The worker masks the secret values
+first, with the masker of its report to the server.
+
+**Read the log on Kubernetes.** The worker of the owner is the Pod
+`narsor-automation-worker`. The worker of a set is the Pod
+`narsor-automation-worker-set-<set>-w`:
+
+```bash
+kubectl logs narsor-automation-worker-set-team-w
+kubectl logs -f narsor-automation-worker
+```
+
+Rancher shows the same log: open the Pod, then **View Logs**. A Pod that the
+controller replaced takes its log with it.
+
+**Change the level on Kubernetes.** Set `automation_worker_log` in
+`backend.yaml` (ConfigMap `narsor-controller-config`) to a `tracing` filter
+such as `info`, `debug` or `narsor=debug`. It is one value for every
+automation worker of the instance. Restart the controller:
+
+```bash
+kubectl edit configmap narsor-controller-config
+kubectl rollout restart deploy/narsor-controller
+```
+
+The controller gives the value to each worker Pod as `RUST_LOG`. A changed
+value replaces the worker Pods, and a running script is recorded as lost
+(see [Runs lost with their worker](../user/automations.md#8-states-failures-and-changes)).
+Without the field, the Pod has no `RUST_LOG`. The controller refuses to start
+when the value is empty, has a line break, or is not a valid filter, and
+names `automation_worker_log` in the error.
+
 ## Isolate the scripts
 
 This section is about a worker that the server runs itself. In a container or
