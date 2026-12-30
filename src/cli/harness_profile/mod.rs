@@ -101,7 +101,7 @@ pub async fn harness_profile(command: HarnessProfileCommand) -> Result<(), CliEr
 
 /// One edit session, asking questions on this terminal.
 pub async fn edit(args: HarnessProfileEditArgs) -> Result<(), CliError> {
-    edit_with(args, crate::cli::prompt::confirm).await
+    edit_with(args, confirm).await
 }
 
 /// One edit session; `confirm` asks the user a yes/no question.
@@ -359,4 +359,15 @@ fn report_changes(changes: &ProfileChanges, current: &BTreeMap<String, Vec<u8>>)
         }
     }
     reviews.iter().any(|review| !review.warnings.is_empty())
+}
+
+fn confirm(prompt: &str) -> Result<bool, CliError> {
+    use std::io::Write as _;
+    eprint!("{prompt}");
+    let _ = std::io::stderr().flush();
+    let mut answer = String::new();
+    std::io::stdin()
+        .read_line(&mut answer)
+        .map_err(|error| CliError::failure(format!("cannot read the answer: {error}")))?;
+    Ok(matches!(answer.trim(), "y" | "Y" | "yes"))
 }
