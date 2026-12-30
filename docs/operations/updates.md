@@ -4,6 +4,34 @@ This page tells you what to do before and after an update that changes the
 protocol between the processes or the stored data. Updates that are not
 listed here need no special order.
 
+## Update to one kept error per automation level
+
+Narsor keeps one error for each level of a queue and automation pair, and
+`narsor-server` logs warnings by default. The format of the error files does
+not change. Nothing is migrated.
+
+### What changes
+
+| Area | Before | After |
+| --- | --- | --- |
+| Kept errors of a pair | The last 20 failed or lost runs | One for the runs with no entry, and one for each entry. A successful run at the same level deletes it. The error of an entry is deleted when the entry leaves the queue. See [States, failures and changes](../user/automations.md#8-states-failures-and-changes). |
+| Old error files | — | The surplus files of a pair are deleted at the next write or clear of that pair |
+| Default log of `narsor-server` | Off | `warn`. `log_level: off` or `RUST_LOG` override it. See [Server log](server.md#server-log). |
+| Log of a failed or lost run | — | One warning with the last 20 lines of masked stderr |
+
+The log now carries masked script output. Give access to the log only to
+the people who can read the state of the control plane.
+
+### Update order
+
+No order is necessary. There is no migration step.
+
+### Rollback
+
+The previous build reads the remaining error files as they are. The deleted
+error files do not come back. To get the silent server again, set
+`global.log_level: off`.
+
 ## Update to runtime image repositories by kind
 
 An approval pushes each runtime image to the repository of its kind, below
