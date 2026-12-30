@@ -311,7 +311,14 @@ create`, as the owner does; the tasks belong to the installation owner.
 - `state`: `active`, `error`. A stopped pair runs again
   when the queue file, `automation.yaml` or `check.sh` changes.
 - The script state of an `always` pair, the failure count and backoff, the
-  run in progress, the last run and the newest errors.
+  run in progress, the last run, and the current error of the pair and of
+  each queue entry.
+- An error is state, not history. The store keeps one error per level: the
+  pair's runs with no entry, and each entry still on the queue. A failed or
+  lost run replaces the error of its level, a successful run of any phase
+  (`in`, `check`, `out`) deletes it, and an entry's error goes when the entry
+  leaves its queue. The server log keeps the history: each failed or lost run
+  is one `warn` event with the last 20 lines of its masked stderr.
 
 **Attributes of a queue entry:**
 - The key: the task and the wait episode (the id of the gate's pending input
@@ -352,7 +359,8 @@ create`, as the owner does; the tasks belong to the installation owner.
 - `{catalog}/automations/{name}/`, `{catalog}/queues/{name}.yaml`: the
   definitions.
 - `{state}/narsor-server/observer-queues/automations/{queue}/{automation}/state.json`,
-  `errors/{seq}.json`: the runtime state of a pair.
+  `errors/{seq}.json`: the runtime state of a pair (at most one error file
+  per level).
 - `{state}/narsor-server/observer-queues/entries/{entry}.json`: one file per entry, created
   once and never changed.
 

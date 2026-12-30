@@ -622,11 +622,12 @@ owner gets `403`.
 | Command | What it does |
 |---|---|
 | `queue list [--json]` | One line per queue of the catalogue: its mode, its schedule, its automations and the number of its entries; a queue that does not run says why. Then the catalogue files that cannot be used, each with the reason. |
-| `queue show QUEUE [--json]` | One queue: its mode and schedule, the workflow of the tasks it creates, the problem of its file, its automations (description, scripts, state, the run in progress, the next run, a `no worker` warning, and the newest errors with the exit code, the entry and the reason) and its entries, oldest first (task, step, episode, waiting time, params, and for each automation how it handled the entry). |
+| `queue show QUEUE [--errors] [--json]` | One queue: its mode and schedule, the workflow of the tasks it creates, the problem of its file, its automations (description, scripts, state, the run in progress, the next run, a `no worker` warning, and the newest errors with the exit code, the entry and the reason) and its entries, oldest first (task, step, episode, waiting time, params, and for each automation how it handled the entry). With `--errors`, the stderr and stdout of each printed error follow it (`(empty)` when a stream has no output). `--json` always holds them. |
 
 ```console
 $ narsor-cli queue list
 $ narsor-cli queue show mr-review
+$ narsor-cli queue show mr-review --errors
 $ narsor-cli queue show mr-review --json | jq '.entries | length'
 ```
 

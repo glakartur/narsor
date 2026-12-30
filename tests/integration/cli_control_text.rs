@@ -367,7 +367,7 @@ fn queue_show_says_how_each_automation_processed_each_entry() {
         problems: Vec::new(),
     };
 
-    let text = queue_show_output(&view, queue_now());
+    let text = queue_show_output(&view, queue_now(), false);
 
     assert!(
         text.starts_with("Queue: mr-review\nMode: on_episodes"),
@@ -427,6 +427,11 @@ fn queue_text_from_the_server_carries_no_control_characters() {
     entry.params = [(hostile.to_string(), hostile.to_string())].into();
     let mut automation = queue_automation(hostile);
     automation.description = hostile.into();
+    automation.errors = vec![run_error(
+        4,
+        Some(&format!("{hostile}\nsecond line")),
+        Some(hostile),
+    )];
     let view = ObserverQueueView {
         queue: hostile.into(),
         mode: Some(hostile.into()),
@@ -448,7 +453,8 @@ fn queue_text_from_the_server_carries_no_control_characters() {
     };
 
     for text in [
-        queue_show_output(&view, queue_now()),
+        queue_show_output(&view, queue_now(), false),
+        queue_show_output(&view, queue_now(), true),
         queue_list_output(&listing),
     ] {
         assert!(
@@ -456,4 +462,69 @@ fn queue_text_from_the_server_carries_no_control_characters() {
             "{text:?}"
         );
     }
+    let with_errors = queue_show_output(&view, queue_now(), true);
+    assert!(
+        with_errors.contains("\n        second line\n"),
+        "each line of the output is its own indented line: {with_errors}"
+    );
+}
+
+/// The failed `check` run `sequence` of `gitlab-mr-label`, two minutes ago,
+/// with the output given.
+fn run_error(
+    sequence: u64,
+    stderr: Option<&str>,
+    stdout: Option<&str>,
+) -> narsor_protocol::controller::ObserverRunErrorView {
+    serde_json::from_value(json!({
+        "run_id": format!("mr-review~gitlab-mr-label~{sequence}"),
+        "sequence": sequence,
+        "phase": "check",
+        "status": "failed",
+        "claimed_at": queue_now() - chrono::Duration::minutes(3),
+        "finished_at": queue_now() - chrono::Duration::minutes(2),
+        "exit_code": 3,
+        "error": "the script exited with code 3",
+        "stderr": stderr,
+        "stdout": stdout,
+    }))
+    .unwrap()
+}
+
+#[test]
+fn queue_show_with_errors_prints_the_output_under_each_error() {
+    let mut automation = queue_automation("gitlab-mr-label");
+    automation.errors = vec![
+        run_error(
+            5,
+            Some("cannot reach gitlab\nretry later\nexit 3\n"),
+            Some("{}"),
+        ),
+        run_error(4, None, Some("")),
+    ];
+    let view = ObserverQueueView {
+        queue: "mr-review".into(),
+        mode: Some("on_episodes".into()),
+        interval_secs: Some(300),
+        cron: None,
+        automations: vec![automation],
+        entries: Vec::new(),
+        problems: Vec::new(),
+    };
+
+    let plain = queue_show_output(&view, queue_now(), false);
+    let with_errors = queue_show_output(&view, queue_now(), true);
+
+    let error_5 = "    error #5 check: failed 2m ago, exit 3: the script exited with code 3\n";
+    let error_4 = "    error #4 check: failed 2m ago, exit 3: the script exited with code 3\n";
+    assert!(
+        with_errors.contains(&format!(
+            "{error_5}      stderr:\n        cannot reach gitlab\n        retry later\n        \
+             exit 3\n      stdout:\n        {{}}\n{error_4}      stderr: (empty)\n      \
+             stdout: (empty)\n"
+        )),
+        "{with_errors}"
+    );
+    assert!(plain.contains(&format!("{error_5}{error_4}")), "{plain}");
+    assert!(!plain.contains("stderr"), "{plain}");
 }

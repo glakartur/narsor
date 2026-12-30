@@ -96,6 +96,12 @@ pub const SECRETS: &str = "narsor-observer-secrets";
 /// Annotation: the pinned image the Pod was created from.
 const IMAGE_ANNOTATION: &str = "narsor.dev/task-image";
 
+/// Annotation: the log filter the Pod was made with
+/// (`automation_worker_log`); absent when none was set. It is not part of
+/// the worker's identity: the server knows that as the definition and gives
+/// scripts only to a worker with it.
+const LOG_ANNOTATION: &str = "narsor.dev/automation-worker-log";
+
 /// Annotation: the identity of the definition
 /// ([`WorkerSpec::identity`](narsor_controller_runtime::backend::WorkerSpec::identity)) the Pod was created for.
 const IDENTITY_ANNOTATION: &str = "narsor.dev/automation-worker-identity";
@@ -149,6 +155,16 @@ pub fn pod(
         args.push("--deliver-secret".to_string());
         args.push(secret.to_string());
     }
+    let mut env = vec![json!({ "name": "HOME", "value": HOME_MOUNT })];
+    let mut annotations = json!({
+        INCARNATION_ANNOTATION: launch.incarnation,
+        IMAGE_ANNOTATION: launch.worker.image,
+        IDENTITY_ANNOTATION: launch.worker.identity.clone(),
+    });
+    if let Some(log) = &config.automation_worker_log {
+        env.push(json!({ "name": "RUST_LOG", "value": log }));
+        annotations[LOG_ANNOTATION] = json!(log);
+    }
     let mut pod = json!({
         "apiVersion": "v1",
         "kind": "Pod",
@@ -156,11 +172,7 @@ pub fn pod(
             "name": name,
             "namespace": namespace,
             "labels": labels(),
-            "annotations": {
-                INCARNATION_ANNOTATION: launch.incarnation,
-                IMAGE_ANNOTATION: launch.worker.image,
-                IDENTITY_ANNOTATION: launch.worker.identity.clone(),
-            },
+            "annotations": annotations,
             "ownerReferences": [owner_reference(&owner.name, &owner.uid)],
         },
         "spec": {
@@ -187,7 +199,7 @@ pub fn pod(
                 "args": args,
                 // No PATH: scripts get the bundle's directory, then the
                 // image's own PATH.
-                "env": [{ "name": "HOME", "value": HOME_MOUNT }],
+                "env": env,
                 "volumeMounts": [
                     { "name": "narsor-runtime", "mountPath": RUNTIME_MOUNT, "readOnly": true },
                     { "name": "narsor-launch", "mountPath": LAUNCH_MOUNT, "readOnly": true },
@@ -213,6 +225,22 @@ pub fn pod(
     });
     component_copies::mount(&mut pod, launch.worker.version.as_ref(), &launch.components);
     pod
+}
+
+/// The identity `observe_workers` reports for `pod`: the one it was made
+/// with, or an empty one, which no wanted identity equals, when it was made
+/// with another `automation_worker_log` than `config` has now, so that the
+/// controller replaces it.
+fn reported_identity(pod: &Pod, config: &KubernetesBackendConfig) -> String {
+    let annotations = &pod.metadata.annotations;
+    let made_with = annotations.get(LOG_ANNOTATION);
+    if made_with != config.automation_worker_log.as_ref() {
+        return String::new();
+    }
+    annotations
+        .get(IDENTITY_ANNOTATION)
+        .cloned()
+        .unwrap_or_default()
 }
 
 /// The volume with the secrets the worker may see: the keys `visible` of
@@ -324,7 +352,7 @@ impl KubernetesBackend {
             let worker = WorkerInstance {
                 incarnation: annotation(INCARNATION_ANNOTATION),
                 image: annotation(IMAGE_ANNOTATION),
-                identity: annotation(IDENTITY_ANNOTATION),
+                identity: reported_identity(&pod, &self.config),
                 phase,
             };
             workers.insert(key, worker);
@@ -450,6 +478,10 @@ mod tests {
 
     /// The Pod of the worker of `key` that may see `visible`.
     fn worker_pod(key: &RuntimeKey, visible: &[&str]) -> Value {
+        worker_pod_with_log(key, visible, None)
+    }
+
+    fn worker_pod_with_log(key: &RuntimeKey, visible: &[&str], log: Option<&str>) -> Value {
         let launch = WorkerLaunch {
             incarnation: "worker-1".into(),
             worker: WorkerSpec {
@@ -473,7 +505,8 @@ mod tests {
             uid: "uid-1".into(),
         };
         let bundle = format!("registry.test/runtime@sha256:{}", "b".repeat(64));
-        let config = KubernetesBackendConfig::new("narsor-task-delete");
+        let mut config = KubernetesBackendConfig::new("narsor-task-delete");
+        config.automation_worker_log = log.map(str::to_string);
         pod(&config, "narsor", &owner, &bundle, key, &launch)
     }
 
@@ -535,5 +568,45 @@ mod tests {
         let nothing = worker_pod(&set("team"), &[]);
         let volumes = nothing["spec"]["volumes"].to_string();
         assert!(!volumes.contains(SECRETS), "no key, no Secret: {volumes}");
+    }
+
+    fn env_of(pod: &Value) -> Vec<(String, String)> {
+        pod["spec"]["containers"][0]["env"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| {
+                (
+                    entry["name"].as_str().unwrap().to_string(),
+                    entry["value"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_worker_pod_gets_rust_log_only_when_the_backend_sets_a_level() {
+        let key = RuntimeKey::owner(RuntimeKind::Automation);
+        for log in [None, Some("narsor=debug")] {
+            let env = env_of(&worker_pod_with_log(&key, &["a"], log));
+
+            let rust_log = env.iter().find(|(name, _)| name == "RUST_LOG");
+            assert_eq!(rust_log.map(|(_, value)| value.as_str()), log, "{env:?}");
+        }
+    }
+
+    #[test]
+    fn a_changed_worker_log_level_changes_the_identity_the_controller_sees() {
+        let key = RuntimeKey::owner(RuntimeKind::Automation);
+        let manifest = worker_pod_with_log(&key, &["a"], Some("info"));
+        let pod: Pod = serde_json::from_value(manifest).unwrap();
+        let mut config = KubernetesBackendConfig::new("narsor-task-delete");
+
+        config.automation_worker_log = Some("info".into());
+        assert_eq!(reported_identity(&pod, &config), "sha256:definition");
+        for changed in [Some("debug"), None] {
+            config.automation_worker_log = changed.map(str::to_string);
+            assert_ne!(reported_identity(&pod, &config), "sha256:definition");
+        }
     }
 }

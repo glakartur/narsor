@@ -25,7 +25,7 @@ use narsor_engine::controller_protocol::{
     SubmitOperatorCommandRequest,
 };
 use narsor_engine::domain::TaskId;
-use narsor_engine::observers::{queue_entry_id, ScriptExit};
+use narsor_engine::observers::{queue_entry_id, AutomationKey, ScriptExit};
 use narsor_engine::orchestration::{
     BackendLease, Clock, CommandRequest, ControlPlane, GateAutomationPhase, InputStatus,
     Observation, OperatorCommand, OperatorCommandRequest, OperatorCommandStatus, OwnerCommand,
@@ -1911,4 +1911,95 @@ fn what_a_stopped_gate_offers_is_accepted_when_sent() {
         fx.finish(&out, 0);
         assert_eq!(next_runner_gets(&fx, &task), ["restart"]);
     }
+}
+
+/// Task `id`, running and waiting at the review gate of `mr-review`.
+fn task_waiting(fx: &Fixture, id: &str) -> TaskId {
+    let task = queued_task(&fx.service, id, &owner());
+    running(&fx.service, &task);
+    wait_at(&fx.service, &task, EPISODE, &review_gate(QUEUE));
+    task
+}
+
+/// The kept errors of `automation` for the entry of `task`'s episode.
+fn entry_errors(fx: &Fixture, automation: &str, task: &TaskId) -> usize {
+    let entry_id = queue_entry_id(task, EPISODE);
+    fx.service
+        .observers()
+        .list_failures(&AutomationKey::new(QUEUE, automation).unwrap())
+        .unwrap()
+        .iter()
+        .filter(|error| error.entry_id.as_deref() == Some(entry_id.as_str()))
+        .count()
+}
+
+/// The tick comes and every due `check` run ends: the run for the entry of
+/// `failing` (by `automation`, any when `None`) exits 2, the others 0.
+fn checks_at_the_tick(fx: &Fixture, failing: &TaskId, automation: Option<&str>) {
+    let mut run = fx.next_tick_run();
+    while let Some(check) = run {
+        assert_eq!(check.phase, HookPhase::Check);
+        let fails = &check.input.entry.as_ref().unwrap().task_id == failing
+            && automation.is_none_or(|name| check.run_id.key.automation == name);
+        fx.finish(&check, if fails { 2 } else { 0 });
+        run = fx.claim();
+    }
+}
+
+#[test]
+fn an_entry_error_survives_another_level_and_goes_with_a_successful_out() {
+    let fx = Fixture::new(&[(LABEL, &[HookPhase::Out])]);
+    let failing = fx.waiting_task();
+    let other = task_waiting(&fx, "task-2");
+
+    checks_at_the_tick(&fx, &failing, None);
+    assert_eq!(entry_errors(&fx, LABEL, &failing), 1);
+    assert_eq!(entry_errors(&fx, LABEL, &other), 0);
+
+    fx.person_answers(&failing, "check_feedback", json!({}))
+        .unwrap();
+    let out = fx.claim_hook(HookPhase::Out, LABEL, EPISODE);
+    fx.finish(&out, 0);
+
+    assert!(
+        fx.has_entry(&failing, EPISODE),
+        "the runner has not left yet"
+    );
+    assert_eq!(entry_errors(&fx, LABEL, &failing), 0);
+}
+
+#[test]
+fn a_successful_retry_of_in_clears_the_error_of_its_entry() {
+    let fx = Fixture::new(&[(LABEL, &[HookPhase::In])]);
+    let task = fx.waiting_task();
+    let first = fx.claim_entry_script(LABEL);
+    fx.finish(&first, 1);
+    assert_eq!(entry_errors(&fx, LABEL, &task), 1);
+
+    fx.advance(Duration::seconds(10));
+    let retry = fx.claim_entry_script(LABEL);
+    fx.finish(&retry, 0);
+
+    assert!(fx.has_entry(&task, EPISODE));
+    assert_eq!(entry_errors(&fx, LABEL, &task), 0);
+}
+
+#[test]
+fn an_entry_that_leaves_after_its_out_takes_the_error_of_another_automation() {
+    // The entry goes while the pair lock of the `out` run is held; the
+    // other pair's error goes when the result call returns.
+    const OTHER: &str = "ci-green";
+    let fx = Fixture::new(&[(LABEL, &[HookPhase::Out]), (OTHER, &[])]);
+    let task = fx.waiting_task();
+    checks_at_the_tick(&fx, &task, Some(OTHER));
+    assert_eq!(entry_errors(&fx, OTHER, &task), 1);
+
+    archive_at_the_gate(&fx, &task);
+    let out = fx.claim_hook(HookPhase::Out, LABEL, EPISODE);
+    fx.finish(&out, 0);
+
+    assert!(!fx.has_entry(&task, EPISODE));
+    assert_eq!(entry_errors(&fx, OTHER, &task), 0);
+    let dir = ServerStatePaths::new(&fx.root).automation_errors_dir(QUEUE, OTHER);
+    assert_eq!(fs::read_dir(&dir).map_or(0, |files| files.count()), 0);
 }
