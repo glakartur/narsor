@@ -1477,6 +1477,10 @@ mod tests {
                 Some("exit code 2"),
             ),
             (
+                report(ObserverRunOutcome::Exited { exit_code: 3 }, "a\nb\nc\nd"),
+                Some("exit code 3, stderr: a | b | c"),
+            ),
+            (
                 report(
                     ObserverRunOutcome::WorkerError {
                         message: "m".into(),

@@ -1779,7 +1779,7 @@ async fn log_of_run(code: i32, stderr: &str) -> (String, String) {
 #[tokio::test]
 async fn a_failed_script_writes_one_bounded_masked_warning_with_its_exit_code() {
     let stderr = format!(
-        "first {SENTINEL}\nsecond\nthird\nfourth-line\nfifth-line\n{}",
+        "first {SENTINEL}\nsecond\n{}\nfourth-line\nfifth-line\n",
         "x".repeat(2000)
     );
 
@@ -1797,7 +1797,17 @@ async fn a_failed_script_writes_one_bounded_masked_warning_with_its_exit_code() 
     assert!(!line.contains("fourth-line"), "{line}");
     assert!(!line.contains(SENTINEL), "{line}");
     assert!(line.contains(MASK), "{line}");
-    assert!(line.len() < 700, "{} characters", line.len());
+    let shown_stderr = line
+        .split_once("stderr: ")
+        .and_then(|(_, rest)| rest.rsplit_once(')'))
+        .map(|(stderr, _)| stderr)
+        .unwrap_or_else(|| panic!("no stderr in {line}"));
+    assert!(shown_stderr.contains("xxx"), "{line}");
+    assert!(
+        shown_stderr.len() <= 500,
+        "{} characters of stderr",
+        shown_stderr.len()
+    );
 }
 
 #[tokio::test]

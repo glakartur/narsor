@@ -69,7 +69,8 @@ fn stub_control_plane() -> String {
 }
 
 /// The stderr of a `--once` worker against the stub, with `rust_log` set
-/// or removed.
+/// or removed. The worker must handle the stub's run and exit 0, so a
+/// missing line means it was not logged, not that the worker did not run.
 fn worker_stderr(rust_log: Option<&str>) -> String {
     let binary = std::env::var("CARGO_BIN_EXE_narsor-observer-worker")
         .expect("cargo names the worker binary");
@@ -87,7 +88,9 @@ fn worker_stderr(rust_log: Option<&str>) -> String {
         None => command.env_remove("RUST_LOG"),
     };
     let output = command.output().expect("the worker binary starts");
-    String::from_utf8_lossy(&output.stderr).to_string()
+    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+    assert!(output.status.success(), "stderr: {stderr}");
+    stderr
 }
 
 #[test]
