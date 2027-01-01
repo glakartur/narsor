@@ -8,6 +8,11 @@
 # image, a control plane URL and an enrollment code), then writes the files
 # for the live cluster smoke test.
 #
+# The site NetworkPolicy (narsor-site-task-egress) and the task egress
+# acceptance test (tests/kind/task-egress.sh) need a network plugin that
+# enforces NetworkPolicies. kindnet, the default CNI of kind 0.24 and later,
+# enforces them; with an older kind, install a CNI such as Calico.
+#
 # Usage:
 #   deploy/kind/setup.sh            # create or update the cluster
 #   deploy/kind/setup.sh --delete   # delete the cluster and its local files
