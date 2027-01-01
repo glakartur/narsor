@@ -68,7 +68,9 @@ The effective list is the union of two sources:
 
 The controller keeps the ConfigMap `narsor-task-egress-allowlist` equal to
 the effective list. The `egress-filter` container mounts it. The task
-container does not mount it and has no copy of the list.
+container does not mount it and has no copy of the list. The kubelet
+refreshes the mounted ConfigMap and the filter polls the file, so running
+tasks take a change within 2 minutes. Do not count on a shorter time.
 
 There is no site default list and no deny list. Only the login of the
 user changes the settings. A task, worker, observer or controller
@@ -111,6 +113,8 @@ add attempts for its own task.
 | Limits | 200 records for one task, 5000 for the instance; the oldest go first |
 | Where | `narsor-cli egress attempts`, the egress view of the TUI and the web interface, and the task view |
 
+The server fixes the retention and the limits. No setting changes them.
+
 ## Resources
 
 Each of the two filter containers has the size in
@@ -141,8 +145,24 @@ filter is on, the controller starts no task Pod without both images.
 
 | Need | Why |
 | --- | --- |
-| Admission allows `NET_ADMIN` for `egress-init` | A namespace with Pod Security `baseline` or `restricted` refuses it. Give the instance namespaces an exemption. |
+| Admission allows `NET_ADMIN` for `egress-init` | A namespace with Pod Security `baseline` or `restricted` refuses it. Exempt the controller's service account, not the namespace (see below). |
 | Admission rules of the [cluster contract](cluster-contract.md#task-pods-and-the-egress-filter-capabilities-only-in-egress-init-egress-filter-required-enforced) | Only `egress-init` adds `NET_ADMIN`; all containers drop `ALL`. |
+
+When the cluster enforces Pod Security, exempt the user
+`system:serviceaccount:<instance namespace>:narsor-controller` in the Pod
+Security admission configuration of the cluster (in Rancher: the Pod
+Security Admission configuration template). Keep `baseline` or
+`restricted` enforced on the namespace.
+
+```yaml
+exemptions:
+  usernames:
+    - system:serviceaccount:narsor-u-alice:narsor-controller
+```
+
+Do not exempt the namespace. The admission rules check only the Pods that
+the controller creates. In an exempt namespace, the owner can create
+privileged Pods or Pods with `hostPath` volumes, and no rule refuses them.
 
 The `rancher-kyverno` [site profile](../../deploy/site-profiles/README.md)
 delivers the rules. The `doctor` checks are
@@ -169,24 +189,25 @@ switch it off, because the filter runs in the same Pod.
 - The filter is transparent. An explicit proxy input is not available.
 - The filter does not decrypt TLS: it sees the server name, not the content.
 - A listed host on a shared CDN or load balancer can carry traffic to
-  another site on the same edge: a TLS connection with the listed server
-  name and another inner host, or a later plain HTTP request on an allowed
-  connection. List plain HTTP hosts on shared edges only when you accept
-  this.
+  another site on the same edge. The filter allows these connections to an
+  address that it resolved for the listed host:
+  - a TLS connection with the listed server name and another inner host;
+  - a later plain HTTP request on an allowed connection;
+  - a connection that sends nothing for 500 ms, or a TLS hello without a
+    server name. The filter checks it as plain TCP, so the server name
+    that the task sends after it is not checked.
+
+  List hosts on shared edges only when you accept this.
+- `taskEgress.required` holds against the tasks, not against the user.
+  The user holds the `admin` role in the namespace. The user can change
+  the controller Deployment (for example the image of the filter) or
+  `kubectl exec` into the filter container, whose UID the ruleset exempts.
+  The admission rules pin only the image of `egress-init`.
+- NetworkPolicies add up. A NetworkPolicy that the user adds for the task
+  Pods can allow egress that `narsor-site-task-egress` does not allow.
+  The admission rules refuse only a change or delete of
+  `narsor-site-task-egress`.
 - A listed host that accepts uploads can receive any data of the task.
 - `NET_ADMIN` in `egress-init` exposes netfilter to kernel
   vulnerabilities. The image is pinned by digest, and the task container
   never has the capability.
-
-## Assumptions
-
-- This page is a new page: the model of the feature has no other place in
-  `docs/operations/`. Options not taken: a section in `cluster-contract.md`
-  (it lists cluster outcomes, not a Narsor feature) or in
-  `instance-chart.md` (it lists values).
-
-- Running tasks take a change of the list within 2 minutes. The kubelet
-  refreshes the mounted ConfigMap and the filter polls the file. This page
-  promises no shorter time.
-- The retention and the record caps are fixed in the server. No setting
-  changes them.

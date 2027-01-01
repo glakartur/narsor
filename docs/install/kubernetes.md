@@ -190,10 +190,11 @@ you, sometimes a separate team) with what you cannot do yourself:
    ```bash
    kubectl auth can-i create policies.kyverno.io -n <a-namespace-of-your-project>
    ```
-4. **Task egress filter:** an exemption from Pod Security `baseline` or
-   `restricted` for the instance namespaces, when the cluster enforces it.
-   The init container `egress-init` adds `NET_ADMIN` (see
-   [The task egress filter](../operations/task-egress.md#what-the-cluster-must-deliver)).
+4. **Task egress filter:** when the cluster enforces Pod Security
+   `baseline` or `restricted`, an exemption for the user
+   `system:serviceaccount:<instance namespace>:narsor-controller`, not for
+   the instance namespace. The init container `egress-init` adds
+   `NET_ADMIN` (see [The task egress filter](../operations/task-egress.md#what-the-cluster-must-deliver)).
 5. Optional: a larger namespace quota (see
    [Fit the tasks into the quota](#fit-the-tasks-into-the-quota)).
 

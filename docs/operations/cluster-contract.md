@@ -306,7 +306,8 @@ filter, it also dry-runs a task Pod without the filter
 (`egress-filter-required-enforced`). Without `taskEgress.required` the second
 outcome is `not applicable`. The example below has the rules. A namespace
 with Pod Security `baseline` or `restricted` refuses `NET_ADMIN`: exempt
-the instance namespaces.
+the controller's service account, not the namespace (see
+[What the cluster must deliver](task-egress.md#what-the-cluster-must-deliver)).
 
 ### The owner cannot change the site egress policy (`site-egress-protected`)
 
@@ -315,6 +316,9 @@ egress. The owner has the right to edit NetworkPolicies, so admission must
 refuse the owner's change and delete of it. The same holds for the
 Kyverno policy and the ConfigMaps `narsor-cluster-contract` and
 `narsor-task-egress`. Only the platform administrators change them.
+NetworkPolicies add up, so this does not stop the owner from adding a
+NetworkPolicy that allows more egress to the task Pods (see
+[Limits](task-egress.md#limits)).
 
 `doctor` dry-runs a delete of `narsor-site-task-egress` as each subject of
 `owner.kubeSubjects` (user, group or service account). It needs the right to

@@ -22,7 +22,7 @@ is migrated.
 | Controller Role | No update right on ConfigMaps. | `get`, `update` and `patch` on the ConfigMap `narsor-task-egress-allowlist`. The chart upgrade grants them. |
 | Admission rules | `egress-init` does not exist. | Only `egress-init` may add `NET_ADMIN` and run as root; only `egress-filter` mounts the allowlist. Update the policies of your site (see the [example](cluster-contract.md#example-validatingadmissionpolicies)). |
 | `rancher-kyverno` profile | — | The policy has new rules and the `CHANGE-ME` subjects of `site-objects-change-only-by-platform-administrators`. Apply the new `manifests/` before the chart upgrade. |
-| Pod Security | — | A namespace with `baseline` or `restricted` refuses `NET_ADMIN`: exempt the instance namespaces. |
+| Pod Security | — | A namespace with `baseline` or `restricted` refuses `NET_ADMIN`: exempt the user `system:serviceaccount:<instance namespace>:narsor-controller`, not the namespace ([why](task-egress.md#what-the-cluster-must-deliver)). |
 | Catalog set file | An unknown key is a problem. | The optional key `egress` (see [The set file](../user/catalogue.md#the-set-file)). An older server refuses a set with it. |
 | `backend.yaml` | `run_as_user` may be any UID. | `run_as_user: 65532` is refused: it is the UID of the filter. The optional key `egress_filter_resources` is new. |
 | `narsor-admin doctor` | Six outcomes. | Three more: `capabilities-only-in-egress-init`, `egress-filter-required-enforced`, `site-egress-protected`. `quota-fits-task` counts the sidecar. An earlier acceptance has no state for the new ones; accept them after a check if you need to. |
@@ -32,8 +32,8 @@ is migrated.
 
 1. Update the site: the new admission rules and, for `rancher-kyverno`,
    the new `manifests/` (`narsor-admin` applies them on `instance add` only:
-   apply them to an existing namespace by hand). Exempt the namespaces
-   from Pod Security when needed.
+   apply them to an existing namespace by hand). Exempt the controller's
+   service account from Pod Security when needed.
 2. Update the server, then the controller and the images
    (`images.egressInit` and `images.egressFilter` with the controller).
    Update the server first: the controller reads the list from it.
