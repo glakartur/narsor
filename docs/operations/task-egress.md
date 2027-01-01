@@ -37,10 +37,18 @@ flowchart LR
 | Traffic of the task | Rule |
 | --- | --- |
 | DNS | The filter resolves listed names. Any other name gets `NXDOMAIN`. |
-| TLS | The filter reads the server name (SNI). It lets the connection pass only when the name is listed, and it connects to the address that it resolved itself, not to the address the task chose. |
-| HTTP | The same check on the `Host` header of the first request of the connection. |
+| TLS | The filter reads the server name (SNI). It lets the connection pass only when the name is listed, and it connects to the address that it resolved itself, not to the address the task chose. A TLS hello without a readable server name, or one that is not whole within 5 seconds and 16 KiB, passes only to a listed CIDR. |
+| HTTP | The same check on the `Host` header of the first request of the connection. A request head with two `Host` headers, an absolute or `CONNECT` target, or one that is not whole within 5 seconds and 16 KiB, passes only to a listed CIDR. The filter sends an allowed head with `Connection: close`. |
 | Other TCP | Passes only to an address of a resolved listed host on a listed port, or to a listed CIDR on a listed port. |
 | UDP (including QUIC) and IPv6 | Dropped. |
+
+When the task sends nothing for 500 ms (the server speaks first), the
+filter checks the task's first bytes when they come, by the same rules.
+The connection then stays on the address that the task chose, which the
+"Other TCP" rule already allowed. A
+connection that passes no bytes for 10 minutes is closed. The filter of a
+Pod handles at most 512 TCP connections at once and closes each further
+one.
 
 The automation worker Pod has no filter. The filter does not decrypt TLS.
 
@@ -203,21 +211,22 @@ switch it off, because the filter runs in the same Pod.
   another site on the same edge. The filter allows these connections to an
   address that it resolved for the listed host:
   - a TLS connection with the listed server name and another inner host;
-  - a later plain HTTP request on an allowed connection;
-  - a connection that the filter checks as plain TCP: the task sends
-    nothing for 500 ms, a TLS hello without a server name, bytes that are
-    neither TLS nor HTTP with a `Host` header, or a first message that
-    takes more than 5 seconds or 16 KiB. A server name that the task
-    sends after this is not checked.
+  - a second plain HTTP request on an allowed connection, when the server
+    ignores the `Connection: close` of the first request;
+  - a connection that the filter checks as plain TCP: bytes that do not
+    start with a TLS handshake record or with one of the methods `GET`,
+    `HEAD`, `POST`, `PUT`, `DELETE`, `CONNECT`, `OPTIONS`, `TRACE` and
+    `PATCH`, and an HTTP request without a `Host` header.
 
   List hosts on shared edges only when you accept this.
 - `taskEgress.required` holds against the tasks, not against the user.
   The user holds the `admin` role in the namespace. The user can change
   the controller Deployment (for example the image of the filter) or
   `kubectl exec` into the filter container, whose UID the ruleset exempts.
-  The rules of the `rancher-kyverno` profile pin only the image of
-  `egress-init`. The example ValidatingAdmissionPolicies pin no image: they
-  require only a digest.
+  The rules of the `rancher-kyverno` profile and the example
+  ValidatingAdmissionPolicies pin only `egress-init`: its image, its
+  command, and the fields that choose what it runs. They do not pin the
+  image of `egress-filter`.
 - NetworkPolicies add up. A NetworkPolicy that the user adds for the task
   Pods can allow egress that `narsor-site-task-egress` does not allow.
   The admission rules refuse only a change or delete of
