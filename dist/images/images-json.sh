@@ -8,10 +8,11 @@
 # images.json (schema 1):
 #   {"schema": 1, "version": "<version>",
 #    "images": {"server": "<name>@sha256:<64 hex>", "controller": ..., "runtime": ...,
-#               "task-base": ..., "gateway": ...}}
+#               "task-base": ..., "gateway": ..., "egress-init": ...,
+#               "egress-filter": ...}}
 set -euo pipefail
 
-components=(server controller runtime task-base gateway)
+components=(server controller runtime task-base gateway egress-init egress-filter)
 
 fail() {
     printf 'images-json: %s\n' "$*" >&2
@@ -40,5 +41,6 @@ done
 jq -n --arg version "$version" "${args[@]}" '{
     schema: 1,
     version: $version,
-    images: {server: $server, controller: $controller, runtime: $runtime, "task-base": $ARGS.named["task-base"], gateway: $gateway}
+    images: {server: $server, controller: $controller, runtime: $runtime, "task-base": $ARGS.named["task-base"], gateway: $gateway,
+        "egress-init": $ARGS.named["egress-init"], "egress-filter": $ARGS.named["egress-filter"]}
 }'

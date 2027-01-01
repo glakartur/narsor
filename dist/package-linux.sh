@@ -6,7 +6,7 @@ target="x86_64-unknown-linux-gnu"
 target_dir="${CARGO_TARGET_DIR:-"$repo_root/target"}/$target/release"
 output_dir="${NARSOR_DIST_DIR:-"$repo_root/dist/release"}"
 archive_name="narsor-linux-x86_64-gnu.tar.gz"
-binaries=(narsor narsor-cli narsor-web narsor-server narsor-controller narsor-runner narsor-observer-worker narsor-admin narsor-gateway)
+binaries=(narsor narsor-cli narsor-web narsor-server narsor-controller narsor-runner narsor-observer-worker narsor-admin narsor-gateway narsor-egress-filter)
 
 fail() {
     printf 'package-linux: %s\n' "$*" >&2
@@ -71,7 +71,7 @@ printf 'Packaged %s (version %s) and checksum in %s\n' "$archive_name" "$version
 # libc, so its binaries are built as statically linked musl executables.
 musl_target="x86_64-unknown-linux-musl"
 musl_dir="${CARGO_TARGET_DIR:-"$repo_root/target"}/$musl_target/release"
-musl_binaries=(narsor-runner narsor-observer-worker narsor-cli)
+musl_binaries=(narsor-runner narsor-observer-worker narsor-cli narsor-egress-filter)
 musl_archive="narsor-runtime-linux-x86_64-musl.tar.gz"
 # aws-lc-sys and zstd-sys compile C code; musl-gcc is musl-tools' compiler.
 export CC_x86_64_unknown_linux_musl="${CC_x86_64_unknown_linux_musl:-musl-gcc}"
@@ -79,6 +79,7 @@ cargo build \
     -p narsor --bin narsor-cli \
     -p narsor-observer-worker --bin narsor-observer-worker \
     -p narsor-runner --bin narsor-runner \
+    -p narsor-egress-filter --bin narsor-egress-filter \
     --release --locked --target "$musl_target"
 for name in "${musl_binaries[@]}"; do
     binary="$musl_dir/$name"

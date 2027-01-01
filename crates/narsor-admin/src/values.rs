@@ -73,6 +73,8 @@ pub fn instance_values(
         ("images.server", json!(images.server)),
         ("images.controller", json!(images.controller)),
         ("images.runtime", json!(images.runtime)),
+        ("images.egressInit", json!(images.egress_init)),
+        ("images.egressFilter", json!(images.egress_filter)),
         ("oidc.issuer", json!(config.oidc.issuer)),
         ("oidc.audience", json!(config.oidc.audience)),
         ("seed", json!(seed)),
@@ -149,6 +151,8 @@ mod tests {
             server: format!("r.example/narsor/server@{DIGEST}"),
             controller: format!("r.example/narsor/controller@{DIGEST}"),
             runtime: format!("r.example/narsor/runtime@{DIGEST}"),
+            egress_init: format!("r.example/narsor/egress-init@{DIGEST}"),
+            egress_filter: format!("r.example/narsor/egress-filter@{DIGEST}"),
             extra: Default::default(),
         }
     }
@@ -170,6 +174,8 @@ mod tests {
         assert_eq!(values["namespace"], "narsor-u-alice");
         assert_eq!(values["seed"], true);
         assert_eq!(values["images"]["runtime"], image_set().runtime);
+        assert_eq!(values["images"]["egressInit"], image_set().egress_init);
+        assert_eq!(values["images"]["egressFilter"], image_set().egress_filter);
         assert_eq!(
             values["owner"]["kubeSubjects"][0],
             json!({"kind": "Group", "name": "devs", "apiGroup": "rbac.authorization.k8s.io"})

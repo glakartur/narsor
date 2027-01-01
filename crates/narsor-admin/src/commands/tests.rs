@@ -34,6 +34,8 @@ pub(crate) fn images(version: &str) -> ImageSet {
         server: image("server"),
         controller: image("controller"),
         runtime: image("runtime"),
+        egress_init: image("egress-init"),
+        egress_filter: image("egress-filter"),
         extra: BTreeMap::new(),
     }
 }

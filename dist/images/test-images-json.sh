@@ -8,11 +8,15 @@ d2="sha256:$(printf '2%.0s' {1..64})"
 d3="sha256:$(printf '3%.0s' {1..64})"
 d4="sha256:$(printf '4%.0s' {1..64})"
 d5="sha256:$(printf '5%.0s' {1..64})"
+d6="sha256:$(printf '6%.0s' {1..64})"
+d7="sha256:$(printf '7%.0s' {1..64})"
 good="server ghcr.io/acme/narsor-server@$d1
 controller ghcr.io/acme/narsor-controller@$d2
 runtime ghcr.io/acme/narsor-runtime@$d3
 task-base ghcr.io/acme/narsor-task-base@$d4
-gateway ghcr.io/acme/narsor-gateway@$d5"
+gateway ghcr.io/acme/narsor-gateway@$d5
+egress-init ghcr.io/acme/narsor-egress-init@$d6
+egress-filter ghcr.io/acme/narsor-egress-filter@$d7"
 
 fail() {
     printf 'test-images-json: %s\n' "$*" >&2
@@ -21,10 +25,12 @@ fail() {
 
 # A complete set of digest references makes the manifest.
 json="$(printf '%s\n' "$good" | bash "$script" 1.4.0)" || fail "complete input was refused"
-jq -e --arg d1 "$d1" --arg d4 "$d4" --arg d5 "$d5" '
+jq -e --arg d1 "$d1" --arg d4 "$d4" --arg d5 "$d5" --arg d6 "$d6" --arg d7 "$d7" '
     .schema == 1
     and .version == "1.4.0"
-    and (.images | keys) == ["controller", "gateway", "runtime", "server", "task-base"]
+    and (.images | keys) == ["controller", "egress-filter", "egress-init", "gateway", "runtime", "server", "task-base"]
+    and .images["egress-init"] == "ghcr.io/acme/narsor-egress-init@\($d6)"
+    and .images["egress-filter"] == "ghcr.io/acme/narsor-egress-filter@\($d7)"
     and .images.gateway == "ghcr.io/acme/narsor-gateway@\($d5)"
     and .images.server == "ghcr.io/acme/narsor-server@\($d1)"
     and .images["task-base"] == "ghcr.io/acme/narsor-task-base@\($d4)"
@@ -40,6 +46,8 @@ refuses() {
 }
 refuses "a missing component" "$(sed '/^runtime /d' <<<"$good")" "runtime"
 refuses "a missing gateway" "$(sed '/^gateway /d' <<<"$good")" "gateway"
+refuses "a missing egress-init" "$(sed '/^egress-init /d' <<<"$good")" "egress-init"
+refuses "a missing egress-filter" "$(sed '/^egress-filter /d' <<<"$good")" "egress-filter"
 refuses "a tag instead of a digest" "$(sed 's#narsor-server@sha256:1*#narsor-server:1.4.0#' <<<"$good")" "server"
 refuses "an upper-case name" "$(sed 's#ghcr.io/acme/narsor-controller#ghcr.io/GlakArtur/narsor-controller#' <<<"$good")" "controller"
 refuses "an unknown component" "$good

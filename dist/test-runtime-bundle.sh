@@ -7,7 +7,7 @@
 set -euo pipefail
 
 archive="${1:?usage: $0 <narsor-runtime-linux-x86_64-musl.tar.gz>}"
-readonly binaries=(narsor-runner narsor-observer-worker narsor-cli)
+readonly binaries=(narsor-runner narsor-observer-worker narsor-cli narsor-egress-filter)
 
 fail() {
     printf 'test-runtime-bundle: %s\n' "$*" >&2
@@ -26,7 +26,7 @@ tar -xzf "$archive" -C "$dir"
 version="$(jq -er '.version' "$dir/manifest.json")" || fail "manifest.json has no version"
 [[ "$(jq -er '.target' "$dir/manifest.json")" == "x86_64-unknown-linux-musl" ]] \
     || fail "manifest.json target is not x86_64-unknown-linux-musl"
-[[ "$(jq -c '.binaries' "$dir/manifest.json")" == '["narsor-runner","narsor-observer-worker","narsor-cli"]' ]] \
+[[ "$(jq -c '.binaries' "$dir/manifest.json")" == '["narsor-runner","narsor-observer-worker","narsor-cli","narsor-egress-filter"]' ]] \
     || fail "manifest.json does not list the expected runtime binaries"
 
 for name in "${binaries[@]}"; do
