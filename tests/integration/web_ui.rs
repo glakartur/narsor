@@ -393,6 +393,43 @@ async fn the_catalog_sets_page_is_served_and_the_old_routes_are_unknown() {
     server.shutdown().await;
 }
 
+#[tokio::test]
+async fn the_task_egress_page_is_served_and_its_reads_go_through() {
+    let root = TempRoot::new();
+    let server = server(&root).await;
+    let base = format!("http://{}", web(&server, TokenMode::Server).await);
+
+    let app = served(&base, "/ui/js/ui/app.js").await;
+    assert!(
+        app.contains("from './egress.js'"),
+        "app.js imports the page"
+    );
+    let store = served(&base, "/ui/js/store.js").await;
+    assert!(
+        store.contains("#/task-egress"),
+        "store.js knows its address"
+    );
+    let page = served(&base, "/ui/js/ui/egress.js").await;
+    assert!(page.contains("The egress filter applies only to tasks on Kubernetes."));
+    let info = served(&base, "/ui/js/ui/tabs/info.js").await;
+    assert!(
+        info.contains("taskEgressAttempts"),
+        "the Info tab reads the task's attempts"
+    );
+
+    // The settings and the blocked attempts reach the server.
+    for path in ["task-egress", "task-egress/attempts?task=task-1"] {
+        let read = http()
+            .get(format!("{base}/control/v1/{path}"))
+            .bearer_auth(SESSION)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(read.status(), StatusCode::OK, "{path}");
+    }
+    server.shutdown().await;
+}
+
 // ---------------------------------------------------------------------
 // The approval of the catalogue
 // ---------------------------------------------------------------------

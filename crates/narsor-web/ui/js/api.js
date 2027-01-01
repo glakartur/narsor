@@ -195,6 +195,12 @@ export class Api {
   clearHarness() { return this.request('DELETE', '/settings/agent-harness'); }
   concurrencyLimit() { return this.get('/control/v1/concurrency-limit'); }
   setConcurrencyLimit(limit) { return this.request('PUT', '/control/v1/concurrency-limit', { body: { limit } }); }
+  /** The task egress settings: the on/off state, the own entries and the entries of the catalog sets. */
+  taskEgress() { return this.get('/control/v1/task-egress'); }
+  /** Replaces the own settings: `{enabled, own_entries, revision}`, with the revision that was read. */
+  setTaskEgress(request) { return this.request('PUT', '/control/v1/task-egress', { body: request }); }
+  /** The blocked attempts of the instance, or of one task, the latest first. */
+  taskEgressAttempts(taskId, signal) { return this.get('/control/v1/task-egress/attempts', { task: taskId }, { signal }); }
 
   // Tasks
   tasks(archived = false) { return this.get('/control/v1/tasks', { archived }); }
