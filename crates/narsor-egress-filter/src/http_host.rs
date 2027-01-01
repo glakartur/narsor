@@ -1,31 +1,106 @@
-//! Reads the `Host` header from the first bytes of a plain HTTP/1 request.
+//! Reads the first request head of a plain HTTP/1 connection: its `Host`
+//! header, whether the filter refuses it, and the head that the filter
+//! forwards.
 
 /// The first bytes may still become an HTTP request whose headers are not
 /// all there yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Incomplete;
 
-/// The host name of the `Host` header of the HTTP/1 request at the start of
-/// `bytes`: lower-cased, without its port and a final dot. `Ok(None)` when
-/// the bytes are not an HTTP request or it has no `Host` header;
-/// `Err(Incomplete)` when more bytes may still make one.
-pub fn host(bytes: &[u8]) -> Result<Option<String>, Incomplete> {
+/// What the first bytes of a connection show as an HTTP/1 request head.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RequestHead {
+    /// The bytes are not an HTTP request.
+    NotHttp,
+    /// A request for this host: the `Host` header lower-cased, without its
+    /// port and a final dot.
+    Host(String),
+    /// A request without a `Host` header.
+    WithoutHost,
+    /// A request that can name a second host, which the filter refuses:
+    /// more than one `Host` header, or a request target that is not a path
+    /// or `*` (the absolute form `http://other/` or `CONNECT`'s
+    /// `host:port`).
+    Refused,
+}
+
+/// The HTTP/1 request head at the start of `bytes`; `Err(Incomplete)` when
+/// more bytes may still make one.
+pub fn request_head(bytes: &[u8]) -> Result<RequestHead, Incomplete> {
     match starts_with_method(bytes) {
         Some(true) => {}
-        Some(false) => return Ok(None),
+        Some(false) => return Ok(RequestHead::NotHttp),
         None => return Err(Incomplete),
     }
-    let Some(end) = bytes.windows(4).position(|window| window == b"\r\n\r\n") else {
-        return Err(Incomplete);
-    };
+    let end = head_end(bytes).ok_or(Incomplete)?;
     let head = String::from_utf8_lossy(&bytes[..end]);
-    let host = head.split("\r\n").skip(1).find_map(|line| {
+    let mut lines = head.split("\r\n");
+    let target = lines
+        .next()
+        .and_then(|line| line.split(' ').nth(1))
+        .unwrap_or_default();
+    if !(target.starts_with('/') || target == "*") {
+        return Ok(RequestHead::Refused);
+    }
+    let mut hosts = lines.filter_map(|line| {
         let (name, value) = line.split_once(':')?;
         name.trim()
             .eq_ignore_ascii_case("host")
             .then(|| value.trim())
     });
-    Ok(host.map(without_port).filter(|host| !host.is_empty()))
+    let host = hosts.next();
+    if hosts.next().is_some() {
+        return Ok(RequestHead::Refused);
+    }
+    Ok(
+        match host.map(without_port).filter(|host| !host.is_empty()) {
+            Some(host) => RequestHead::Host(host),
+            None => RequestHead::WithoutHost,
+        },
+    )
+}
+
+/// Whether `bytes` start as an HTTP request: with a method, or with the
+/// start of one.
+pub fn may_be_request(bytes: &[u8]) -> bool {
+    !bytes.is_empty() && starts_with_method(bytes) != Some(false)
+}
+
+/// `bytes`, whose first request head is complete, with that head asking
+/// the server to close the connection after its response: without its
+/// `Connection`, `Keep-Alive` and `Proxy-Connection` headers and with
+/// `Connection: close`. A compliant server then takes no further request
+/// on the connection, so each request that the filter did not read goes
+/// nowhere.
+pub fn with_connection_close(bytes: &[u8]) -> Vec<u8> {
+    let Some(end) = head_end(bytes) else {
+        return bytes.to_vec();
+    };
+    let mut forwarded = Vec::with_capacity(bytes.len() + 19);
+    // Each line of the head with its final `\r`, the empty line left out.
+    let lines = bytes[..end + 2]
+        .split(|byte| *byte == b'\n')
+        .filter(|line| !line.is_empty());
+    for line in lines {
+        let name = line.split(|byte| *byte == b':').next().unwrap_or_default();
+        let name = name.trim_ascii();
+        let hop_by_hop = ["connection", "keep-alive", "proxy-connection"]
+            .iter()
+            .any(|header| name.eq_ignore_ascii_case(header.as_bytes()));
+        if !hop_by_hop || !line.contains(&b':') {
+            forwarded.extend_from_slice(line);
+            forwarded.push(b'\n');
+        }
+    }
+    forwarded.extend_from_slice(b"Connection: close\r\n\r\n");
+    forwarded.extend_from_slice(&bytes[end + 4..]);
+    forwarded
+}
+
+/// Where the head at the start of `bytes` ends: the index of its
+/// `\r\n\r\n`.
+fn head_end(bytes: &[u8]) -> Option<usize> {
+    bytes.windows(4).position(|window| window == b"\r\n\r\n")
 }
 
 const METHODS: [&[u8]; 9] = [
@@ -67,26 +142,45 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_host_header_is_read_case_insensitively_with_its_port() {
-        type Expected = Result<Option<&'static str>, Incomplete>;
-        let cases: [(&[u8], Expected); 6] = [
+    fn the_host_header_is_read_and_ambiguous_request_heads_are_refused() {
+        let host = |name: &str| Ok(RequestHead::Host(name.to_string()));
+        let cases: [(&[u8], Result<RequestHead, Incomplete>); 10] = [
             (
                 b"GET / HTTP/1.1\r\nhOsT: API.Example-Model.com:8081\r\nAccept: */*\r\n\r\n",
-                Ok(Some("api.example-model.com")),
+                host("api.example-model.com"),
             ),
             (
                 b"POST /v1 HTTP/1.1\r\nUser-Agent: x\r\nHost: pypi.org.\r\n\r\nbody",
-                Ok(Some("pypi.org")),
+                host("pypi.org"),
             ),
-            (b"GET / HTTP/1.0\r\nAccept: */*\r\n\r\n", Ok(None)),
-            (b"SSH-2.0-OpenSSH_9.8\r\n", Ok(None)),
+            (
+                b"OPTIONS * HTTP/1.1\r\nHost: pypi.org\r\n\r\n",
+                host("pypi.org"),
+            ),
+            (
+                b"GET / HTTP/1.0\r\nAccept: */*\r\n\r\n",
+                Ok(RequestHead::WithoutHost),
+            ),
+            (
+                b"GET / HTTP/1.1\r\nHost: pypi.org\r\nHost: other.example\r\n\r\n",
+                Ok(RequestHead::Refused),
+            ),
+            (
+                b"GET http://other.example/ HTTP/1.1\r\nHost: pypi.org\r\n\r\n",
+                Ok(RequestHead::Refused),
+            ),
+            (
+                b"CONNECT other.example:443 HTTP/1.1\r\nHost: pypi.org\r\n\r\n",
+                Ok(RequestHead::Refused),
+            ),
+            (b"SSH-2.0-OpenSSH_9.8\r\n", Ok(RequestHead::NotHttp)),
             (b"GET / HTTP/1.1\r\nHost: pypi.org\r\n", Err(Incomplete)),
             (b"GE", Err(Incomplete)),
         ];
 
         for (bytes, expected) in cases {
             assert_eq!(
-                host(bytes).as_ref().map(Option::as_deref).map_err(|e| *e),
+                request_head(bytes),
                 expected,
                 "{}",
                 String::from_utf8_lossy(bytes)

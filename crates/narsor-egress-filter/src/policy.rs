@@ -32,6 +32,16 @@ pub enum Attempt {
         port: u16,
         original: Option<SocketAddrV4>,
     },
+    /// A TLS connection or HTTP request whose server name the filter cannot
+    /// read: a ClientHello without a server name, or one that is malformed
+    /// or does not end within the read limits, or an HTTP request head that
+    /// does not end or that the filter refuses. `kind` is the check
+    /// ([`EgressCheckKind::Tls`] or [`EgressCheckKind::Http`]). Only a CIDR
+    /// entry allows it.
+    Unnamed {
+        kind: EgressCheckKind,
+        original: SocketAddrV4,
+    },
     /// Any other TCP connection, to the destination that the task sent.
     Tcp { original: SocketAddrV4 },
 }
@@ -117,6 +127,13 @@ pub fn decide(
                 block(EgressCheckKind::Tls)
             } else {
                 block(EgressCheckKind::Http)
+            }
+        }
+        Attempt::Unnamed { kind, original } => {
+            if allows_by_cidr(allowlist, original) {
+                allow(Target::Address(*original))
+            } else {
+                block(*kind)
             }
         }
         Attempt::Tcp { original } => {
@@ -272,6 +289,16 @@ mod tests {
         );
         assert_eq!(judge("10.1.1.1:2222", start), blocked(EgressCheckKind::Tcp));
         assert_eq!(judge("10.9.9.9:22", start), blocked(EgressCheckKind::Tcp));
+        // A ClientHello or request head without a readable name does not
+        // get the plain TCP pass of a listed host's IP.
+        let unnamed = Attempt::Unnamed {
+            kind: EgressCheckKind::Tls,
+            original: address("10.1.1.1:22"),
+        };
+        assert_eq!(
+            decide(&unnamed, &allowlist, &resolved, start),
+            blocked(EgressCheckKind::Tls)
+        );
         // The answer lives 300 s at least, though its TTL was 30 s.
         assert_eq!(
             judge("10.1.1.1:22", start + Duration::from_secs(299)),
@@ -298,6 +325,10 @@ mod tests {
                 host: "unlisted.example.com".to_string(),
                 port: 5432,
                 original: Some(original),
+            },
+            Attempt::Unnamed {
+                kind: EgressCheckKind::Tls,
+                original,
             },
         ];
 
