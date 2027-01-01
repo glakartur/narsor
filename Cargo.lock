@@ -2161,6 +2161,7 @@ name = "narsor-model"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "idna",
  "narsor-protocol",
  "narsor-shared",
  "serde",
