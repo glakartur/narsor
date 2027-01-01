@@ -1,0 +1,1487 @@
+# Task Pods as the controller makes them
+# (crates/narsor-controller/src/kubernetes/manifest.rs), less the fields
+# that no rule reads, and changed copies that a rule must refuse. The
+# Kyverno CLI applies a Policy without a namespace (the site profile's
+# manifests have none) to the namespace default only.
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: workload-with-filter
+  namespace: default
+  labels:
+    app.kubernetes.io/managed-by: narsor
+    narsor.dev/task: eea8835c1652c7ce
+    narsor.dev/component: workload
+    narsor.dev/launch-generation: "3"
+    narsor.dev/lease-epoch: "7"
+spec:
+  restartPolicy: Never
+  serviceAccountName: narsor-task
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  hostNetwork: false
+  hostPID: false
+  hostIPC: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+    fsGroupChangePolicy: OnRootMismatch
+    seccompProfile:
+      type: RuntimeDefault
+  initContainers:
+    - name: egress-init
+      image: "registry.example/narsor/narsor-egress-init@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+      command:
+        - /opt/narsor/bin/narsor-egress-filter
+        - init
+      securityContext:
+        privileged: false
+        allowPrivilegeEscalation: false
+        runAsNonRoot: false
+        runAsUser: 0
+        capabilities:
+          drop:
+            - ALL
+          add:
+            - NET_ADMIN
+        seccompProfile:
+          type: RuntimeDefault
+    - name: egress-filter
+      image: "registry.example/narsor/narsor-egress-filter@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+      command:
+        - /opt/narsor/bin/narsor-egress-filter
+        - run
+      restartPolicy: Always
+      env:
+        - name: NARSOR_TASK_ID
+          value: Task_1
+        - name: NARSOR_CONTROL_PLANE_URL
+          value: "https://narsor.example"
+        - name: NARSOR_EGRESS_ALLOWLIST_FILE
+          value: /etc/narsor/egress/allowlist.json
+        - name: NARSOR_EGRESS_REPORTER_CREDENTIAL_FILE
+          value: /var/run/narsor/egress-reporter/credential
+      volumeMounts:
+        - name: egress-allowlist
+          mountPath: /etc/narsor/egress
+          readOnly: true
+        - name: egress-reporter
+          mountPath: /var/run/narsor/egress-reporter
+          readOnly: true
+      securityContext:
+        privileged: false
+        allowPrivilegeEscalation: false
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop:
+            - ALL
+        seccompProfile:
+          type: RuntimeDefault
+    - name: runtime-bundle
+      image: "registry.test/narsor/runtime@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      command:
+        - cp
+        - "-a"
+        - /narsor/.
+        - /opt/narsor/
+      volumeMounts:
+        - name: narsor-runtime
+          mountPath: /opt/narsor
+      securityContext:
+        privileged: false
+        allowPrivilegeEscalation: false
+        runAsNonRoot: true
+        capabilities:
+          drop:
+            - ALL
+        seccompProfile:
+          type: RuntimeDefault
+  containers:
+    - name: runner
+      image: "registry.test/acme/dev@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      command:
+        - /opt/narsor/bin/narsor-runner
+      env:
+        - name: PATH
+          value: "/opt/narsor/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+        - name: NARSOR_RUNNER__AGENT_ARGS
+          valueFrom:
+            configMapKeyRef:
+              name: narsor-controller-config
+              key: NARSOR_RUNNER__AGENT_ARGS
+              optional: true
+      volumeMounts:
+        - name: task-storage
+          mountPath: /task
+        - name: narsor-runtime
+          mountPath: /opt/narsor
+          readOnly: true
+        - name: narsor-launch
+          mountPath: /var/run/narsor/launch
+          readOnly: true
+      securityContext:
+        privileged: false
+        allowPrivilegeEscalation: false
+        runAsNonRoot: true
+        capabilities:
+          drop:
+            - ALL
+        seccompProfile:
+          type: RuntimeDefault
+  volumes:
+    - name: task-storage
+      persistentVolumeClaim:
+        claimName: narsor-task-1-eea8835c1652c7ce-storage
+    - name: narsor-runtime
+      emptyDir: {}
+    - name: narsor-launch
+      secret:
+        secretName: narsor-task-1-eea8835c1652c7ce-launch-2d139d9212ab
+        defaultMode: 288
+        items:
+          - key: credential
+            path: credential
+    - name: egress-allowlist
+      projected:
+        sources:
+          - configMap:
+              name: narsor-task-egress-allowlist
+              items:
+                - key: allowlist.json
+                  path: allowlist.json
+    - name: egress-reporter
+      secret:
+        secretName: narsor-task-1-eea8835c1652c7ce-launch-2d139d9212ab
+        defaultMode: 288
+        items:
+          - key: egress-reporter-credential
+            path: credential
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: reader-with-filter-reader
+  namespace: default
+  labels:
+    app.kubernetes.io/managed-by: narsor
+    narsor.dev/task: eea8835c1652c7ce
+    narsor.dev/component: reader
+    narsor.dev/launch-generation: "3"
+    narsor.dev/lease-epoch: "7"
+spec:
+  restartPolicy: Never
+  serviceAccountName: narsor-task
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  hostNetwork: false
+  hostPID: false
+  hostIPC: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+    fsGroupChangePolicy: OnRootMismatch
+    seccompProfile:
+      type: RuntimeDefault
+  initContainers:
+    - name: egress-init
+      image: "registry.example/narsor/narsor-egress-init@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+      command:
+        - /opt/narsor/bin/narsor-egress-filter
+        - init
+      securityContext:
+        privileged: false
+        allowPrivilegeEscalation: false
+        runAsNonRoot: false
+        runAsUser: 0
+        capabilities:
+          drop:
+            - ALL
+          add:
+            - NET_ADMIN
+        seccompProfile:
+          type: RuntimeDefault
+    - name: egress-filter
+      image: "registry.example/narsor/narsor-egress-filter@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+      command:
+        - /opt/narsor/bin/narsor-egress-filter
+        - run
+      restartPolicy: Always
+      env:
+        - name: NARSOR_TASK_ID
+          value: Task_1
+        - name: NARSOR_CONTROL_PLANE_URL
+          value: "https://narsor.example"
+        - name: NARSOR_EGRESS_ALLOWLIST_FILE
+          value: /etc/narsor/egress/allowlist.json
+        - name: NARSOR_EGRESS_REPORTER_CREDENTIAL_FILE
+          value: /var/run/narsor/egress-reporter/credential
+      volumeMounts:
+        - name: egress-allowlist
+          mountPath: /etc/narsor/egress
+          readOnly: true
+        - name: egress-reporter
+          mountPath: /var/run/narsor/egress-reporter
+          readOnly: true
+      securityContext:
+        privileged: false
+        allowPrivilegeEscalation: false
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop:
+            - ALL
+        seccompProfile:
+          type: RuntimeDefault
+    - name: runtime-bundle
+      image: "registry.test/narsor/runtime@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      command:
+        - cp
+        - "-a"
+        - /narsor/.
+        - /opt/narsor/
+      volumeMounts:
+        - name: narsor-runtime
+          mountPath: /opt/narsor
+      securityContext:
+        privileged: false
+        allowPrivilegeEscalation: false
+        runAsNonRoot: true
+        capabilities:
+          drop:
+            - ALL
+        seccompProfile:
+          type: RuntimeDefault
+  containers:
+    - name: runner
+      image: "registry.test/acme/dev@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      command:
+        - /opt/narsor/bin/narsor-runner
+      env:
+        - name: PATH
+          value: "/opt/narsor/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+      volumeMounts:
+        - name: task-storage
+          mountPath: /task
+          readOnly: true
+        - name: narsor-runtime
+          mountPath: /opt/narsor
+          readOnly: true
+        - name: narsor-launch
+          mountPath: /var/run/narsor/launch
+          readOnly: true
+      securityContext:
+        privileged: false
+        allowPrivilegeEscalation: false
+        runAsNonRoot: true
+        capabilities:
+          drop:
+            - ALL
+        seccompProfile:
+          type: RuntimeDefault
+  volumes:
+    - name: task-storage
+      persistentVolumeClaim:
+        claimName: narsor-task-1-eea8835c1652c7ce-storage
+        readOnly: true
+    - name: narsor-runtime
+      emptyDir: {}
+    - name: narsor-launch
+      secret:
+        secretName: narsor-task-1-eea8835c1652c7ce-reader-launch-2d139d9212ab
+        defaultMode: 288
+        items:
+          - key: credential
+            path: credential
+    - name: egress-allowlist
+      projected:
+        sources:
+          - configMap:
+              name: narsor-task-egress-allowlist
+              items:
+                - key: allowlist.json
+                  path: allowlist.json
+    - name: egress-reporter
+      secret:
+        secretName: narsor-task-1-eea8835c1652c7ce-reader-launch-2d139d9212ab
+        defaultMode: 288
+        items:
+          - key: egress-reporter-credential
+            path: credential
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: workload-without-filter
+  namespace: default
+  labels:
+    app.kubernetes.io/managed-by: narsor
+    narsor.dev/task: eea8835c1652c7ce
+    narsor.dev/component: workload
+    narsor.dev/launch-generation: "3"
+    narsor.dev/lease-epoch: "7"
+spec:
+  restartPolicy: Never
+  serviceAccountName: narsor-task
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  hostNetwork: false
+  hostPID: false
+  hostIPC: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+    fsGroupChangePolicy: OnRootMismatch
+    seccompProfile:
+      type: RuntimeDefault
+  initContainers:
+    - name: runtime-bundle
+      image: "registry.test/narsor/runtime@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      command:
+        - cp
+        - "-a"
+        - /narsor/.
+        - /opt/narsor/
+      volumeMounts:
+        - name: narsor-runtime
+          mountPath: /opt/narsor
+      securityContext:
+        privileged: false
+        allowPrivilegeEscalation: false
+        runAsNonRoot: true
+        capabilities:
+          drop:
+            - ALL
+        seccompProfile:
+          type: RuntimeDefault
+  containers:
+    - name: runner
+      image: "registry.test/acme/dev@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      command:
+        - /opt/narsor/bin/narsor-runner
+      env:
+        - name: PATH
+          value: "/opt/narsor/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+        - name: NARSOR_RUNNER__AGENT_ARGS
+          valueFrom:
+            configMapKeyRef:
+              name: narsor-controller-config
+              key: NARSOR_RUNNER__AGENT_ARGS
+              optional: true
+      volumeMounts:
+        - name: task-storage
+          mountPath: /task
+        - name: narsor-runtime
+          mountPath: /opt/narsor
+          readOnly: true
+        - name: narsor-launch
+          mountPath: /var/run/narsor/launch
+          readOnly: true
+      securityContext:
+        privileged: false
+        allowPrivilegeEscalation: false
+        runAsNonRoot: true
+        capabilities:
+          drop:
+            - ALL
+        seccompProfile:
+          type: RuntimeDefault
+  volumes:
+    - name: task-storage
+      persistentVolumeClaim:
+        claimName: narsor-task-1-eea8835c1652c7ce-storage
+    - name: narsor-runtime
+      emptyDir: {}
+    - name: narsor-launch
+      secret:
+        secretName: narsor-task-1-eea8835c1652c7ce-launch-4ac4e47ce495
+        defaultMode: 288
+        items:
+          - key: credential
+            path: credential
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: reader-without-filter-reader
+  namespace: default
+  labels:
+    app.kubernetes.io/managed-by: narsor
+    narsor.dev/task: eea8835c1652c7ce
+    narsor.dev/component: reader
+    narsor.dev/launch-generation: "3"
+    narsor.dev/lease-epoch: "7"
+spec:
+  restartPolicy: Never
+  serviceAccountName: narsor-task
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  hostNetwork: false
+  hostPID: false
+  hostIPC: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+    fsGroupChangePolicy: OnRootMismatch
+    seccompProfile:
+      type: RuntimeDefault
+  initContainers:
+    - name: runtime-bundle
+      image: "registry.test/narsor/runtime@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      command:
+        - cp
+        - "-a"
+        - /narsor/.
+        - /opt/narsor/
+      volumeMounts:
+        - name: narsor-runtime
+          mountPath: /opt/narsor
+      securityContext:
+        privileged: false
+        allowPrivilegeEscalation: false
+        runAsNonRoot: true
+        capabilities:
+          drop:
+            - ALL
+        seccompProfile:
+          type: RuntimeDefault
+  containers:
+    - name: runner
+      image: "registry.test/acme/dev@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      command:
+        - /opt/narsor/bin/narsor-runner
+      env:
+        - name: PATH
+          value: "/opt/narsor/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+      volumeMounts:
+        - name: task-storage
+          mountPath: /task
+          readOnly: true
+        - name: narsor-runtime
+          mountPath: /opt/narsor
+          readOnly: true
+        - name: narsor-launch
+          mountPath: /var/run/narsor/launch
+          readOnly: true
+      securityContext:
+        privileged: false
+        allowPrivilegeEscalation: false
+        runAsNonRoot: true
+        capabilities:
+          drop:
+            - ALL
+        seccompProfile:
+          type: RuntimeDefault
+  volumes:
+    - name: task-storage
+      persistentVolumeClaim:
+        claimName: narsor-task-1-eea8835c1652c7ce-storage
+        readOnly: true
+    - name: narsor-runtime
+      emptyDir: {}
+    - name: narsor-launch
+      secret:
+        secretName: narsor-task-1-eea8835c1652c7ce-reader-launch-4ac4e47ce495
+        defaultMode: 288
+        items:
+          - key: credential
+            path: credential
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: workload-with-filter-required
+  namespace: default
+  labels:
+    app.kubernetes.io/managed-by: narsor
+    narsor.dev/task: eea8835c1652c7ce
+    narsor.dev/component: workload
+    narsor.dev/launch-generation: "3"
+    narsor.dev/lease-epoch: "7"
+spec:
+  restartPolicy: Never
+  serviceAccountName: narsor-task
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  hostNetwork: false
+  hostPID: false
+  hostIPC: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+    fsGroupChangePolicy: OnRootMismatch
+    seccompProfile:
+      type: RuntimeDefault
+  initContainers:
+    - name: egress-init
+      image: "registry.example/narsor/narsor-egress-init@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+      command:
+        - /opt/narsor/bin/narsor-egress-filter
+        - init
+      securityContext:
+        privileged: false
+        allowPrivilegeEscalation: false
+        runAsNonRoot: false
+        runAsUser: 0
+        capabilities:
+          drop:
+            - ALL
+          add:
+            - NET_ADMIN
+        seccompProfile:
+          type: RuntimeDefault
+    - name: egress-filter
+      image: "registry.example/narsor/narsor-egress-filter@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+      command:
+        - /opt/narsor/bin/narsor-egress-filter
+        - run
+      restartPolicy: Always
+      env:
+        - name: NARSOR_TASK_ID
+          value: Task_1
+        - name: NARSOR_CONTROL_PLANE_URL
+          value: "https://narsor.example"
+        - name: NARSOR_EGRESS_ALLOWLIST_FILE
+          value: /etc/narsor/egress/allowlist.json
+        - name: NARSOR_EGRESS_REPORTER_CREDENTIAL_FILE
+          value: /var/run/narsor/egress-reporter/credential
+      volumeMounts:
+        - name: egress-allowlist
+          mountPath: /etc/narsor/egress
+          readOnly: true
+        - name: egress-reporter
+          mountPath: /var/run/narsor/egress-reporter
+          readOnly: true
+      securityContext:
+        privileged: false
+        allowPrivilegeEscalation: false
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop:
+            - ALL
+        seccompProfile:
+          type: RuntimeDefault
+    - name: runtime-bundle
+      image: "registry.test/narsor/runtime@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      command:
+        - cp
+        - "-a"
+        - /narsor/.
+        - /opt/narsor/
+      volumeMounts:
+        - name: narsor-runtime
+          mountPath: /opt/narsor
+      securityContext:
+        privileged: false
+        allowPrivilegeEscalation: false
+        runAsNonRoot: true
+        capabilities:
+          drop:
+            - ALL
+        seccompProfile:
+          type: RuntimeDefault
+  containers:
+    - name: runner
+      image: "registry.test/acme/dev@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      command:
+        - /opt/narsor/bin/narsor-runner
+      env:
+        - name: PATH
+          value: "/opt/narsor/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+        - name: NARSOR_RUNNER__AGENT_ARGS
+          valueFrom:
+            configMapKeyRef:
+              name: narsor-controller-config
+              key: NARSOR_RUNNER__AGENT_ARGS
+              optional: true
+      volumeMounts:
+        - name: task-storage
+          mountPath: /task
+        - name: narsor-runtime
+          mountPath: /opt/narsor
+          readOnly: true
+        - name: narsor-launch
+          mountPath: /var/run/narsor/launch
+          readOnly: true
+      securityContext:
+        privileged: false
+        allowPrivilegeEscalation: false
+        runAsNonRoot: true
+        capabilities:
+          drop:
+            - ALL
+        seccompProfile:
+          type: RuntimeDefault
+  volumes:
+    - name: task-storage
+      persistentVolumeClaim:
+        claimName: narsor-task-1-eea8835c1652c7ce-storage
+    - name: narsor-runtime
+      emptyDir: {}
+    - name: narsor-launch
+      secret:
+        secretName: narsor-task-1-eea8835c1652c7ce-launch-2d139d9212ab
+        defaultMode: 288
+        items:
+          - key: credential
+            path: credential
+    - name: egress-allowlist
+      projected:
+        sources:
+          - configMap:
+              name: narsor-task-egress-allowlist
+              items:
+                - key: allowlist.json
+                  path: allowlist.json
+    - name: egress-reporter
+      secret:
+        secretName: narsor-task-1-eea8835c1652c7ce-launch-2d139d9212ab
+        defaultMode: 288
+        items:
+          - key: egress-reporter-credential
+            path: credential
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: workload-with-filter-unread-config
+  namespace: default
+  labels:
+    app.kubernetes.io/managed-by: narsor
+    narsor.dev/task: eea8835c1652c7ce
+    narsor.dev/component: workload
+    narsor.dev/launch-generation: "3"
+    narsor.dev/lease-epoch: "7"
+spec:
+  restartPolicy: Never
+  serviceAccountName: narsor-task
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  hostNetwork: false
+  hostPID: false
+  hostIPC: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+    fsGroupChangePolicy: OnRootMismatch
+    seccompProfile:
+      type: RuntimeDefault
+  initContainers:
+    - name: egress-init
+      image: "registry.example/narsor/narsor-egress-init@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+      command:
+        - /opt/narsor/bin/narsor-egress-filter
+        - init
+      securityContext:
+        privileged: false
+        allowPrivilegeEscalation: false
+        runAsNonRoot: false
+        runAsUser: 0
+        capabilities:
+          drop:
+            - ALL
+          add:
+            - NET_ADMIN
+        seccompProfile:
+          type: RuntimeDefault
+    - name: egress-filter
+      image: "registry.example/narsor/narsor-egress-filter@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+      command:
+        - /opt/narsor/bin/narsor-egress-filter
+        - run
+      restartPolicy: Always
+      env:
+        - name: NARSOR_TASK_ID
+          value: Task_1
+        - name: NARSOR_CONTROL_PLANE_URL
+          value: "https://narsor.example"
+        - name: NARSOR_EGRESS_ALLOWLIST_FILE
+          value: /etc/narsor/egress/allowlist.json
+        - name: NARSOR_EGRESS_REPORTER_CREDENTIAL_FILE
+          value: /var/run/narsor/egress-reporter/credential
+      volumeMounts:
+        - name: egress-allowlist
+          mountPath: /etc/narsor/egress
+          readOnly: true
+        - name: egress-reporter
+          mountPath: /var/run/narsor/egress-reporter
+          readOnly: true
+      securityContext:
+        privileged: false
+        allowPrivilegeEscalation: false
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop:
+            - ALL
+        seccompProfile:
+          type: RuntimeDefault
+    - name: runtime-bundle
+      image: "registry.test/narsor/runtime@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      command:
+        - cp
+        - "-a"
+        - /narsor/.
+        - /opt/narsor/
+      volumeMounts:
+        - name: narsor-runtime
+          mountPath: /opt/narsor
+      securityContext:
+        privileged: false
+        allowPrivilegeEscalation: false
+        runAsNonRoot: true
+        capabilities:
+          drop:
+            - ALL
+        seccompProfile:
+          type: RuntimeDefault
+  containers:
+    - name: runner
+      image: "registry.test/acme/dev@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      command:
+        - /opt/narsor/bin/narsor-runner
+      env:
+        - name: PATH
+          value: "/opt/narsor/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+        - name: NARSOR_RUNNER__AGENT_ARGS
+          valueFrom:
+            configMapKeyRef:
+              name: narsor-controller-config
+              key: NARSOR_RUNNER__AGENT_ARGS
+              optional: true
+      volumeMounts:
+        - name: task-storage
+          mountPath: /task
+        - name: narsor-runtime
+          mountPath: /opt/narsor
+          readOnly: true
+        - name: narsor-launch
+          mountPath: /var/run/narsor/launch
+          readOnly: true
+      securityContext:
+        privileged: false
+        allowPrivilegeEscalation: false
+        runAsNonRoot: true
+        capabilities:
+          drop:
+            - ALL
+        seccompProfile:
+          type: RuntimeDefault
+  volumes:
+    - name: task-storage
+      persistentVolumeClaim:
+        claimName: narsor-task-1-eea8835c1652c7ce-storage
+    - name: narsor-runtime
+      emptyDir: {}
+    - name: narsor-launch
+      secret:
+        secretName: narsor-task-1-eea8835c1652c7ce-launch-2d139d9212ab
+        defaultMode: 288
+        items:
+          - key: credential
+            path: credential
+    - name: egress-allowlist
+      projected:
+        sources:
+          - configMap:
+              name: narsor-task-egress-allowlist
+              items:
+                - key: allowlist.json
+                  path: allowlist.json
+    - name: egress-reporter
+      secret:
+        secretName: narsor-task-1-eea8835c1652c7ce-launch-2d139d9212ab
+        defaultMode: 288
+        items:
+          - key: egress-reporter-credential
+            path: credential
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: workload-without-filter-unread-config
+  namespace: default
+  labels:
+    app.kubernetes.io/managed-by: narsor
+    narsor.dev/task: eea8835c1652c7ce
+    narsor.dev/component: workload
+    narsor.dev/launch-generation: "3"
+    narsor.dev/lease-epoch: "7"
+spec:
+  restartPolicy: Never
+  serviceAccountName: narsor-task
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  hostNetwork: false
+  hostPID: false
+  hostIPC: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+    fsGroupChangePolicy: OnRootMismatch
+    seccompProfile:
+      type: RuntimeDefault
+  initContainers:
+    - name: runtime-bundle
+      image: "registry.test/narsor/runtime@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      command:
+        - cp
+        - "-a"
+        - /narsor/.
+        - /opt/narsor/
+      volumeMounts:
+        - name: narsor-runtime
+          mountPath: /opt/narsor
+      securityContext:
+        privileged: false
+        allowPrivilegeEscalation: false
+        runAsNonRoot: true
+        capabilities:
+          drop:
+            - ALL
+        seccompProfile:
+          type: RuntimeDefault
+  containers:
+    - name: runner
+      image: "registry.test/acme/dev@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      command:
+        - /opt/narsor/bin/narsor-runner
+      env:
+        - name: PATH
+          value: "/opt/narsor/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+        - name: NARSOR_RUNNER__AGENT_ARGS
+          valueFrom:
+            configMapKeyRef:
+              name: narsor-controller-config
+              key: NARSOR_RUNNER__AGENT_ARGS
+              optional: true
+      volumeMounts:
+        - name: task-storage
+          mountPath: /task
+        - name: narsor-runtime
+          mountPath: /opt/narsor
+          readOnly: true
+        - name: narsor-launch
+          mountPath: /var/run/narsor/launch
+          readOnly: true
+      securityContext:
+        privileged: false
+        allowPrivilegeEscalation: false
+        runAsNonRoot: true
+        capabilities:
+          drop:
+            - ALL
+        seccompProfile:
+          type: RuntimeDefault
+  volumes:
+    - name: task-storage
+      persistentVolumeClaim:
+        claimName: narsor-task-1-eea8835c1652c7ce-storage
+    - name: narsor-runtime
+      emptyDir: {}
+    - name: narsor-launch
+      secret:
+        secretName: narsor-task-1-eea8835c1652c7ce-launch-4ac4e47ce495
+        defaultMode: 288
+        items:
+          - key: credential
+            path: credential
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: workload-without-filter-required
+  namespace: default
+  labels:
+    app.kubernetes.io/managed-by: narsor
+    narsor.dev/task: eea8835c1652c7ce
+    narsor.dev/component: workload
+    narsor.dev/launch-generation: "3"
+    narsor.dev/lease-epoch: "7"
+spec:
+  restartPolicy: Never
+  serviceAccountName: narsor-task
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  hostNetwork: false
+  hostPID: false
+  hostIPC: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+    fsGroupChangePolicy: OnRootMismatch
+    seccompProfile:
+      type: RuntimeDefault
+  initContainers:
+    - name: runtime-bundle
+      image: "registry.test/narsor/runtime@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      command:
+        - cp
+        - "-a"
+        - /narsor/.
+        - /opt/narsor/
+      volumeMounts:
+        - name: narsor-runtime
+          mountPath: /opt/narsor
+      securityContext:
+        privileged: false
+        allowPrivilegeEscalation: false
+        runAsNonRoot: true
+        capabilities:
+          drop:
+            - ALL
+        seccompProfile:
+          type: RuntimeDefault
+  containers:
+    - name: runner
+      image: "registry.test/acme/dev@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      command:
+        - /opt/narsor/bin/narsor-runner
+      env:
+        - name: PATH
+          value: "/opt/narsor/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+        - name: NARSOR_RUNNER__AGENT_ARGS
+          valueFrom:
+            configMapKeyRef:
+              name: narsor-controller-config
+              key: NARSOR_RUNNER__AGENT_ARGS
+              optional: true
+      volumeMounts:
+        - name: task-storage
+          mountPath: /task
+        - name: narsor-runtime
+          mountPath: /opt/narsor
+          readOnly: true
+        - name: narsor-launch
+          mountPath: /var/run/narsor/launch
+          readOnly: true
+      securityContext:
+        privileged: false
+        allowPrivilegeEscalation: false
+        runAsNonRoot: true
+        capabilities:
+          drop:
+            - ALL
+        seccompProfile:
+          type: RuntimeDefault
+  volumes:
+    - name: task-storage
+      persistentVolumeClaim:
+        claimName: narsor-task-1-eea8835c1652c7ce-storage
+    - name: narsor-runtime
+      emptyDir: {}
+    - name: narsor-launch
+      secret:
+        secretName: narsor-task-1-eea8835c1652c7ce-launch-4ac4e47ce495
+        defaultMode: 288
+        items:
+          - key: credential
+            path: credential
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: runner-adds-net-admin
+  namespace: default
+  labels:
+    app.kubernetes.io/managed-by: narsor
+    narsor.dev/task: eea8835c1652c7ce
+    narsor.dev/component: workload
+    narsor.dev/launch-generation: "3"
+    narsor.dev/lease-epoch: "7"
+spec:
+  restartPolicy: Never
+  serviceAccountName: narsor-task
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  hostNetwork: false
+  hostPID: false
+  hostIPC: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+    fsGroupChangePolicy: OnRootMismatch
+    seccompProfile:
+      type: RuntimeDefault
+  initContainers:
+    - name: egress-init
+      image: "registry.example/narsor/narsor-egress-init@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+      command:
+        - /opt/narsor/bin/narsor-egress-filter
+        - init
+      securityContext:
+        privileged: false
+        allowPrivilegeEscalation: false
+        runAsNonRoot: false
+        runAsUser: 0
+        capabilities:
+          drop:
+            - ALL
+          add:
+            - NET_ADMIN
+        seccompProfile:
+          type: RuntimeDefault
+    - name: egress-filter
+      image: "registry.example/narsor/narsor-egress-filter@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+      command:
+        - /opt/narsor/bin/narsor-egress-filter
+        - run
+      restartPolicy: Always
+      env:
+        - name: NARSOR_TASK_ID
+          value: Task_1
+        - name: NARSOR_CONTROL_PLANE_URL
+          value: "https://narsor.example"
+        - name: NARSOR_EGRESS_ALLOWLIST_FILE
+          value: /etc/narsor/egress/allowlist.json
+        - name: NARSOR_EGRESS_REPORTER_CREDENTIAL_FILE
+          value: /var/run/narsor/egress-reporter/credential
+      volumeMounts:
+        - name: egress-allowlist
+          mountPath: /etc/narsor/egress
+          readOnly: true
+        - name: egress-reporter
+          mountPath: /var/run/narsor/egress-reporter
+          readOnly: true
+      securityContext:
+        privileged: false
+        allowPrivilegeEscalation: false
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop:
+            - ALL
+        seccompProfile:
+          type: RuntimeDefault
+    - name: runtime-bundle
+      image: "registry.test/narsor/runtime@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      command:
+        - cp
+        - "-a"
+        - /narsor/.
+        - /opt/narsor/
+      volumeMounts:
+        - name: narsor-runtime
+          mountPath: /opt/narsor
+      securityContext:
+        privileged: false
+        allowPrivilegeEscalation: false
+        runAsNonRoot: true
+        capabilities:
+          drop:
+            - ALL
+        seccompProfile:
+          type: RuntimeDefault
+  containers:
+    - name: runner
+      image: "registry.test/acme/dev@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      command:
+        - /opt/narsor/bin/narsor-runner
+      env:
+        - name: PATH
+          value: "/opt/narsor/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+        - name: NARSOR_RUNNER__AGENT_ARGS
+          valueFrom:
+            configMapKeyRef:
+              name: narsor-controller-config
+              key: NARSOR_RUNNER__AGENT_ARGS
+              optional: true
+      volumeMounts:
+        - name: task-storage
+          mountPath: /task
+        - name: narsor-runtime
+          mountPath: /opt/narsor
+          readOnly: true
+        - name: narsor-launch
+          mountPath: /var/run/narsor/launch
+          readOnly: true
+      securityContext:
+        privileged: false
+        allowPrivilegeEscalation: false
+        runAsNonRoot: true
+        capabilities:
+          drop:
+            - ALL
+          add:
+            - NET_ADMIN
+        seccompProfile:
+          type: RuntimeDefault
+  volumes:
+    - name: task-storage
+      persistentVolumeClaim:
+        claimName: narsor-task-1-eea8835c1652c7ce-storage
+    - name: narsor-runtime
+      emptyDir: {}
+    - name: narsor-launch
+      secret:
+        secretName: narsor-task-1-eea8835c1652c7ce-launch-2d139d9212ab
+        defaultMode: 288
+        items:
+          - key: credential
+            path: credential
+    - name: egress-allowlist
+      projected:
+        sources:
+          - configMap:
+              name: narsor-task-egress-allowlist
+              items:
+                - key: allowlist.json
+                  path: allowlist.json
+    - name: egress-reporter
+      secret:
+        secretName: narsor-task-1-eea8835c1652c7ce-launch-2d139d9212ab
+        defaultMode: 288
+        items:
+          - key: egress-reporter-credential
+            path: credential
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: egress-init-of-another-image
+  namespace: default
+  labels:
+    app.kubernetes.io/managed-by: narsor
+    narsor.dev/task: eea8835c1652c7ce
+    narsor.dev/component: workload
+    narsor.dev/launch-generation: "3"
+    narsor.dev/lease-epoch: "7"
+spec:
+  restartPolicy: Never
+  serviceAccountName: narsor-task
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  hostNetwork: false
+  hostPID: false
+  hostIPC: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+    fsGroupChangePolicy: OnRootMismatch
+    seccompProfile:
+      type: RuntimeDefault
+  initContainers:
+    - name: egress-init
+      image: "registry.example/other/netadmin@sha256:3333333333333333333333333333333333333333333333333333333333333333"
+      command:
+        - /opt/narsor/bin/narsor-egress-filter
+        - init
+      securityContext:
+        privileged: false
+        allowPrivilegeEscalation: false
+        runAsNonRoot: false
+        runAsUser: 0
+        capabilities:
+          drop:
+            - ALL
+          add:
+            - NET_ADMIN
+        seccompProfile:
+          type: RuntimeDefault
+    - name: egress-filter
+      image: "registry.example/narsor/narsor-egress-filter@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+      command:
+        - /opt/narsor/bin/narsor-egress-filter
+        - run
+      restartPolicy: Always
+      env:
+        - name: NARSOR_TASK_ID
+          value: Task_1
+        - name: NARSOR_CONTROL_PLANE_URL
+          value: "https://narsor.example"
+        - name: NARSOR_EGRESS_ALLOWLIST_FILE
+          value: /etc/narsor/egress/allowlist.json
+        - name: NARSOR_EGRESS_REPORTER_CREDENTIAL_FILE
+          value: /var/run/narsor/egress-reporter/credential
+      volumeMounts:
+        - name: egress-allowlist
+          mountPath: /etc/narsor/egress
+          readOnly: true
+        - name: egress-reporter
+          mountPath: /var/run/narsor/egress-reporter
+          readOnly: true
+      securityContext:
+        privileged: false
+        allowPrivilegeEscalation: false
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop:
+            - ALL
+        seccompProfile:
+          type: RuntimeDefault
+    - name: runtime-bundle
+      image: "registry.test/narsor/runtime@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      command:
+        - cp
+        - "-a"
+        - /narsor/.
+        - /opt/narsor/
+      volumeMounts:
+        - name: narsor-runtime
+          mountPath: /opt/narsor
+      securityContext:
+        privileged: false
+        allowPrivilegeEscalation: false
+        runAsNonRoot: true
+        capabilities:
+          drop:
+            - ALL
+        seccompProfile:
+          type: RuntimeDefault
+  containers:
+    - name: runner
+      image: "registry.test/acme/dev@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      command:
+        - /opt/narsor/bin/narsor-runner
+      env:
+        - name: PATH
+          value: "/opt/narsor/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+        - name: NARSOR_RUNNER__AGENT_ARGS
+          valueFrom:
+            configMapKeyRef:
+              name: narsor-controller-config
+              key: NARSOR_RUNNER__AGENT_ARGS
+              optional: true
+      volumeMounts:
+        - name: task-storage
+          mountPath: /task
+        - name: narsor-runtime
+          mountPath: /opt/narsor
+          readOnly: true
+        - name: narsor-launch
+          mountPath: /var/run/narsor/launch
+          readOnly: true
+      securityContext:
+        privileged: false
+        allowPrivilegeEscalation: false
+        runAsNonRoot: true
+        capabilities:
+          drop:
+            - ALL
+        seccompProfile:
+          type: RuntimeDefault
+  volumes:
+    - name: task-storage
+      persistentVolumeClaim:
+        claimName: narsor-task-1-eea8835c1652c7ce-storage
+    - name: narsor-runtime
+      emptyDir: {}
+    - name: narsor-launch
+      secret:
+        secretName: narsor-task-1-eea8835c1652c7ce-launch-2d139d9212ab
+        defaultMode: 288
+        items:
+          - key: credential
+            path: credential
+    - name: egress-allowlist
+      projected:
+        sources:
+          - configMap:
+              name: narsor-task-egress-allowlist
+              items:
+                - key: allowlist.json
+                  path: allowlist.json
+    - name: egress-reporter
+      secret:
+        secretName: narsor-task-1-eea8835c1652c7ce-launch-2d139d9212ab
+        defaultMode: 288
+        items:
+          - key: egress-reporter-credential
+            path: credential
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: runner-mounts-the-allowlist
+  namespace: default
+  labels:
+    app.kubernetes.io/managed-by: narsor
+    narsor.dev/task: eea8835c1652c7ce
+    narsor.dev/component: workload
+    narsor.dev/launch-generation: "3"
+    narsor.dev/lease-epoch: "7"
+spec:
+  restartPolicy: Never
+  serviceAccountName: narsor-task
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  hostNetwork: false
+  hostPID: false
+  hostIPC: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+    fsGroupChangePolicy: OnRootMismatch
+    seccompProfile:
+      type: RuntimeDefault
+  initContainers:
+    - name: egress-init
+      image: "registry.example/narsor/narsor-egress-init@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+      command:
+        - /opt/narsor/bin/narsor-egress-filter
+        - init
+      securityContext:
+        privileged: false
+        allowPrivilegeEscalation: false
+        runAsNonRoot: false
+        runAsUser: 0
+        capabilities:
+          drop:
+            - ALL
+          add:
+            - NET_ADMIN
+        seccompProfile:
+          type: RuntimeDefault
+    - name: egress-filter
+      image: "registry.example/narsor/narsor-egress-filter@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+      command:
+        - /opt/narsor/bin/narsor-egress-filter
+        - run
+      restartPolicy: Always
+      env:
+        - name: NARSOR_TASK_ID
+          value: Task_1
+        - name: NARSOR_CONTROL_PLANE_URL
+          value: "https://narsor.example"
+        - name: NARSOR_EGRESS_ALLOWLIST_FILE
+          value: /etc/narsor/egress/allowlist.json
+        - name: NARSOR_EGRESS_REPORTER_CREDENTIAL_FILE
+          value: /var/run/narsor/egress-reporter/credential
+      volumeMounts:
+        - name: egress-allowlist
+          mountPath: /etc/narsor/egress
+          readOnly: true
+        - name: egress-reporter
+          mountPath: /var/run/narsor/egress-reporter
+          readOnly: true
+      securityContext:
+        privileged: false
+        allowPrivilegeEscalation: false
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop:
+            - ALL
+        seccompProfile:
+          type: RuntimeDefault
+    - name: runtime-bundle
+      image: "registry.test/narsor/runtime@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      command:
+        - cp
+        - "-a"
+        - /narsor/.
+        - /opt/narsor/
+      volumeMounts:
+        - name: narsor-runtime
+          mountPath: /opt/narsor
+      securityContext:
+        privileged: false
+        allowPrivilegeEscalation: false
+        runAsNonRoot: true
+        capabilities:
+          drop:
+            - ALL
+        seccompProfile:
+          type: RuntimeDefault
+  containers:
+    - name: runner
+      image: "registry.test/acme/dev@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      command:
+        - /opt/narsor/bin/narsor-runner
+      env:
+        - name: PATH
+          value: "/opt/narsor/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+        - name: NARSOR_RUNNER__AGENT_ARGS
+          valueFrom:
+            configMapKeyRef:
+              name: narsor-controller-config
+              key: NARSOR_RUNNER__AGENT_ARGS
+              optional: true
+      volumeMounts:
+        - name: task-storage
+          mountPath: /task
+        - name: narsor-runtime
+          mountPath: /opt/narsor
+          readOnly: true
+        - name: narsor-launch
+          mountPath: /var/run/narsor/launch
+          readOnly: true
+        - name: egress-allowlist
+          mountPath: /etc/narsor/egress
+          readOnly: true
+      securityContext:
+        privileged: false
+        allowPrivilegeEscalation: false
+        runAsNonRoot: true
+        capabilities:
+          drop:
+            - ALL
+        seccompProfile:
+          type: RuntimeDefault
+  volumes:
+    - name: task-storage
+      persistentVolumeClaim:
+        claimName: narsor-task-1-eea8835c1652c7ce-storage
+    - name: narsor-runtime
+      emptyDir: {}
+    - name: narsor-launch
+      secret:
+        secretName: narsor-task-1-eea8835c1652c7ce-launch-2d139d9212ab
+        defaultMode: 288
+        items:
+          - key: credential
+            path: credential
+    - name: egress-allowlist
+      projected:
+        sources:
+          - configMap:
+              name: narsor-task-egress-allowlist
+              items:
+                - key: allowlist.json
+                  path: allowlist.json
+    - name: egress-reporter
+      secret:
+        secretName: narsor-task-1-eea8835c1652c7ce-launch-2d139d9212ab
+        defaultMode: 288
+        items:
+          - key: egress-reporter-credential
+            path: credential

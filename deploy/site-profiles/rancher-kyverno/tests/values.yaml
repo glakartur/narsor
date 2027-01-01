@@ -1,0 +1,35 @@
+# The data of the ConfigMap narsor-task-egress as the narsor-instance chart
+# renders it, per Pod: the Kyverno CLI makes no API call. The Pods
+# *-unread-config get no value: the rules then see the default of their API
+# call, as when Kyverno cannot read the ConfigMap.
+apiVersion: cli.kyverno.io/v1alpha1
+kind: Values
+metadata:
+  name: values
+policies:
+  - name: narsor-cluster-contract
+    resources:
+      - name: workload-with-filter
+        values: &not-required
+          taskEgress:
+            required: "false"
+            initImage: registry.example/narsor/narsor-egress-init@sha256:1111111111111111111111111111111111111111111111111111111111111111
+      - name: reader-with-filter-reader
+        values: *not-required
+      - name: workload-without-filter
+        values: *not-required
+      - name: reader-without-filter-reader
+        values: *not-required
+      - name: runner-adds-net-admin
+        values: *not-required
+      - name: egress-init-of-another-image
+        values: *not-required
+      - name: runner-mounts-the-allowlist
+        values: *not-required
+      - name: workload-with-filter-required
+        values: &required
+          taskEgress:
+            required: "true"
+            initImage: registry.example/narsor/narsor-egress-init@sha256:1111111111111111111111111111111111111111111111111111111111111111
+      - name: workload-without-filter-required
+        values: *required

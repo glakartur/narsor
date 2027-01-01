@@ -115,6 +115,16 @@ build_images() {
     RUNTIME_IMAGE="$(build_image runtime narsor-runtime "$context")"
     BASE_IMAGE="$(build_image base narsor-base "$context")"
     printf '  %s\n' "$SERVER_IMAGE" "$CONTROLLER_IMAGE" "$RUNTIME_IMAGE" "$BASE_IMAGE"
+    # The task egress filter is on by default, and the controller starts no
+    # filtered task Pod without its images. A release older than the filter
+    # has no binary for it, and its server never asks for the filter.
+    EGRESS_INIT_IMAGE="" EGRESS_FILTER_IMAGE=""
+    if [[ -x "$BIN_DIR/narsor-egress-filter" ]]; then
+        cp "$BIN_DIR/narsor-egress-filter" "$context/bin/"
+        EGRESS_INIT_IMAGE="$(build_image egress-init narsor-egress-init "$context")"
+        EGRESS_FILTER_IMAGE="$(build_image egress-filter narsor-egress-filter "$context")"
+        printf '  %s\n' "$EGRESS_INIT_IMAGE" "$EGRESS_FILTER_IMAGE"
+    fi
 }
 
 # The OIDC signing key lives on the workstation, so tokens can be minted
@@ -211,6 +221,10 @@ deploy_controller() {
     # image from the catalogue that the owner approves.
     kube set env deployment/narsor-controller NARSOR_CONTROL_PLANE="$CONTROL_PLANE" \
         NARSOR_RUNTIME_BUNDLE="$RUNTIME_IMAGE" >/dev/null
+    if [[ -n "$EGRESS_INIT_IMAGE" ]]; then
+        kube set env deployment/narsor-controller NARSOR_EGRESS_INIT_IMAGE="$EGRESS_INIT_IMAGE" \
+            NARSOR_EGRESS_FILTER_IMAGE="$EGRESS_FILTER_IMAGE" >/dev/null
+    fi
     kube rollout status deployment/narsor-controller --timeout=180s
 
     # A rollout counts a Pod that crashes a moment later, so wait for the

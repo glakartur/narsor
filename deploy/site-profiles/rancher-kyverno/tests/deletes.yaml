@@ -1,0 +1,15 @@
+# Each site object is deleted.
+apiVersion: cli.kyverno.io/v1alpha1
+kind: Values
+metadata:
+  name: deletes
+policies:
+  - name: narsor-cluster-contract
+    resources:
+      - name: narsor-site-task-egress
+        values: &delete
+          request.operation: DELETE
+      - name: narsor-cluster-contract
+        values: *delete
+      - name: narsor-task-egress
+        values: *delete

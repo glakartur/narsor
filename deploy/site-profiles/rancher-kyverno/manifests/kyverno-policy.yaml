@@ -10,6 +10,17 @@
 # hostPath Pod (no-host-path) and a delete of the controller's state PVC
 # (controller-protected) must be denied. It does not try the rules about
 # ConfigMaps.
+#
+# The rules of the task egress filter read the ConfigMap
+# narsor-task-egress, which the narsor-instance chart renders from
+# taskEgress.required and images.egressInit. Kyverno reads it with an API
+# call, so its admission controller needs `get` on ConfigMaps. When the
+# ConfigMap cannot be read, the filter counts as not required and no
+# container may add a capability.
+#
+# The rule site-objects-change-only-by-platform-administrators names the
+# platform administrators: replace each CHANGE-ME with their users and
+# groups. Whoever runs narsor-admin for this namespace must be among them.
 apiVersion: kyverno.io/v1
 kind: Policy
 metadata:
@@ -99,7 +110,8 @@ spec:
                 operator: AnyIn
                 value: *automation-secrets
     # A task Pod or the worker gets no other ConfigMap of the namespace and
-    # no token of a service account.
+    # no token of a service account. The task egress allowlist reaches only
+    # the egress-filter sidecar, never the task.
     - name: pods-mount-only-component-files
       match:
         any:
@@ -114,7 +126,9 @@ spec:
       validate:
         message: >-
           task Pods and the automation worker mount only the ConfigMaps of
-          component files (narsor-component-*) and no service-account token
+          component files (narsor-component-*), the task egress allowlist
+          (narsor-task-egress-allowlist, as a projected volume and only in
+          the init container egress-filter) and no service-account token
         deny:
           conditions:
             any:
@@ -123,10 +137,14 @@ spec:
                 value: &component-files ["narsor-component-*"]
               - key: "{{ request.object.spec.volumes[].projected.sources[].configMap.name || `[]` }}"
                 operator: AnyNotIn
-                value: *component-files
+                value: ["narsor-component-*", narsor-task-egress-allowlist]
               - key: "{{ length(request.object.spec.volumes[].projected.sources[].serviceAccountToken || `[]`) }}"
                 operator: GreaterThan
                 value: 0
+              # The volumes with the allowlist, mounted by any other container.
+              - key: "{{ request.object.spec.[containers, initContainers[?name != 'egress-filter'] || `[]`, ephemeralContainers || `[]`][].volumeMounts[].name || `[]` }}"
+                operator: AnyIn
+                value: "{{ request.object.spec.volumes[?projected.sources[?configMap.name == 'narsor-task-egress-allowlist']].name || `[]` }}"
     # Another type of Secret would give the controller the token of any
     # service account of the namespace.
     - name: controller-creates-only-opaque-secrets
@@ -145,7 +163,8 @@ spec:
         pattern:
           type: Opaque
     # RBAC cannot limit the ConfigMaps that the controller creates to a name
-    # prefix or a label.
+    # prefix or a label. The task egress allowlist is the one ConfigMap it
+    # changes: the egress filters of running Pods read its new content.
     - name: controller-creates-only-component-files
       match:
         any:
@@ -160,14 +179,20 @@ spec:
       validate:
         message: >-
           the controller creates only the immutable ConfigMaps of component
-          files (narsor-component-*)
-        pattern:
-          metadata:
-            name: "narsor-component-*"
-            labels:
-              app.kubernetes.io/managed-by: narsor
-              narsor.dev/component: component-files
-          immutable: true
+          files (narsor-component-*) and the task egress allowlist
+          (narsor-task-egress-allowlist)
+        anyPattern:
+          - metadata:
+              name: "narsor-component-*"
+              labels:
+                app.kubernetes.io/managed-by: narsor
+                narsor.dev/component: component-files
+            immutable: true
+          - metadata:
+              name: narsor-task-egress-allowlist
+              labels:
+                app.kubernetes.io/managed-by: narsor
+                narsor.dev/component: task-egress-allowlist
     - name: task-storage-uses-the-task-class
       match:
         any:
@@ -258,3 +283,123 @@ spec:
               - key: "{{ request.oldObject.metadata.labels.\"narsor.dev/component\" || '' }}"
                 operator: NotEquals
                 value: component-files
+    # Every container of a Pod the controller creates drops all
+    # capabilities. Only the init container egress-init, with the pinned
+    # image of the release, may add one (NET_ADMIN, to set the task's egress
+    # rules) and run as root; every other container runs as non-root.
+    - name: task-pods-add-only-net-admin-in-egress-init
+      match:
+        any:
+          - resources:
+              kinds: [Pod]
+              operations: [CREATE, UPDATE]
+      preconditions:
+        all:
+          - key: "{{ request.userInfo.username }}"
+            operator: Equals
+            value: "system:serviceaccount:{{ request.namespace }}:narsor-controller"
+      context: &task-egress
+        # The data of the ConfigMap narsor-task-egress; empty when it cannot
+        # be read.
+        - name: taskEgress
+          apiCall:
+            urlPath: "/api/v1/namespaces/{{ request.namespace }}/configmaps/narsor-task-egress"
+            jmesPath: "data || `{}`"
+            default: {}
+      validate:
+        message: >-
+          every container of a task Pod drops ALL capabilities and runs as
+          non-root; only the init container egress-init with the image
+          initImage of the ConfigMap narsor-task-egress may add a capability
+          (only NET_ADMIN) and run as root
+        deny:
+          conditions:
+            any:
+              - key: "{{ request.object.spec.[containers, initContainers || `[]`, ephemeralContainers || `[]`][] | [?!contains(securityContext.capabilities.drop || `[]`, 'ALL')] | length(@) }}"
+                operator: GreaterThan
+                value: 0
+              - key: "{{ request.object.spec.[containers, initContainers[?name != 'egress-init'] || `[]`, ephemeralContainers || `[]`][] | [?securityContext.capabilities.add || securityContext.runAsNonRoot == `false` || securityContext.runAsUser == `0`] | length(@) }}"
+                operator: GreaterThan
+                value: 0
+              - key: "{{ request.object.spec.initContainers[?name == 'egress-init'].securityContext.capabilities.add[] || `[]` }}"
+                operator: AnyNotIn
+                value: [NET_ADMIN]
+              - key: "{{ request.object.spec.initContainers[?name == 'egress-init' && (securityContext.capabilities.add || securityContext.runAsNonRoot == `false` || securityContext.runAsUser == `0`)].image || `[]` }}"
+                operator: AnyNotIn
+                value: ["{{ taskEgress.initImage || '' }}"]
+              - key: "{{ request.object.spec.securityContext.runAsNonRoot || `false` }}"
+                operator: NotEquals
+                value: true
+              - key: "{{ request.object.spec.securityContext.runAsUser || `-1` }}"
+                operator: Equals
+                value: 0
+    # Where the platform administrator makes the filter required
+    # (taskEgress.required of the chart), every task Pod carries egress-init
+    # and the egress-filter sidecar. The automation worker is not a task Pod.
+    - name: task-pods-carry-the-egress-filter
+      match:
+        any:
+          - resources:
+              kinds: [Pod]
+              operations: [CREATE]
+      context: *task-egress
+      preconditions:
+        all:
+          - key: "{{ request.userInfo.username }}"
+            operator: Equals
+            value: "system:serviceaccount:{{ request.namespace }}:narsor-controller"
+          - key: "{{ request.object.metadata.labels.\"narsor.dev/component\" || '' }}"
+            operator: AnyIn
+            value: [workload, reader]
+          - key: "{{ taskEgress.required || 'false' }}"
+            operator: Equals
+            value: "true"
+      validate:
+        message: >-
+          the task egress filter is required in this namespace: a task Pod
+          has the init containers egress-init and egress-filter (with
+          restartPolicy Always)
+        deny:
+          conditions:
+            any:
+              - key: "{{ (request.object.spec.initContainers || `[]`)[?name == 'egress-init'] | length(@) }}"
+                operator: Equals
+                value: 0
+              - key: "{{ (request.object.spec.initContainers || `[]`)[?name == 'egress-filter' && restartPolicy == 'Always'] | length(@) }}"
+                operator: Equals
+                value: 0
+    # The site's own objects: the namespace owner (the ClusterRole admin)
+    # could otherwise open the task egress, drop these rules or turn the
+    # required filter off. Accounts of kube-system delete them with the
+    # namespace.
+    - name: site-objects-change-only-by-platform-administrators
+      match:
+        any:
+          - resources:
+              kinds: [NetworkPolicy]
+              names: [narsor-site-task-egress]
+              operations: [UPDATE, DELETE]
+          - resources:
+              kinds: [kyverno.io/v1/Policy]
+              names: [narsor-cluster-contract]
+              operations: [UPDATE, DELETE]
+          - resources:
+              kinds: [ConfigMap]
+              names: [narsor-task-egress]
+              operations: [UPDATE, DELETE]
+      validate:
+        message: >-
+          only the platform administrators change or delete
+          narsor-site-task-egress, narsor-cluster-contract and
+          narsor-task-egress
+        deny:
+          conditions:
+            all:
+              # The platform administrators' users.
+              - key: "{{ request.userInfo.username }}"
+                operator: AllNotIn
+                value: [CHANGE-ME, "system:serviceaccount:kube-system:*"]
+              # The platform administrators' groups.
+              - key: "{{ request.userInfo.groups || `[]` }}"
+                operator: AllNotIn
+                value: [CHANGE-ME]

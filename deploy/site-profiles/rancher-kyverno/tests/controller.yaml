@@ -1,0 +1,11 @@
+# Requests of the instance's controller.
+apiVersion: cli.kyverno.io/v1alpha1
+kind: UserInfo
+metadata:
+  name: controller
+userInfo:
+  username: system:serviceaccount:default:narsor-controller
+  groups:
+    - system:serviceaccounts
+    - system:serviceaccounts:default
+    - system:authenticated

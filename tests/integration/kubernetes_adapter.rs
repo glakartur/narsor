@@ -3224,9 +3224,10 @@ fn the_admission_policy_covers_the_pod_contract() {
 }
 
 /// RBAC cannot limit the controller to its own ConfigMaps, so the admission
-/// rules do: both examples let the ConfigMap that the controller makes
-/// through, under the prefix and the labels the controller gives it, for a
-/// create, a delete and a mount.
+/// rules do: both examples let the ConfigMaps that the controller makes
+/// through, under the names and the labels the controller gives them: the
+/// component files for a create, a delete and a mount, the task egress
+/// allowlist for a create, an update and a mount.
 #[tokio::test]
 async fn the_admission_rules_limit_the_controller_to_the_config_maps_it_makes() {
     use narsor_controller::kubernetes::component_copies::{COMPONENT, NAME_PREFIX};
@@ -3237,6 +3238,15 @@ async fn the_admission_rules_limit_the_controller_to_the_config_maps_it_makes() 
     launch.start.components = vec![component("agent", "rules")];
     quiet.backend.provision(&task, &launch).await.unwrap();
     let made = quiet.cluster.config_maps().into_values().next().unwrap();
+    quiet
+        .backend
+        .keep_task_egress(
+            &allowlist("r1", &["api.example.com"]),
+            "http://narsor-server.narsor-user.svc:8081",
+        )
+        .await
+        .unwrap();
+    let allowlist_made = quiet.cluster.config_maps()[ALLOWLIST_CONFIG_MAP].clone();
 
     let kyverno = yaml_documents_in(
         &Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -3247,20 +3257,32 @@ async fn the_admission_rules_limit_the_controller_to_the_config_maps_it_makes() 
         let found = rules.as_array().unwrap().iter().find(|r| r["name"] == name);
         found.unwrap_or_else(|| panic!("the rule {name}"))["validate"].clone()
     };
-    let pattern = &rule("controller-creates-only-component-files")["pattern"];
+    let patterns = &rule("controller-creates-only-component-files")["anyPattern"];
+    let pattern = &patterns[0];
     assert_eq!(pattern["metadata"]["name"], format!("{NAME_PREFIX}*"));
     assert_eq!(pattern["metadata"]["labels"], made["metadata"]["labels"]);
     assert_eq!(pattern["immutable"], made["immutable"]);
+    assert_eq!(patterns[1]["metadata"]["name"], ALLOWLIST_CONFIG_MAP);
+    assert_eq!(
+        patterns[1]["metadata"]["labels"],
+        allowlist_made["metadata"]["labels"]
+    );
+    assert_eq!(patterns.as_array().unwrap().len(), 2);
     let secret = &rule("controller-creates-only-opaque-secrets")["pattern"];
     assert_eq!(*secret, serde_json::json!({ "type": "Opaque" }));
     let conditions = |name: &str| rule(name)["deny"]["conditions"]["any"].clone();
     let own = serde_json::json!([format!("{NAME_PREFIX}*")]);
     let mounts = conditions("pods-mount-only-component-files");
     let deletes = conditions("controller-deletes-only-component-files");
-    for condition in [&mounts[0], &mounts[1], &deletes[0]] {
+    for condition in [&mounts[0], &deletes[0]] {
         assert_eq!(condition["operator"], "AnyNotIn");
         assert_eq!(condition["value"], own);
     }
+    assert_eq!(mounts[1]["operator"], "AnyNotIn");
+    assert_eq!(
+        mounts[1]["value"],
+        serde_json::json!([format!("{NAME_PREFIX}*"), ALLOWLIST_CONFIG_MAP])
+    );
     assert_eq!(deletes[2]["value"], COMPONENT);
 
     let documents = kind_policy_documents();
@@ -3277,6 +3299,12 @@ async fn the_admission_rules_limit_the_controller_to_the_config_maps_it_makes() 
         let rules = found.unwrap()["spec"]["validations"].to_string();
         assert!(
             rules.contains(&format!("{rule}('{NAME_PREFIX}')")),
+            "{policy}"
+        );
+        let spec = found.unwrap()["spec"].to_string();
+        assert_eq!(
+            spec.contains(&format!("'{ALLOWLIST_CONFIG_MAP}'")),
+            policy != "narsor-controller-delete-guard",
             "{policy}"
         );
     }

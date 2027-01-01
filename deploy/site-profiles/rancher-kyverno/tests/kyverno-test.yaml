@@ -1,0 +1,86 @@
+# Kyverno CLI test of the site admission policy (run by hand):
+#   kyverno test deploy/site-profiles/rancher-kyverno/tests
+# This file: the controller's requests. owner/ and administrator/: the
+# site objects, changed by the namespace owner and by a platform
+# administrator.
+apiVersion: cli.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: requests-of-the-controller
+policies:
+  - ../manifests/kyverno-policy.yaml
+resources:
+  - pods.yaml
+  - config-maps.yaml
+userinfo: controller.yaml
+variables: values.yaml
+results:
+  # The Pods the controller makes pass every rule, with and without the
+  # filter.
+  - policy: narsor-cluster-contract
+    rule: task-pods-no-host-access
+    kind: Pod
+    resources: &made [workload-with-filter, reader-with-filter-reader, workload-without-filter, reader-without-filter-reader, workload-with-filter-required]
+    result: pass
+  - policy: narsor-cluster-contract
+    rule: automation-secrets-only-in-the-worker
+    kind: Pod
+    resources: *made
+    result: pass
+  - policy: narsor-cluster-contract
+    rule: pods-mount-only-component-files
+    kind: Pod
+    resources: *made
+    result: pass
+  - policy: narsor-cluster-contract
+    rule: task-pods-add-only-net-admin-in-egress-init
+    kind: Pod
+    resources: *made
+    result: pass
+  - policy: narsor-cluster-contract
+    rule: task-pods-carry-the-egress-filter
+    kind: Pod
+    resources: [workload-with-filter-required]
+    result: pass
+  - policy: narsor-cluster-contract
+    rule: task-pods-carry-the-egress-filter
+    kind: Pod
+    resources: [workload-with-filter, reader-with-filter-reader, workload-without-filter, reader-without-filter-reader, workload-without-filter-unread-config]
+    result: skip
+  # NET_ADMIN in the runner, and egress-init of an image other than the
+  # pinned one.
+  - policy: narsor-cluster-contract
+    rule: task-pods-add-only-net-admin-in-egress-init
+    kind: Pod
+    resources: [runner-adds-net-admin, egress-init-of-another-image]
+    result: fail
+  # The allowlist reaches only the egress-filter sidecar.
+  - policy: narsor-cluster-contract
+    rule: pods-mount-only-component-files
+    kind: Pod
+    resources: [runner-mounts-the-allowlist]
+    result: fail
+  # A Pod without the filter where the filter is required.
+  - policy: narsor-cluster-contract
+    rule: task-pods-carry-the-egress-filter
+    kind: Pod
+    resources: [workload-without-filter-required]
+    result: fail
+  # When the ConfigMap cannot be read: the filter is not required, and no
+  # container may add a capability.
+  - policy: narsor-cluster-contract
+    rule: task-pods-add-only-net-admin-in-egress-init
+    kind: Pod
+    resources: [workload-with-filter-unread-config]
+    result: fail
+  - policy: narsor-cluster-contract
+    rule: task-pods-add-only-net-admin-in-egress-init
+    kind: Pod
+    resources: [workload-without-filter-unread-config]
+    result: pass
+  # The ConfigMaps the controller writes.
+  - policy: narsor-cluster-contract
+    rule: controller-creates-only-component-files
+    kind: ConfigMap
+    resources: [narsor-task-egress-allowlist, narsor-component-0123456789abcdef]
+    result: pass

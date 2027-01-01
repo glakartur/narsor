@@ -1,0 +1,15 @@
+# What the admission policy of the rancher-kyverno site profile reads about
+# the task egress filter: whether a task Pod must carry it, and the pinned
+# image of the egress-init init container, the one container of a task Pod
+# that may add a capability. That profile lets only the platform
+# administrators change or delete it.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: narsor-task-egress
+  namespace: {{ include "narsor-instance.namespace" . }}
+  labels:
+    {{- include "narsor-instance.labels" . | nindent 4 }}
+data:
+  required: {{ include "narsor-instance.taskEgressRequired" . | quote }}
+  initImage: {{ .Values.images.egressInit | quote }}

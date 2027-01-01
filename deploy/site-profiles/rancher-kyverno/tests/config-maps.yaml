@@ -1,0 +1,24 @@
+# The ConfigMaps the controller writes.
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: narsor-task-egress-allowlist
+  namespace: default
+  labels:
+    app.kubernetes.io/managed-by: narsor
+    narsor.dev/component: task-egress-allowlist
+data:
+  allowlist.json: '{"revision":"1","entries":[],"server":{"host":"narsor-server.default.svc","port":8081}}'
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: narsor-component-0123456789abcdef
+  namespace: default
+  labels:
+    app.kubernetes.io/managed-by: narsor
+    narsor.dev/component: component-files
+immutable: true
+data:
+  AGENTS.md: rules

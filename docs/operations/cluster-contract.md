@@ -374,10 +374,10 @@ spec:
         request.userInfo.username ==
         'system:serviceaccount:' + request.namespace + ':narsor-controller'
   variables:
+    - name: initContainers
+      expression: "has(object.spec.initContainers) ? object.spec.initContainers : []"
     - name: containers
-      expression: >-
-        object.spec.containers +
-        (has(object.spec.initContainers) ? object.spec.initContainers : [])
+      expression: "object.spec.containers + variables.initContainers"
     - name: volumes
       expression: "has(object.spec.volumes) ? object.spec.volumes : []"
   validations:
@@ -449,9 +449,24 @@ spec:
         variables.containers.all(c, has(c.securityContext) &&
         has(c.securityContext.capabilities) &&
         has(c.securityContext.capabilities.drop) &&
-        'ALL' in c.securityContext.capabilities.drop &&
-        (!has(c.securityContext.capabilities.add) || size(c.securityContext.capabilities.add) == 0))
-      message: "containers must drop ALL capabilities and add none"
+        'ALL' in c.securityContext.capabilities.drop)
+      message: "containers must drop ALL capabilities"
+    # The task egress filter: egress-init sets the task's egress rules as
+    # root with NET_ADMIN, then ends.
+    - expression: >-
+        variables.containers.all(c, !has(c.securityContext) ||
+        !has(c.securityContext.capabilities) ||
+        !has(c.securityContext.capabilities.add) ||
+        size(c.securityContext.capabilities.add) == 0 ||
+        (variables.initContainers.exists(i, i.name == c.name) && c.name == 'egress-init' &&
+        c.securityContext.capabilities.add.all(a, a == 'NET_ADMIN')))
+      message: "only the init container egress-init may add a capability, and only NET_ADMIN"
+    - expression: >-
+        variables.containers.all(c, !has(c.securityContext) ||
+        (variables.initContainers.exists(i, i.name == c.name) && c.name == 'egress-init') ||
+        ((!has(c.securityContext.runAsNonRoot) || c.securityContext.runAsNonRoot) &&
+        (!has(c.securityContext.runAsUser) || c.securityContext.runAsUser != 0)))
+      message: "only the init container egress-init may run as root"
     - expression: >-
         variables.containers.all(c, !has(c.ports) || c.ports.all(p, !has(p.hostPort)))
       message: "host ports are not allowed"
@@ -473,8 +488,16 @@ spec:
         variables.volumes.all(v, !has(v.projected) || !has(v.projected.sources) ||
         v.projected.sources.all(s, has(s.secret) ||
         (has(s.configMap) && has(s.configMap.name) &&
-        s.configMap.name.startsWith('narsor-component-'))))
-      message: "a projected volume holds only Secrets and the ConfigMaps of component files (narsor-component-*)"
+        (s.configMap.name.startsWith('narsor-component-') ||
+        s.configMap.name == 'narsor-task-egress-allowlist'))))
+      message: "a projected volume holds only Secrets, the ConfigMaps of component files (narsor-component-*) and the task egress allowlist (narsor-task-egress-allowlist)"
+    - expression: >-
+        variables.volumes.all(v, !has(v.projected) || !has(v.projected.sources) ||
+        !v.projected.sources.exists(s, has(s.configMap) && has(s.configMap.name) &&
+        s.configMap.name == 'narsor-task-egress-allowlist') ||
+        (object.spec.containers + variables.initContainers.filter(c, c.name != 'egress-filter')).all(c,
+        !has(c.volumeMounts) || c.volumeMounts.all(m, m.name != v.name)))
+      message: "only the init container egress-filter mounts the task egress allowlist"
     - expression: >-
         variables.volumes.all(v, !has(v.persistentVolumeClaim) ||
         (object.metadata.name.endsWith('-reader') ?
@@ -577,8 +600,9 @@ spec:
       matchLabels:
         narsor.dev/policy: enforce
 ---
-# The files of the components: the only ConfigMaps the controller makes.
-# RBAC cannot limit a create to a name prefix or a label.
+# The files of the components and the task egress allowlist: the only
+# ConfigMaps the controller makes. RBAC cannot limit a create to a name
+# prefix or a label.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -596,17 +620,21 @@ spec:
       expression: >-
         request.userInfo.username ==
         'system:serviceaccount:' + request.namespace + ':narsor-controller'
+  variables:
+    - name: allowlist
+      expression: "object.metadata.name == 'narsor-task-egress-allowlist'"
   validations:
-    - expression: "object.metadata.name.startsWith('narsor-component-')"
-      message: "the controller creates only the ConfigMaps of component files (narsor-component-*)"
+    - expression: "object.metadata.name.startsWith('narsor-component-') || variables.allowlist"
+      message: "the controller creates only the ConfigMaps of component files (narsor-component-*) and the task egress allowlist (narsor-task-egress-allowlist)"
     - expression: >-
         has(object.metadata.labels) &&
         'app.kubernetes.io/managed-by' in object.metadata.labels &&
         object.metadata.labels['app.kubernetes.io/managed-by'] == 'narsor' &&
         'narsor.dev/component' in object.metadata.labels &&
-        object.metadata.labels['narsor.dev/component'] == 'component-files'
-      message: "a ConfigMap of component files carries app.kubernetes.io/managed-by: narsor and narsor.dev/component: component-files"
-    - expression: "has(object.immutable) && object.immutable == true"
+        object.metadata.labels['narsor.dev/component'] ==
+        (variables.allowlist ? 'task-egress-allowlist' : 'component-files')
+      message: "a ConfigMap of the controller carries app.kubernetes.io/managed-by: narsor and narsor.dev/component: component-files (task-egress-allowlist for the task egress allowlist)"
+    - expression: "variables.allowlist || (has(object.immutable) && object.immutable == true)"
       message: "a ConfigMap of component files is immutable"
 ---
 apiVersion: admissionregistration.k8s.io/v1
