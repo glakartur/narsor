@@ -12,8 +12,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::{
-    Acceptance, Acceptances, Cluster, Deployment, DryRun, Pvc, RegistryEntry, Release, CREATED_BY,
-    CREATED_BY_LABEL, GATEWAY_STATE_CONFIGMAP, REGISTRY_ACCEPTED_ANNOTATION_PREFIX,
+    Acceptance, Acceptances, Cluster, Deployment, DryRun, Identity, Pvc, RegistryEntry, Release,
+    CREATED_BY, CREATED_BY_LABEL, GATEWAY_STATE_CONFIGMAP, REGISTRY_ACCEPTED_ANNOTATION_PREFIX,
     REGISTRY_CONFIGMAP, REGISTRY_MODE_ANNOTATION_PREFIX,
 };
 use crate::config::{AdminConfig, NamespaceMode};
@@ -119,19 +119,31 @@ pub fn dry_run_create_args(namespace: &str, user: &str) -> Vec<String> {
     .to_vec()
 }
 
-/// The arguments of a server-side dry-run delete as `user`.
-pub fn dry_run_delete_args(namespace: &str, kind: &str, name: &str, user: &str) -> Vec<String> {
-    [
+/// The arguments of a server-side dry-run delete as `identity`.
+pub fn dry_run_delete_args(
+    namespace: &str,
+    kind: &str,
+    name: &str,
+    identity: &Identity,
+) -> Vec<String> {
+    let mut args = [
         "delete",
         kind,
         name,
         "-n",
         namespace,
         "--dry-run=server",
-        &format!("--as={user}"),
+        &format!("--as={}", identity.user),
     ]
     .map(str::to_string)
-    .to_vec()
+    .to_vec();
+    args.extend(
+        identity
+            .groups
+            .iter()
+            .map(|group| format!("--as-group={group}")),
+    );
+    args
 }
 
 /// The arguments of `kubectl auth can-i` as `user`.
@@ -1017,10 +1029,10 @@ impl Cluster for CliCluster {
         namespace: &str,
         kind: &str,
         name: &str,
-        user: &str,
+        identity: &Identity,
     ) -> Result<DryRun> {
         let output = run_tool_output(
-            &mut self.kubectl_args(&dry_run_delete_args(namespace, kind, name, user)),
+            &mut self.kubectl_args(&dry_run_delete_args(namespace, kind, name, identity)),
             None,
         )?;
         Ok(dry_run_answer(output))
@@ -1212,10 +1224,24 @@ mod tests {
                     "team-ns",
                     "persistentvolumeclaim",
                     "narsor-controller-state",
-                    user,
+                    &Identity::user(user),
                 ),
                 "delete persistentvolumeclaim narsor-controller-state -n team-ns --dry-run=server \
                  --as=system:serviceaccount:team-ns:narsor-controller",
+            ),
+            // A group of the owner: a user that claims it.
+            (
+                dry_run_delete_args(
+                    "team-ns",
+                    "networkpolicy",
+                    "narsor-site-task-egress",
+                    &Identity {
+                        user: "member".to_string(),
+                        groups: vec!["devs".to_string()],
+                    },
+                ),
+                "delete networkpolicy narsor-site-task-egress -n team-ns --dry-run=server \
+                 --as=member --as-group=devs",
             ),
             (
                 can_i_args("team-ns", "create", "pods", user),

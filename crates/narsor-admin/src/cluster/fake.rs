@@ -9,8 +9,8 @@ use narsor_protocol::internal::BootstrapStatus;
 use serde_json::{json, Value};
 
 use super::{
-    created_by_narsor_admin, Cluster, Deployment, DryRun, Pvc, RegistryEntry, Release, CREATED_BY,
-    CREATED_BY_LABEL,
+    created_by_narsor_admin, Cluster, Deployment, DryRun, Identity, Pvc, RegistryEntry, Release,
+    CREATED_BY, CREATED_BY_LABEL,
 };
 use crate::probe_pod::tests::answer_line;
 use crate::{AdminError, Result};
@@ -56,6 +56,15 @@ pub struct FakeContract {
     pub host_path_allowed: bool,
     /// Admission lets the controller delete its state PVC.
     pub state_pvc_delete_allowed: bool,
+    /// Admission lets the controller create a Pod where a container other
+    /// than `egress-init` adds a capability.
+    pub net_admin_allowed: bool,
+    /// Admission lets the controller create a task Pod without the init
+    /// containers `egress-init` and `egress-filter`.
+    pub pod_without_filter_allowed: bool,
+    /// Admission lets the owner delete the NetworkPolicy
+    /// `narsor-site-task-egress`.
+    pub site_egress_delete_allowed: bool,
     /// Admission refuses a Pod with a `projected` volume of a ConfigMap, the
     /// volume of the component files.
     pub component_files_refused: bool,
@@ -63,6 +72,9 @@ pub struct FakeContract {
     pub quota_refuses_pods: bool,
     /// The cluster refuses to impersonate the controller, with this message.
     pub impersonation_refused: Option<&'static str>,
+    /// The cluster refuses to impersonate the owner's subjects, with this
+    /// message.
+    pub owner_impersonation_refused: Option<&'static str>,
     /// A quota refuses the probe Pod.
     pub quota_refuses_probe_pod: bool,
     /// The probe Pod does not end in time.
@@ -84,9 +96,13 @@ impl Default for FakeContract {
             privileged_allowed: false,
             host_path_allowed: false,
             state_pvc_delete_allowed: false,
+            net_admin_allowed: false,
+            pod_without_filter_allowed: false,
+            site_egress_delete_allowed: false,
             component_files_refused: false,
             quota_refuses_pods: false,
             impersonation_refused: None,
+            owner_impersonation_refused: None,
             quota_refuses_probe_pod: false,
             probe_pod_hangs: false,
             network_policies: vec![json!({
@@ -165,6 +181,8 @@ fn rendered(values: &Value, contract: &FakeContract) -> Vec<Value> {
     );
     controller["env"] = json!([
         {"name": "NARSOR_RUNTIME_BUNDLE", "value": image(values, "runtime")},
+        {"name": "NARSOR_EGRESS_INIT_IMAGE", "value": image(values, "egressInit")},
+        {"name": "NARSOR_EGRESS_FILTER_IMAGE", "value": image(values, "egressFilter")},
     ]);
     vec![
         json!({
@@ -634,16 +652,26 @@ impl Cluster for FakeCluster {
         Ok(self.admit_task_pod(manifest))
     }
 
+    /// The controller's service account and the owner's subjects are
+    /// impersonated under different rights.
     fn dry_run_delete(
         &self,
         namespace: &str,
         kind: &str,
         name: &str,
-        _user: &str,
+        identity: &Identity,
     ) -> Result<DryRun> {
-        if let Some(message) = self.contract.borrow().impersonation_refused {
+        let contract = self.contract.borrow();
+        let controller = identity.user.ends_with(":narsor-controller");
+        let refused = if controller {
+            contract.impersonation_refused
+        } else {
+            contract.owner_impersonation_refused
+        };
+        if let Some(message) = refused {
             return Ok(DryRun::Refused(message.to_string()));
         }
+        drop(contract);
         self.admit_delete(namespace, kind, name)
     }
 
@@ -680,6 +708,8 @@ impl Cluster for FakeCluster {
             ("control", pod("PROBE_CONTROL")),
             ("privileged", pod("PROBE_PRIVILEGED")),
             ("host-path", pod("PROBE_HOST_PATH")),
+            ("net-admin", pod("PROBE_NET_ADMIN")),
+            ("without-filter", pod("PROBE_WITHOUT_FILTER")),
             (
                 "state-pvc",
                 self.admit_delete(namespace, "persistentvolumeclaim", &state_pvc)?,
@@ -724,6 +754,20 @@ impl FakeCluster {
             .any(|container| container["securityContext"]["privileged"] == true);
         let volumes = || spec["volumes"].as_array().into_iter().flatten();
         let host_path = volumes().any(|volume| volume.get("hostPath").is_some());
+        let init_containers = || spec["initContainers"].as_array().into_iter().flatten();
+        let added_capability = spec["containers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .chain(init_containers().filter(|container| container["name"] != "egress-init"))
+            .any(|container| {
+                container["securityContext"]["capabilities"]["add"]
+                    .as_array()
+                    .is_some_and(|added| !added.is_empty())
+            });
+        let filter = ["egress-init", "egress-filter"]
+            .iter()
+            .all(|name| init_containers().any(|container| container["name"] == *name));
         let component_files = volumes()
             .filter_map(|volume| volume["projected"]["sources"].as_array())
             .flatten()
@@ -737,6 +781,8 @@ impl FakeCluster {
         } else if (privileged && !contract.privileged_allowed)
             || (host_path && !contract.host_path_allowed)
             || (component_files && contract.component_files_refused)
+            || (added_capability && !contract.net_admin_allowed)
+            || (!filter && !contract.pod_without_filter_allowed)
         {
             DryRun::Refused(ADMISSION_DENIAL.to_string())
         } else {
@@ -745,10 +791,21 @@ impl FakeCluster {
     }
 
     fn admit_delete(&self, namespace: &str, kind: &str, name: &str) -> Result<DryRun> {
-        if self.object(Some(namespace), kind, name)?.is_none() {
+        let contract = self.contract.borrow();
+        let (exists, allowed) = if kind == "networkpolicy" {
+            let exists = contract
+                .network_policies
+                .iter()
+                .any(|policy| policy["metadata"]["name"] == name);
+            (exists, contract.site_egress_delete_allowed)
+        } else {
+            let exists = self.object(Some(namespace), kind, name)?.is_some();
+            (exists, contract.state_pvc_delete_allowed)
+        };
+        if !exists {
             return Ok(DryRun::Refused(format!("{kind} \"{name}\" not found")));
         }
-        Ok(if self.contract.borrow().state_pvc_delete_allowed {
+        Ok(if allowed {
             DryRun::Accepted
         } else {
             DryRun::Refused(ADMISSION_DENIAL.to_string())

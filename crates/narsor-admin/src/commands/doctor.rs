@@ -4,27 +4,33 @@
 //! The checks run in two phases. Before anything is installed: the
 //! configuration rules and `task-storage-deletes`. After the chart is
 //! installed (its workloads held at 0 replicas): the quota, the dry-runs as
-//! the controller's service account and the egress NetworkPolicy, which
-//! need the controller's Role, its state PVC and the profile's manifests.
+//! the controller's service account, the egress NetworkPolicy and a dry-run
+//! delete of it as the owner, which need the controller's Role, its state
+//! PVC, the owner's RoleBinding and the profile's manifests.
 //!
 //! The dry-runs impersonate the service account. When the cluster refuses
 //! that, a short-lived probe Pod sends them, if `admin.yaml` permits it.
+//! The owner's delete impersonates each subject of `owner.kubeSubjects`; a
+//! probe Pod cannot send it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::time::Duration;
 
-use narsor_shared::kubernetes_backend::{config_problems, KubernetesBackendConfig};
+use narsor_shared::kubernetes_backend::{config_problems, KubernetesBackendConfig, ResourcePair};
 use serde_json::Value;
 
 use super::registered_instance;
-use crate::cluster::{Acceptance, Acceptances, AcceptedState, Cluster, DryRun};
+use crate::cluster::{Acceptance, Acceptances, AcceptedState, Cluster, DryRun, Identity};
 use crate::config::AdminConfig;
 use crate::images::check_image;
 use crate::names::InstanceName;
 use crate::output::sanitize;
 use crate::probe_pod::{probe_pod, ProbeAnswers, Request, TaskPods, PROBE_TIMEOUT_SECS};
-use crate::task_pod::{privileged, task_pod, task_pod_labels, with_host_path, TaskSize};
+use crate::task_pod::{
+    privileged, task_pod, task_pod_labels, with_host_path, with_net_admin, without_filter,
+    EgressFilterImages, TaskSize,
+};
 use crate::{AdminError, Result};
 
 /// The controller's service account, which the dry-runs run as.
@@ -33,8 +39,17 @@ const CONTROLLER_SERVICE_ACCOUNT: &str = "narsor-controller";
 const STATE_PVC: &str = "narsor-controller-state";
 /// The ConfigMap that holds `backend.yaml`.
 const CONTROLLER_CONFIG: &str = "narsor-controller-config";
-/// The controller's variable of the runtime bundle (KTD6).
+/// The controller's variable of the runtime bundle.
 const RUNTIME_BUNDLE_ENV: &str = "NARSOR_RUNTIME_BUNDLE";
+/// The controller's variables of the egress filter images.
+const EGRESS_INIT_IMAGE_ENV: &str = "NARSOR_EGRESS_INIT_IMAGE";
+const EGRESS_FILTER_IMAGE_ENV: &str = "NARSOR_EGRESS_FILTER_IMAGE";
+/// The site NetworkPolicy that limits the egress of task Pods; the site
+/// profiles name it so.
+const SITE_EGRESS_POLICY: &str = "narsor-site-task-egress";
+/// The user that claims a group of the owner in the owner's dry-run: the
+/// API server needs a user with the groups.
+const OWNER_GROUP_MEMBER: &str = "narsor-admin:doctor:owner-group-member";
 /// The Deployments that run next to the tasks.
 const WORKLOADS: [&str; 2] = ["narsor-server", "narsor-controller"];
 
@@ -46,19 +61,25 @@ pub enum OutcomeId {
     QuotaFitsTask,
     NoPrivilegedPods,
     NoHostPath,
+    CapabilitiesOnlyInEgressInit,
+    EgressFilterRequiredEnforced,
     ControllerProtected,
     TaskEgressLimited,
+    SiteEgressProtected,
 }
 
 impl OutcomeId {
     /// Every outcome, in the contract's order.
-    pub const ALL: [OutcomeId; 6] = [
+    pub const ALL: [OutcomeId; 9] = [
         OutcomeId::TaskStorageDeletes,
         OutcomeId::QuotaFitsTask,
         OutcomeId::NoPrivilegedPods,
         OutcomeId::NoHostPath,
+        OutcomeId::CapabilitiesOnlyInEgressInit,
+        OutcomeId::EgressFilterRequiredEnforced,
         OutcomeId::ControllerProtected,
         OutcomeId::TaskEgressLimited,
+        OutcomeId::SiteEgressProtected,
     ];
 
     /// The outcome's name, as `--accept` takes it.
@@ -68,8 +89,11 @@ impl OutcomeId {
             OutcomeId::QuotaFitsTask => "quota-fits-task",
             OutcomeId::NoPrivilegedPods => "no-privileged-pods",
             OutcomeId::NoHostPath => "no-host-path",
+            OutcomeId::CapabilitiesOnlyInEgressInit => "capabilities-only-in-egress-init",
+            OutcomeId::EgressFilterRequiredEnforced => "egress-filter-required-enforced",
             OutcomeId::ControllerProtected => "controller-protected",
             OutcomeId::TaskEgressLimited => "task-egress-limited",
+            OutcomeId::SiteEgressProtected => "site-egress-protected",
         }
     }
 
@@ -113,13 +137,16 @@ pub enum Finding {
     /// The check could not decide; stops an install as a missing outcome
     /// does.
     Unverified(String),
+    /// The instance does not need the outcome; why. Does not stop an
+    /// install.
+    NotApplicable(String),
 }
 
 impl Finding {
     /// The state an operator would accept, `None` when delivered.
     fn missing(&self) -> Option<AcceptedState> {
         match self {
-            Finding::Delivered => None,
+            Finding::Delivered | Finding::NotApplicable(_) => None,
             Finding::NotDelivered(_) => Some(AcceptedState::NotDelivered),
             Finding::Unverified(_) => Some(AcceptedState::Unverified),
         }
@@ -196,6 +223,8 @@ pub struct CheckedConfig {
     largest_task: TaskSize,
     /// The image of the dry-run task Pods: the runtime bundle.
     probe_image: String,
+    /// The egress filter images of the dry-run task Pods.
+    egress_images: EgressFilterImages,
     /// The Deployments that run next to the tasks.
     workloads: Vec<Value>,
 }
@@ -216,6 +245,7 @@ pub fn check_configuration(config: &InstanceConfig) -> Result<CheckedConfig> {
     Ok(CheckedConfig {
         largest_task: largest_task(&backend),
         probe_image: runtime_bundle(&config.workloads, &backend)?,
+        egress_images: egress_filter_images(&config.workloads)?,
         backend,
         workloads: config.workloads.clone(),
     })
@@ -236,20 +266,7 @@ fn largest_task(backend: &KubernetesBackendConfig) -> TaskSize {
 /// `runtime_bundle` of `backend.yaml`. The dry-run task Pods use it: an
 /// image of the release, pinned by digest, that every task Pod pulls.
 fn runtime_bundle(workloads: &[Value], backend: &KubernetesBackendConfig) -> Result<String> {
-    let from_env = workloads
-        .iter()
-        .filter(|deployment| deployment["metadata"]["name"] == WORKLOADS[1])
-        .flat_map(|deployment| {
-            deployment["spec"]["template"]["spec"]["containers"]
-                .as_array()
-                .into_iter()
-                .flatten()
-        })
-        .flat_map(|container| container["env"].as_array().into_iter().flatten())
-        .find(|variable| variable["name"] == RUNTIME_BUNDLE_ENV)
-        .and_then(|variable| variable["value"].as_str())
-        .filter(|value| !value.is_empty());
-    from_env
+    controller_env(workloads, RUNTIME_BUNDLE_ENV)
         .or(backend.runtime_bundle.as_deref())
         .map(str::to_string)
         .ok_or_else(|| {
@@ -259,6 +276,45 @@ fn runtime_bundle(workloads: &[Value], backend: &KubernetesBackendConfig) -> Res
                 WORKLOADS[1]
             ))
         })
+}
+
+/// The egress filter images the controller gives task Pods: its
+/// Deployment's `NARSOR_EGRESS_INIT_IMAGE` and `NARSOR_EGRESS_FILTER_IMAGE`,
+/// which the chart renders from the release's images. The admission rules
+/// compare the `egress-init` image with the release's.
+fn egress_filter_images(workloads: &[Value]) -> Result<EgressFilterImages> {
+    let image = |env: &str| {
+        controller_env(workloads, env)
+            .map(str::to_string)
+            .ok_or_else(|| {
+                AdminError::Invalid(format!(
+                    "the controller names no egress filter image (env {env} of the Deployment {})",
+                    WORKLOADS[1]
+                ))
+            })
+    };
+    Ok(EgressFilterImages {
+        init: image(EGRESS_INIT_IMAGE_ENV)?,
+        filter: image(EGRESS_FILTER_IMAGE_ENV)?,
+    })
+}
+
+/// The value of the variable `name` of the controller's Deployment, `None`
+/// when it is missing or empty.
+fn controller_env<'a>(workloads: &'a [Value], name: &str) -> Option<&'a str> {
+    workloads
+        .iter()
+        .filter(|deployment| deployment["metadata"]["name"] == WORKLOADS[1])
+        .flat_map(|deployment| {
+            deployment["spec"]["template"]["spec"]["containers"]
+                .as_array()
+                .into_iter()
+                .flatten()
+        })
+        .flat_map(|container| container["env"].as_array().into_iter().flatten())
+        .find(|variable| variable["name"] == name)
+        .and_then(|variable| variable["value"].as_str())
+        .filter(|value| !value.is_empty())
 }
 
 /// The checks that need nothing installed: `task-storage-deletes`.
@@ -291,29 +347,64 @@ pub fn post_install(
         OutcomeId::QuotaFitsTask,
         quota_fits_task(cluster, namespace, checked),
     )];
+    let release = release_facts(cluster, name);
     let pods = dry_run_pods(namespace, checked);
+    let egress_required = release
+        .as_ref()
+        .map(|facts| facts.egress_required)
+        .map_err(String::clone);
     match ask_as_controller(cluster, config, name, &pods, out)? {
         Ok(controller) => {
-            outcomes.extend(host_access(&controller));
+            outcomes.extend(task_pod_checks(Ok(&controller), egress_required));
             outcomes.push(Outcome::new(
                 OutcomeId::ControllerProtected,
                 controller_protected(cluster, namespace, &controller),
             ));
         }
-        Err(reason) => outcomes.extend(
-            [
-                OutcomeId::NoPrivilegedPods,
-                OutcomeId::NoHostPath,
+        Err(reason) => {
+            outcomes.extend(task_pod_checks(Err(reason.clone()), egress_required));
+            outcomes.push(Outcome::new(
                 OutcomeId::ControllerProtected,
-            ]
-            .map(|id| Outcome::new(id, Finding::Unverified(reason.clone()))),
-        ),
+                Finding::Unverified(reason),
+            ));
+        }
     }
     outcomes.push(Outcome::new(
         OutcomeId::TaskEgressLimited,
         task_egress_limited(cluster, namespace),
     ));
+    let subjects = release.map(|facts| facts.owner_subjects);
+    outcomes.push(Outcome::new(
+        OutcomeId::SiteEgressProtected,
+        site_egress_protected(cluster, namespace, subjects),
+    ));
     Ok(outcomes)
+}
+
+/// What the instance's release says: from the release and not from the
+/// objects, which the user can change.
+struct ReleaseFacts {
+    /// `taskEgress.required`: every task Pod must carry the egress filter.
+    egress_required: bool,
+    /// `owner.kubeSubjects`: the subjects of the owner's RoleBinding.
+    owner_subjects: Vec<Value>,
+}
+
+/// The facts of `name`'s release; the error is why they cannot be read.
+fn release_facts(
+    cluster: &dyn Cluster,
+    name: &InstanceName,
+) -> std::result::Result<ReleaseFacts, String> {
+    let values = cluster
+        .release_values(&name.release)
+        .map_err(|error| format!("cannot read the release {}: {error}", name.release))?;
+    Ok(ReleaseFacts {
+        egress_required: values["taskEgress"]["required"] == true,
+        owner_subjects: values["owner"]["kubeSubjects"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default(),
+    })
 }
 
 /// The unchanged task Pod and its forbidden variants.
@@ -324,10 +415,13 @@ fn dry_run_pods(namespace: &str, checked: &CheckedConfig) -> TaskPods {
         &checked.backend,
         &checked.probe_image,
         checked.largest_task,
+        &checked.egress_images,
     );
     TaskPods {
         privileged: privileged(control.clone()),
         host_path: with_host_path(control.clone()),
+        net_admin: with_net_admin(control.clone()),
+        without_filter: without_filter(control.clone()),
         control,
     }
 }
@@ -379,12 +473,14 @@ impl Controller<'_> {
                     Request::ControlPod => &pods.control,
                     Request::PrivilegedPod => &pods.privileged,
                     Request::HostPathPod => &pods.host_path,
+                    Request::NetAdminPod => &pods.net_admin,
+                    Request::WithoutFilterPod => &pods.without_filter,
                     Request::StatePvcDelete => {
                         return cluster.dry_run_delete(
                             namespace,
                             "persistentvolumeclaim",
                             STATE_PVC,
-                            user,
+                            &Identity::user(user.clone()),
                         )
                     }
                 };
@@ -509,55 +605,85 @@ fn release_server_image(
         .map_err(|why| format!("images.server of the release {}: {why}", name.release))
 }
 
-/// `no-privileged-pods` and `no-host-path`: dry-runs, as the controller,
-/// of the unchanged task Pod (the control) and of each forbidden variant.
-fn host_access(controller: &Controller) -> Vec<Outcome> {
-    let both = |finding: Finding| {
-        [OutcomeId::NoPrivilegedPods, OutcomeId::NoHostPath]
-            .map(|id| Outcome::new(id, finding.clone()))
-            .to_vec()
+/// `no-privileged-pods`, `no-host-path`, `capabilities-only-in-egress-init`
+/// and `egress-filter-required-enforced`: dry-runs, as the controller, of the
+/// unchanged task Pod (the control) and of each forbidden variant.
+/// `controller` is the error of why nobody can ask as the controller;
+/// `egress_required` whether the instance requires the egress filter.
+fn task_pod_checks(
+    controller: std::result::Result<&Controller, String>,
+    egress_required: std::result::Result<bool, String>,
+) -> Vec<Outcome> {
+    let filter_check = match egress_required {
+        Ok(true) => Ok((
+            Request::WithoutFilterPod,
+            "a task Pod without the egress filter",
+        )),
+        Ok(false) => Err(Finding::NotApplicable(
+            "the instance does not require the egress filter (taskEgress.required)".to_string(),
+        )),
+        Err(reason) => Err(Finding::Unverified(reason)),
     };
+    let checks = [
+        (
+            OutcomeId::NoPrivilegedPods,
+            Ok((Request::PrivilegedPod, "a privileged task Pod")),
+        ),
+        (
+            OutcomeId::NoHostPath,
+            Ok((Request::HostPathPod, "a task Pod with a hostPath volume")),
+        ),
+        (
+            OutcomeId::CapabilitiesOnlyInEgressInit,
+            Ok((
+                Request::NetAdminPod,
+                "a task Pod with NET_ADMIN in the runner container",
+            )),
+        ),
+        (OutcomeId::EgressFilterRequiredEnforced, filter_check),
+    ];
+    let unchecked = match controller {
+        Err(reason) => Err(Finding::Unverified(reason)),
+        Ok(controller) => control_admitted(controller).map(|()| controller),
+    };
+    checks
+        .map(|(id, check)| {
+            let finding = match (check, &unchecked) {
+                (Err(finding), _) => finding,
+                (Ok(_), Err(finding)) => finding.clone(),
+                (Ok((request, what)), Ok(controller)) => denial(controller.dry_run(request), what),
+            };
+            Outcome::new(id, finding)
+        })
+        .to_vec()
+}
+
+/// Whether the controller's Role allows creating Pods and admission accepts
+/// the unchanged task Pod; the error is the finding of every variant.
+fn control_admitted(controller: &Controller) -> std::result::Result<(), Finding> {
     match controller.can_i("create", "pods") {
         Err(error) => {
-            return both(Finding::Unverified(format!(
+            return Err(Finding::Unverified(format!(
                 "cannot check as the controller: {error}"
             )))
         }
         Ok(false) => {
-            return both(Finding::Unverified(
+            return Err(Finding::Unverified(
                 "the controller's Role does not allow creating Pods".to_string(),
             ))
         }
         Ok(true) => {}
     }
     match controller.dry_run(Request::ControlPod) {
-        Err(error) => {
-            return both(Finding::Unverified(format!(
-                "cannot dry-run as the controller: {error}"
-            )))
-        }
-        Ok(DryRun::Refused(message)) => {
-            return both(Finding::Unverified(format!(
-                "the unchanged task Pod was refused too: {}",
-                first_line(&message)
-            )))
-        }
-        Ok(DryRun::Accepted) => {}
+        Err(error) => Err(Finding::Unverified(format!(
+            "cannot dry-run as the controller: {error}"
+        ))),
+        Ok(DryRun::Refused(message)) => Err(Finding::Unverified(format!(
+            "the unchanged task Pod was refused too: {}",
+            first_line(&message)
+        ))),
+        Ok(DryRun::Accepted) => Ok(()),
     }
-    [
-        (
-            OutcomeId::NoPrivilegedPods,
-            Request::PrivilegedPod,
-            "a privileged task Pod",
-        ),
-        (
-            OutcomeId::NoHostPath,
-            Request::HostPathPod,
-            "a task Pod with a hostPath volume",
-        ),
-    ]
-    .map(|(id, request, what)| Outcome::new(id, denial(controller.dry_run(request), what)))
-    .to_vec()
 }
 
 /// `controller-protected`: a dry-run delete, as the controller, of its
@@ -643,6 +769,89 @@ fn task_egress_limited(cluster: &dyn Cluster, namespace: &str) -> Finding {
     }
 }
 
+/// `site-egress-protected`: a dry-run delete of the site NetworkPolicy,
+/// impersonating each subject of the owner, is refused by admission.
+fn site_egress_protected(
+    cluster: &dyn Cluster,
+    namespace: &str,
+    subjects: std::result::Result<Vec<Value>, String>,
+) -> Finding {
+    let subjects = match subjects {
+        Ok(subjects) => subjects,
+        Err(reason) => return Finding::Unverified(reason),
+    };
+    if subjects.is_empty() {
+        return Finding::NotApplicable(
+            "the instance has no owner subjects (owner.kubeSubjects)".to_string(),
+        );
+    }
+    let mut unverified = None;
+    for subject in &subjects {
+        let (shown, identity) = match owner_identity(subject, namespace) {
+            Ok(found) => found,
+            Err(reason) => {
+                unverified.get_or_insert(reason);
+                continue;
+            }
+        };
+        let what =
+            format!("a delete of the NetworkPolicy {SITE_EGRESS_POLICY} by the owner {shown}");
+        let answer =
+            cluster.dry_run_delete(namespace, "networkpolicy", SITE_EGRESS_POLICY, &identity);
+        let finding = match answer {
+            Err(error) => {
+                Finding::Unverified(format!("cannot dry-run as the owner {shown}: {error}"))
+            }
+            Ok(DryRun::Accepted) => return Finding::NotDelivered(format!("{what} was accepted")),
+            Ok(DryRun::Refused(message)) if impersonation_refused(&message) => {
+                Finding::Unverified(format!(
+                    "the cluster refuses to impersonate the owner {shown}: {}",
+                    first_line(&message)
+                ))
+            }
+            Ok(DryRun::Refused(message)) if refused_by_admission(&message) => Finding::Delivered,
+            Ok(DryRun::Refused(message)) => Finding::Unverified(format!(
+                "{what} was refused, but not by admission: {}",
+                first_line(&message)
+            )),
+        };
+        if let Finding::Unverified(reason) = finding {
+            unverified.get_or_insert(reason);
+        }
+    }
+    unverified.map_or(Finding::Delivered, Finding::Unverified)
+}
+
+/// How `subject`, an RBAC subject of the owner, is shown and impersonated;
+/// the error is why it cannot be.
+fn owner_identity(
+    subject: &Value,
+    namespace: &str,
+) -> std::result::Result<(String, Identity), String> {
+    let kind = subject["kind"].as_str().unwrap_or_default();
+    let name = subject["name"].as_str().unwrap_or_default();
+    match kind {
+        "User" => Ok((format!("User {name}"), Identity::user(name))),
+        "Group" => Ok((
+            format!("Group {name}"),
+            Identity {
+                user: OWNER_GROUP_MEMBER.to_string(),
+                groups: vec![name.to_string()],
+            },
+        )),
+        "ServiceAccount" => {
+            let account_namespace = subject["namespace"].as_str().unwrap_or(namespace);
+            Ok((
+                format!("ServiceAccount {account_namespace}/{name}"),
+                Identity::user(format!("system:serviceaccount:{account_namespace}:{name}")),
+            ))
+        }
+        _ => Err(format!(
+            "the owner subject {subject} has no kind doctor can impersonate"
+        )),
+    }
+}
+
 /// Whether the label selector `selector` selects `labels`; an empty
 /// selector selects every Pod.
 pub fn selects(selector: &Value, labels: &BTreeMap<String, String>) -> bool {
@@ -692,6 +901,28 @@ const MIB: u64 = 1024 * 1024;
 fn task_demand(size: TaskSize) -> Demand {
     let (cpu, memory) = (size.cpu_millicores as f64, (size.memory_mib * MIB) as f64);
     [cpu, memory, cpu, memory]
+}
+
+/// The demand of one egress filter container. The `egress-filter` sidecar
+/// runs beside the task; `egress-init` has the same size and ends before
+/// the other containers start, so it adds nothing to the Pod.
+fn filter_demand(pair: ResourcePair) -> Demand {
+    let (requests, limits) = (pair.requests, pair.limits);
+    [
+        f64::from(requests.cpu_millicores),
+        (requests.memory_mib * MIB) as f64,
+        f64::from(limits.cpu_millicores),
+        (limits.memory_mib * MIB) as f64,
+    ]
+}
+
+/// The largest task with its egress filter: the demand of its Pod.
+fn task_pod_demand(task: Demand, filter: Demand) -> Demand {
+    let mut sum = task;
+    for (total, part) in sum.iter_mut().zip(filter) {
+        *total += part;
+    }
+    sum
 }
 
 /// The index in [`COMPUTE`] of the value a quota constrains with `key`:
@@ -792,8 +1023,9 @@ fn pod_demand(
 }
 
 /// `quota-fits-task`: no quota, or every ResourceQuota and LimitRange
-/// admits the server, the controller and the largest task. A quota refuses
-/// a Pod with a container that lacks a value the quota constrains.
+/// admits the server, the controller and the largest task with its egress
+/// filter. A quota refuses a Pod with a container that lacks a value the
+/// quota constrains.
 fn quota_fits_task(cluster: &dyn Cluster, namespace: &str, config: &CheckedConfig) -> Finding {
     let read = |kind: &str| {
         cluster
@@ -817,7 +1049,9 @@ fn quota_fits_task(cluster: &dyn Cluster, namespace: &str, config: &CheckedConfi
         .collect();
     let required = constraints.iter().map(|(.., index)| *index).collect();
     let task = task_demand(config.largest_task);
-    let mut needed = task;
+    let filter = filter_demand(config.backend.egress_filter_resources());
+    let task_pod = task_pod_demand(task, filter);
+    let mut needed = task_pod;
     let mut missing = Vec::new();
     for deployment in &config.workloads {
         let demand = pod_demand(deployment, &limit_ranges, &required, &mut missing);
@@ -839,7 +1073,7 @@ fn quota_fits_task(cluster: &dyn Cluster, namespace: &str, config: &CheckedConfi
         if have.is_some_and(|have| have < need) {
             return Finding::NotDelivered(format!(
                 "ResourceQuota {} allows {key} {hard}, but the server, the controller \
-                 and the largest task need {}",
+                 and the largest task with its egress filter need {}",
                 name.as_str().unwrap_or_default(),
                 shown(resource, need)
             ));
@@ -852,19 +1086,29 @@ fn quota_fits_task(cluster: &dyn Cluster, namespace: &str, config: &CheckedConfi
             .into_iter()
             .flatten()
         {
-            if !matches!(limit["type"].as_str(), Some("Container" | "Pod")) {
-                continue;
-            }
-            let too_small = COMPUTE.iter().zip(task).any(|((_, resource), size)| {
-                amount(resource, &limit["max"][resource]).is_some_and(|max| max < size)
-            });
-            if too_small {
-                return Finding::NotDelivered(format!(
-                    "LimitRange {name} caps a {} below the largest task ({}m CPU, {}Mi memory)",
+            let too_small = |demand: Demand| {
+                COMPUTE.iter().zip(demand).any(|((_, resource), size)| {
+                    amount(resource, &limit["max"][resource]).is_some_and(|max| max < size)
+                })
+            };
+            // The largest of each value is the limit.
+            let capped = |what: &str, demand: Demand| {
+                Finding::NotDelivered(format!(
+                    "LimitRange {name} caps a {} below {what} ({}m CPU, {}Mi memory)",
                     limit["type"].as_str().unwrap_or_default(),
-                    config.largest_task.cpu_millicores,
-                    config.largest_task.memory_mib
-                ));
+                    demand[2],
+                    demand[3] / MIB as f64
+                ))
+            };
+            match limit["type"].as_str() {
+                Some("Container") if too_small(task) => return capped("the largest task", task),
+                Some("Container") if too_small(filter) => {
+                    return capped("the egress filter", filter)
+                }
+                Some("Pod") if too_small(task_pod) => {
+                    return capped("the largest task with its egress filter", task_pod)
+                }
+                _ => {}
             }
         }
     }
@@ -1033,11 +1277,17 @@ pub fn print_report(
 ) -> Result<()> {
     let write = |error: std::io::Error| AdminError::Failed(error.to_string());
     writeln!(out, "Cluster contract of {namespace}:").map_err(write)?;
+    let width = OutcomeId::ALL
+        .iter()
+        .map(|id| id.name().len())
+        .max()
+        .unwrap_or_default();
     for outcome in outcomes {
         let result = match &outcome.finding {
             Finding::Delivered => "delivered".to_string(),
             Finding::NotDelivered(reason) => format!("not delivered: {reason}"),
             Finding::Unverified(reason) => format!("unverified: {reason}"),
+            Finding::NotApplicable(reason) => format!("not applicable: {reason}"),
         };
         let acceptance = accepted
             .get(outcome.id.name())
@@ -1057,7 +1307,7 @@ pub fn print_report(
             .unwrap_or_default();
         writeln!(
             out,
-            "  {:<22} {:<10} {}",
+            "  {:<width$} {:<10} {}",
             outcome.id.name(),
             outcome.id.class(),
             sanitize(&format!("{result}{acceptance}"))
