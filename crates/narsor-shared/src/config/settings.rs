@@ -463,6 +463,9 @@ pub enum SettingKey {
     /// `true` runs observer scripts as the server's own user, without
     /// isolation: for a trial only.
     ObserverInsecureSameUser,
+    /// Whether the platform administrator made the task egress filter
+    /// required: the owner then cannot turn it off.
+    TaskEgressRequired,
     /// Where HOME points for a local task's tools: `host` (the daemon's own,
     /// harness logins included) or `private` (on the task storage). Read on
     /// every runner start.
@@ -537,7 +540,7 @@ pub enum SettingKey {
 impl SettingKey {
     /// Every setting, in the order `config show` prints them: grouped by
     /// section, in the order of [`Section::ALL`].
-    pub const ALL: [SettingKey; 60] = [
+    pub const ALL: [SettingKey; 61] = [
         SettingKey::GlobalRoot,
         SettingKey::LogLevel,
         SettingKey::StateDir,
@@ -577,6 +580,7 @@ impl SettingKey {
         SettingKey::ObserverPlacement,
         SettingKey::ObserverScriptUser,
         SettingKey::ObserverInsecureSameUser,
+        SettingKey::TaskEgressRequired,
         SettingKey::LocalHome,
         SettingKey::LocalCodexHome,
         SettingKey::LocalClaudeConfigDir,
@@ -654,6 +658,7 @@ impl SettingKey {
             SettingKey::ObserverPlacement => "server.observer.placement",
             SettingKey::ObserverScriptUser => "server.observer.script_user",
             SettingKey::ObserverInsecureSameUser => "server.observer.insecure_same_user",
+            SettingKey::TaskEgressRequired => "server.task_egress.required",
             SettingKey::LocalHome => "controller.local.home",
             SettingKey::LocalCodexHome => "controller.local.codex_home",
             SettingKey::LocalClaudeConfigDir => "controller.local.claude_config_dir",
@@ -703,6 +708,7 @@ impl SettingKey {
             | SettingKey::LocalEngine
             | SettingKey::LocalInsecureProcessMode
             | SettingKey::LocalControllerWorkspaceRoots
+            | SettingKey::TaskEgressRequired
             | SettingKey::SlotReleaseGrace
             | SettingKey::SlotReleaseReadExtension
             | SettingKey::SlotReaderIdle
@@ -832,6 +838,7 @@ impl SettingKey {
             | SettingKey::ObserverPlacement
             | SettingKey::ObserverScriptUser
             | SettingKey::ObserverInsecureSameUser
+            | SettingKey::TaskEgressRequired
             | SettingKey::LocalHome
             | SettingKey::LocalCodexHome
             | SettingKey::LocalClaudeConfigDir
@@ -917,6 +924,7 @@ impl SettingKey {
             }
             SettingKey::ObserverEnabled
             | SettingKey::ObserverInsecureSameUser
+            | SettingKey::TaskEgressRequired
             | SettingKey::LocalInsecureProcessMode => {
                 SettingValue::Text("false".to_string())
             }
@@ -1007,6 +1015,7 @@ impl SettingKey {
             self,
             SettingKey::ObserverEnabled
                 | SettingKey::ObserverInsecureSameUser
+                | SettingKey::TaskEgressRequired
                 | SettingKey::LocalInsecureProcessMode
                 | SettingKey::WebImageCheck
         )

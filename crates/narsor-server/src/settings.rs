@@ -36,6 +36,9 @@ pub struct ServerSettings {
     /// The local controller the daemon starts, `None` when an enrolled
     /// controller runs the tasks (`server.controller: external`).
     pub local_controller: Option<LocalControllerPlan>,
+    /// The platform administrator made the task egress filter required
+    /// (`server.task_egress.required`): the owner cannot turn it off.
+    pub task_egress_required: bool,
 }
 
 /// How the daemon starts its local controller.
@@ -169,6 +172,7 @@ pub fn configure(
                     .text(SettingKey::GatewaySecretFile)
                     .map(PathBuf::from),
                 local_controller,
+                task_egress_required: config.task_egress_required(),
             })
         }
         _ => Err(problems),

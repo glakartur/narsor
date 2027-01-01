@@ -60,7 +60,9 @@ use narsor_engine::materials::{
 };
 use narsor_engine::orchestration::{OwnerRef, TaskEvent};
 use narsor_engine::persistence::read_stats::IoStats;
-use narsor_protocol::controller::{ActiveRuntime, ActiveRuntimeQuery, MAX_SNAPSHOT_BODY};
+use narsor_protocol::controller::{
+    ActiveRuntime, ActiveRuntimeQuery, SetTaskEgressRequest, TaskEgressView, MAX_SNAPSHOT_BODY,
+};
 
 pub use super::observer_http::observer_routes;
 
@@ -234,6 +236,10 @@ where
         .route(
             "/control/v1/concurrency-limit",
             get(get_concurrency_limit).put(put_concurrency_limit),
+        )
+        .route(
+            "/control/v1/task-egress",
+            get(get_task_egress).put(put_task_egress),
         )
         .route("/control/v1/usage", get(get_usage))
         .route("/control/v1/executions", get(list_executions))
@@ -819,6 +825,23 @@ async fn put_concurrency_limit(
 ) -> ProtocolResult<Json<ConcurrencyLimitView>> {
     Ok(Json(
         blocking(&service, move |s| s.change_concurrency_limit(request.limit)).await?,
+    ))
+}
+
+async fn get_task_egress(
+    State(service): State<Service>,
+    Extension(_owner): Extension<OwnerRef>,
+) -> ProtocolResult<Json<TaskEgressView>> {
+    Ok(Json(blocking(&service, |s| s.task_egress_view()).await?))
+}
+
+async fn put_task_egress(
+    State(service): State<Service>,
+    Extension(_owner): Extension<OwnerRef>,
+    Json(request): Json<SetTaskEgressRequest>,
+) -> ProtocolResult<Json<TaskEgressView>> {
+    Ok(Json(
+        blocking(&service, move |s| s.set_task_egress(request)).await?,
     ))
 }
 

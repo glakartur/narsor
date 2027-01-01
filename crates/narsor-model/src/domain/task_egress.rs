@@ -10,6 +10,7 @@ use std::fmt;
 use std::net::Ipv4Addr;
 
 use chrono::{DateTime, Utc};
+use narsor_protocol::controller::EgressEntryForm;
 use narsor_protocol::identifier::TaskId;
 use serde::{Deserialize, Serialize};
 
@@ -56,8 +57,11 @@ pub const SAFE_TARGET_MARKER: char = '~';
 /// Reading an entry only checks its shape and normalises the host (lower
 /// case, an IDN as punycode). [`EgressEntry::problems`] tells whether the
 /// entry is usable; an [`Allowlist`] ignores entries that are not.
+///
+/// Its wire form is [`EgressEntryForm`], one object with `host` or `cidr`,
+/// shared with the owner API of `narsor-protocol`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "EntryForm", into = "EntryForm")]
+#[serde(try_from = "EgressEntryForm", into = "EgressEntryForm")]
 pub enum EgressEntry {
     /// `host` is a name, or `*.` and a name for exactly one extra label.
     /// No `ports` means [`DEFAULT_HOST_PORT`] only.
@@ -72,22 +76,10 @@ pub enum EgressEntry {
     },
 }
 
-/// The wire form of an entry: one object with `host` or `cidr`.
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct EntryForm {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    host: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    cidr: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    ports: Option<Vec<u32>>,
-}
-
-impl TryFrom<EntryForm> for EgressEntry {
+impl TryFrom<EgressEntryForm> for EgressEntry {
     type Error = String;
 
-    fn try_from(form: EntryForm) -> Result<Self, Self::Error> {
+    fn try_from(form: EgressEntryForm) -> Result<Self, Self::Error> {
         match (form.host, form.cidr) {
             (Some(host), None) => Ok(Self::Host {
                 host: normalise_host(&host),
@@ -103,7 +95,7 @@ impl TryFrom<EntryForm> for EgressEntry {
     }
 }
 
-impl From<EgressEntry> for EntryForm {
+impl From<EgressEntry> for EgressEntryForm {
     fn from(entry: EgressEntry) -> Self {
         match entry {
             EgressEntry::Host { host, ports } => Self {

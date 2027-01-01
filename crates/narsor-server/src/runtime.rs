@@ -117,6 +117,7 @@ pub async fn run_daemon(config: &Resolved, settings: ServerSettings) -> Result<(
         bootstrap,
         gateway_secret_file,
         local_controller: local_controller_plan,
+        task_egress_required,
     } = settings;
     // Taken out before `server_security` consumes the plan: the public
     // listener publishes it on `GET /auth/v1/client-config`.
@@ -169,6 +170,7 @@ pub async fn run_daemon(config: &Resolved, settings: ServerSettings) -> Result<(
     };
     let mut service = ProtocolService::with_config(control_plane, launch.clone(), protocol)
         .with_max_concurrent_tasks(config.max_concurrent_tasks())
+        .with_task_egress_required(task_egress_required)
         .with_automation_worker(ObserverPlan::policy(observer.as_ref()));
     // The tasks an `always` queue creates belong to the installation owner
     // (A4): the trusted mode's local owner, or the network owner claimed or

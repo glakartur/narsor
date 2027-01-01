@@ -6,4 +6,6 @@ pub mod observer_http;
 #[cfg(test)]
 mod runner_http;
 #[cfg(test)]
+mod task_egress_http;
+#[cfg(test)]
 pub(crate) mod test_support;

@@ -888,6 +888,7 @@ pub fn value_from_text(setting: SettingKey, text: &str) -> Result<SettingValue, 
 
         SettingKey::ObserverEnabled
         | SettingKey::ObserverInsecureSameUser
+        | SettingKey::TaskEgressRequired
         | SettingKey::LocalInsecureProcessMode
         | SettingKey::WebImageCheck => one_of(text, "boolean", &["false", "true"]),
 

@@ -218,6 +218,23 @@ async fn each_listener_serves_only_its_own_routes() {
             Status(404),
         ),
         (internal, "GET", "/auth/v1/whoami", false, Status(404)),
+        // The task egress settings are the owner's, and only here.
+        (public, "GET", "/control/v1/task-egress", true, Status(401)),
+        (public, "PUT", "/control/v1/task-egress", true, Status(401)),
+        (
+            internal,
+            "GET",
+            "/control/v1/task-egress",
+            false,
+            Status(404),
+        ),
+        (
+            internal,
+            "PUT",
+            "/control/v1/task-egress",
+            false,
+            Status(404),
+        ),
     ])
     .await;
 }

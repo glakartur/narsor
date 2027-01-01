@@ -284,7 +284,7 @@ pub fn checked_path(method: &Method, raw: &str) -> Option<String> {
 }
 
 /// What the interface may change below `/control/v1/`.
-const WRITES: [&str; 3] = ["tasks", "concurrency-limit", "workflows"];
+const WRITES: [&str; 4] = ["tasks", "concurrency-limit", "task-egress", "workflows"];
 
 /// What another program on the way to the server could read as another path:
 /// an escaped slash or percent sign, an empty segment, a path parameter.
@@ -394,6 +394,8 @@ mod tests {
         for (method, path) in [
             (Method::GET, "/control/v1/tasks"),
             (Method::PUT, "/settings/agent-harness"),
+            (Method::GET, "/control/v1/task-egress"),
+            (Method::PUT, "/control/v1/task-egress"),
             (Method::GET, "/auth/v1/whoami"),
             (Method::POST, "/tasks"),
             (Method::POST, "/auth/v1/claim"),

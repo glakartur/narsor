@@ -98,6 +98,7 @@ mod step_profile_flow;
 mod task_archive;
 mod task_clone;
 mod task_edits;
+mod task_egress_settings;
 mod task_history;
 mod task_image_publish;
 mod task_labels;

@@ -5,6 +5,7 @@
 //!
 //! ```text
 //! {root}/agent-harness.json            -- durable default-harness override
+//! {root}/task-egress/settings.json     -- the owner's task egress settings
 //! {root}/executions/{execution_id}/
 //!     state.json                  -- the serialized WorkflowExecution
 //!     context.json                -- projection of the execution context
@@ -36,6 +37,7 @@ pub mod paths;
 pub mod pending_edits;
 pub mod read_stats;
 pub mod step_profile;
+pub mod task_egress;
 
 pub use agent_harness::{DefaultHarnessSelector, HarnessSelectionError, HarnessSelectionSnapshot};
 pub use atomic::{
@@ -53,13 +55,14 @@ pub use execution_store::{ExecutionStore, PENDING_EVENT_FILE, PENDING_INPUT_FILE
 pub use paths::{
     CatalogPaths, ServerStatePaths, StatePaths, WorkPaths, AGENT_HARNESS_SELECTION_FILE,
     CONTEXT_FILE, DEFAULT_ROOT, OBSERVER_WORKER_SESSION_FILE, PENDING_EDITS_FILE,
-    RUNNER_STATE_FILE, STATE_FILE, STEP_PROFILE_FILE, TEMP_SUFFIX,
+    RUNNER_STATE_FILE, STATE_FILE, STEP_PROFILE_FILE, TASK_EGRESS_SETTINGS_FILE, TEMP_SUFFIX,
 };
 pub use pending_edits::{PendingEdits, MAX_PENDING_EDITS_BYTES, PENDING_EDITS_VERSION};
 pub use step_profile::{
     StepProfileEntry, StepProfileResult, MAX_STEP_PROFILE_BYTES, PROFILED_BY_CONDUCTOR,
     STEP_PROFILE_VERSION,
 };
+pub use task_egress::{TaskEgressError, TaskEgressSettings, TaskEgressStore};
 
 use std::io;
 use std::path::PathBuf;
