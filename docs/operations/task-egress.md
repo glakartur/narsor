@@ -160,6 +160,10 @@ exemptions:
     - system:serviceaccount:narsor-u-alice:narsor-controller
 ```
 
+The exemption names one instance. Add an entry for each new instance
+before its first task starts: without it, Pod Security refuses the task
+Pods of that instance.
+
 Do not exempt the namespace. The admission rules check only the Pods that
 the controller creates. In an exempt namespace, the owner can create
 privileged Pods or Pods with `hostPath` volumes, and no rule refuses them.
@@ -193,16 +197,20 @@ switch it off, because the filter runs in the same Pod.
   address that it resolved for the listed host:
   - a TLS connection with the listed server name and another inner host;
   - a later plain HTTP request on an allowed connection;
-  - a connection that sends nothing for 500 ms, or a TLS hello without a
-    server name. The filter checks it as plain TCP, so the server name
-    that the task sends after it is not checked.
+  - a connection that the filter checks as plain TCP: the task sends
+    nothing for 500 ms, a TLS hello without a server name, bytes that are
+    neither TLS nor HTTP with a `Host` header, or a first message that
+    takes more than 5 seconds or 16 KiB. A server name that the task
+    sends after this is not checked.
 
   List hosts on shared edges only when you accept this.
 - `taskEgress.required` holds against the tasks, not against the user.
   The user holds the `admin` role in the namespace. The user can change
   the controller Deployment (for example the image of the filter) or
   `kubectl exec` into the filter container, whose UID the ruleset exempts.
-  The admission rules pin only the image of `egress-init`.
+  The rules of the `rancher-kyverno` profile pin only the image of
+  `egress-init`. The example ValidatingAdmissionPolicies pin no image: they
+  require only a digest.
 - NetworkPolicies add up. A NetworkPolicy that the user adds for the task
   Pods can allow egress that `narsor-site-task-egress` does not allow.
   The admission rules refuse only a change or delete of
