@@ -116,6 +116,12 @@ conversation is gone with the storage.
 In the reading tabs: `Enter` expands an entry, `v` changes the view or shows
 the raw entry, `Ctrl+V` shows the raw source of all, `f` follows new entries.
 
+The raw view (`v` on one entry, `Ctrl+V` for all) lists, above the raw line,
+the entry number, the timestamp, the source, the subagent (`id` and `name`)
+and each element with all its fields. A prompt shows `kind`, `text`,
+`resumed_session`, `purpose` and `author`. A missing field shows as `(none)`.
+The web UI shows the same list with *raw* on an entry.
+
 ## Answer what waits for you
 
 When a task waits, the answer panel opens at the bottom of the details. It is
