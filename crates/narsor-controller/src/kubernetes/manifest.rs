@@ -58,8 +58,9 @@
 //! The sidecar mounts only the allowlist ConfigMap (projected, no
 //! `subPath`, so the kubelet refreshes it in a running Pod) and the
 //! reporter key of the launch Secret. The runner mounts neither. As a
-//! native sidecar the filter is ready before any task code runs, and the
-//! Pod still ends when the runner does. The images come from the
+//! native sidecar with a startup probe (`narsor-egress-filter ready`) the
+//! filter listens before any task code runs, and the Pod still ends when
+//! the runner does. The images come from the
 //! controller's `NARSOR_EGRESS_INIT_IMAGE` and `NARSOR_EGRESS_FILTER_IMAGE`;
 //! without one, or without a digest, the launch is refused: a Pod never
 //! starts without its filter.
@@ -582,6 +583,14 @@ fn egress_filter_parts(
             "image": images.filter,
             "command": [EGRESS_FILTER_PROGRAM, "run"],
             "restartPolicy": "Always",
+            // Without a startup probe a native sidecar counts as started
+            // when its process starts, before its listeners are bound.
+            "startupProbe": {
+                "exec": { "command": [EGRESS_FILTER_PROGRAM, "ready"] },
+                "periodSeconds": 1,
+                "timeoutSeconds": 2,
+                "failureThreshold": 30,
+            },
             "env": [
                 { "name": TASK_ID_ENV, "value": launch.task_id.as_str() },
                 { "name": CONTROL_PLANE_URL_ENV, "value": launch.control_plane_url },

@@ -92,6 +92,30 @@ async fn serve() -> Result<(), String> {
     Ok(())
 }
 
+/// `narsor-egress-filter ready`, the startup probe of the sidecar: 0 when
+/// the listeners are bound, else 1. The kubelet starts the next container
+/// only after this passes, so no task code runs before the filter listens.
+///
+/// It connects to the resolver's TCP port only. [`serve`] binds that port
+/// last, so it is bound only when the other listeners are bound too. A
+/// connection to the transparent TCP port would count as a blocked attempt.
+pub fn ready() -> i32 {
+    ready_at(SocketAddr::from((
+        Ipv4Addr::LOCALHOST,
+        EGRESS_FILTER_DNS_PORT,
+    )))
+}
+
+fn ready_at(address: SocketAddr) -> i32 {
+    match std::net::TcpStream::connect_timeout(&address, std::time::Duration::from_secs(1)) {
+        Ok(_) => 0,
+        Err(error) => {
+            eprintln!("narsor-egress-filter ready: {address} does not accept connections: {error}");
+            1
+        }
+    }
+}
+
 /// The Narsor server's host and port from the control-plane URL.
 fn server_of(control_plane_url: &str) -> Result<EgressServerEndpoint, String> {
     let url = reqwest::Url::parse(control_plane_url)
@@ -148,5 +172,20 @@ impl reqwest::dns::Resolve for LookupResolver {
                 Box::new(ips.into_iter().map(|ip| SocketAddr::from((ip, 0))));
             Ok(addresses)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_startup_probe_passes_only_while_the_listener_is_bound() {
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+
+        assert_eq!(ready_at(address), 0);
+        drop(listener);
+        assert_eq!(ready_at(address), 1);
     }
 }

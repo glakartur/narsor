@@ -19,6 +19,9 @@ enum Command {
     /// Judge the task's redirected TCP connections and DNS queries against
     /// the allowlist and report blocked attempts (egress-filter sidecar).
     Run,
+    /// Exit 0 when the sidecar's listeners are bound, else 1 (the
+    /// sidecar's startup probe).
+    Ready,
 }
 
 fn main() {
@@ -28,6 +31,7 @@ fn main() {
             init_tracing();
             narsor_egress_filter::sidecar::run()
         }
+        Command::Ready => narsor_egress_filter::sidecar::ready(),
     };
     std::process::exit(code);
 }

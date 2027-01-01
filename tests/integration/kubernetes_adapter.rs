@@ -739,6 +739,11 @@ fn a_pod_with_the_filter_has_egress_init_then_the_sidecar_then_the_runtime_bundl
             serde_json::json!(["/opt/narsor/bin/narsor-egress-filter", "run"]),
             "{what}"
         );
+        assert_eq!(
+            filter["startupProbe"]["exec"]["command"],
+            serde_json::json!(["/opt/narsor/bin/narsor-egress-filter", "ready"]),
+            "{what}: the next container waits until the filter listens"
+        );
         let env: BTreeSet<(String, String)> = filter["env"]
             .as_array()
             .unwrap()
