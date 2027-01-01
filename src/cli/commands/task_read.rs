@@ -26,7 +26,7 @@ use crate::controller_protocol::{
 use crate::domain::{without_unsafe_chars, Event};
 use crate::tui::conversation::{classify, unclassified_preview};
 use narsor_protocol::api::{ConversationState, Position};
-use narsor_protocol::chat::ChatElement;
+use narsor_protocol::chat::{prompt_header_label, ChatElement};
 
 use super::daemon_access::{client_error, daemon_client, load_execution, load_execution_summary};
 use super::open_matters::{conductor_matter_lines, pending_input_lines};
@@ -581,10 +581,9 @@ pub fn conversation_entry_lines(entry: &crate::api::ConversationEntryDto) -> Vec
             let body = if narsor {
                 let text = crate::tui::scroll::sanitize(&String::from_utf8_lossy(&classified.raw));
                 match &classified.element {
-                    ChatElement::Prompt {
-                        author: Some(author),
-                        ..
-                    } => format!("[{}] {text}", author.label()),
+                    ChatElement::Prompt { author, .. } => {
+                        format!("[{}] {text}", prompt_header_label(*author))
+                    }
                     _ => text,
                 }
             } else if matches!(

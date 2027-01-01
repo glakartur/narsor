@@ -4541,6 +4541,94 @@ mod task_app_detail_render {
             .collect()
     }
 
+    /// An engine reprompt, the agent's answer, a conductor prompt and a
+    /// person's answer, as the agent-conversation adapter projects them.
+    fn prompts_of_three_authors() -> Vec<TranscriptEntry> {
+        use narsor_protocol::chat::{ChatElement, PromptAuthor, PromptPurpose};
+        let prompt = |author, text: &str| ChatElement::Prompt {
+            text: text.into(),
+            resumed_session: None,
+            purpose: PromptPurpose::Reprompt,
+            author: Some(author),
+        };
+        [
+            prompt(PromptAuthor::Engine, "fix the label"),
+            ChatElement::AgentText {
+                text: "fixed".into(),
+            },
+            prompt(PromptAuthor::Conductor, "try again"),
+            prompt(PromptAuthor::User, "use main"),
+        ]
+        .into_iter()
+        .enumerate()
+        .flat_map(|(index, element)| {
+            use base64::Engine as _;
+            conversation_projection::transcript_entries(&narsor::api::ConversationEntryDto {
+                entry_number: index as u64 + 1,
+                timestamp: chrono::Utc::now(),
+                source: narsor::api::ConversationEntrySource::Narsor,
+                raw_base64: base64::engine::general_purpose::STANDARD.encode("{}"),
+                elements: vec![element],
+                subagent: None,
+            })
+        })
+        .collect()
+    }
+
+    /// The prompts of three authors drawn in *Conversation* and in
+    /// *Progress*, with or without colour.
+    fn prompts_in_both_tabs(no_color: bool) -> [Buffer; 2] {
+        let styles = Styles::new(no_color);
+        let mut tab = conversation_tab(prompts_of_three_authors());
+        let conversation = draw_conversation_at(100, 30, &mut tab, &styles, false, false);
+        let mut app = recorded_app(prompts_of_three_authors());
+        let progress = render_at(&mut app, &styles, 160, 50);
+        [conversation, progress]
+    }
+
+    /// The foreground and whether it is bold, of the first cell of `needle`.
+    fn header_look(buffer: &Buffer, needle: &str) -> (Color, bool) {
+        let y = row_of(buffer, needle);
+        let row = &rows(buffer)[y];
+        let x = row[..row.find(needle).unwrap()].chars().count() as u16;
+        (buffer[(x, y as u16)].fg, bold_at(buffer, x, y as u16))
+    }
+
+    #[test]
+    fn a_prompt_header_has_the_colour_of_its_author_in_both_tabs() {
+        for buffer in prompts_in_both_tabs(false) {
+            let text = screen(&buffer);
+            assert_eq!(
+                header_look(&buffer, "NARSOR · sent"),
+                (Color::Magenta, true),
+                "{text}"
+            );
+            assert_eq!(
+                header_look(&buffer, "CONDUCTOR · sent").0,
+                Color::Indexed(130),
+                "{text}"
+            );
+            assert_eq!(header_look(&buffer, "USER · sent").0, Color::Cyan, "{text}");
+            assert_eq!(header_look(&buffer, "AGENT").0, Color::Green, "{text}");
+            assert!(!text.contains("USER · Narsor"), "{text}");
+            assert!(!text.contains("USER · Conductor"), "{text}");
+        }
+    }
+
+    #[test]
+    fn without_colour_the_prompt_authors_differ_by_their_label() {
+        for buffer in prompts_in_both_tabs(true) {
+            let text = screen(&buffer);
+            for label in ["NARSOR · sent", "CONDUCTOR · sent", "USER · sent"] {
+                assert_eq!(
+                    header_look(&buffer, label).0,
+                    Color::Reset,
+                    "{label}: {text}"
+                );
+            }
+        }
+    }
+
     /// A recording with three subagents (one in the background, one denied a
     /// tool) and a third: *Conversation* shows one collapsed group for each, named and
     /// counted, and the main thread outside them.

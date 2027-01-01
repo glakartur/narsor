@@ -17,6 +17,9 @@
   --calm: #3730a3;
   --done: #6b7280;
   --focus: #4f46e5;
+  --speaker-user: #0e7490;
+  --speaker-narsor: #a21caf;
+  --speaker-conductor: #92400e;
   --line-removed-bg: #fddede;
   --line-added-bg: #d6f5de;
   --shadow: 0 1px 2px rgb(17 24 39 / 0.06), 0 4px 16px rgb(17 24 39 / 0.06);
@@ -42,6 +45,9 @@
     --calm: #a5b4fc;
     --done: #8b93a3;
     --focus: #818cf8;
+    --speaker-user: #22d3ee;
+    --speaker-narsor: #e879f9;
+    --speaker-conductor: #d6a06b;
     --line-removed-bg: #5a1f27;
     --line-added-bg: #17402a;
     --shadow: 0 1px 2px rgb(0 0 0 / 0.4), 0 6px 20px rgb(0 0 0 / 0.3);
@@ -245,6 +251,10 @@ button.link { border: none; background: none; padding: 0 4px; color: var(--accen
 .msg-agent { background: var(--surface-2); }
 .msg-user { background: var(--accent-soft); margin-left: 15%; }
 .msg-prompt { background: transparent; border: 1px dashed var(--border); }
+/* The author of a prompt: the same three speakers as the TUI's headers. */
+.speaker-user { color: var(--speaker-user); }
+.speaker-narsor { color: var(--speaker-narsor); }
+.speaker-conductor { color: var(--speaker-conductor); }
 .msg-question { border-left: 3px solid var(--attention); }
 .msg-result { border-left: 3px solid var(--live); }
 .msg.error, .msg-result.error { border-left: 3px solid var(--problem); }

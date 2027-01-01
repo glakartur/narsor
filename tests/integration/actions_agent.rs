@@ -40,7 +40,7 @@ use narsor_engine::persistence::{
 };
 use narsor_engine::workflow::{load_from_file, TemplateScope};
 use narsor_protocol::chat::{
-    ChatElement, PromptPurpose, QuestionSource, TechnicalCategory, UnclassifiedReason,
+    ChatElement, PromptAuthor, PromptPurpose, QuestionSource, TechnicalCategory, UnclassifiedReason,
 };
 use narsor_protocol::controller::{HarnessUsageReport, UsageStatus};
 use serde_json::{json, Value};
@@ -2795,6 +2795,25 @@ async fn a_missing_label_is_asked_for_again_in_the_same_read_only_session() {
         let (_, resumed, purpose) = prompt_element(&snapshot.entries[0]);
         assert_eq!(purpose, expected_purpose, "attempt '{attempt}'");
         assert_eq!(resumed.as_deref(), expected_resume, "attempt '{attempt}'");
+        // The raw line names the author and purpose the element carries.
+        let raw: serde_json::Value =
+            serde_json::from_slice(&snapshot.entries[0].raw).expect("a JSON prompt line");
+        assert_eq!(raw["author"], "engine", "attempt '{attempt}'");
+        assert_eq!(
+            raw["purpose"],
+            serde_json::to_value(expected_purpose).unwrap(),
+            "attempt '{attempt}'"
+        );
+        assert!(
+            matches!(
+                snapshot.entries[0].elements.as_slice(),
+                [ChatElement::Prompt {
+                    author: Some(PromptAuthor::Engine),
+                    ..
+                }]
+            ),
+            "attempt '{attempt}'"
+        );
     }
     let reprompt = conversations
         .read(&fixture.fake.action_id(2), 1, usize::MAX)
