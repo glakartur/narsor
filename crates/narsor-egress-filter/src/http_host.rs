@@ -68,31 +68,57 @@ pub fn may_be_request(bytes: &[u8]) -> bool {
 
 /// `bytes`, whose first request head is complete, with that head asking
 /// the server to close the connection after its response: without its
-/// `Connection`, `Keep-Alive` and `Proxy-Connection` headers and with
-/// `Connection: close`. A compliant server then takes no further request
-/// on the connection, so each request that the filter did not read goes
-/// nowhere.
+/// `Connection`, `Keep-Alive` and `Proxy-Connection` headers, and with one
+/// `Connection` header that holds the other tokens of the dropped
+/// `Connection` headers and `close`. A compliant server then takes no
+/// further request on the connection, so each request that the filter did
+/// not read goes nowhere. The `upgrade` token stays, so a WebSocket or h2c
+/// upgrade still works: after the switch, no HTTP request follows.
 pub fn with_connection_close(bytes: &[u8]) -> Vec<u8> {
     let Some(end) = head_end(bytes) else {
         return bytes.to_vec();
     };
     let mut forwarded = Vec::with_capacity(bytes.len() + 19);
+    let mut tokens: Vec<&[u8]> = Vec::new();
     // Each line of the head with its final `\r`, the empty line left out.
     let lines = bytes[..end + 2]
         .split(|byte| *byte == b'\n')
         .filter(|line| !line.is_empty());
     for line in lines {
-        let name = line.split(|byte| *byte == b':').next().unwrap_or_default();
-        let name = name.trim_ascii();
+        let Some((name, value)) = line
+            .iter()
+            .position(|byte| *byte == b':')
+            .map(|colon| (line[..colon].trim_ascii(), &line[colon + 1..]))
+        else {
+            forwarded.extend_from_slice(line);
+            forwarded.push(b'\n');
+            continue;
+        };
         let hop_by_hop = ["connection", "keep-alive", "proxy-connection"]
             .iter()
             .any(|header| name.eq_ignore_ascii_case(header.as_bytes()));
-        if !hop_by_hop || !line.contains(&b':') {
+        if !hop_by_hop {
             forwarded.extend_from_slice(line);
             forwarded.push(b'\n');
+        } else if name.eq_ignore_ascii_case(b"connection") {
+            tokens.extend(
+                value
+                    .split(|byte| *byte == b',')
+                    .map(<[u8]>::trim_ascii)
+                    .filter(|token| {
+                        !token.is_empty()
+                            && !token.eq_ignore_ascii_case(b"close")
+                            && !token.eq_ignore_ascii_case(b"keep-alive")
+                    }),
+            );
         }
     }
-    forwarded.extend_from_slice(b"Connection: close\r\n\r\n");
+    forwarded.extend_from_slice(b"Connection: ");
+    for token in tokens {
+        forwarded.extend_from_slice(token);
+        forwarded.extend_from_slice(b", ");
+    }
+    forwarded.extend_from_slice(b"close\r\n\r\n");
     forwarded.extend_from_slice(&bytes[end + 4..]);
     forwarded
 }
@@ -184,6 +210,31 @@ mod tests {
                 expected,
                 "{}",
                 String::from_utf8_lossy(bytes)
+            );
+        }
+    }
+
+    #[test]
+    fn the_forwarded_head_asks_to_close_and_keeps_an_upgrade_and_the_body() {
+        let cases: [(&[u8], &[u8]); 3] = [
+            (
+                b"POST /v1 HTTP/1.1\r\nHost: pypi.org\r\nconnection: Keep-Alive\r\nKeep-Alive: timeout=5\r\nProxy-Connection: keep-alive\r\n\r\nbody",
+                b"POST /v1 HTTP/1.1\r\nHost: pypi.org\r\nConnection: close\r\n\r\nbody",
+            ),
+            (
+                b"GET /ws HTTP/1.1\r\nHost: jupyter.example\r\nUpgrade: websocket\r\nConnection: keep-alive, Upgrade\r\n\r\n",
+                b"GET /ws HTTP/1.1\r\nHost: jupyter.example\r\nUpgrade: websocket\r\nConnection: Upgrade, close\r\n\r\n",
+            ),
+            (
+                b"GET / HTTP/1.1\r\nHost: pypi.org\r\n",
+                b"GET / HTTP/1.1\r\nHost: pypi.org\r\n",
+            ),
+        ];
+
+        for (bytes, expected) in cases {
+            assert_eq!(
+                String::from_utf8_lossy(&with_connection_close(bytes)),
+                String::from_utf8_lossy(expected)
             );
         }
     }

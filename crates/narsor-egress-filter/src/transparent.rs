@@ -562,6 +562,55 @@ mod tests {
         );
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn the_late_first_bytes_of_a_silent_client_reach_the_server_when_allowed() {
+        let cases: [(&str, &str, &[u8], &[u8]); 3] = [
+            (
+                "plain TCP",
+                "git.internal.example:22",
+                b"SSH-2.0-client\r\n",
+                b"SSH-2.0-client\r\n",
+            ),
+            (
+                "TLS with a listed server name",
+                "api.example-model.com:443",
+                CLIENT_HELLO,
+                CLIENT_HELLO,
+            ),
+            (
+                "HTTP with a listed host",
+                "api.example-model.com:80",
+                b"GET / HTTP/1.1\r\nHost: api.example-model.com\r\n\r\n",
+                b"GET / HTTP/1.1\r\nHost: api.example-model.com\r\nConnection: close\r\n\r\n",
+            ),
+        ];
+
+        for (case, entry, late, expected) in cases {
+            let (filter, _) = filter_with(&[entry]);
+            let ip = Ipv4Addr::new(10, 1, 1, 1);
+            let (host, port) = entry.split_once(':').unwrap();
+            filter.answered(host, ip, Duration::from_secs(60));
+            let upstream = FakeUpstream::answering(&[]);
+            let original = format!("{ip}:{port}");
+            let mut setup = connect(filter, upstream, "nameserver 10.96.0.10\n", &original);
+            let (_, mut server) = setup.connector.next().await;
+            server.write_all(b"banner\r\n").await.unwrap();
+            assert_eq!(
+                read_exactly(&mut setup.task, 8).await,
+                b"banner\r\n",
+                "{case}"
+            );
+
+            setup.task.write_all(late).await.unwrap();
+
+            assert_eq!(
+                read_exactly(&mut server, expected.len()).await,
+                expected,
+                "{case}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn the_filter_resolves_a_partly_qualified_name_with_the_search_list() {
         let (filter, _) = filter_with(&[]);
