@@ -120,6 +120,8 @@ The raw view (`v` on one entry, `Ctrl+V` for all) lists, above the raw line,
 the entry number, the timestamp, the source, the subagent (`id` and `name`)
 and each element with all its fields. A prompt shows `kind`, `text`,
 `resumed_session`, `purpose` and `author`. A missing field shows as `(none)`.
+A card that joins several entries (a tool call and its result, a run of
+hooks) shows only their raw lines; `Ctrl+V` shows the list of each entry.
 The web UI shows the same list with *raw* on an entry.
 
 ## Answer what waits for you

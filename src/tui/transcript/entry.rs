@@ -149,7 +149,8 @@ pub struct TranscriptEntry {
     /// Every datum of the source record (number, time, source, subagent,
     /// element fields), one line each, shown above [`Self::raw`] in the raw
     /// views. Shared by the entries of one source line; none when the
-    /// adapter has no record to show.
+    /// adapter has no record to show, or on a folded card whose members
+    /// come from different records.
     pub record: Option<Arc<[String]>>,
     /// Whether [`Self::raw`] is the same source line as the entry before
     /// it: one source line can yield several entries, and the global raw
