@@ -38,7 +38,7 @@ flowchart LR
 | --- | --- |
 | DNS | The filter resolves listed names. Any other name gets `NXDOMAIN`. |
 | TLS | The filter reads the server name (SNI). It lets the connection pass only when the name is listed, and it connects to the address that it resolved itself, not to the address the task chose. |
-| HTTP | The same check on the `Host` header. |
+| HTTP | The same check on the `Host` header of the first request of the connection. |
 | Other TCP | Passes only to an address of a resolved listed host on a listed port, or to a listed CIDR on a listed port. |
 | UDP (including QUIC) and IPv6 | Dropped. |
 
@@ -168,6 +168,15 @@ switch it off, because the filter runs in the same Pod.
 - Only blocked attempts are recorded.
 - The filter is transparent. An explicit proxy input is not available.
 - The filter does not decrypt TLS: it sees the server name, not the content.
+- A listed host on a shared CDN or load balancer can carry traffic to
+  another site on the same edge: a TLS connection with the listed server
+  name and another inner host, or a later plain HTTP request on an allowed
+  connection. List plain HTTP hosts on shared edges only when you accept
+  this.
+- A listed host that accepts uploads can receive any data of the task.
+- `NET_ADMIN` in `egress-init` exposes netfilter to kernel
+  vulnerabilities. The image is pinned by digest, and the task container
+  never has the capability.
 
 ## Assumptions
 
