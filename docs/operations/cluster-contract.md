@@ -419,6 +419,9 @@ spec:
         apiVersions: ["v1"]
         operations: ["CREATE", "UPDATE"]
         resources: ["pods", "pods/ephemeralcontainers"]
+  paramKind:
+    apiVersion: v1
+    kind: ConfigMap
   matchConditions:
     - name: controller-created-pods
       expression: >-
@@ -431,6 +434,22 @@ spec:
       expression: "object.spec.containers + variables.initContainers"
     - name: volumes
       expression: "has(object.spec.volumes) ? object.spec.volumes : []"
+    - name: allContainers
+      expression: >-
+        variables.containers +
+        (has(object.spec.ephemeralContainers) ? object.spec.ephemeralContainers : [])
+    - name: egressInit
+      expression: "variables.initContainers.filter(c, c.name == 'egress-init')"
+    # The data of the ConfigMap narsor-task-egress.
+    - name: initImage
+      expression: >-
+        params != null && has(params.data) && 'initImage' in params.data ?
+        params.data['initImage'] : ''
+    # Only "false" turns the rule off: a missing key counts as required.
+    - name: egressRequired
+      expression: >-
+        !(params != null && has(params.data) && 'required' in params.data &&
+        params.data['required'] == 'false')
   validations:
     - expression: "object.spec.serviceAccountName == 'narsor-task'"
       message: "task Pods must run as the zero-RBAC workload service account"
@@ -519,8 +538,73 @@ spec:
         (!has(c.securityContext.runAsUser) || c.securityContext.runAsUser != 0)))
       message: "only the init container egress-init may run as root"
     - expression: >-
+        variables.egressInit.all(c, variables.initImage != '' &&
+        c.image == variables.initImage)
+      message: "egress-init runs the image initImage of the ConfigMap narsor-task-egress"
+    # The image has a shell: egress-init runs only its own command.
+    - expression: >-
+        variables.egressInit.all(c, has(c.command) &&
+        c.command == ['/opt/narsor/bin/narsor-egress-filter', 'init'] && !has(c.args))
+      message: "egress-init runs exactly /opt/narsor/bin/narsor-egress-filter init, without args"
+    - expression: >-
+        request.operation != 'CREATE' || !variables.egressRequired ||
+        !has(object.metadata.labels) ||
+        !('narsor.dev/component' in object.metadata.labels) ||
+        !(object.metadata.labels['narsor.dev/component'] in ['workload', 'reader']) ||
+        (size(variables.egressInit) == 1 &&
+        variables.initContainers.exists(c, c.name == 'egress-filter' &&
+        has(c.restartPolicy) && c.restartPolicy == 'Always'))
+      message: "the task egress filter is required in this namespace: a task Pod has the init containers egress-init and egress-filter (with restartPolicy Always)"
+    - expression: >-
         variables.containers.all(c, !has(c.ports) || c.ports.all(p, !has(p.hostPort)))
       message: "host ports are not allowed"
+    # The Pod Security baseline checks of seccomp, AppArmor, procMount,
+    # sysctls and SELinux, for the Pod and every container.
+    - expression: >-
+        !has(object.spec.securityContext) ||
+        ((!has(object.spec.securityContext.seccompProfile) ||
+        object.spec.securityContext.seccompProfile.type in ['RuntimeDefault', 'Localhost']) &&
+        (!has(object.spec.securityContext.appArmorProfile) ||
+        object.spec.securityContext.appArmorProfile.type in ['RuntimeDefault', 'Localhost']))
+      message: "the Pod's seccomp and AppArmor profiles may not be Unconfined"
+    - expression: >-
+        variables.allContainers.all(c, !has(c.securityContext) ||
+        ((!has(c.securityContext.seccompProfile) ||
+        c.securityContext.seccompProfile.type in ['RuntimeDefault', 'Localhost']) &&
+        (!has(c.securityContext.appArmorProfile) ||
+        c.securityContext.appArmorProfile.type in ['RuntimeDefault', 'Localhost'])))
+      message: "a container's seccomp and AppArmor profiles may not be Unconfined"
+    - expression: >-
+        !has(object.metadata.annotations) ||
+        object.metadata.annotations.all(k,
+        !k.startsWith('container.apparmor.security.beta.kubernetes.io/') ||
+        object.metadata.annotations[k] == 'runtime/default' ||
+        object.metadata.annotations[k].startsWith('localhost/'))
+      message: "the AppArmor annotations may not be unconfined"
+    - expression: >-
+        variables.allContainers.all(c, !has(c.securityContext) ||
+        !has(c.securityContext.procMount) || c.securityContext.procMount == 'Default')
+      message: "procMount must be Default"
+    - expression: >-
+        !has(object.spec.securityContext) || !has(object.spec.securityContext.sysctls) ||
+        size(object.spec.securityContext.sysctls) == 0
+      message: "task Pods set no sysctls"
+    - expression: >-
+        (!has(object.spec.securityContext) ||
+        !has(object.spec.securityContext.seLinuxOptions) ||
+        (!has(object.spec.securityContext.seLinuxOptions.user) &&
+        !has(object.spec.securityContext.seLinuxOptions.role) &&
+        (!has(object.spec.securityContext.seLinuxOptions.type) ||
+        object.spec.securityContext.seLinuxOptions.type in
+        ['container_t', 'container_init_t', 'container_kvm_t', 'container_engine_t']))) &&
+        variables.allContainers.all(c, !has(c.securityContext) ||
+        !has(c.securityContext.seLinuxOptions) ||
+        (!has(c.securityContext.seLinuxOptions.user) &&
+        !has(c.securityContext.seLinuxOptions.role) &&
+        (!has(c.securityContext.seLinuxOptions.type) ||
+        c.securityContext.seLinuxOptions.type in
+        ['container_t', 'container_init_t', 'container_kvm_t', 'container_engine_t'])))
+      message: "SELinux options may set no user or role and only the Pod Security baseline types"
     - expression: >-
         variables.containers.all(c, !has(c.envFrom) &&
         (!has(c.env) || c.env.all(e, !has(e.valueFrom) ||
@@ -565,6 +649,10 @@ metadata:
 spec:
   policyName: narsor-task-pods
   validationActions: [Deny]
+  # The ConfigMap of the Pod's namespace (no namespace here).
+  paramRef:
+    name: narsor-task-egress
+    parameterNotFoundAction: Deny
   matchResources:
     namespaceSelector:
       matchLabels:

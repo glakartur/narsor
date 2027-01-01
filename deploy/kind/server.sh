@@ -172,6 +172,12 @@ deploy_server() {
     kube create configmap narsor-server-proxy \
         --from-file=Caddyfile="$KIND_DIR/Caddyfile" \
         --dry-run=client -o yaml | kube apply -f -
+    # The parameter of the test admission policy narsor-task-pods
+    # (tests/kind/policies), which the narsor-instance chart renders
+    # elsewhere: without it the namespace admits no Pod.
+    kube create configmap narsor-task-egress \
+        --from-literal=required=false --from-literal=initImage="$EGRESS_INIT_IMAGE" \
+        --dry-run=client -o yaml | kube apply -f -
     sed -e "s|SERVER_IMAGE|$SERVER_IMAGE|g" -e "s/narsor-user/$NAMESPACE/g" \
         "$KIND_DIR/server.yaml" | kube apply -f -
     # A restart also re-reads the ConfigMaps and the Secret when the image

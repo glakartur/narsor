@@ -35,7 +35,7 @@ a profile sets:
 | Profile | File | Placeholder | Replace with |
 | --- | --- | --- | --- |
 | `rancher-kyverno` | `manifests/kyverno-policy.yaml`, rule `task-storage-uses-the-task-class` | `CHANGE-ME` | the `task_storage_class` of `admin.yaml` |
-| `rancher-kyverno` | `manifests/kyverno-policy.yaml`, rule `site-objects-change-only-by-platform-administrators` | `CHANGE-ME` (a user and a group) | the users and groups of the platform administrators, including whoever runs `narsor-admin`. Only they may change or delete `narsor-site-task-egress`, `narsor-cluster-contract` and `narsor-task-egress` |
+| `rancher-kyverno` | `manifests/kyverno-policy.yaml`, rule `site-objects-change-only-by-platform-administrators` | `CHANGE-ME` (a user and a group) | the users and groups of the platform administrators, including whoever runs `narsor-admin`. Only they may create, change or delete `narsor-site-task-egress`, `narsor-cluster-contract` and `narsor-task-egress` |
 
 ## Rules for `manifests/`
 

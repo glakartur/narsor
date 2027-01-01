@@ -949,7 +949,7 @@ fn the_rancher_policy_has_the_three_egress_rules() {
             let resources = &filter["resources"];
             assert_eq!(
                 resources["operations"],
-                serde_json::json!(["UPDATE", "DELETE"])
+                serde_json::json!(["CREATE", "UPDATE", "DELETE"])
             );
             let kinds = resources["kinds"].as_array().unwrap().clone();
             let names = resources["names"].as_array().unwrap().clone();

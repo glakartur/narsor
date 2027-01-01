@@ -1,7 +1,7 @@
 # The data of the ConfigMap narsor-task-egress as the narsor-instance chart
 # renders it, per Pod: the Kyverno CLI makes no API call. The Pods
 # *-unread-config get no value: the rules then see the default of their API
-# call, as when Kyverno cannot read the ConfigMap.
+# call, as when Kyverno cannot read the ConfigMap (required, no initImage).
 apiVersion: cli.kyverno.io/v1alpha1
 kind: Values
 metadata:
@@ -25,6 +25,26 @@ policies:
       - name: egress-init-of-another-image
         values: *not-required
       - name: runner-mounts-the-allowlist
+        values: *not-required
+      - name: pod-seccomp-unconfined
+        values: *not-required
+      - name: egress-init-seccomp-unconfined
+        values: *not-required
+      - name: runner-app-armor-unconfined
+        values: *not-required
+      - name: app-armor-unconfined-annotation
+        values: *not-required
+      - name: egress-init-proc-mount-unmasked
+        values: *not-required
+      - name: pod-sysctls
+        values: *not-required
+      - name: egress-init-se-linux-spc-t
+        values: *not-required
+      - name: pod-se-linux-role
+        values: *not-required
+      - name: egress-init-of-another-command
+        values: *not-required
+      - name: egress-init-with-args
         values: *not-required
       - name: workload-with-filter-required
         values: &required

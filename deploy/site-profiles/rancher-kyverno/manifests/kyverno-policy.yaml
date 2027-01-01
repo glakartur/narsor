@@ -15,8 +15,13 @@
 # narsor-task-egress, which the narsor-instance chart renders from
 # taskEgress.required and images.egressInit. Kyverno reads it with an API
 # call, so its admission controller needs `get` on ConfigMaps. When the
-# ConfigMap cannot be read, the filter counts as not required and no
-# container may add a capability.
+# ConfigMap cannot be read, the filter counts as required and no container
+# may add a capability, so no task Pod is admitted.
+#
+# The controller's service account is exempt from Pod Security (egress-init
+# needs NET_ADMIN), and the namespace owner can impersonate it. The rule
+# task-pods-no-host-access therefore also holds the Pod Security baseline
+# checks for the controller's Pods.
 #
 # The rule site-objects-change-only-by-platform-administrators names the
 # platform administrators: replace each CHANGE-ME with their users and
@@ -44,27 +49,63 @@ spec:
       validate:
         message: >-
           task Pods may not be privileged, use host namespaces, host ports or
-          hostPath volumes, or allow privilege escalation
+          hostPath volumes, or allow privilege escalation; they may not set
+          sysctls, an Unconfined seccomp or AppArmor profile, a procMount
+          other than Default, or SELinux options outside the Pod Security
+          baseline
         pattern:
+          =(metadata):
+            =(annotations):
+              =(container.apparmor.security.beta.kubernetes.io/*): "runtime/default | localhost/*"
           spec:
             =(hostNetwork): "false"
             =(hostPID): "false"
             =(hostIPC): "false"
+            =(securityContext):
+              # Narsor sets no sysctl, not even one of the baseline's safe
+              # set.
+              X(sysctls): "null"
+              =(seccompProfile):
+                =(type): &seccomp "RuntimeDefault | Localhost"
+              =(appArmorProfile):
+                =(type): &app-armor "RuntimeDefault | Localhost"
+              =(seLinuxOptions): &se-linux
+                X(user): "null"
+                X(role): "null"
+                =(type): "container_t | container_init_t | container_kvm_t | container_engine_t"
             =(volumes):
               - X(hostPath): "null"
             =(ephemeralContainers):
               - =(securityContext):
                   =(privileged): "false"
+                  =(procMount): Default
+                  =(seccompProfile):
+                    =(type): *seccomp
+                  =(appArmorProfile):
+                    =(type): *app-armor
+                  =(seLinuxOptions): *se-linux
             =(initContainers):
               - =(securityContext):
                   =(privileged): "false"
                   allowPrivilegeEscalation: "false"
+                  =(procMount): Default
+                  =(seccompProfile):
+                    =(type): *seccomp
+                  =(appArmorProfile):
+                    =(type): *app-armor
+                  =(seLinuxOptions): *se-linux
                 =(ports):
                   - =(hostPort): 0
             containers:
               - =(securityContext):
                   =(privileged): "false"
                   allowPrivilegeEscalation: "false"
+                  =(procMount): Default
+                  =(seccompProfile):
+                    =(type): *seccomp
+                  =(appArmorProfile):
+                    =(type): *app-armor
+                  =(seLinuxOptions): *se-linux
                 =(ports):
                   - =(hostPort): 0
     # Only the automation workers' Pods, known by their names, mount the
@@ -286,7 +327,9 @@ spec:
     # Every container of a Pod the controller creates drops all
     # capabilities. Only the init container egress-init, with the pinned
     # image of the release, may add one (NET_ADMIN, to set the task's egress
-    # rules) and run as root; every other container runs as non-root.
+    # rules) and run as root; every other container runs as non-root. The
+    # image has a shell, so egress-init runs only its own command, without
+    # args.
     - name: task-pods-add-only-net-admin-in-egress-init
       match:
         any:
@@ -299,19 +342,21 @@ spec:
             operator: Equals
             value: "system:serviceaccount:{{ request.namespace }}:narsor-controller"
       context: &task-egress
-        # The data of the ConfigMap narsor-task-egress; empty when it cannot
-        # be read.
+        # The data of the ConfigMap narsor-task-egress. When it cannot be
+        # read, the filter is required and no image is pinned: fail closed.
         - name: taskEgress
           apiCall:
             urlPath: "/api/v1/namespaces/{{ request.namespace }}/configmaps/narsor-task-egress"
             jmesPath: "data || `{}`"
-            default: {}
+            default:
+              required: "true"
       validate:
         message: >-
           every container of a task Pod drops ALL capabilities and runs as
           non-root; only the init container egress-init with the image
           initImage of the ConfigMap narsor-task-egress may add a capability
-          (only NET_ADMIN) and run as root
+          (only NET_ADMIN) and run as root; egress-init runs exactly
+          /opt/narsor/bin/narsor-egress-filter init, without args
         deny:
           conditions:
             any:
@@ -327,6 +372,9 @@ spec:
               - key: "{{ request.object.spec.initContainers[?name == 'egress-init' && (securityContext.capabilities.add || securityContext.runAsNonRoot == `false` || securityContext.runAsUser == `0`)].image || `[]` }}"
                 operator: AnyNotIn
                 value: ["{{ taskEgress.initImage || '' }}"]
+              - key: "{{ (request.object.spec.initContainers || `[]`)[?name == 'egress-init'] | [?command != `[\"/opt/narsor/bin/narsor-egress-filter\", \"init\"]` || args != null] | length(@) }}"
+                operator: GreaterThan
+                value: 0
               - key: "{{ request.object.spec.securityContext.runAsNonRoot || `false` }}"
                 operator: NotEquals
                 value: true
@@ -336,6 +384,8 @@ spec:
     # Where the platform administrator makes the filter required
     # (taskEgress.required of the chart), every task Pod carries egress-init
     # and the egress-filter sidecar. The automation worker is not a task Pod.
+    # Only the value "false" turns the rule off: a missing ConfigMap or key
+    # counts as required.
     - name: task-pods-carry-the-egress-filter
       match:
         any:
@@ -351,9 +401,9 @@ spec:
           - key: "{{ request.object.metadata.labels.\"narsor.dev/component\" || '' }}"
             operator: AnyIn
             value: [workload, reader]
-          - key: "{{ taskEgress.required || 'false' }}"
-            operator: Equals
-            value: "true"
+          - key: "{{ taskEgress.required || 'true' }}"
+            operator: NotEquals
+            value: "false"
       validate:
         message: >-
           the task egress filter is required in this namespace: a task Pod
@@ -370,26 +420,28 @@ spec:
                 value: 0
     # The site's own objects: the namespace owner (the ClusterRole admin)
     # could otherwise open the task egress, drop these rules or turn the
-    # required filter off. Accounts of kube-system delete them with the
-    # namespace.
+    # required filter off. CREATE too: the owner must not create a missing
+    # one with their own content (a missing narsor-task-egress counts as
+    # required, one with required "false" would not). Accounts of
+    # kube-system delete them with the namespace.
     - name: site-objects-change-only-by-platform-administrators
       match:
         any:
           - resources:
               kinds: [NetworkPolicy]
               names: [narsor-site-task-egress]
-              operations: [UPDATE, DELETE]
+              operations: [CREATE, UPDATE, DELETE]
           - resources:
               kinds: [kyverno.io/v1/Policy]
               names: [narsor-cluster-contract]
-              operations: [UPDATE, DELETE]
+              operations: [CREATE, UPDATE, DELETE]
           - resources:
               kinds: [ConfigMap]
               names: [narsor-task-egress]
-              operations: [UPDATE, DELETE]
+              operations: [CREATE, UPDATE, DELETE]
       validate:
         message: >-
-          only the platform administrators change or delete
+          only the platform administrators create, change or delete
           narsor-site-task-egress, narsor-cluster-contract and
           narsor-task-egress
         deny:

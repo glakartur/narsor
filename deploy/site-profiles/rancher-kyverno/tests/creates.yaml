@@ -1,0 +1,15 @@
+# Each site object is created.
+apiVersion: cli.kyverno.io/v1alpha1
+kind: Values
+metadata:
+  name: creates
+policies:
+  - name: narsor-cluster-contract
+    resources:
+      - name: narsor-site-task-egress
+        values: &create
+          request.operation: CREATE
+      - name: narsor-cluster-contract
+        values: *create
+      - name: narsor-task-egress
+        values: *create

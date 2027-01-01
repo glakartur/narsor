@@ -1,0 +1,30 @@
+# A listed platform administrator creates the site objects (narsor-admin
+# and the narsor-instance chart): allowed.
+apiVersion: cli.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: site-objects-created-by-an-administrator
+policies:
+  - ../../manifests/kyverno-policy.yaml
+resources:
+  - ../../manifests/task-egress.yaml
+  - ../../manifests/kyverno-policy.yaml
+  - ../task-egress-config-map.yaml
+userinfo: ../administrator/user-info.yaml
+variables: ../creates.yaml
+results:
+  - policy: narsor-cluster-contract
+    rule: site-objects-change-only-by-platform-administrators
+    kind: NetworkPolicy
+    resources: [narsor-site-task-egress]
+    result: pass
+  - policy: narsor-cluster-contract
+    rule: site-objects-change-only-by-platform-administrators
+    kind: Policy
+    resources: [narsor-cluster-contract]
+    result: pass
+  - policy: narsor-cluster-contract
+    rule: site-objects-change-only-by-platform-administrators
+    kind: ConfigMap
+    resources: [narsor-task-egress]
+    result: pass

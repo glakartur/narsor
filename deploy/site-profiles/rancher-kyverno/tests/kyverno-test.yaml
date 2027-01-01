@@ -1,8 +1,9 @@
 # Kyverno CLI test of the site admission policy (run by hand):
 #   kyverno test deploy/site-profiles/rancher-kyverno/tests
 # This file: the controller's requests. owner/ and administrator/: the
-# site objects, changed by the namespace owner and by a platform
-# administrator.
+# site objects, deleted by the namespace owner and by a platform
+# administrator; owner-creates/ and administrator-creates/: the same
+# objects, created.
 apiVersion: cli.kyverno.io/v1alpha1
 kind: Test
 metadata:
@@ -40,13 +41,26 @@ results:
   - policy: narsor-cluster-contract
     rule: task-pods-carry-the-egress-filter
     kind: Pod
-    resources: [workload-with-filter-required]
+    resources: [workload-with-filter-required, workload-with-filter-unread-config]
     result: pass
   - policy: narsor-cluster-contract
     rule: task-pods-carry-the-egress-filter
     kind: Pod
-    resources: [workload-with-filter, reader-with-filter-reader, workload-without-filter, reader-without-filter-reader, workload-without-filter-unread-config]
+    resources: [workload-with-filter, reader-with-filter-reader, workload-without-filter, reader-without-filter-reader]
     result: skip
+  # The Pod Security baseline checks: the controller's account is exempt
+  # from Pod Security, and the namespace owner can impersonate it.
+  - policy: narsor-cluster-contract
+    rule: task-pods-no-host-access
+    kind: Pod
+    resources: [pod-seccomp-unconfined, egress-init-seccomp-unconfined, runner-app-armor-unconfined, app-armor-unconfined-annotation, egress-init-proc-mount-unmasked, pod-sysctls, egress-init-se-linux-spc-t, pod-se-linux-role]
+    result: fail
+  # egress-init of the pinned image runs only its own command.
+  - policy: narsor-cluster-contract
+    rule: task-pods-add-only-net-admin-in-egress-init
+    kind: Pod
+    resources: [egress-init-of-another-command, egress-init-with-args]
+    result: fail
   # NET_ADMIN in the runner, and egress-init of an image other than the
   # pinned one.
   - policy: narsor-cluster-contract
@@ -66,8 +80,8 @@ results:
     kind: Pod
     resources: [workload-without-filter-required]
     result: fail
-  # When the ConfigMap cannot be read: the filter is not required, and no
-  # container may add a capability.
+  # When the ConfigMap cannot be read, the rules fail closed: the filter is
+  # required, and no container may add a capability, so no task Pod passes.
   - policy: narsor-cluster-contract
     rule: task-pods-add-only-net-admin-in-egress-init
     kind: Pod
@@ -78,6 +92,11 @@ results:
     kind: Pod
     resources: [workload-without-filter-unread-config]
     result: pass
+  - policy: narsor-cluster-contract
+    rule: task-pods-carry-the-egress-filter
+    kind: Pod
+    resources: [workload-without-filter-unread-config]
+    result: fail
   # The ConfigMaps the controller writes.
   - policy: narsor-cluster-contract
     rule: controller-creates-only-component-files

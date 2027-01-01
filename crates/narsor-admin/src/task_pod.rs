@@ -5,7 +5,8 @@
 //! `component_copies.rs` beside it. Only what admission rules and quotas look
 //! at is kept: the labels, the service account, the Pod and container
 //! security contexts, the resources, the volume of the component files and
-//! the two egress filter init containers with the allowlist volume. Keep
+//! the two egress filter init containers (with the pinned command of
+//! `egress-init`) with the allowlist volume. Keep
 //! these in step with the controller. A forbidden variant
 //! changes only its forbidden field, so a refusal of the variant after the
 //! unchanged Pod was accepted proves the admission rule.
@@ -33,6 +34,8 @@ const COMPONENT_FILES: &str = "narsor-component-00000000000000000000000000000000
 /// The init container that sets the task's egress rules, the one container
 /// that may add a capability.
 const EGRESS_INIT: &str = "egress-init";
+/// The exact command of `egress-init`; the admission rules pin it.
+const EGRESS_INIT_COMMAND: [&str; 2] = ["/opt/narsor/bin/narsor-egress-filter", "init"];
 /// The native sidecar that filters the task's egress.
 const EGRESS_FILTER: &str = "egress-filter";
 /// The ConfigMap of the task egress allowlist, which only the sidecar mounts.
@@ -103,6 +106,7 @@ pub fn task_pod(
                 {
                     "name": EGRESS_INIT,
                     "image": filter.init,
+                    "command": EGRESS_INIT_COMMAND,
                     "resources": filter_resources,
                     "securityContext": {
                         "privileged": false,

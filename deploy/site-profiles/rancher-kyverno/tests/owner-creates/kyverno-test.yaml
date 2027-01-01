@@ -1,0 +1,31 @@
+# The namespace owner creates the site objects: refused. A missing
+# narsor-task-egress counts as required; the owner must not create one with
+# required "false".
+apiVersion: cli.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: site-objects-created-by-the-owner
+policies:
+  - ../../manifests/kyverno-policy.yaml
+resources:
+  - ../../manifests/task-egress.yaml
+  - ../../manifests/kyverno-policy.yaml
+  - ../task-egress-config-map.yaml
+userinfo: ../owner/user-info.yaml
+variables: ../creates.yaml
+results:
+  - policy: narsor-cluster-contract
+    rule: site-objects-change-only-by-platform-administrators
+    kind: NetworkPolicy
+    resources: [narsor-site-task-egress]
+    result: fail
+  - policy: narsor-cluster-contract
+    rule: site-objects-change-only-by-platform-administrators
+    kind: Policy
+    resources: [narsor-cluster-contract]
+    result: fail
+  - policy: narsor-cluster-contract
+    rule: site-objects-change-only-by-platform-administrators
+    kind: ConfigMap
+    resources: [narsor-task-egress]
+    result: fail

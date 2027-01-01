@@ -854,6 +854,59 @@ async fn a_launch_without_a_filter_credential_has_no_filter_containers() {
     );
 }
 
+/// Both example admission policies pin the command of `egress-init` (its
+/// image has a shell) to the one the controller gives it, without args, so
+/// a change of the command here must change them too.
+#[test]
+fn the_admission_rules_pin_the_egress_init_command_the_controller_gives() {
+    let launch = filtered_launch_of("Task_1");
+    let [(_, pod), _] = work_and_reader_pods(&config(), &launch);
+    let init = named(&pod, "initContainers", "egress-init");
+    assert!(init.get("args").is_none(), "{init}");
+    let command: Vec<&str> = init["command"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|part| part.as_str().unwrap())
+        .collect();
+
+    let kyverno = yaml_documents_in(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("deploy/site-profiles/rancher-kyverno/manifests"),
+    );
+    let rules = of_kind(&kyverno, "Policy")[0]["spec"]["rules"].clone();
+    let rule = rules
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "task-pods-add-only-net-admin-in-egress-init")
+        .expect("the capability rule");
+    // The JMESPath literal of the command, as the deny condition holds it.
+    let literal = serde_json::to_string(&command).unwrap().replace(',', ", ");
+    let conditions = rule["validate"]["deny"]["conditions"]["any"]
+        .as_array()
+        .unwrap();
+    assert!(
+        conditions.iter().any(|c| c["key"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("command != `{literal}`"))),
+        "{literal}"
+    );
+
+    let documents = kind_policy_documents();
+    let policies = of_kind(&documents, "ValidatingAdmissionPolicy");
+    let pods = policies
+        .iter()
+        .find(|p| p["metadata"]["name"] == "narsor-task-pods")
+        .expect("the Pod policy");
+    let cel = format!("c.command == ['{}'] && !has(c.args)", command.join("', '"));
+    assert!(
+        pods["spec"]["validations"].to_string().contains(&cel),
+        "{cel}"
+    );
+}
+
 /// Only `egress-init` adds a capability (`NET_ADMIN`) and runs as root;
 /// every container drops ALL and none can escalate. The filter runs as its
 /// own non-root UID on a read-only root file system; the runner keeps its
@@ -3315,22 +3368,34 @@ async fn the_admission_rules_limit_the_controller_to_the_config_maps_it_makes() 
     }
 }
 
-/// The cluster contract's policies take no parameters: a namespace needs
-/// no parameter object for them to work.
+/// Only the Pod policy takes a parameter: the ConfigMap narsor-task-egress
+/// of the Pod's namespace, which the narsor-instance chart renders. A
+/// missing one refuses the Pod (fail closed), never admits it.
 #[test]
-fn no_admission_policy_fixture_declares_parameters() {
+fn only_the_pod_policy_reads_the_task_egress_config_map() {
     let documents = kind_policy_documents();
     assert!(!documents.is_empty());
     for document in &documents {
-        let name = &document["metadata"]["name"];
-        assert!(
-            document["spec"]["paramKind"].is_null(),
-            "{name} declares paramKind"
-        );
-        assert!(
-            document["spec"]["paramRef"].is_null(),
-            "{name} declares paramRef"
-        );
+        let name = document["metadata"]["name"].as_str().unwrap();
+        let pods = name == "narsor-task-pods";
+        let spec = &document["spec"];
+        match document["kind"].as_str().unwrap() {
+            "ValidatingAdmissionPolicy" if pods => assert_eq!(
+                spec["paramKind"],
+                serde_json::json!({ "apiVersion": "v1", "kind": "ConfigMap" })
+            ),
+            "ValidatingAdmissionPolicyBinding" if pods => assert_eq!(
+                spec["paramRef"],
+                serde_json::json!({
+                    "name": "narsor-task-egress",
+                    "parameterNotFoundAction": "Deny",
+                })
+            ),
+            _ => {
+                assert!(spec["paramKind"].is_null(), "{name} declares paramKind");
+                assert!(spec["paramRef"].is_null(), "{name} declares paramRef");
+            }
+        }
     }
 }
 
