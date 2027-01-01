@@ -8,13 +8,22 @@
 //! get NXDOMAIN. Only a query for an unlisted name itself is reported, not
 //! its search expansions, and an AAAA query for a listed name gets an empty
 //! answer, because IPv6 egress is always dropped.
+//!
+//! A query that ends in a search suffix can be an expansion or the name
+//! itself (`postgres.db.svc.cluster.local` is both). The resolver keeps the
+//! names that recent expansions were made of for [`EXPANSION_MEMORY`]. When
+//! a query asks for one of them, it is the last try of the task's resolver
+//! (search list first, as with `ndots:5`) and it is reported. A name that
+//! the task's resolver asks before its expansions (at least `ndots` dots, or
+//! a final dot) and that ends in a search suffix is not reported.
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::pin::Pin;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use hickory_proto::op::{Message, MessageType, OpCode, Query, ResponseCode};
 use hickory_proto::rr::{Name, RData, RecordType};
@@ -33,6 +42,10 @@ pub const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(5);
 pub const TCP_IDLE_TIMEOUT: Duration = Duration::from_secs(10);
 /// The path of the Pod's resolver configuration.
 pub const RESOLV_CONF: &str = "/etc/resolv.conf";
+/// How long the resolver keeps the names that an expansion was made of.
+pub const EXPANSION_MEMORY: Duration = Duration::from_secs(10);
+/// The most names that the resolver keeps for [`EXPANSION_MEMORY`].
+const MAX_EXPANDED_NAMES: usize = 1024;
 
 /// The transport of one DNS exchange.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -179,6 +192,9 @@ pub struct Resolver {
     filter: Arc<Filter>,
     upstream: Arc<dyn Upstream>,
     search: Vec<String>,
+    /// The names that recent expansions of unlisted names were made of,
+    /// with the time of the expansion.
+    expanded: Mutex<HashMap<String, Instant>>,
 }
 
 impl Resolver {
@@ -187,6 +203,7 @@ impl Resolver {
             filter,
             upstream,
             search: conf.search.clone(),
+            expanded: Mutex::new(HashMap::new()),
         }
     }
 
@@ -208,7 +225,14 @@ impl Resolver {
         let name = normalise(&question.name.to_ascii());
         let listed = match self.classify(&name) {
             QueryName::Listed(listed) => listed,
-            QueryName::Expansion => return encode(reply(&request, ResponseCode::NXDomain)),
+            QueryName::Expansion { heads } => {
+                if self.was_expanded(&name) {
+                    self.filter.blocked(&name, DNS_PORT, EgressCheckKind::Dns);
+                } else {
+                    self.remember_expansion(heads);
+                }
+                return encode(reply(&request, ResponseCode::NXDomain));
+            }
             QueryName::Unlisted => {
                 self.filter.blocked(&name, DNS_PORT, EgressCheckKind::Dns);
                 return encode(reply(&request, ResponseCode::NXDomain));
@@ -230,7 +254,8 @@ impl Resolver {
     }
 
     /// Whether `name` is listed, a search expansion of a listed name (which
-    /// then counts), or a search expansion of an unlisted one.
+    /// then counts), or a search expansion of an unlisted one, with the
+    /// names it may be an expansion of.
     fn classify(&self, name: &str) -> QueryName {
         let listed = |name: &str| {
             let attempt = Attempt::Dns {
@@ -241,7 +266,7 @@ impl Resolver {
         if listed(name) {
             return QueryName::Listed(name.to_string());
         }
-        let mut expansion = false;
+        let mut heads = Vec::new();
         for suffix in &self.search {
             let head = name
                 .strip_suffix(suffix.as_str())
@@ -251,13 +276,41 @@ impl Resolver {
                 if listed(head) {
                     return QueryName::Listed(head.to_string());
                 }
-                expansion = true;
+                heads.push(head.to_string());
             }
         }
-        if expansion {
-            QueryName::Expansion
-        } else {
+        if heads.is_empty() {
             QueryName::Unlisted
+        } else {
+            QueryName::Expansion { heads }
+        }
+    }
+
+    /// Whether a recent expansion was made of `name`.
+    fn was_expanded(&self, name: &str) -> bool {
+        let expanded = self
+            .expanded
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        expanded
+            .get(name)
+            .is_some_and(|at| at.elapsed() < EXPANSION_MEMORY)
+    }
+
+    /// Keeps `heads`, the names that an expansion may be made of, for
+    /// [`EXPANSION_MEMORY`], within [`MAX_EXPANDED_NAMES`].
+    fn remember_expansion(&self, heads: Vec<String>) {
+        let mut expanded = self
+            .expanded
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        expanded.retain(|_, at| at.elapsed() < EXPANSION_MEMORY);
+        let now = Instant::now();
+        for head in heads {
+            if expanded.len() >= MAX_EXPANDED_NAMES {
+                break;
+            }
+            expanded.insert(head, now);
         }
     }
 
@@ -328,7 +381,10 @@ impl Resolver {
 enum QueryName {
     /// The listed name that the query is for, itself or by expansion.
     Listed(String),
-    Expansion,
+    /// The names before each search suffix that the query ends in.
+    Expansion {
+        heads: Vec<String>,
+    },
     Unlisted,
 }
 
@@ -538,6 +594,52 @@ mod tests {
         let sender = RecordingSender::delivering();
         reporter.flush(&sender).await;
         assert!(sender.records().is_empty());
+    }
+
+    /// A lookup of an unlisted name by a resolver with the Kubernetes search
+    /// list and `ndots:5` reports the name once, also when it ends in a
+    /// search suffix itself.
+    #[tokio::test]
+    async fn a_lookup_in_search_order_reports_only_the_name_itself() {
+        for (name, tries) in [
+            (
+                "postgres.db.svc.cluster.local",
+                [
+                    "postgres.db.svc.cluster.local.ns.svc.cluster.local.",
+                    "postgres.db.svc.cluster.local.svc.cluster.local.",
+                    "postgres.db.svc.cluster.local.cluster.local.",
+                    "postgres.db.svc.cluster.local.",
+                ],
+            ),
+            (
+                "postgres.db",
+                [
+                    "postgres.db.ns.svc.cluster.local.",
+                    "postgres.db.svc.cluster.local.",
+                    "postgres.db.cluster.local.",
+                    "postgres.db.",
+                ],
+            ),
+        ] {
+            let (filter, reporter) = filter_with(&[]);
+            let upstream = FakeUpstream::answering(&[]);
+            let resolver = Resolver::new(filter, upstream, &ResolvConf::parse(SEARCH));
+
+            for tried in tries {
+                let answer = ask(&resolver, tried, RecordType::A).await;
+                assert_eq!(answer.metadata.response_code, ResponseCode::NXDomain);
+            }
+
+            let sender = RecordingSender::delivering();
+            reporter.flush(&sender).await;
+            let reported: Vec<_> = sender
+                .records()
+                .concat()
+                .into_iter()
+                .map(|record| record.target)
+                .collect();
+            assert_eq!(reported, [name], "{name}");
+        }
     }
 
     #[tokio::test]

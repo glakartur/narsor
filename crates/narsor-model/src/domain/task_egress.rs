@@ -494,10 +494,14 @@ pub struct EgressAttemptRecord {
 /// `target` in a form that the record rules accept: unchanged when it
 /// already passes them, else [`SAFE_TARGET_MARKER`] and the lower-cased
 /// target with each other character replaced by `-`, truncated to
-/// [`MAX_TARGET_LEN`] characters in all.
+/// [`MAX_TARGET_LEN`] characters in all. An empty target (the DNS root,
+/// after the final dot is removed) becomes the marker and `.`.
 pub fn safe_target(target: &str) -> String {
     if target_is_acceptable(target) {
         return target.to_string();
+    }
+    if target.is_empty() {
+        return format!("{SAFE_TARGET_MARKER}.");
     }
     std::iter::once(SAFE_TARGET_MARKER)
         .chain(target.chars().map(|character| {
@@ -687,7 +691,7 @@ mod tests {
     #[test]
     fn an_unsafe_target_is_written_in_a_form_the_record_rules_accept() {
         let long = "a".repeat(300);
-        for target in ["_sip._tcp.example.com", long.as_str(), "Bad\u{0}Host"] {
+        for target in ["_sip._tcp.example.com", long.as_str(), "Bad\u{0}Host", ""] {
             let safe = safe_target(target);
             let record = attempt(&safe);
             assert!(safe.starts_with(SAFE_TARGET_MARKER), "{safe}");
