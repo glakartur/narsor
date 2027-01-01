@@ -22,7 +22,9 @@ images by digest only, so the release also has an asset `images.json`:
     "controller": "ghcr.io/OWNER/narsor-controller@sha256:…",
     "runtime":    "ghcr.io/OWNER/narsor-runtime@sha256:…",
     "task-base":  "ghcr.io/OWNER/narsor-task-base@sha256:…",
-    "gateway":    "ghcr.io/OWNER/narsor-gateway@sha256:…"
+    "gateway":    "ghcr.io/OWNER/narsor-gateway@sha256:…",
+    "egress-init":   "ghcr.io/OWNER/narsor-egress-init@sha256:…",
+    "egress-filter": "ghcr.io/OWNER/narsor-egress-filter@sha256:…"
   }
 }
 ```
@@ -34,9 +36,11 @@ images by digest only, so the release also has an asset `images.json`:
 | `narsor-runtime` | the runtime bundle: statically linked `narsor-runner`, `narsor-observer-worker` and `narsor-cli` at `/narsor/bin/` (see [The runtime bundle image](#the-runtime-bundle-image)) | the task Pod's user |
 | `narsor-task-base` | optional: a minimal base for your task image (`/bin/sh`, `git`, `ssh`, a CA bundle, user 1000 with a home). No chart and no Narsor program uses it. | 1000 |
 | `narsor-gateway` | `narsor-gateway` and a CA bundle, nothing else | 65532 |
+| `narsor-egress-init` | `narsor-egress-filter` (static) and `nftables`. The init container of a task Pod: sets the egress rules, then ends. See [The task egress filter](task-egress.md). | root, with `NET_ADMIN` |
+| `narsor-egress-filter` | `narsor-egress-filter` (static) and a CA bundle. The sidecar of a task Pod. | 65532 |
 
 **Visibility.** GHCR makes a new package private. The owner of the
-repository makes the five `narsor-*` packages public once; otherwise every
+repository makes the seven `narsor-*` packages public once; otherwise every
 cluster needs an `imagePullSecret` with read access to them (a mirror, below,
 avoids that).
 

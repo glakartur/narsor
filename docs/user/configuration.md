@@ -197,6 +197,7 @@ its new one; the program still starts on the values it found.
 | `server.observer.secrets_dir` | `NARSOR_SERVER__OBSERVER__SECRETS_DIR` | empty: `narsor-automation-secrets/` in `server.state`. The values of the automations' secrets; `narsor-cli secret set <name> --runtime automation` writes there. |
 | `server.observer.script_user` | `NARSOR_SERVER__OBSERVER__SCRIPT_USER` | empty |
 | `server.observer.insecure_same_user` | `NARSOR_SERVER__OBSERVER__INSECURE_SAME_USER` (`false` or `true`) | `false` |
+| `server.task_egress.required` | `NARSOR_SERVER__TASK_EGRESS__REQUIRED` (`false` or `true`) | `false`. `true` makes the [egress filter](../operations/task-egress.md) of Kubernetes task Pods required: the user cannot turn it off. On Kubernetes the chart sets it (`taskEgress.required`). |
 | `controller.local.home` | `NARSOR_CONTROLLER__LOCAL__HOME` | `host` |
 | `controller.local.codex_home` | `NARSOR_CONTROLLER__LOCAL__CODEX_HOME` | empty |
 | `controller.local.claude_config_dir` | `NARSOR_CONTROLLER__LOCAL__CLAUDE_CONFIG_DIR` | empty |
@@ -534,6 +535,7 @@ clients. With the built-in values
 │   │   ├── observer-queues/         # queue entries, automation state
 │   │   ├── catalogue/               # approved catalogue versions, the instance id
 │   │   ├── agent-harness.json       # the default harness selection
+│   │   ├── task-egress/             # the egress filter: settings.json (on or off, own entries), attempts.json (blocked attempts)
 │   │   └── daemon.instance.lock     # held by the running server
 │   ├── narsor-controller-local/     # the local controller (narsor-controller local)
 │   │   ├── credential(.lock)        # its identity, written at enrollment

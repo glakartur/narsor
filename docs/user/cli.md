@@ -697,6 +697,34 @@ Without `NARSOR_OBSERVER_RUN`, `task decide` is a usage error (exit code
 Text that came from a script or a source (answer reasons, stderr) is
 printed without control characters.
 
+### `egress`
+
+The egress filter of your tasks on Kubernetes: which hosts they may reach.
+The model and the entry format are in
+[Task egress](kubernetes.md#task-egress).
+
+| Command | What it does |
+| --- | --- |
+| `egress status [--json]` | Filter on or off, required or not, your own entries and the entries of the catalog sets. |
+| `egress on [--json]`, `egress off [--json]` | Turns the filter on or off for task Pods that start later. `off` fails while the platform administrator requires the filter. |
+| `egress add ENTRY… [--json]` | Adds own entries: `host`, `host:22,2222`, `*.example.org`, `10.0.0.0/8:5432`. |
+| `egress remove ENTRY… [--json]` | Removes own entries. An entry of a catalog set changes only with a catalogue approval. |
+| `egress attempts [--task TASK_ID] [--json]` | The blocked attempts of the instance or of one task, the latest first: task, target and port, check, count, first and last time. |
+
+```console
+$ narsor-cli egress status
+Filter:    on
+Required:  no
+Own entries:
+  pypi.org:443
+Set entries:
+  team: git.example.org:22 (from set, read-only)
+```
+
+On a local controller the commands print
+`The egress filter applies only to tasks on Kubernetes.` `task show` lists
+the blocked attempts of the task under *Blocked egress*.
+
 ### `catalog`
 
 Compares your catalogue folder (`client.catalog`) with the approved catalogue

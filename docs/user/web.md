@@ -99,7 +99,7 @@ of the browser's own token.
 
 ## The screen
 
-The interface has six views. Each view is a page with its own address:
+The interface has seven views. Each view is a page with its own address:
 
 | View | Address |
 |---|---|
@@ -109,6 +109,7 @@ The interface has six views. Each view is a page with its own address:
 | *Repositories* | `#/repositories` |
 | *Catalogue* | `#/catalogue` |
 | *Catalog sets* | `#/catalog-sets` |
+| *Task egress* | `#/task-egress` |
 
 A new view is a new entry in the browser history, so the browser's back and
 forward buttons switch the views, and a reload comes back to the same place.
@@ -122,7 +123,7 @@ interface does not know opens *Tasks*.
   (tasks with a problem) and the usage limits of the harnesses. When the
   catalogue waits for you, a label says why and opens the
   [Catalogue page](#the-catalogue-page). The view name
-  (`Tasks ▾`) is a button: it drops down a menu with the six views, a
+  (`Tasks ▾`) is a button: it drops down a menu with the seven views, a
   separator, then *Harness*, *Limit* and *Help*. There is no *Quit*: close
   the browser tab. In the menu `↓` / `↑` / `Home` / `End` move, `Enter`
   chooses, and `Esc` or a click outside closes it.
@@ -232,6 +233,18 @@ shown one at a time; the `←` button in the details goes back to the list
 `#/history/<id>`), so a reload comes back to the same place.
 
 Changes are blocked while the connection is not live, as in the TUI.
+
+### The Task egress page
+
+The page does what [`narsor-cli egress`](cli.md#egress) does: it shows
+whether the egress filter is on and whether it is required, and the button
+*Turn on* or *Turn off* (disabled while the platform administrator requires
+the filter). Below are your own entries (*Remove…* asks first), the field
+*New entry* with *Add*, the read-only entries of the catalog sets with their
+set prefix, and the table of blocked attempts. The *Info* tab of a task
+lists the blocked attempts of that task. On a local controller the page says
+that the filter applies only to tasks on Kubernetes. See
+[Task egress](kubernetes.md#task-egress).
 
 ### The Catalogue page
 

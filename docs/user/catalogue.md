@@ -447,14 +447,24 @@ components: [components/glab]                # folders
 runtimes:                                    # optional, see "Runtimes of a set"
   runner: runtime/runner.yaml                # files; both keys are optional
   automation: runtime/automations.yaml
+egress:                                      # optional, task egress allowlist entries
+  - host: pypi.org                           # port 443
+  - host: git.example.org
+    ports: [22]
+  - cidr: 10.2.0.0/16                        # a CIDR needs ports
+    ports: [5432]
 ```
+
+The `egress` entries reach the instance with the approval of the
+catalogue, as read-only entries with the set prefix (see
+[Task egress](kubernetes.md#task-egress)). They apply on Kubernetes only.
 
 Only the listed items are copied. A set with a problem is not copied: the
 approved copy stays in use, and `catalog check` shows the problem. Problems are:
 
 | Problem | Example |
 | --- | --- |
-| The set file | An unknown key (also in `runtimes`), a runtime path that is empty, absolute or not inside the repository, no `name`, a `version` other than `1`, a name listed twice. |
+| The set file | An unknown key (also in `runtimes`), an `egress` entry that is not usable (for example a CIDR without ports), a runtime path that is empty, absolute or not inside the repository, no `name`, a `version` other than `1`, a name listed twice. |
 | A listed path | Missing, outside the repository, in `.git`, a file where a folder is expected (or the reverse), a symbolic link in a copied folder. |
 | A limit | More than 1000 files or 20 MiB copied, a fetch step over 10 min, another git command over 120 s. |
 | The fetch | The host refuses the URL or your access, the ref does not exist. |

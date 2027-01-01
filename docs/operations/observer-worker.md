@@ -231,8 +231,8 @@ a `0700` directory on an in-memory `emptyDir` (mode `0600` files), as
 The worker's Pod has the shape of a task Pod, with the default task resources
 of `backend.yaml`. The controller's Pod owns it: when the instance sleeps,
 Kubernetes removes the worker with the controller. The NetworkPolicy for task
-egress does not select it. Narsor does not limit the hosts that scripts can
-reach.
+egress does not select it, and it has no [egress filter](task-egress.md).
+Narsor does not limit the hosts that scripts can reach.
 
 ## The worker log
 

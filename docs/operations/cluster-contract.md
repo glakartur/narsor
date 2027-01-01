@@ -50,8 +50,11 @@ show two ways to deliver the contract. For the commands (`instance add`,
 | Resource limits admit a task | function | `quota-fits-task` | the namespace has no quota, or every container of the server and the controller has the values its ResourceQuotas constrain, the ResourceQuotas admit the server, the controller and the largest task together, and its LimitRanges admit the largest task |
 | Task Pods cannot run privileged | hardening | `no-privileged-pods` | a server-side dry-run, as the controller's service account, of the unchanged task Pod is accepted and of a privileged task Pod is denied by admission |
 | Task Pods cannot mount the host's file system | hardening | `no-host-path` | a dry-run, as the controller, of the unchanged task Pod is accepted and of a task Pod with a `hostPath` volume is denied by admission |
+| Only `egress-init` adds a capability | hardening | `capabilities-only-in-egress-init` | a dry-run, as the controller, of the unchanged task Pod is accepted and of a task Pod with `NET_ADMIN` in the runner container is denied by admission |
+| A required egress filter cannot be left out | hardening | `egress-filter-required-enforced` | the instance has `taskEgress.required: true`, and a dry-run, as the controller, of a task Pod without the egress filter is denied by admission. Not applicable when the instance does not require the filter |
 | The controller cannot delete its own Pod or state PVC | hardening | `controller-protected` | a dry-run delete, as the controller, of the existing state PVC `narsor-controller-state` is denied by admission |
 | Task egress is limited | hardening | `task-egress-limited` | a NetworkPolicy with `Egress` in its `policyTypes` selects task Pods by their labels |
+| The owner cannot change the site egress policy | hardening | `site-egress-protected` | a dry-run delete of the NetworkPolicy `narsor-site-task-egress`, as each subject of `owner.kubeSubjects`, is denied by admission |
 
 **Function** outcomes are needed for Narsor to work correctly. When one is
 not delivered, `narsor-admin instance add` stops and exits non-zero, and
@@ -261,6 +264,10 @@ other secret into this namespace.
 
 ### Task egress is limited (`task-egress-limited`)
 
+The [egress filter](task-egress.md) limits task egress by host name. This
+NetworkPolicy is the outer limit: it works at the network level and the
+task cannot change it.
+
 Task Pods should reach only the server's internal port, DNS and the
 internet without private ranges, link-local (cloud metadata), loopback,
 "this network" and multicast. Open the Git hosts and other internal
@@ -277,6 +284,43 @@ network plugin enforces it cannot be seen from the namespace: confirm that
 with the platform administrator, or test it as
 [Install on Kubernetes](../install/kubernetes.md#do-networkpolicies-work) shows.
 
+### Task Pods and the egress filter (`capabilities-only-in-egress-init`, `egress-filter-required-enforced`)
+
+Every task Pod can carry the [egress filter](task-egress.md). The init
+container `egress-init` needs `NET_ADMIN` and runs as root. Admission must
+keep that power in that one container:
+
+- only the init container `egress-init` may add a capability, and only
+  `NET_ADMIN`; every container drops `ALL`;
+- only `egress-init` may run as root;
+- only the container `egress-filter` mounts the allowlist ConfigMap
+  `narsor-task-egress-allowlist`, so the task container has no copy of
+  the list;
+- when `taskEgress.required` is true, a task Pod without the filter is
+  refused.
+
+`doctor` dry-runs, as the controller, the unchanged task Pod (the control)
+and a variant with `NET_ADMIN` in the runner container
+(`capabilities-only-in-egress-init`). When the instance requires the
+filter, it also dry-runs a task Pod without the filter
+(`egress-filter-required-enforced`). Without `taskEgress.required` the second
+outcome is `not applicable`. The example below has the rules. A namespace
+with Pod Security `baseline` or `restricted` refuses `NET_ADMIN`: exempt
+the instance namespaces.
+
+### The owner cannot change the site egress policy (`site-egress-protected`)
+
+The NetworkPolicy `narsor-site-task-egress` is the outer limit of task
+egress. The owner has the right to edit NetworkPolicies, so admission must
+refuse the owner's change and delete of it. The same holds for the
+Kyverno policy and the ConfigMaps `narsor-cluster-contract` and
+`narsor-task-egress`. Only the platform administrators change them.
+
+`doctor` dry-runs a delete of `narsor-site-task-egress` as each subject of
+`owner.kubeSubjects` (user, group or service account). It needs the right to
+impersonate these subjects; a probe Pod cannot send this request. Without
+the right the outcome is unverified. An accepted delete is not delivered.
+
 ## Optional: separate instance and task namespaces
 
 Narsor runs the server, the controller and the task Pods in one namespace.
@@ -290,6 +334,8 @@ listeners). Narsor does not require it.
 [The rights of the platform administrator](../install/kubernetes.md#4-the-rights-of-the-platform-administrator)):
 
 - `get` on StorageClasses, for `task-storage-deletes`;
+- `impersonate` on the subjects of the owner (`owner.kubeSubjects`), for
+  `site-egress-protected`;
 - `impersonate` on the namespace's `narsor-controller` service account,
   for the dry-runs. The built-in `admin` and `edit` roles grant it in their
   namespace.
@@ -313,7 +359,8 @@ serviceaccounts/narsor-controller` asks the second cluster, so it answers
 Rancher: v2.10.0, v2.11.0 and v2.12.0 have this check, v2.8.0 and v2.9.0 do
 not. It is not tested on a Rancher cluster.
 
-Without impersonation, `no-privileged-pods`, `no-host-path` and
+Without impersonation, `no-privileged-pods`, `no-host-path`,
+`capabilities-only-in-egress-init`, `egress-filter-required-enforced` and
 `controller-protected` are unverified. To check them, set
 `allow_probe_pod: true` in `admin.yaml`. `doctor` and `instance add` then
 create a probe Pod in the instance namespace, but only when the cluster
@@ -331,7 +378,7 @@ refuses the impersonation itself. The probe Pod:
   check with a probe Pod deletes the one that remained.
 
 When the Pod is refused, does not start or does not answer in time, the
-three outcomes are unverified with the reason. It needs the right to create,
+outcomes that use the probe Pod are unverified with the reason. It needs the right to create,
 read and delete Pods and to read `pods/log`, and a way to the API server: a
 NetworkPolicy that denies all egress in the namespace also stops the probe
 Pod.

@@ -52,6 +52,7 @@ Press `?` at any time to see the keys that work where you are.
 | *Automations* | `Alt+3` | The queues and their automations (read only); `Enter` on an automation shows its errors with their output. See [Automations and queues](automations.md#9-queue-views). |
 | *Repositories* | `Alt+4` | The repositories of the approved catalogue. `a` adds one to your catalogue folder, `d` deletes one from it; then [approve the catalogue](#the-catalogue). On a computer without the folder the view is read only. |
 | *Catalogue* | `Alt+5` | What of your catalogue folder waits for an approval, and the approval. See [The catalogue](#the-catalogue). Listed only when the TUI has a catalogue client. |
+| *Egress* | `Alt+6` | The egress filter of your tasks on Kubernetes: the state, your own entries, the entries of the catalog sets and the blocked attempts. `a` adds an own entry, `d` deletes the selected one (after a confirmation), `o` turns the filter on or off (not while the platform administrator requires it). Set entries are read only. See [Task egress](kubernetes.md#task-egress). |
 
 The **view menu** lists the views and also *Harness*, *Limit*,
 *Help* and *Quit*. To open it, press `Esc` on the list of a view, `Alt+0`, or click the
@@ -104,7 +105,7 @@ The header shows the title, the state and step, one row for each workspace
 | *Events* | The events of the task. |
 | *Conductor* | The chat with the conductor and its decisions. `←` / `→` choose a chat, `Tab` writes, `u` undoes a decision. See [the conductor](conductor.md). |
 | *State* | All values that the workflow sees now, as `path: value` rows. `Ctrl+R` reads them again. Same as `narsor-cli task state`. |
-| *Info* | The inputs, observations, runner and controller. |
+| *Info* | The inputs, observations, runner and controller. *Blocked egress* lists what the egress filter of the task blocked. |
 
 In *History*, only *Progress* and *Info* are shown. *Progress* is a list of
 the steps across the full width of the tab, with no panel for the selected

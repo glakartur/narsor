@@ -190,7 +190,11 @@ you, sometimes a separate team) with what you cannot do yourself:
    ```bash
    kubectl auth can-i create policies.kyverno.io -n <a-namespace-of-your-project>
    ```
-4. Optional: a larger namespace quota (see
+4. **Task egress filter:** an exemption from Pod Security `baseline` or
+   `restricted` for the instance namespaces, when the cluster enforces it.
+   The init container `egress-init` adds `NET_ADMIN` (see
+   [The task egress filter](../operations/task-egress.md#what-the-cluster-must-deliver)).
+5. Optional: a larger namespace quota (see
    [Fit the tasks into the quota](#fit-the-tasks-into-the-quota)).
 
 ## 4. The rights of the platform administrator
@@ -207,6 +211,8 @@ uses these namespaced rights:
   namespace's `narsor-controller` service account. The built-in `admin`
   and `edit` roles grant it in their namespace. Rancher can refuse it
   nevertheless, see below.
+- `impersonate` on the subjects of the owner (`owner.kubeSubjects`), for the
+  outcome `site-egress-protected`.
 - The kinds in your site profile's `manifests/` directory. A Kyverno
   `Policy` needs a role that Kyverno grants.
 
@@ -388,7 +394,12 @@ which the example admission policies select.
 Then edit the manifests:
 
 - **rancher-kyverno:** in `manifests/kyverno-policy.yaml`, replace the
-  StorageClass placeholder with your task StorageClass.
+  StorageClass placeholder with your task StorageClass, and the two
+  `CHANGE-ME` subjects of the rule
+  `site-objects-change-only-by-platform-administrators` with the users and
+  groups of the platform administrators, including whoever runs
+  `narsor-admin` (see the
+  [site profiles README](../../deploy/site-profiles/README.md#placeholders-in-manifests)).
 - **vanilla:** in `manifests/quota.yaml` and `manifests/limitrange.yaml`,
   set your cost ceiling.
 - In `manifests/task-egress.yaml`, replace the placeholder CIDR
@@ -410,6 +421,10 @@ namespace quota, and raise `backend.maxResources` (`max_task_resources` of
 the seeded `backend.yaml`) after they do; or lower
 the task resources further. `narsor-admin doctor` reports the outcome
 `quota-fits-task` and names the quota that is too small.
+
+Each task Pod also holds the `egress-filter` sidecar (default 50m CPU and
+64Mi, see [Resources](../operations/task-egress.md#resources)).
+`quota-fits-task` counts it with the largest task.
 
 The automation workers and the readers also count against the quota, and
 `doctor` does not count them (see
@@ -463,8 +478,11 @@ Cluster contract of narsor-u-alice:
   quota-fits-task        function   delivered
   no-privileged-pods     hardening  delivered
   no-host-path           hardening  delivered
+  capabilities-only-in-egress-init  hardening  delivered
+  egress-filter-required-enforced   hardening  not applicable: the instance does not require the egress filter (taskEgress.required)
   controller-protected   hardening  delivered
   task-egress-limited    hardening  delivered
+  site-egress-protected  hardening  delivered
 Instance narsor-u-alice is ready.
 URL:        https://alice.narsor.example.com
 Claim code: nsc-3f9c…
@@ -490,7 +508,8 @@ instance at 0 replicas and names the outcomes:
   The registry records the acceptance and its state; `doctor` and
   `instance list` show it. An outcome that you accept as `unverified` stops
   `doctor` later when it is `not delivered`.
-- `no-privileged-pods`, `no-host-path` and `controller-protected` are all
+- `no-privileged-pods`, `no-host-path`, `capabilities-only-in-egress-init`,
+  `egress-filter-required-enforced` and `controller-protected` are all
   unverified with `not allowed to impersonate`: do not accept them. Set
   `allow_probe_pod: true` and run the same command again.
 
@@ -537,6 +556,12 @@ The user configures the instance as
 `kubectl` access to their namespace). The chart does not create the task
 Secret `narsor-task-secrets`: the user creates it with the secrets their
 tasks need (see [Secrets](../user/catalogue.md#secrets)).
+
+The task egress filter is on, and its list is empty: tasks reach no
+external host until the user adds entries (see
+[Task egress](../user/kubernetes.md#task-egress)). Tell the user. To
+make the filter required, see
+[On, off and required](../operations/task-egress.md#on-off-and-required).
 
 The instance has no catalogue and refuses a new task. The user ends the
 installation with [the first approval](README.md#the-first-approval) on their
