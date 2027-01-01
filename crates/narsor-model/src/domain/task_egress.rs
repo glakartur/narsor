@@ -43,6 +43,9 @@ pub const DEFAULT_REPORTER_CREDENTIAL_FILE: &str = "/var/run/narsor/egress-repor
 pub const DEFAULT_HOST_PORT: u16 = 443;
 /// The most ports that one entry can list.
 pub const MAX_ENTRY_PORTS: usize = 16;
+/// The shortest CIDR prefix that an entry may have: a wider network opens
+/// too much of the Internet to be a deliberate allowlist entry.
+pub const MIN_CIDR_PREFIX: u32 = 8;
 /// The longest host name, and the longest target of a blocked attempt.
 pub const MAX_TARGET_LEN: usize = 253;
 /// The highest count of one blocked-attempt record.
@@ -233,12 +236,22 @@ impl EgressEntry {
                     problems.push(format!(
                         "host '{host}' is an IP address: write it as a cidr entry with ports"
                     ));
+                } else if host.starts_with("*.") && !name.contains('.') {
+                    problems.push(format!(
+                        "host '{host}' puts the wildcard over a top-level domain: name at least two labels after '*.'"
+                    ));
                 }
                 ports.as_deref()
             }
             Self::Cidr { cidr, ports } => {
-                if let Err(problem) = parse_ipv4_network(cidr) {
-                    problems.push(format!("cidr '{cidr}' {problem}"));
+                match parse_ipv4_network(cidr) {
+                    Err(problem) => problems.push(format!("cidr '{cidr}' {problem}")),
+                    Ok(network) if network.mask.count_ones() < MIN_CIDR_PREFIX => {
+                        problems.push(format!(
+                            "cidr '{cidr}' is wider than /{MIN_CIDR_PREFIX}: list narrower networks"
+                        ));
+                    }
+                    Ok(_) => {}
                 }
                 if ports.is_none() {
                     problems.push(format!("cidr '{cidr}' needs ports"));
@@ -607,6 +620,15 @@ mod tests {
             (serde_json::json!({"host": "-a.example"}), "-a.example"),
             (serde_json::json!({"host": "10.0.0.1"}), "10.0.0.1"),
             (
+                serde_json::json!({"cidr": "0.0.0.0/0", "ports": [443]}),
+                "0.0.0.0/0",
+            ),
+            (
+                serde_json::json!({"cidr": "10.0.0.0/7", "ports": [443]}),
+                "10.0.0.0/7",
+            ),
+            (serde_json::json!({"host": "*.com"}), "*.com"),
+            (
                 serde_json::json!({"host": "d.example", "ports": seventeen}),
                 "d.example",
             ),
@@ -619,6 +641,8 @@ mod tests {
             serde_json::json!({"host": "api.example.com"}),
             serde_json::json!({"host": "*.example.org", "ports": [22, 443]}),
             serde_json::json!({"cidr": "10.2.0.0/16", "ports": [5432]}),
+            serde_json::json!({"cidr": "10.0.0.0/8", "ports": [5432]}),
+            serde_json::json!({"host": "com"}),
         ] {
             assert_eq!(
                 entry(json.clone()).problems(),
