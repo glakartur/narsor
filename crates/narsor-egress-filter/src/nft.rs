@@ -7,9 +7,10 @@
 //! nat hook runs before the filter hook, so redirected traffic leaves
 //! through `lo` and passes the drop.
 
-/// The ruleset for a Pod whose filter runs as `filter_uid` and listens on
+/// The ruleset for a Pod whose filter runs as the numeric Linux user
+/// `filter_user` and listens on
 /// `tcp_port` (redirected TCP) and `dns_port` (redirected DNS).
-pub fn ruleset(filter_uid: u32, tcp_port: u16, dns_port: u16) -> String {
+pub fn ruleset(filter_user: u32, tcp_port: u16, dns_port: u16) -> String {
     format!(
         "\
 # Replace an earlier copy of the tables, so that a second run is harmless.
@@ -22,16 +23,16 @@ table ip narsor_egress {{
 \tchain redirect_output {{
 \t\ttype nat hook output priority dstnat; policy accept;
 \t\t# DNS first: a redirect ends the chain.
-\t\tmeta skuid != {filter_uid} udp dport 53 redirect to :{dns_port}
-\t\tmeta skuid != {filter_uid} tcp dport 53 redirect to :{dns_port}
-\t\tmeta skuid != {filter_uid} oifname != \"lo\" meta l4proto tcp redirect to :{tcp_port}
+\t\tmeta skuid != {filter_user} udp dport 53 redirect to :{dns_port}
+\t\tmeta skuid != {filter_user} tcp dport 53 redirect to :{dns_port}
+\t\tmeta skuid != {filter_user} oifname != \"lo\" meta l4proto tcp redirect to :{tcp_port}
 \t}}
 
 \tchain filter_output {{
 \t\ttype filter hook output priority filter; policy accept;
 \t\t# Redirected traffic already leaves through lo; the rest of the task's
 \t\t# IPv4 egress (other UDP, QUIC, ICMP, other protocols) is dropped.
-\t\tmeta skuid != {filter_uid} oifname != \"lo\" drop
+\t\tmeta skuid != {filter_user} oifname != \"lo\" drop
 \t}}
 }}
 
@@ -86,7 +87,7 @@ mod tests {
     }
 
     #[test]
-    fn the_ruleset_redirects_dns_before_tcp_except_for_the_filter_uid() {
+    fn the_ruleset_redirects_dns_before_tcp_except_for_the_filter_user() {
         let text = rendered();
         let ip = table(&text, "ip");
         let redirects: Vec<&str> = ip

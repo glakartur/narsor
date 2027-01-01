@@ -50,8 +50,11 @@ const settings = (data) => EgressSettings({ view: data, busy: false, onToggle: (
 test('set entries render without a remove button and with their prefix', () => {
   const elements = elementsOf(settings(view()));
   const rows = elements.filter((element) => element.type === 'li');
-  const own = rows.find((row) => row.text.includes('api.example-model.com'));
-  const fromSet = rows.find((row) => row.text.includes('pypi.org'));
+  // The exact text of the entry's code element, not a substring of the row.
+  const rowOf = (target) => rows.find((row) => elementsOf(row.props.children)
+    .some((element) => element.type === 'code' && element.text.trim() === target));
+  const own = rowOf('api.example-model.com');
+  const fromSet = rowOf('pypi.org');
   assert.match(fromSet.text, /team/);
   assert.ok(!elementsOf(fromSet.props.children).some((element) => element.type === 'button'), 'a set entry has no button');
   assert.ok(elementsOf(own.props.children).some((element) => element.type === 'button' && /Remove/.test(element.text)));
