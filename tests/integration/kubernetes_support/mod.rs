@@ -12,7 +12,8 @@
 //! (`deploy/kubernetes/controller-rbac.yaml`): Pods and PVCs get, create
 //! and delete, Pods also list and watch; Secrets create only (a read or
 //! delete of a Secret answers 403, as RBAC would); ConfigMaps list, create
-//! and delete (no get). Creates answer 409
+//! and delete, and get and update of the task egress allowlist by its name
+//! only. Creates answer 409
 //! `AlreadyExists` for a taken name, deletes honour a UID precondition
 //! (409 on mismatch), and a missing object is a 404 `Status`. Every request
 //! and every created object is recorded for the tests to inspect.
@@ -71,6 +72,7 @@ use narsor_controller::kubernetes::client::{
 use narsor_controller::kubernetes::manifest::RUNNER_CONTAINER;
 use narsor_controller::kubernetes::{KubernetesBackend, KubernetesBackendConfig};
 use narsor_controller_runtime::backend::BackendResult;
+use narsor_model::domain::task_egress::ALLOWLIST_CONFIG_MAP;
 
 /// Namespace of the mock cluster.
 pub const NAMESPACE: &str = "narsor-user";
@@ -595,7 +597,7 @@ impl MockCluster {
                     }),
                 )
             }
-            // Listed by their labels, made and removed, never read by name.
+            // Listed by their labels, made and removed.
             ("configmaps", Method::GET, None) => {
                 let selector = selector(path);
                 let items: Vec<&Value> = state
@@ -605,6 +607,31 @@ impl MockCluster {
                     .collect();
                 let list = json!({ "kind": "ConfigMapList", "apiVersion": "v1", "items": items });
                 (StatusCode::OK, list)
+            }
+            // Read and replaced by name: only the task egress allowlist, as
+            // the Role's resourceNames allow.
+            ("configmaps", Method::GET, Some(name)) if name == ALLOWLIST_CONFIG_MAP => {
+                match state.config_maps.get(name) {
+                    Some(object) => (StatusCode::OK, object.clone()),
+                    None => not_found(name),
+                }
+            }
+            ("configmaps", Method::PUT, Some(name)) if name == ALLOWLIST_CONFIG_MAP => {
+                let Some(mut object) = body else {
+                    return status(StatusCode::BAD_REQUEST, "BadRequest", "no body");
+                };
+                let Some(current) = state.config_maps.get(name) else {
+                    return not_found(name);
+                };
+                let version = &object["metadata"]["resourceVersion"];
+                if !version.is_null() && *version != current["metadata"]["resourceVersion"] {
+                    return status(StatusCode::CONFLICT, "Conflict", "the object has changed");
+                }
+                state.next_version += 1;
+                object["metadata"]["uid"] = current["metadata"]["uid"].clone();
+                object["metadata"]["resourceVersion"] = state.next_version.to_string().into();
+                state.config_maps.insert(name.to_string(), object.clone());
+                (StatusCode::OK, object)
             }
             ("configmaps", Method::DELETE, Some(name)) => {
                 let Some(object) = state.config_maps.get(name) else {

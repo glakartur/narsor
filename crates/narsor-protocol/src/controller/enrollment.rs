@@ -251,6 +251,14 @@ pub struct HeartbeatResponse {
     /// it changes, the controller reads the [`ActiveRuntime`] again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub catalogue: Option<CatalogueVersionId>,
+    /// The revision of the instance's effective task egress allowlist;
+    /// `None` from an older server, or when the server cannot read it now.
+    /// When it differs from the revision the controller last wrote, the
+    /// controller reads the list again
+    /// (`GET /controller/v1/task-egress`,
+    /// [`crate::controller::ControllerTaskEgress`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_egress: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

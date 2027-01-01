@@ -62,8 +62,8 @@ use narsor_engine::materials::{
 use narsor_engine::orchestration::{OwnerRef, TaskEvent};
 use narsor_engine::persistence::read_stats::IoStats;
 use narsor_protocol::controller::{
-    ActiveRuntime, ActiveRuntimeQuery, EgressAttemptsView, SetTaskEgressRequest, TaskEgressView,
-    MAX_SNAPSHOT_BODY,
+    ActiveRuntime, ActiveRuntimeQuery, ControllerTaskEgress, EgressAttemptsView,
+    SetTaskEgressRequest, TaskEgressView, MAX_SNAPSHOT_BODY,
 };
 
 pub use super::observer_http::observer_routes;
@@ -454,6 +454,10 @@ where
         .route(
             "/controller/v1/component-files/{sha256}",
             get(get_component_file),
+        )
+        .route(
+            "/controller/v1/task-egress",
+            get(get_controller_task_egress),
         )
         .route("/controller/v1/key", post(post_rotate_key))
         .route("/controller/v1/lease", post(post_acquire_lease))
@@ -1224,6 +1228,18 @@ async fn get_active_runtime(
     Ok(Json(
         blocking(&service, move |s| s.active_runtime(&query)).await?,
     ))
+}
+
+/// `GET /controller/v1/task-egress`: the effective task egress allowlist,
+/// which the controller writes where the filters of task Pods read it.
+async fn get_controller_task_egress(
+    State(service): State<Service>,
+) -> ProtocolResult<Json<ControllerTaskEgress>> {
+    let allowlist = blocking(&service, |s| s.task_egress_allowlist()).await?;
+    Ok(Json(ControllerTaskEgress {
+        entries: allowlist.entries.into_iter().map(Into::into).collect(),
+        revision: allowlist.revision,
+    }))
 }
 
 /// `GET /controller/v1/component-files/{sha256}`: the bytes of one component

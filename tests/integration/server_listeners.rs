@@ -155,6 +155,7 @@ async fn each_listener_serves_only_its_own_routes() {
             Status(404),
         ),
         (public, "POST", "/controller/v1/heartbeat", true, Served),
+        (public, "GET", "/controller/v1/task-egress", true, Served),
         (public, "GET", "/runner/v1/poll", true, Served),
         (
             public,
@@ -169,6 +170,7 @@ async fn each_listener_serves_only_its_own_routes() {
         // check, no owner routes.
         (internal, "GET", "/internal/v1/ready", false, Status(200)),
         (internal, "POST", "/controller/v1/heartbeat", false, Served),
+        (internal, "GET", "/controller/v1/task-egress", false, Served),
         (internal, "GET", "/runner/v1/poll", false, Served),
         (internal, "POST", "/observer/v1/worker/claim", false, Served),
         (internal, "GET", "/control/v1/tasks", false, Status(404)),
@@ -297,6 +299,7 @@ async fn the_local_controller_gets_a_loopback_listener_of_its_own_with_machine_r
     check(&[
         // No proxy check: the controller and its runners connect directly.
         (own, "POST", "/controller/v1/heartbeat", false, Served),
+        (own, "GET", "/controller/v1/task-egress", false, Served),
         (own, "GET", "/runner/v1/poll", false, Served),
         // The automation worker of a controller that runs it in Docker.
         (own, "POST", "/observer/v1/worker/claim", false, Served),

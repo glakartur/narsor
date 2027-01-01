@@ -81,10 +81,11 @@ fn yaml_documents(path: &std::path::Path) -> Vec<serde_json::Value> {
 }
 
 /// The controller has the same rights from the chart and from the plain
-/// manifest. Both let it list, create and delete the ConfigMaps of the
-/// component files, and never change or read one by name.
+/// manifest. It may list, create and delete the ConfigMaps of the component
+/// files, and read and change by name only the ConfigMap of the task egress
+/// allowlist: no rule lets it change any other ConfigMap.
 #[test]
-fn the_controller_can_only_list_create_and_delete_config_maps() {
+fn the_controller_may_update_only_the_allowlist_config_map() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let [plain, chart] = [
         "deploy/kubernetes/controller-rbac.yaml",
@@ -103,10 +104,29 @@ fn the_controller_can_only_list_create_and_delete_config_maps() {
         .iter()
         .filter(|rule| rule["resources"].to_string().contains("configmaps"))
         .collect();
-    assert_eq!(config_maps.len(), 1);
+    let unrestricted: Vec<&serde_json::Value> = config_maps
+        .iter()
+        .copied()
+        .filter(|rule| rule["resourceNames"].is_null())
+        .collect();
+    let by_name: Vec<&serde_json::Value> = config_maps
+        .iter()
+        .copied()
+        .filter(|rule| !rule["resourceNames"].is_null())
+        .collect();
+    assert_eq!(unrestricted.len(), 1, "{config_maps:?}");
     assert_eq!(
-        config_maps[0]["verbs"],
+        unrestricted[0]["verbs"],
         serde_json::json!(["list", "create", "delete"])
+    );
+    assert_eq!(by_name.len(), 1, "{config_maps:?}");
+    assert_eq!(
+        by_name[0]["resourceNames"],
+        serde_json::json!(["narsor-task-egress-allowlist"])
+    );
+    assert_eq!(
+        by_name[0]["verbs"],
+        serde_json::json!(["get", "update", "patch"])
     );
 }
 

@@ -15,8 +15,8 @@ use narsor_model::domain::{is_reference_name, ResolvedEnvironment, SecretGrant, 
 pub use narsor_protocol::controller::ProvisioningFailureCause;
 use narsor_protocol::controller::{
     is_automation_secret_env, ActiveRuntime, AutomationWorkerReport, CatalogueVersionId,
-    ComponentStartManifest, HeartbeatRequest, ImageCapability, InstanceId, KeptImages,
-    RemainingResource, ResourcePart, RuntimeKey, WantedAutomationWorker,
+    ComponentStartManifest, ControllerTaskEgress, HeartbeatRequest, ImageCapability, InstanceId,
+    KeptImages, RemainingResource, ResourcePart, RuntimeKey, WantedAutomationWorker,
 };
 use narsor_protocol::display::without_unsafe_chars;
 use narsor_protocol::identifier::TaskId;
@@ -708,6 +708,24 @@ pub trait ExecutionBackend: Send + Sync + 'static {
     fn keep_component_copies(
         &self,
         _active: &[ComponentCopy],
+    ) -> impl Future<Output = BackendResult<()>> + Send {
+        async { Ok(()) }
+    }
+
+    /// Writes `allowlist`, the instance's effective task egress allowlist,
+    /// where the egress filters of the task Pods read it, with the server
+    /// of `control_plane_url` (the URL handed to runners), which a task can
+    /// always reach. Running filters pick the change up without a restart.
+    /// The controller calls it when a heartbeat names a revision other
+    /// than the one last written, and again at the next heartbeat after a
+    /// failure.
+    ///
+    /// Nothing to do by default, for a backend whose tasks have no filter
+    /// (the local backends).
+    fn keep_task_egress(
+        &self,
+        _allowlist: &ControllerTaskEgress,
+        _control_plane_url: &str,
     ) -> impl Future<Output = BackendResult<()>> + Send {
         async { Ok(()) }
     }

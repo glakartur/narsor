@@ -14,8 +14,11 @@
 #   computer with `narsor-cli harness-profile edit` and their own kube
 #   credentials (R15). The controller never runs a harness;
 # * ConfigMaps: list, create and delete for the immutable copies of the
-#   component files that task Pods and the automation worker mount;
-# * no update/patch: a Pod or ConfigMap is never modified, only replaced;
+#   component files that task Pods and the automation worker mount; get,
+#   update and patch only for the one ConfigMap narsor-task-egress-allowlist,
+#   which the controller keeps equal to the task egress allowlist;
+# * no other update/patch: a Pod or another ConfigMap is never modified,
+#   only replaced;
 # * pods list and watch: the controller follows its Pods (selected by the
 #   label app.kubernetes.io/managed-by=narsor) only to wake at once when
 #   one changes (R4). Without them it still works, at its periodic pace.
@@ -48,6 +51,13 @@ rules:
   - apiGroups: [""]
     resources: ["configmaps"]
     verbs: ["list", "create", "delete"]
+  # The task egress allowlist that the egress filters of task Pods mount:
+  # the controller creates it with the right above, then reads and changes
+  # it by this one name only.
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["narsor-task-egress-allowlist"]
+    verbs: ["get", "update", "patch"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

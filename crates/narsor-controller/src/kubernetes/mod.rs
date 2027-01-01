@@ -14,6 +14,7 @@
 //! | release compute | delete the Pod (UID precondition) |
 //! | archive | delete the Pod, then — once it is gone — the PVC |
 //! | component files (KTD11) | ConfigMaps `narsor-component-{hash}`, no owner ([`component_copies`]) |
+//! | task egress allowlist | one mutable ConfigMap `narsor-task-egress-allowlist`, no owner ([`task_egress`]) |
 //! | reader (D63) | a second Pod `narsor-{key}-{hash}-reader`, the same PVC mounted `readOnly` |
 //!
 //! Why not a Job or a StatefulSet: both would restart or replace a Pod on
@@ -94,6 +95,7 @@ pub mod component_copies;
 pub mod manifest;
 pub mod names;
 pub mod objects;
+pub mod task_egress;
 mod watch;
 
 use std::sync::{Arc, Once};
@@ -115,8 +117,11 @@ use narsor_controller_runtime::backend::{
     WorkloadLaunch, WorkloadPhase, WorkloadState,
 };
 use narsor_controller_runtime::component_start::ComponentCopy;
+use narsor_model::domain::task_egress::TaskEgressAllowlistFile;
 use narsor_model::domain::TaskId;
-use narsor_protocol::controller::{RemainingResource, ResourcePart, RuntimeKey};
+use narsor_protocol::controller::{
+    ControllerTaskEgress, RemainingResource, ResourcePart, RuntimeKey,
+};
 
 /// The Kubernetes adapter. Cloning shares the HTTP client and the Pod
 /// watch; each clone is woken by it on its own.
@@ -139,6 +144,9 @@ pub struct KubernetesBackend {
     /// Read while the ConfigMaps of components and then the Pod that names
     /// them are created, written while unused ones are removed.
     component_changes: Arc<RwLock<()>>,
+    /// The task egress allowlist file written last ([`task_egress`]), to
+    /// make the ConfigMap again when it is missing before a Pod start.
+    task_egress: Arc<std::sync::Mutex<Option<TaskEgressAllowlistFile>>>,
 }
 
 impl Clone for KubernetesBackend {
@@ -152,6 +160,7 @@ impl Clone for KubernetesBackend {
             ssh_host_keys: self.ssh_host_keys.clone(),
             own_pod: self.own_pod.clone(),
             component_changes: Arc::clone(&self.component_changes),
+            task_egress: Arc::clone(&self.task_egress),
         }
     }
 }
@@ -195,6 +204,7 @@ impl KubernetesBackend {
             ssh_host_keys: None,
             own_pod: None,
             component_changes: Arc::default(),
+            task_egress: Arc::default(),
         })
     }
 
@@ -691,6 +701,15 @@ impl ExecutionBackend for KubernetesBackend {
 
     async fn keep_component_copies(&self, active: &[ComponentCopy]) -> BackendResult<()> {
         self.sync_component_copies(active).await
+    }
+
+    async fn keep_task_egress(
+        &self,
+        allowlist: &ControllerTaskEgress,
+        control_plane_url: &str,
+    ) -> BackendResult<()> {
+        self.write_task_egress_allowlist(allowlist, control_plane_url)
+            .await
     }
 
     /// The node pulls the image.

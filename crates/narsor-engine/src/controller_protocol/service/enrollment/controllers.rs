@@ -76,7 +76,8 @@ impl ProtocolService {
     /// What it reports is kept with the controller. A change of it re-runs
     /// admission: tasks may now wait for, or no longer wait for, a published
     /// task image or the controller's Docker. The answer names the
-    /// automation workers this controller must keep running.
+    /// automation workers this controller must keep running, and the
+    /// revision of the effective task egress allowlist.
     pub fn heartbeat(
         &self,
         identity: &ControllerIdentity,
@@ -112,7 +113,21 @@ impl ProtocolService {
                 .catalogue()
                 .version()
                 .map(|version| version.id().clone()),
+            task_egress: self.task_egress_revision(),
         })
+    }
+
+    /// The revision of the effective task egress allowlist for a heartbeat
+    /// answer. A store that cannot be read now does not fail the heartbeat:
+    /// the answer names none, and the controller keeps what it wrote.
+    fn task_egress_revision(&self) -> Option<String> {
+        match self.task_egress_allowlist() {
+            Ok(allowlist) => Some(allowlist.revision),
+            Err(error) => {
+                tracing::warn!(%error, "the task egress allowlist cannot be read for a heartbeat");
+                None
+            }
+        }
     }
 
     pub(crate) fn controller_presence(

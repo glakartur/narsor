@@ -1,6 +1,7 @@
 //! The owner's settings of the task egress allowlist:
 //! `GET` and `PUT /control/v1/task-egress`, and the blocked attempts:
-//! `GET /control/v1/task-egress/attempts`.
+//! `GET /control/v1/task-egress/attempts`; and the effective allowlist
+//! that the controller reads: `GET /controller/v1/task-egress`.
 //!
 //! The entry rules (normalisation, validation, matching) live in
 //! `narsor_model::domain::task_egress`, whose `EgressEntry` reads and writes
@@ -86,6 +87,18 @@ pub struct TaskEgressView {
     pub set_entries: Vec<SetEgressEntry>,
     /// The revision of the owner's settings; a change must name it.
     pub revision: u64,
+}
+
+/// `GET /controller/v1/task-egress`: the effective allowlist that the
+/// instance's task Pods get, for the controller to write where their
+/// filters read it. The owner's entries and the entries of the sets of the
+/// active catalogue version, without repeats and without the set prefix.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ControllerTaskEgress {
+    pub entries: Vec<EgressEntryForm>,
+    /// Changes exactly when `entries` change; the heartbeat names the
+    /// current one.
+    pub revision: String,
 }
 
 /// `PUT /control/v1/task-egress`: replaces the owner's settings. Set

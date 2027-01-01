@@ -7,9 +7,10 @@ use narsor_controller_runtime::{
 };
 use narsor_protocol::controller::{
     AckResponse, ActiveRuntime, ActiveRuntimeQuery, CommandAck, CommandsResponse,
-    EnvironmentReport, EnvironmentReportResponse, HeartbeatRequest, HeartbeatResponse, LeaseView,
-    ObserverWorkerCredentialRequest, ObserverWorkerCredentialResponse, ReportRequest,
-    ReportResponse, RunnerCredentialRequest, RunnerCredentialResponse,
+    ControllerTaskEgress, EnvironmentReport, EnvironmentReportResponse, HeartbeatRequest,
+    HeartbeatResponse, LeaseView, ObserverWorkerCredentialRequest,
+    ObserverWorkerCredentialResponse, ReportRequest, ReportResponse, RunnerCredentialRequest,
+    RunnerCredentialResponse,
 };
 use narsor_shared::api_error::ClientError;
 
@@ -34,6 +35,9 @@ impl ControllerLink for ControllerClient {
         query: &ActiveRuntimeQuery,
     ) -> Result<ActiveRuntime, ClientError> {
         ControllerClient::active_runtime(self, query).await
+    }
+    async fn task_egress(&self) -> Result<ControllerTaskEgress, ClientError> {
+        ControllerClient::task_egress(self).await
     }
     async fn component_file(&self, sha256: &str) -> Result<Vec<u8>, ClientError> {
         ControllerClient::component_file(self, sha256)

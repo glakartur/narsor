@@ -328,6 +328,16 @@ impl<B: ExecutionBackend> ExecutionBackend for Probed<B> {
         self.inner.keep_component_copies(active).await
     }
 
+    async fn keep_task_egress(
+        &self,
+        allowlist: &narsor_protocol::controller::ControllerTaskEgress,
+        control_plane_url: &str,
+    ) -> BackendResult<()> {
+        self.inner
+            .keep_task_egress(allowlist, control_plane_url)
+            .await
+    }
+
     async fn unsent_images(&self) -> BTreeMap<InstanceId, BTreeSet<String>> {
         self.inner.unsent_images().await
     }
@@ -600,6 +610,13 @@ impl<L: ControllerLink> ControllerLink for SeverableLink<L> {
     ) -> Result<ActiveRuntime, ClientError> {
         self.check()?;
         self.inner.active_runtime(query).await
+    }
+
+    async fn task_egress(
+        &self,
+    ) -> Result<narsor_protocol::controller::ControllerTaskEgress, ClientError> {
+        self.check()?;
+        self.inner.task_egress().await
     }
 
     async fn component_file(&self, sha256: &str) -> Result<Vec<u8>, ClientError> {

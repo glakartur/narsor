@@ -143,6 +143,33 @@ async fn the_view_shows_own_and_set_entries_apart() {
     assert!(changes.has_changed().unwrap());
 }
 
+/// The controller hears of a new allowlist from its heartbeat and reads the
+/// effective list, the set entries without their prefix, under the
+/// revision that the heartbeat named.
+#[tokio::test]
+async fn the_controller_reads_the_allowlist_under_the_revision_its_heartbeat_names() {
+    let fx = Fixture::new(team_with_pypi).await;
+    let controller = fx.controller();
+    let before = controller.heartbeat().await.unwrap().task_egress;
+    let request = SetTaskEgressRequest {
+        enabled: true,
+        own_entries: vec![host("api.example.com")],
+        revision: 0,
+    };
+    fx.owner.control_set_task_egress(&request).await.unwrap();
+
+    let named = controller.heartbeat().await.unwrap().task_egress;
+    let allowlist = controller.task_egress().await.unwrap();
+
+    assert!(before.is_some());
+    assert_ne!(named, before);
+    assert_eq!(named.as_deref(), Some(allowlist.revision.as_str()));
+    assert_eq!(
+        allowlist.entries,
+        [host("api.example.com"), host("pypi.org")]
+    );
+}
+
 #[tokio::test]
 async fn an_instance_without_settings_has_the_filter_on_and_an_empty_list() {
     let fx = Fixture::new(|_| {}).await;

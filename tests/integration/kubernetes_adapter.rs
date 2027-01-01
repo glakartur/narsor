@@ -42,8 +42,13 @@ use narsor_engine::domain::{
 };
 use narsor_engine::orchestration::{Observation, OwnerCommand, RunnerState};
 use narsor_engine::runner::HomeMode;
+use narsor_model::domain::task_egress::{
+    EgressEntry, EgressServerEndpoint, TaskEgressAllowlistFile, ALLOWLIST_CONFIG_MAP,
+    ALLOWLIST_FILE_KEY,
+};
 use narsor_protocol::controller::{
-    ActiveRuntime, CatalogueFile, ComponentStartManifest, RuntimeKey, RuntimeKind,
+    ActiveRuntime, CatalogueFile, ComponentStartManifest, ControllerTaskEgress, EgressEntryForm,
+    RuntimeKey, RuntimeKind,
 };
 use serde_json::Value;
 use sha2::Digest as _;
@@ -1119,6 +1124,100 @@ async fn a_config_map_of_a_component_stays_until_no_version_and_no_pod_needs_it(
 }
 
 // ---------------------------------------------------------------------------
+// The task egress allowlist
+// ---------------------------------------------------------------------------
+
+fn allowlist(revision: &str, hosts: &[&str]) -> ControllerTaskEgress {
+    ControllerTaskEgress {
+        entries: hosts
+            .iter()
+            .map(|host| EgressEntryForm {
+                host: Some(host.to_string()),
+                ..EgressEntryForm::default()
+            })
+            .collect(),
+        revision: revision.to_string(),
+    }
+}
+
+/// The file the filters read, as the ConfigMap holds it now.
+fn allowlist_file(cluster: &MockCluster) -> TaskEgressAllowlistFile {
+    let config_map = &cluster.config_maps()[ALLOWLIST_CONFIG_MAP];
+    let text = config_map["data"][ALLOWLIST_FILE_KEY].as_str().unwrap();
+    serde_json::from_str(text).unwrap()
+}
+
+fn allowlist_writes(cluster: &MockCluster) -> Vec<String> {
+    cluster
+        .mutations()
+        .into_iter()
+        .filter(|request| request.path.contains("/configmaps"))
+        .map(|request| request.method)
+        .collect()
+}
+
+/// Running filters see a change of the allowlist without a restart: the
+/// controller writes each revision into the one ConfigMap they mount,
+/// with the server that the task can always reach.
+#[tokio::test]
+async fn a_new_allowlist_revision_updates_the_one_allowlist_config_map() {
+    let quiet = Quiet::new();
+    let backend = &quiet.backend;
+    let url = "http://narsor-server.narsor-user.svc:8081";
+
+    backend
+        .keep_task_egress(&allowlist("r1", &["api.example.com"]), url)
+        .await
+        .unwrap();
+    backend
+        .keep_task_egress(&allowlist("r2", &["api.example.com", "pypi.org"]), url)
+        .await
+        .unwrap();
+
+    assert_eq!(allowlist_writes(&quiet.cluster), ["POST", "PUT"]);
+    let names: Vec<String> = quiet.cluster.config_maps().into_keys().collect();
+    assert_eq!(names, [ALLOWLIST_CONFIG_MAP]);
+    let file = allowlist_file(&quiet.cluster);
+    assert_eq!(file.revision, "r2");
+    assert_eq!(
+        file.entries,
+        ["api.example.com", "pypi.org"].map(|host| EgressEntry::Host {
+            host: host.to_string(),
+            ports: None,
+        })
+    );
+    assert_eq!(
+        file.server,
+        EgressServerEndpoint {
+            host: "narsor-server.narsor-user.svc".into(),
+            port: 8081,
+        }
+    );
+}
+
+/// A Pod with the filter does not start without the ConfigMap it mounts:
+/// before one is created, the controller makes sure the ConfigMap exists.
+/// One made before the first write holds no entry; one that exists stays.
+#[tokio::test]
+async fn a_missing_allowlist_config_map_is_made_before_a_pod_needs_it() {
+    let quiet = Quiet::new();
+    let backend = &quiet.backend;
+    let url = "https://narsor.example";
+
+    backend.ensure_task_egress_allowlist(url).await.unwrap();
+    let empty = allowlist_file(&quiet.cluster);
+    backend
+        .keep_task_egress(&allowlist("r1", &["api.example.com"]), url)
+        .await
+        .unwrap();
+    backend.ensure_task_egress_allowlist(url).await.unwrap();
+
+    assert_eq!(empty.entries, []);
+    assert_eq!(empty.server.port, 443);
+    assert_eq!(allowlist_file(&quiet.cluster).revision, "r1");
+}
+
+// ---------------------------------------------------------------------------
 // The automation worker
 // ---------------------------------------------------------------------------
 
@@ -2099,9 +2198,11 @@ async fn two_tasks_share_pinned_images_but_nothing_writable() {
         images(&pods[1]),
         "the same pinned images (AE5)"
     );
+    // The instance's one task egress allowlist is no object of a task.
     let kinds: BTreeSet<String> = cluster
         .created()
         .iter()
+        .filter(|o| o["metadata"]["name"] != ALLOWLIST_CONFIG_MAP)
         .map(|o| o["kind"].as_str().unwrap().to_string())
         .collect();
     assert_eq!(
@@ -2479,6 +2580,10 @@ fn controller_rbac_is_namespaced_and_minimal() {
         ("configmaps", "list"),
         ("configmaps", "create"),
         ("configmaps", "delete"),
+        // The task egress allowlist, by its name only.
+        ("configmaps", "get"),
+        ("configmaps", "update"),
+        ("configmaps", "patch"),
     ];
     assert_eq!(
         granted,
