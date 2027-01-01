@@ -62,12 +62,13 @@ pub enum MenuItem {
 impl MenuItem {
     /// Every item, top to bottom (R6): the views, then — below a separator —
     /// the installation items.
-    pub const ALL: [MenuItem; 9] = [
+    pub const ALL: [MenuItem; 10] = [
         MenuItem::View(MainView::Tasks),
         MenuItem::View(MainView::History),
         MenuItem::View(MainView::Queues),
         MenuItem::View(MainView::Repositories),
         MenuItem::View(MainView::Catalogue),
+        MenuItem::View(MainView::Egress),
         MenuItem::Harness,
         MenuItem::Limit,
         MenuItem::Help,
@@ -196,7 +197,7 @@ impl TaskApp {
         self.open_view_menu(MenuItem::View(self.main_view()));
     }
 
-    /// `Alt+0`, `Alt+1…5` and the root `Esc`, before any view takes the key.
+    /// `Alt+0`, `Alt+1…6` and the root `Esc`, before any view takes the key.
     /// Where typed text must reach the field (`accepts_text`) the key goes
     /// to the field, which takes no `Alt` chord as text (AE4). `None` leaves
     /// the key to the view.

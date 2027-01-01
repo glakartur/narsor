@@ -269,6 +269,8 @@ pub enum Confirmed {
     Answer(Box<AnswerRequest>),
     /// Removing the repository with this id from the owner's folder.
     RemoveRepository(String),
+    /// Removing this own entry from the task egress allowlist.
+    RemoveEgressEntry(narsor_protocol::controller::EgressEntryForm),
     /// Leaving the interface while an approval runs.
     Quit,
 }
@@ -1100,6 +1102,7 @@ impl TaskApp {
                 match confirmation.confirmed {
                     // The folder is on this computer.
                     Confirmed::RemoveRepository(id) => Request::RemoveRepository(id),
+                    Confirmed::RemoveEgressEntry(entry) => self.egress_removal(&entry),
                     Confirmed::Quit => {
                         self.quit = true;
                         Request::None

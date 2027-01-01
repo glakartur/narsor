@@ -223,7 +223,7 @@ impl TaskApp {
             View::Repositories(_) => self.on_repositories_mouse(mouse, column, row),
             View::Queues(_) => self.on_queues_mouse(mouse, column, row),
             View::Catalogue(_) => self.on_catalogue_mouse(mouse, column, row),
-            View::Tasks | View::History(_) | View::Opening(_) => {}
+            View::Tasks | View::History(_) | View::Egress(_) | View::Opening(_) => {}
         }
         Request::None
     }

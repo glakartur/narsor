@@ -83,7 +83,7 @@
 //! * **The new-task form, the history and the repositories (U13)** are in:
 //!   [`new_task`], [`history`], [`repositories`]. `N` asks for a read
 //!   ([`Request::OpenNewTask`]) and opens the form over the details of Tasks.
-//!   History, Repositories, Automations and Catalogue (only with a catalogue
+//!   History, Repositories, Automations, Egress ([`egress`]) and Catalogue (only with a catalogue
 //!   client, [`TaskApp::has_view`]) are main views ([`MainView`]),
 //!   peers of Tasks: [`TaskApp::switch_view`] (behind
 //!   [`Request::SwitchView`]) shows one from any view. What is shown is the
@@ -107,6 +107,7 @@ pub mod actions;
 pub mod background;
 pub mod catalogue;
 pub mod detail;
+pub mod egress;
 pub mod harness;
 pub mod help;
 pub mod history;
@@ -383,7 +384,7 @@ pub(super) struct DetailView<'a> {
 /// The main views (R1): peers, each with a state that survives leaving it
 /// (R2). Tasks is the list of tasks and the details; the others wait in their
 /// slot ([`KeptViews`]) while another view is shown. In the order of the view
-/// menu, which is also the order of `Alt+1…5`.
+/// menu, which is also the order of `Alt+1…6`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MainView {
     /// The tasks: the list and the details of the selected one (and the
@@ -398,16 +399,20 @@ pub enum MainView {
     /// The owner's catalogue: what waits for an approval, and the approval.
     /// Listed only when the interface has a catalogue client.
     Catalogue,
+    /// The task egress allowlist of the instance, its switch and the
+    /// blocked attempts.
+    Egress,
 }
 
 impl MainView {
-    /// Every main view, in the order of the menu and of `Alt+1…5`.
-    pub const ALL: [MainView; 5] = [
+    /// Every main view, in the order of the menu and of `Alt+1…6`.
+    pub const ALL: [MainView; 6] = [
         MainView::Tasks,
         MainView::History,
         MainView::Queues,
         MainView::Repositories,
         MainView::Catalogue,
+        MainView::Egress,
     ];
 
     /// The name of the view.
@@ -418,6 +423,7 @@ impl MainView {
             Self::Queues => "Automations",
             Self::Repositories => "Repositories",
             Self::Catalogue => "Catalogue",
+            Self::Egress => "Egress",
         }
     }
 
@@ -434,7 +440,10 @@ impl MainView {
     /// Whether the view draws over the whole body, with no task list beside
     /// it, and so has the keys wherever the focus was (R20).
     pub fn takes_whole_body(self) -> bool {
-        matches!(self, Self::Repositories | Self::Queues | Self::Catalogue)
+        matches!(
+            self,
+            Self::Repositories | Self::Queues | Self::Catalogue | Self::Egress
+        )
     }
 
     /// The read the first open of the view waits for; Tasks has none.
@@ -445,6 +454,7 @@ impl MainView {
             Self::History => Some(OpeningKind::History),
             Self::Queues => Some(OpeningKind::Queues),
             Self::Repositories => Some(OpeningKind::Repositories),
+            Self::Egress => Some(OpeningKind::Egress),
         }
     }
 }
@@ -458,6 +468,7 @@ impl OpeningKind {
             Self::History => Some(MainView::History),
             Self::Repositories => Some(MainView::Repositories),
             Self::Queues => Some(MainView::Queues),
+            Self::Egress => Some(MainView::Egress),
             Self::Harness => None,
         }
     }
@@ -473,6 +484,7 @@ struct KeptViews {
     repositories: Option<Box<Repositories>>,
     queues: Option<Box<super::queues::Queues>>,
     catalogue: Option<Box<catalogue::CatalogueDialog>>,
+    egress: Option<Box<egress::Egress>>,
 }
 
 /// What the screen shows now. A main view other than Tasks that is not shown
@@ -493,6 +505,9 @@ pub enum View {
     /// The catalogue, over the whole body. What it shows and the jobs of the
     /// approval live in [`TaskApp::catalogue`], so leaving it stops nothing.
     Catalogue(Box<catalogue::CatalogueDialog>),
+    /// The task egress settings and the blocked attempts, over the whole
+    /// body.
+    Egress(Box<egress::Egress>),
     /// A view whose first read has not come back: the details area shows the
     /// loading marker, `Esc` gives back the view it was opened from and the
     /// answer opens the view.
@@ -514,6 +529,8 @@ pub enum ViewKind {
     Queues,
     /// The catalogue.
     Catalogue,
+    /// The task egress settings.
+    Egress,
     /// A view that waits for its read.
     Opening(OpeningKind),
 }
@@ -538,6 +555,8 @@ pub enum Request {
     AddRepository(Box<NewRepository>),
     /// Remove the repository with this id from the owner's folder.
     RemoveRepository(String),
+    /// Replace the own task egress settings.
+    SetEgress(Box<egress::EgressWrite>),
     /// Put a queued task elsewhere in the queue.
     Move(MoveRequest),
     /// Send what the answer panel's operator chose.
@@ -574,6 +593,7 @@ impl Request {
             Self::SendTask(id) => format!("send new task {id}"),
             Self::AddRepository(_) => "Repositories — add a repository".to_string(),
             Self::RemoveRepository(id) => format!("Repositories — remove repository {id}"),
+            Self::SetEgress(_) => "Egress — change the settings".to_string(),
             Self::Move(request) => format!("move task {}", request.task_id),
             Self::Answer(request) => problems::task_label("answer", &request.task_id),
             Self::Act(request) => problems::task_label(&request.verb, &request.task_id),
@@ -896,12 +916,13 @@ impl TaskApp {
             View::Repositories(_) => ViewKind::Repositories,
             View::Queues(_) => ViewKind::Queues,
             View::Catalogue(_) => ViewKind::Catalogue,
+            View::Egress(_) => ViewKind::Egress,
             View::Opening(kind) => ViewKind::Opening(kind),
         }
     }
 
     /// The main view shown: the one a view that waits for its read belongs
-    /// to, Tasks for the new-task form. What the view menu and `Alt+1…5`
+    /// to, Tasks for the new-task form. What the view menu and `Alt+1…6`
     /// compare with.
     pub fn main_view(&self) -> MainView {
         match &self.view {
@@ -910,6 +931,7 @@ impl TaskApp {
             View::Repositories(_) => MainView::Repositories,
             View::Queues(_) => MainView::Queues,
             View::Catalogue(_) => MainView::Catalogue,
+            View::Egress(_) => MainView::Egress,
             View::Opening(kind) => kind.main_view().unwrap_or(self.opening_from),
         }
     }
@@ -926,7 +948,7 @@ impl TaskApp {
     }
 
     /// Whether `view` can be shown: every view, but Catalogue only when this
-    /// interface has a catalogue client. The view menu, `Alt+1…5` and
+    /// interface has a catalogue client. The view menu, `Alt+1…6` and
     /// [`Self::switch_view`] all ask this, so none opens a view the menu hides.
     pub fn has_view(&self, view: MainView) -> bool {
         view != MainView::Catalogue || self.has_catalogue()
@@ -945,6 +967,7 @@ impl TaskApp {
             }
             MainView::Queues => self.kept.queues.is_some() || matches!(self.view, View::Queues(_)),
             MainView::Catalogue => self.has_catalogue(),
+            MainView::Egress => self.kept.egress.is_some() || matches!(self.view, View::Egress(_)),
         }
     }
 
@@ -982,6 +1005,7 @@ impl TaskApp {
             .repositories_context()
             .or_else(|| self.queues_context())
             .or_else(|| self.catalogue_context())
+            .or_else(|| self.egress_context())
             .or_else(|| {
                 (self.focus == Focus::Details)
                     .then(|| self.new_task_context())
@@ -1093,6 +1117,7 @@ impl TaskApp {
             View::Repositories(_) => "Repositories".to_string(),
             View::Queues(_) => "Automations".to_string(),
             View::Catalogue(_) => "Catalogue".to_string(),
+            View::Egress(_) => "Egress".to_string(),
             View::Opening(kind) => format!("open {}", kind.title().trim()),
         }
     }
@@ -1116,6 +1141,7 @@ impl TaskApp {
         match self.view {
             View::NewTask(_) if self.focus == Focus::Details => self.on_new_task_paste(pasted),
             View::Repositories(_) => self.on_repositories_paste(pasted),
+            View::Egress(_) => self.on_egress_paste(pasted),
             View::Tasks if self.panel_typing() => self.on_panel_paste(pasted),
             View::Tasks if self.conductor_typing() => self.on_conductor_paste(pasted),
             _ => {}
@@ -1162,7 +1188,7 @@ impl TaskApp {
                 return Request::None;
             }
         }
-        // `Alt+0`, `Alt+1…5` and `Esc` on a view's root list, before any view
+        // `Alt+0`, `Alt+1…6` and `Esc` on a view's root list, before any view
         // or window takes the key.
         if let Some(request) = self.on_view_keys(&key) {
             return request;
@@ -1178,6 +1204,7 @@ impl TaskApp {
             View::Repositories(_) => return self.on_repositories_key(key),
             View::Queues(_) => return self.on_queues_key(key),
             View::Catalogue(_) => return self.on_catalogue_key(key),
+            View::Egress(_) => return self.on_egress_key(key),
             View::NewTask(_) => {}
         }
         if self.panel_focused() {
@@ -1493,6 +1520,7 @@ impl TaskApp {
             Request::SendTask(id) => self.send_task(&id).await,
             Request::AddRepository(request) => self.add_repository(*request),
             Request::RemoveRepository(id) => self.remove_repository(id),
+            Request::SetEgress(write) => self.start_egress_write(*write),
             Request::Move(request) => self.move_task(request).await,
             Request::Answer(request) => self.answer(*request).await,
             Request::Act(request) => self.act(*request).await,
@@ -1517,7 +1545,7 @@ impl TaskApp {
     }
 
     /// Shows the main view `target`, from whichever view is shown (KTD1):
-    /// the one place the keys, the view menu and `Alt+1…5` switch views
+    /// the one place the keys, the view menu and `Alt+1…6` switch views
     /// through. What is left waits in its slot as it was. A view that was
     /// shown before comes back at once as it was left, and a read brings it
     /// up to date in the background without moving its selection; one never
@@ -1554,6 +1582,7 @@ impl TaskApp {
             MainView::Repositories => self.reload_repositories(),
             MainView::Queues => self.reload_queues(),
             MainView::Catalogue => self.reload_catalogue(),
+            MainView::Egress => self.reload_egress(),
         }
     }
 
@@ -1570,6 +1599,7 @@ impl TaskApp {
             View::Repositories(repositories) => self.kept.repositories = Some(repositories),
             View::Queues(queues) => self.kept.queues = Some(queues),
             View::Catalogue(dialog) => self.kept.catalogue = Some(dialog),
+            View::Egress(egress) => self.kept.egress = Some(egress),
             View::Opening(_) => {}
         }
         self.panel_focus = false;
@@ -1599,6 +1629,10 @@ impl TaskApp {
                     View::Catalogue(Box::new(self.new_catalogue_dialog())),
                     self.focus,
                 ),
+                None => return false,
+            },
+            MainView::Egress => match self.kept.egress.take() {
+                Some(egress) => (View::Egress(egress), self.focus),
                 None => return false,
             },
         };
@@ -1694,6 +1728,7 @@ impl TaskApp {
             }
             OpeningRead::Harness(snapshot) => self.on_harness_read(snapshot),
             OpeningRead::Queues(listing) => self.on_queues_read(listing),
+            OpeningRead::Egress { settings, attempts } => self.on_egress_read(settings, attempts),
         }
     }
 
@@ -1771,6 +1806,8 @@ impl TaskApp {
         // The open queues view follows the same period: its entries come and
         // go with the tasks.
         self.reload_queues();
+        // The blocked attempts come with the tasks that make them.
+        self.reload_egress();
         self.refresh_open_catalogue();
         let client = self.client.clone();
         let want_capabilities = self.capabilities.is_none();

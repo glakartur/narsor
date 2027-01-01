@@ -30,8 +30,8 @@ use super::new_task::CloneSource;
 use super::{problems, TaskApp};
 use crate::api::{ApiClient, ClientError, HarnessSelectionSnapshot};
 use crate::controller_protocol::{
-    CapabilitiesView, CloneDraft, ObserverQueueListResponse, RepositoryListResponse,
-    TaskListResponse, WorkflowListResponse,
+    CapabilitiesView, CloneDraft, EgressAttemptsView, ObserverQueueListResponse,
+    RepositoryListResponse, TaskEgressView, TaskListResponse, WorkflowListResponse,
 };
 use crate::tui::spinner::Spinner;
 
@@ -59,6 +59,8 @@ pub(super) enum DetailJob {
     Attempt(String),
     /// The execution state of the task (*State*).
     State,
+    /// The blocked egress attempts of the task (*Info*).
+    EgressAttempts,
 }
 
 /// What a view that opens reads for.
@@ -74,6 +76,8 @@ pub enum OpeningKind {
     Harness,
     /// Automations: the queues (read only).
     Queues,
+    /// Egress: the task egress settings and the blocked attempts.
+    Egress,
 }
 
 impl OpeningKind {
@@ -85,6 +89,7 @@ impl OpeningKind {
             Self::Repositories => " Repositories ",
             Self::Harness => " Default harness ",
             Self::Queues => " Automations ",
+            Self::Egress => " Egress ",
         }
     }
 }
@@ -108,6 +113,10 @@ pub(super) enum OpeningRead {
     },
     Harness(Result<HarnessSelectionSnapshot, ClientError>),
     Queues(Result<ObserverQueueListResponse, ClientError>),
+    Egress {
+        settings: Result<TaskEgressView, ClientError>,
+        attempts: Result<EgressAttemptsView, ClientError>,
+    },
 }
 
 /// Reads what the view `kind` opens over. The capabilities are read along
@@ -160,6 +169,13 @@ pub(super) async fn read_for_opening(
         }
         OpeningKind::Harness => OpeningRead::Harness(client.harness_selection().await),
         OpeningKind::Queues => OpeningRead::Queues(client.observer_queues().await),
+        OpeningKind::Egress => {
+            let (settings, attempts) = tokio::join!(
+                client.control_task_egress(),
+                client.control_task_egress_attempts(None)
+            );
+            OpeningRead::Egress { settings, attempts }
+        }
     }
 }
 
@@ -186,6 +202,8 @@ pub(super) enum JobKey {
     Dump,
     /// A read or an action of the owner's catalogue.
     Catalogue(CatalogueJob),
+    /// A change of the task egress settings: one at a time.
+    EgressWrite,
 }
 
 impl JobKey {
@@ -202,6 +220,7 @@ impl JobKey {
                     DetailJob::Events => "Events".to_string(),
                     DetailJob::Attempt(attempt) => format!("Conversation, attempt {attempt}"),
                     DetailJob::State => "State".to_string(),
+                    DetailJob::EgressAttempts => "Info, blocked egress".to_string(),
                 };
                 problems::task_label(&place, task_id)
             }
@@ -213,6 +232,7 @@ impl JobKey {
             Self::Usage => "harness usage".to_string(),
             Self::Dump => "problem log dump".to_string(),
             Self::Catalogue(job) => job.label().to_string(),
+            Self::EgressWrite => "Egress — change the settings".to_string(),
         }
     }
 

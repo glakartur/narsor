@@ -10547,8 +10547,8 @@ mod task_app_catalogue_render {
         let rows: Vec<&str> = screen.lines().collect();
         let at = |label: &str| rows.iter().position(|row| row.contains(label)).unwrap();
         assert!(!screen.contains("Catalogue"));
-        assert!(rows[at("Repositories") + 1].contains('─'), "{screen}");
-        assert!(at("Harness") == at("Repositories") + 2, "{screen}");
+        assert!(rows[at("Egress") + 1].contains('─'), "{screen}");
+        assert!(at("Harness") == at("Egress") + 2, "{screen}");
     }
 
     #[tokio::test]

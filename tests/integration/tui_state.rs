@@ -950,6 +950,7 @@ mod foundations {
                     ("Alt+3", "Automations"),
                     ("Alt+4", "Repositories"),
                     ("Alt+5", "Catalogue"),
+                    ("Alt+6", "Egress"),
                     ("D", "dump logs"),
                     ("F5", "mouse off"),
                 ]
@@ -1084,7 +1085,7 @@ mod foundations {
             let menu = keymap::help_content(Context::ViewMenu, None, false, true);
             assert!(row_of(&menu, "q").is_some() && row_of(&menu, "Alt+1").is_some());
             let opening = keymap::help_content(Context::Global, None, false, true);
-            assert!(opening.here.is_empty() && opening.everywhere.len() == 10);
+            assert!(opening.here.is_empty() && opening.everywhere.len() == 11);
 
             let axis = keymap::help_content(
                 Stack::layered(Context::Axis, Context::Details),
@@ -13610,7 +13611,7 @@ mod task_app_harness {
         app.open_history(listing(vec![], "c"));
         assert_eq!(app.main_view(), MainView::History);
         press(&mut app, KeyCode::Esc);
-        for _ in 0..3 {
+        for _ in 0..4 {
             press(&mut app, KeyCode::Down);
         }
         assert_eq!(app.view_menu().selected(), Some(MenuItem::Harness));
