@@ -41,6 +41,7 @@ use thiserror::Error;
 use narsor_shared::git::repository_address;
 
 use crate::domain::catalog_set::{set_prefix_problem, RegisteredSet, SetItemKind};
+use crate::domain::task_egress::EgressEntry;
 use crate::persistence::atomic::{remove_file_if_exists, sync_parent_dir};
 use crate::persistence::{read_json, write_json_atomic, CatalogPaths, PersistenceError};
 
@@ -123,6 +124,11 @@ pub struct SetMeta {
     pub commit: String,
     /// When the set was fetched.
     pub fetched_at: DateTime<Utc>,
+    /// The task egress allowlist entries of the set file. The set file is
+    /// not part of the copy, so they travel here into the catalogue; a copy
+    /// fetched before sets had entries has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub egress: Vec<EgressEntry>,
 }
 
 impl SetMeta {
@@ -555,6 +561,7 @@ mod tests {
             git_ref: Some("main".into()),
             commit: commit.into(),
             fetched_at: Utc::now(),
+            egress: Vec::new(),
         }
     }
 

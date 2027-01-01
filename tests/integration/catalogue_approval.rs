@@ -27,6 +27,7 @@ use narsor_catalog_client::{
     Selection,
 };
 use narsor_docker::task_image::{published_record, BuiltTaskImage};
+use narsor_engine::catalogue::{CatalogueHandle, CatalogueSnapshot};
 use narsor_engine::controller_protocol::{ProtocolConfig, ProtocolService};
 use narsor_engine::launch::{CatalogLaunchResolver, OwnerDefaults, StaticHarnessDefaults};
 use narsor_engine::orchestration::ControlPlane;
@@ -111,6 +112,8 @@ pub(crate) struct Instance {
     root: PathBuf,
     /// `None`: the API runs in another process.
     http: Option<ApiHandle>,
+    /// `None`: the API runs in another process.
+    catalogue: Option<Arc<CatalogueStore>>,
     api: ApiClient,
     target: Mutex<Option<ImageCapability>>,
     pub next_write: Mutex<Write>,
@@ -144,12 +147,13 @@ impl Instance {
         );
         let services = ApiServices {
             control: Some(Arc::new(service)),
-            catalogue: Some(store),
+            catalogue: Some(store.clone()),
             ..ApiServices::default()
         };
         let http = start_with_services(services).await.unwrap();
         let mut instance = Self::at(root, &format!("http://{}", http.addr()), http.token());
         instance.http = Some(http);
+        instance.catalogue = Some(store);
         Arc::new(instance)
     }
 
@@ -159,6 +163,7 @@ impl Instance {
         Self {
             root,
             http: None,
+            catalogue: None,
             api: ApiClient::remote(url, token).unwrap(),
             target: Mutex::new(Some(docker())),
             next_write: Mutex::new(Write::Works),
@@ -177,6 +182,14 @@ impl Instance {
 
     fn next_write(&self) -> Write {
         std::mem::replace(&mut *self.next_write.lock().unwrap(), Write::Works)
+    }
+
+    /// The catalogue that the server's operations read now.
+    pub fn snapshot(&self) -> Arc<CatalogueSnapshot> {
+        self.catalogue
+            .as_ref()
+            .expect("the API runs here")
+            .snapshot()
     }
 
     pub async fn active(&self) -> CatalogueManifest {

@@ -91,6 +91,7 @@ fn commit_team_set(root: &Path, files: &[(&str, &str)]) {
         git_ref: None,
         commit: "0123456789ab".into(),
         fetched_at: chrono::Utc::now(),
+        egress: Vec::new(),
     };
     store.commit(staging, &meta).expect("commit");
 }

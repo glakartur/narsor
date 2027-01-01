@@ -397,8 +397,15 @@ catalog-sets.yaml, sets/<prefix>/                in the folder of the owner (the
 {state}/narsor-catalogue/<instance>/fetched/sets/.generations/<prefix>/<generation>/
     workflows/ automations/ queues/ repositories/ components/
     runtime/runner.yaml, runtime/automations.yaml   the set's runtimes, when the set file names them
-    set.json                                     name, description, URL, ref, commit, fetch time
+    set.json                                     name, description, URL, ref, commit, fetch time, egress entries
 ```
+
+- The set file's optional `egress` list (task egress allowlist entries,
+  `narsor_model::domain::task_egress::EgressEntry`) is copied into
+  `set.json`, because the set file itself is not part of the copy. An
+  invalid entry is a problem of the set file at the fetch and of
+  `sets/<prefix>/set.json` at the approval. The server reads the entries of
+  the active version with `CatalogueSnapshot::set_egress_entries`.
 
 - A fetch builds a new generation and renames a new link over
   `sets/<prefix>`. The rename is atomic.

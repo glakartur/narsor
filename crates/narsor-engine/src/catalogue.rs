@@ -27,12 +27,14 @@ use narsor_protocol::controller::{
 use crate::automations::{
     AutomationCatalog, AutomationCatalogError, AutomationCatalogLoad, AutomationScript, HookPhase,
 };
-use crate::catalog_sets::{has_file_item, set_prefixes};
+use crate::catalog_sets::store::SET_META_FILE;
+use crate::catalog_sets::{has_file_item, set_prefixes, SetMeta};
 use crate::domain::catalog_set::{resolve_reference, split_qualified, Lookup, SetItemKind};
 use crate::domain::runtime_catalog::{load_runtime, RuntimeError};
+use crate::domain::task_egress::EgressEntry;
 use crate::domain::WorkflowDefinition;
 use crate::environment::LaunchError;
-use crate::persistence::CatalogPaths;
+use crate::persistence::{read_json, CatalogPaths};
 use crate::registry::RepositoryRegistry;
 use crate::workflows::WorkflowResolver;
 
@@ -300,6 +302,32 @@ impl CatalogueSnapshot {
     /// checks it when it assembles an environment.
     pub fn profile_text(&self, id: &str) -> Result<Option<String>, CatalogReadError> {
         CatalogReader::new(&self.directory).profile_text(id)
+    }
+
+    /// The task egress allowlist entries of the sets of this version, each
+    /// with the prefix of its set, by prefix and then in file order. None
+    /// before the first approval. The approval checked the entries, so a
+    /// copy whose `set.json` cannot be read is left out with a warning.
+    pub fn set_egress_entries(&self) -> Vec<(String, EgressEntry)> {
+        if self.version.is_none() {
+            return Vec::new();
+        }
+        let sets_dir = CatalogPaths::new(&self.directory).sets_dir();
+        let mut entries = Vec::new();
+        for prefix in set_prefixes(&sets_dir) {
+            let path = sets_dir.join(&prefix).join(SET_META_FILE);
+            match read_json::<SetMeta>(&path) {
+                Ok(meta) => {
+                    entries.extend(meta.egress.into_iter().map(|entry| (prefix.clone(), entry)))
+                }
+                Err(error) => tracing::warn!(
+                    %prefix,
+                    %error,
+                    "catalogue: the egress entries of a set cannot be read"
+                ),
+            }
+        }
+        entries
     }
 
     /// The workflows, the built-in ones included.

@@ -138,6 +138,23 @@ fn a_complete_catalogue_with_a_set_and_a_files_only_component_is_valid() {
 }
 
 #[test]
+fn a_catalogue_with_a_broken_set_egress_entry_is_refused() {
+    let catalogue = Catalogue::new();
+    let mut meta: serde_json::Value =
+        serde_json::from_str(&set_json("https://git.example.com/team/catalog.git", None)).unwrap();
+    meta["egress"] = serde_json::json!([{ "host": "pypi.org", "ports": [0] }]);
+    catalogue.write("sets/team/set.json", &meta.to_string());
+
+    let problems = validate(&catalogue.0);
+
+    assert_eq!(problems.len(), 1, "{problems:#?}");
+    let problem = &problems[0];
+    assert_eq!(problem.file, "sets/team/set.json");
+    assert_eq!(problem.source, Set("team".to_string()));
+    assert!(problem.reason.contains("port 0"), "{problem:#?}");
+}
+
+#[test]
 fn each_problem_names_its_file_and_its_source() {
     let team = || Set("team".to_string());
     // The file that is written, its text, where the problem is, and its text.

@@ -236,6 +236,7 @@ impl SetSync {
             git_ref: set.git_ref.clone(),
             commit: commit.clone(),
             fetched_at: now,
+            egress: set_file.egress.clone(),
         };
         self.store
             .commit(staging, &meta)

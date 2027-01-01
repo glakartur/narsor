@@ -378,6 +378,8 @@ impl Check<'_> {
     /// That the copy of `set` was fetched from the repository and the ref
     /// that are registered now. The registration gives rights to the items of
     /// the copy, so it must not apply to the items of another repository.
+    /// Also that every task egress allowlist entry of the copy is usable:
+    /// the entries reach the instance with this approval.
     fn origin(&mut self, set: &RegisteredSet) {
         let file = format!("{SETS_DIR}/{}/{SET_META_FILE}", set.prefix);
         let meta: SetMeta = match read_json(&self.root.join(&file)) {
@@ -413,6 +415,11 @@ impl Check<'_> {
                     ref_name(&set.git_ref)
                 ),
             );
+        }
+        for entry in &meta.egress {
+            for problem in entry.problems() {
+                self.refuse(&file, format!("egress: {problem}"));
+            }
         }
     }
 

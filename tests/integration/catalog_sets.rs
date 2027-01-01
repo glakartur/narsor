@@ -1,7 +1,8 @@
 //! Shared catalog sets fetched with the real `git` from a bare repository on
 //! disk: a tag stays at its commit while a branch moves, a URL beyond the
 //! policy is refused before git runs, a private host reaches git, and a
-//! large set is fetched whole.
+//! large set is fetched whole. The egress entries of a set reach the
+//! server's catalogue only with an approval.
 //!
 //! The tests of the owner's access use the real transport `ssh`: the SSH
 //! command of the owner is a script that runs the command of the remote side
@@ -16,6 +17,11 @@ use chrono::{DateTime, Utc};
 use narsor_catalog::git::owner::{needed_an_answer, OwnerGit, Prompts};
 use narsor_exec::catalog_sets::{FetchError, GitSetFetcher, SetFetcher, SetSync};
 use narsor_exec::domain::catalog_set::RegisteredSet;
+use narsor_exec::domain::task_egress::EgressEntry;
+
+use crate::catalogue_approval::{
+    fetch_set, fill_with_set, write, Computer, Instance, SetRepository,
+};
 
 struct TempRoot(PathBuf);
 
@@ -141,6 +147,46 @@ fn a_tag_ref_stays_at_its_commit_while_a_branch_ref_moves() {
     assert_eq!(workflow("pinned"), "version: one\n");
     assert_eq!(commit("moving"), second);
     assert_eq!(workflow("moving"), "version: two\n");
+}
+
+#[tokio::test]
+async fn egress_entries_of_a_set_reach_the_catalogue_only_after_approval() {
+    let root = TempRoot::new();
+    let instance = Instance::start(root.path().join("server")).await;
+    let repository = SetRepository::new(root.path());
+    let owner = Computer::at(
+        root.path(),
+        "a",
+        "x",
+        instance.clone(),
+        Some(repository.clone()),
+    );
+    fill_with_set(&owner);
+    fetch_set(&owner).await;
+    owner.approve_all().await;
+
+    let set_file = "name: Team tools\nworkflows: [flows/review.yaml]\n\
+                    components: [components/lint]\negress: [{host: pypi.org}]\n";
+    write(&repository.dir, "narsor-set.yaml", set_file);
+    repository.commit();
+    let fetched = owner
+        .client
+        .check(narsor_catalog_client::Prompts::Never)
+        .await
+        .unwrap();
+    assert_eq!(fetched.problems, []);
+    assert_eq!(instance.snapshot().set_egress_entries(), []);
+
+    owner.approve_all().await;
+
+    let pypi = EgressEntry::Host {
+        host: "pypi.org".to_string(),
+        ports: None,
+    };
+    assert_eq!(
+        instance.snapshot().set_egress_entries(),
+        [("team".to_string(), pypi)]
+    );
 }
 
 #[test]
