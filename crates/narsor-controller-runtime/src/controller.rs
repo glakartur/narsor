@@ -3110,6 +3110,7 @@ mod tests {
             incarnation: request.incarnation.clone(),
             credential: "nsr.test".into(),
             expires_at: Utc::now() + chrono::Duration::minutes(5),
+            egress: None,
         }
     }
 

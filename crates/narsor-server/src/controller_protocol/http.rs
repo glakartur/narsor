@@ -1,6 +1,6 @@
 //! HTTP binding of the protocol: routers, credential gates and handlers.
 //!
-//! Four routers, merged into the daemon's API by `crate::api::routes`:
+//! Five routers, merged into the daemon's API by `crate::api::routes`:
 //!
 //! | router | gate | prefix |
 //! | --- | --- | --- |
@@ -8,6 +8,7 @@
 //! | [`controller_routes`] | controller credential → [`ControllerIdentity`] | `/controller/v1` |
 //! | [`runner_routes`] | runner credential → [`RunnerIdentity`] | `/runner/v1` |
 //! | [`observer_routes`] | observer run token → `Principal::ObserverRun`; an automation worker's credential → `Principal::ObserverWorker` | `/observer/v1` |
+//! | [`egress_filter_routes`](super::egress_filter_http::egress_filter_routes) | a task Pod's egress filter credential → [`EgressReporterIdentity`](narsor_engine::controller_protocol::credentials::EgressReporterIdentity) | `/egress-filter/v1` |
 //!
 //! Each gate answers every refusal with a bare `401` — the same rule as the
 //! API's token gate, so a credential is never confirmed or denied by
@@ -61,7 +62,8 @@ use narsor_engine::materials::{
 use narsor_engine::orchestration::{OwnerRef, TaskEvent};
 use narsor_engine::persistence::read_stats::IoStats;
 use narsor_protocol::controller::{
-    ActiveRuntime, ActiveRuntimeQuery, SetTaskEgressRequest, TaskEgressView, MAX_SNAPSHOT_BODY,
+    ActiveRuntime, ActiveRuntimeQuery, EgressAttemptsView, SetTaskEgressRequest, TaskEgressView,
+    MAX_SNAPSHOT_BODY,
 };
 
 pub use super::observer_http::observer_routes;
@@ -240,6 +242,10 @@ where
         .route(
             "/control/v1/task-egress",
             get(get_task_egress).put(put_task_egress),
+        )
+        .route(
+            "/control/v1/task-egress/attempts",
+            get(get_task_egress_attempts),
         )
         .route("/control/v1/usage", get(get_usage))
         .route("/control/v1/executions", get(list_executions))
@@ -843,6 +849,24 @@ async fn put_task_egress(
     Ok(Json(
         blocking(&service, move |s| s.set_task_egress(request)).await?,
     ))
+}
+
+/// The query of `GET /control/v1/task-egress/attempts`.
+#[derive(Debug, serde::Deserialize)]
+struct EgressAttemptsQuery {
+    /// Only the attempts of this task.
+    task: Option<String>,
+}
+
+async fn get_task_egress_attempts(
+    State(service): State<Service>,
+    Query(query): Query<EgressAttemptsQuery>,
+) -> ProtocolResult<Json<EgressAttemptsView>> {
+    let view = blocking(&service, move |service| {
+        service.task_egress_attempts(query.task.as_deref())
+    })
+    .await?;
+    Ok(Json(view))
 }
 
 async fn get_usage(

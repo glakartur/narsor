@@ -50,7 +50,7 @@ use crate::materials::{MaterialLimits, MaterialStore};
 use crate::observers::ObserverStore;
 use crate::orchestration::{ControlPlane, OwnerRef, ResumePolicy};
 use crate::persistence::read_stats::{self, IoStats};
-use crate::persistence::TaskEgressStore;
+use crate::persistence::{TaskEgressAttemptsStore, TaskEgressStore};
 use reads::Relay;
 
 /// Converts a configured period; one too large for the calendar counts as
@@ -247,6 +247,8 @@ pub struct ProtocolService {
     runner_admission: runner_channel::RunnerAdmission,
     /// The owner's task egress settings.
     task_egress: TaskEgressStore,
+    /// The blocked attempts that the task egress filters reported.
+    task_egress_attempts: TaskEgressAttemptsStore,
     /// The platform administrator made the task egress filter required.
     task_egress_required: bool,
     /// Counts the changes of what the effective task egress allowlist is
@@ -292,8 +294,10 @@ impl ProtocolService {
         let materials = MaterialStore::new(control.store().paths(), MaterialLimits::default());
         let observers = ObserverStore::new(control.store().paths().clone());
         let task_egress = TaskEgressStore::new(control.store().paths());
+        let task_egress_attempts = TaskEgressAttemptsStore::new(control.store().paths());
         Self {
             task_egress,
+            task_egress_attempts,
             task_egress_required: false,
             task_egress_changes: watch::Sender::new(0),
             materials,

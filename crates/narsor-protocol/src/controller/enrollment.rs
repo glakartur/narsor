@@ -267,6 +267,22 @@ pub struct RunnerCredentialResponse {
     pub incarnation: String,
     pub credential: String,
     pub expires_at: DateTime<Utc>,
+    /// The credential of the Pod's egress filter; present exactly when the
+    /// filter was on when the server issued the runner's credential. The
+    /// controller adds the filter to the Pod exactly when it is present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub egress: Option<EgressReporterGrant>,
+}
+
+/// What the egress filter of a task Pod gets with the Pod's runner or
+/// reader credential.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EgressReporterGrant {
+    /// `nsf.{task}.{secret}`: adds blocked attempts of this task through
+    /// `POST /egress-filter/v1/attempts`, and does nothing else. Valid
+    /// while the incarnation or reader session it came with is current;
+    /// it is not renewed.
+    pub reporter_credential: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

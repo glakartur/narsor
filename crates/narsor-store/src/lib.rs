@@ -38,6 +38,7 @@ pub mod pending_edits;
 pub mod read_stats;
 pub mod step_profile;
 pub mod task_egress;
+pub mod task_egress_attempts;
 
 pub use agent_harness::{DefaultHarnessSelector, HarnessSelectionError, HarnessSelectionSnapshot};
 pub use atomic::{
@@ -55,7 +56,8 @@ pub use execution_store::{ExecutionStore, PENDING_EVENT_FILE, PENDING_INPUT_FILE
 pub use paths::{
     CatalogPaths, ServerStatePaths, StatePaths, WorkPaths, AGENT_HARNESS_SELECTION_FILE,
     CONTEXT_FILE, DEFAULT_ROOT, OBSERVER_WORKER_SESSION_FILE, PENDING_EDITS_FILE,
-    RUNNER_STATE_FILE, STATE_FILE, STEP_PROFILE_FILE, TASK_EGRESS_SETTINGS_FILE, TEMP_SUFFIX,
+    RUNNER_STATE_FILE, STATE_FILE, STEP_PROFILE_FILE, TASK_EGRESS_ATTEMPTS_FILE,
+    TASK_EGRESS_SETTINGS_FILE, TEMP_SUFFIX,
 };
 pub use pending_edits::{PendingEdits, MAX_PENDING_EDITS_BYTES, PENDING_EDITS_VERSION};
 pub use step_profile::{
@@ -63,6 +65,7 @@ pub use step_profile::{
     STEP_PROFILE_VERSION,
 };
 pub use task_egress::{TaskEgressError, TaskEgressSettings, TaskEgressStore};
+pub use task_egress_attempts::{TaskEgressAttemptsError, TaskEgressAttemptsStore};
 
 use std::io;
 use std::path::PathBuf;

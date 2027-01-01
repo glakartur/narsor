@@ -11,13 +11,18 @@ use narsor_api_client::api::ApiClient;
 use narsor_catalog::sets::store::SET_META_FILE;
 use narsor_controller_client::ControllerClient;
 use narsor_engine::auth::{ControllerCredential, ControllerKey};
+use narsor_engine::controller_protocol::credentials::RunnerRole;
 use narsor_engine::controller_protocol::{
     CreateEnrollmentRequest, HeartbeatRequest, ImageCapability, ImageUser, ProtocolService,
+    LOCAL_OWNER,
 };
-use narsor_engine::orchestration::ControlPlane;
+use narsor_engine::domain::{
+    ResolvedEnvironment, ResourceProfile, TaskId, TaskLaunchSpec, TaskWorkspace,
+};
+use narsor_engine::orchestration::{ControlPlane, NewTask, OwnerRef};
 use narsor_engine::persistence::ServerStatePaths;
 use narsor_protocol::controller::{
-    EgressAppliesTo, EgressEntryForm, SetEgressEntry, SetTaskEgressRequest,
+    EgressAppliesTo, EgressAttemptKind, EgressEntryForm, SetEgressEntry, SetTaskEgressRequest,
 };
 use narsor_server::api::{start_with_services, ApiHandle, ApiServices};
 use narsor_shared::catalog_paths::SETS_DIR;
@@ -182,4 +187,75 @@ async fn the_view_says_local_when_the_controller_runs_tasks_locally() {
             EgressAppliesTo::Kubernetes
         ]
     );
+}
+
+/// A task's filter reports the same blocked host three times, one batch
+/// each; the owner reads one record with that task and the count 3, in the
+/// instance's view and in the task's.
+#[tokio::test]
+async fn three_reports_of_one_blocked_host_read_as_one_record() {
+    let fx = Fixture::new(|_| {}).await;
+    let task = TaskId::parse("task-egress-1").unwrap();
+    let spec = TaskLaunchSpec::new(
+        "steps",
+        1,
+        serde_json::json!({}),
+        TaskWorkspace::default(),
+        ResolvedEnvironment::harness_only("claude-code"),
+        ResourceProfile::new(1000, 2048),
+    );
+    fx.service
+        .control_plane()
+        .create_task(NewTask::new(task.clone(), OwnerRef::new(LOCAL_OWNER), spec))
+        .unwrap();
+    let filter = fx
+        .service
+        .credentials()
+        .issue_session_with_reporter(
+            RunnerRole::Worker,
+            &task,
+            "pod-1",
+            1,
+            0,
+            chrono::Duration::hours(1),
+            true,
+        )
+        .unwrap()
+        .reporter
+        .unwrap();
+    let http = reqwest::Client::new();
+    for second in 1..=3 {
+        let at = format!("2027-01-01T12:00:0{second}Z");
+        let report = serde_json::json!({ "records": [{
+            "target": "other.example.com", "port": 443, "kind": "tls",
+            "count": 1, "first_at": at, "last_at": at,
+        }] });
+        let response = http
+            .post(format!("{}/egress-filter/v1/attempts", fx.url))
+            .bearer_auth(filter.expose())
+            .json(&report)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::NO_CONTENT);
+    }
+
+    let of_task = fx
+        .owner
+        .control_task_egress_attempts(Some(&task))
+        .await
+        .unwrap();
+    let all = fx.owner.control_task_egress_attempts(None).await.unwrap();
+
+    assert_eq!(of_task, all);
+    let [record] = of_task.records.as_slice() else {
+        panic!("one record: {of_task:?}");
+    };
+    assert_eq!(record.task, task);
+    assert_eq!(record.target, "other.example.com");
+    assert_eq!(record.port, 443);
+    assert_eq!(record.kind, EgressAttemptKind::Tls);
+    assert_eq!(record.count, 3);
+    assert_eq!(record.first_at.to_rfc3339(), "2027-01-01T12:00:01+00:00");
+    assert_eq!(record.last_at.to_rfc3339(), "2027-01-01T12:00:03+00:00");
 }

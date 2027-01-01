@@ -1,5 +1,6 @@
-//! The task egress allowlist of the instance: the owner's settings, and the
-//! effective allowlist that task Pods get.
+//! The task egress allowlist of the instance: the owner's settings, the
+//! effective allowlist that task Pods get, and the attempts that the
+//! filters blocked.
 //!
 //! The owner turns the filter on and off and keeps own entries, stored on
 //! the server ([`TaskEgressStore`]). The sets of the active catalogue
@@ -7,18 +8,27 @@
 //! The effective allowlist is the union of both. The platform
 //! administrator can make the filter required; the owner then cannot turn
 //! it off.
+//!
+//! The filter of each task Pod reports the attempts it blocked with a
+//! credential that names its task; the server files them under that task
+//! only, and the owner reads them. Allowed connections are not reported.
 
 use narsor_catalog::digest::sha256_hex;
 use narsor_protocol::controller::{
-    EgressAppliesTo, EgressEntryForm, SetEgressEntry, SetTaskEgressRequest, TaskEgressView,
+    EgressAppliesTo, EgressAttemptKind, EgressAttemptView, EgressAttemptsView, EgressEntryForm,
+    SetEgressEntry, SetTaskEgressRequest, TaskEgressView, INVALID_EGRESS_ATTEMPT_REPORT,
     INVALID_EGRESS_ENTRY, TASK_EGRESS_REQUIRED, TASK_EGRESS_REVISION_CONFLICT,
 };
 use tokio::sync::watch;
 
+use crate::controller_protocol::credentials::EgressReporterIdentity;
 use crate::controller_protocol::error::{ProtocolError, ProtocolResult};
 use crate::controller_protocol::service::ProtocolService;
-use crate::domain::task_egress::EgressEntry;
-use crate::persistence::{TaskEgressError, TaskEgressSettings};
+use crate::domain::task_egress::{
+    EgressAttemptRecord, EgressAttemptReport, EgressCheckKind, EgressEntry,
+};
+use crate::domain::TaskId;
+use crate::persistence::{TaskEgressAttemptsError, TaskEgressError, TaskEgressSettings};
 
 /// The allowlist that task Pods get: the owner's entries and the entries
 /// of the sets of the active catalogue version, without repeats.
@@ -124,6 +134,48 @@ impl ProtocolService {
             .send_modify(|changes| *changes = changes.wrapping_add(1));
     }
 
+    /// The filter that an egress filter credential proves, if any.
+    /// `Ok(None)` is a refusal; a failure of the store is an error.
+    pub fn authenticate_egress_reporter(
+        &self,
+        bearer: &str,
+    ) -> ProtocolResult<Option<EgressReporterIdentity>> {
+        Ok(self.credentials.authenticate_egress_reporter(bearer)?)
+    }
+
+    /// Files the blocked attempts of a filter's report under the filter's
+    /// own task, whatever the report says. A report that breaks the rules
+    /// is refused whole (`400 invalid_egress_attempt_report`), with a
+    /// reason that never repeats its text: it comes from the task Pod.
+    pub fn record_egress_attempts(
+        &self,
+        identity: &EgressReporterIdentity,
+        report: EgressAttemptReport,
+    ) -> ProtocolResult<()> {
+        if let Some(problem) = report.problem() {
+            return Err(invalid_attempt_report(problem));
+        }
+        self.task_egress_attempts
+            .record(&identity.task_id, report.records, self.control.now())
+            .map_err(attempts_store_error)
+    }
+
+    /// The blocked attempts that the server keeps, of the instance or of
+    /// the task `task`, the latest first.
+    pub fn task_egress_attempts(&self, task: Option<&str>) -> ProtocolResult<EgressAttemptsView> {
+        let task = task
+            .map(TaskId::parse)
+            .transpose()
+            .map_err(|error| ProtocolError::bad_request("invalid_identifier", error.to_string()))?;
+        let records = self
+            .task_egress_attempts
+            .records(task.as_ref(), self.control.now())
+            .map_err(attempts_store_error)?;
+        Ok(EgressAttemptsView {
+            records: records.into_iter().map(attempt_view).collect(),
+        })
+    }
+
     fn view_of(&self, settings: TaskEgressSettings) -> ProtocolResult<TaskEgressView> {
         let applies_to = EgressAppliesTo::of(self.task_image_target()?.as_ref());
         let set_entries = self
@@ -162,6 +214,36 @@ fn checked_entry(index: usize, form: EgressEntryForm) -> ProtocolResult<EgressEn
     } else {
         Err(invalid(problems.join("; ")))
     }
+}
+
+/// The `400` of a report that breaks `problem`.
+fn invalid_attempt_report(problem: &str) -> ProtocolError {
+    ProtocolError::bad_request(
+        INVALID_EGRESS_ATTEMPT_REPORT,
+        format!("the report of blocked attempts is refused: {problem}"),
+    )
+}
+
+fn attempt_view(record: EgressAttemptRecord) -> EgressAttemptView {
+    let attempt = record.attempt;
+    EgressAttemptView {
+        task: record.task,
+        target: attempt.target,
+        port: attempt.port,
+        kind: match attempt.kind {
+            EgressCheckKind::Dns => EgressAttemptKind::Dns,
+            EgressCheckKind::Tls => EgressAttemptKind::Tls,
+            EgressCheckKind::Http => EgressAttemptKind::Http,
+            EgressCheckKind::Tcp => EgressAttemptKind::Tcp,
+        },
+        count: attempt.count,
+        first_at: attempt.first_at,
+        last_at: attempt.last_at,
+    }
+}
+
+fn attempts_store_error(error: TaskEgressAttemptsError) -> ProtocolError {
+    ProtocolError::Store(error.to_string())
 }
 
 fn store_error(error: TaskEgressError) -> ProtocolError {

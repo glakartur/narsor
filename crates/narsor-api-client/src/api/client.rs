@@ -70,8 +70,8 @@ use narsor_protocol::api::{
 };
 use narsor_protocol::controller::{
     CloneDraft, ControlEventEnvelope, ConversationResponse as RemoteConversationResponse,
-    MoveTaskRequest, OwnerCommandResponse, RefreshEnvironmentRequest, RefreshEnvironmentResponse,
-    SubmitCommentRequest, SubmitCommentResponse, SubmitInputResponse,
+    EgressAttemptsView, MoveTaskRequest, OwnerCommandResponse, RefreshEnvironmentRequest,
+    RefreshEnvironmentResponse, SubmitCommentRequest, SubmitCommentResponse, SubmitInputResponse,
     SubmitOperatorCommandResponse, TaskEvent, TaskListResponse, TaskSummary, TimelineResponse,
 };
 
@@ -805,6 +805,23 @@ impl ApiClient {
     ) -> Result<TaskEgressView, ClientError> {
         let url = format!("{}/control/v1/task-egress", self.base_url);
         self.put_json(&url, request).await
+    }
+
+    /// The blocked attempts that the server keeps, of the instance or of
+    /// the task `task`, the latest first.
+    pub async fn control_task_egress_attempts(
+        &self,
+        task: Option<&narsor_protocol::identifier::TaskId>,
+    ) -> Result<EgressAttemptsView, ClientError> {
+        // A task id has only characters that need no escaping.
+        let url = match task {
+            Some(task) => format!(
+                "{}/control/v1/task-egress/attempts?task={task}",
+                self.base_url
+            ),
+            None => format!("{}/control/v1/task-egress/attempts", self.base_url),
+        };
+        self.get_json(&url).await
     }
 
     /// The latest usage limits of the harnesses' subscriptions, as the

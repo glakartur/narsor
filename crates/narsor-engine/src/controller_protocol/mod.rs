@@ -105,8 +105,8 @@ pub use crate::controller_client::wire;
 
 pub use client::{ClientOptions, ControllerClient, RunnerClient};
 pub use credentials::{
-    ControllerAuthenticator, ControllerIdentity, CredentialStore, ObserverWorkerKey,
-    RunnerAuthenticator, RunnerIdentity, RunnerRole,
+    ControllerAuthenticator, ControllerIdentity, CredentialStore, EgressReporterIdentity,
+    ObserverWorkerKey, RunnerAuthenticator, RunnerIdentity, RunnerRole,
 };
 pub use error::{ProtocolError, ProtocolResult};
 pub use service::{

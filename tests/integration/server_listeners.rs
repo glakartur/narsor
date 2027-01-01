@@ -235,6 +235,30 @@ async fn each_listener_serves_only_its_own_routes() {
             false,
             Status(404),
         ),
+        (
+            public,
+            "GET",
+            "/control/v1/task-egress/attempts",
+            true,
+            Status(401),
+        ),
+        (
+            internal,
+            "GET",
+            "/control/v1/task-egress/attempts",
+            false,
+            Status(404),
+        ),
+        // A task Pod's egress filter reports its blocked attempts on both,
+        // as the runner routes are: its own gate answers.
+        (public, "POST", "/egress-filter/v1/attempts", true, Served),
+        (
+            internal,
+            "POST",
+            "/egress-filter/v1/attempts",
+            false,
+            Served,
+        ),
     ])
     .await;
 }
@@ -287,6 +311,14 @@ async fn the_local_controller_gets_a_loopback_listener_of_its_own_with_machine_r
             Status(404),
         ),
         (own, "GET", "/auth/v1/whoami", false, Status(404)),
+        // The egress filter runs in Kubernetes task Pods only.
+        (
+            own,
+            "POST",
+            "/egress-filter/v1/attempts",
+            false,
+            Status(404),
+        ),
     ])
     .await;
 

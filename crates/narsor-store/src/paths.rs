@@ -112,6 +112,10 @@ pub const TASK_EGRESS_DIR: &str = "task-egress";
 /// [`AGENT_HARNESS_SELECTION_FILE`]: a change needs no catalogue approval.
 pub const TASK_EGRESS_SETTINGS_FILE: &str = "settings.json";
 
+/// The blocked attempts that the task egress filters reported, merged and
+/// kept for a bounded time, inside [`TASK_EGRESS_DIR`].
+pub const TASK_EGRESS_ATTEMPTS_FILE: &str = "attempts.json";
+
 /// Digest of the latest controller-issued automation worker credential.
 pub const OBSERVER_WORKER_SESSION_FILE: &str = "observer-worker-session.json";
 
@@ -665,6 +669,13 @@ impl ServerStatePaths {
         self.dir
             .join(TASK_EGRESS_DIR)
             .join(TASK_EGRESS_SETTINGS_FILE)
+    }
+
+    /// `{state}/narsor-server/task-egress/attempts.json`
+    pub fn task_egress_attempts_file(&self) -> PathBuf {
+        self.dir
+            .join(TASK_EGRESS_DIR)
+            .join(TASK_EGRESS_ATTEMPTS_FILE)
     }
 
     /// `{state}/narsor-server/observer-worker-session.json`

@@ -1,5 +1,6 @@
 //! HTTP bindings for controller and runner protocol routes.
 
+pub mod egress_filter_http;
 pub mod http;
 pub mod observer_http;
 

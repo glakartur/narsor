@@ -33,6 +33,7 @@ use crate::api::ApiServices;
 use crate::auth_gate as gate;
 use crate::auth_gate::OwnerAuth;
 use crate::catalogue::CatalogueStore;
+use crate::controller_protocol::egress_filter_http::egress_filter_routes;
 use crate::controller_protocol::http as protocol_http;
 use narsor_engine::api::dto::{
     HarnessSelectionSnapshot, RequestErrorResponse, SetHarnessSelectionRequest, StartTaskRequest,
@@ -84,17 +85,19 @@ pub fn router(auth: OwnerAuth, services: ApiServices) -> Router {
 }
 
 /// The routes of the internal listener (`server.internal.bind`): the
-/// controller, observer and runner routes (with a control plane), and
-/// [`internal::routes`]. No owner or identity route is here, and the
-/// listener has no trusted-proxy check: each of these routes checks its own
-/// credential (a controller's signature, a runner's per-task credential,
-/// the observer worker key or a run token).
+/// controller, observer, runner and egress filter routes (with a control
+/// plane), and [`internal::routes`]. No owner or identity route is here,
+/// and the listener has no trusted-proxy check: each of these routes checks
+/// its own credential (a controller's signature, a runner's per-task
+/// credential, a task Pod's egress filter credential, the observer worker
+/// key or a run token).
 pub fn internal_router(control: Option<Arc<ProtocolService>>) -> Router {
     let mut router = Router::new().merge(internal::routes());
     if let Some(control) = control {
         router = router
             .merge(protocol_http::controller_routes(Arc::clone(&control)))
             .merge(protocol_http::observer_routes(Arc::clone(&control)))
+            .merge(egress_filter_routes(Arc::clone(&control)))
             .merge(protocol_http::runner_routes(control));
     }
     router
@@ -102,7 +105,8 @@ pub fn internal_router(control: Option<Arc<ProtocolService>>) -> Router {
 
 /// The routes of the local controller's own loopback listener
 /// ([`super::ApiServices::local_controller_listener`]): the controller,
-/// runner and observer routes (with a control plane), nothing else.
+/// runner and observer routes (with a control plane), nothing else: the
+/// egress filter runs in Kubernetes task Pods only.
 pub fn local_controller_router(control: Option<Arc<ProtocolService>>) -> Router {
     let mut router = Router::new();
     if let Some(control) = control {
@@ -124,8 +128,9 @@ pub fn local_controller_router(control: Option<Arc<ProtocolService>>) -> Router 
 ///
 /// With a control plane in `services` (U2), its owner routes
 /// (`/control/v1/…`) join the gated set, while its controller
-/// (`/controller/v1/…`) and runner (`/runner/v1/…`) routes are merged after
-/// the gate: they authenticate with their own credentials
+/// (`/controller/v1/…`), runner (`/runner/v1/…`) and egress filter
+/// (`/egress-filter/v1/…`) routes are merged after the gate: they
+/// authenticate with their own credentials
 /// ([`crate::controller_protocol::http`]), never with the owner token. They
 /// stay on the public listener when there is an internal one too, so that a
 /// controller outside the cluster reaches its control plane through the
@@ -172,6 +177,7 @@ pub fn public_router(auth: OwnerAuth, services: ApiServices) -> Router {
     if let Some(control) = control {
         router = router
             .merge(protocol_http::controller_routes(Arc::clone(&control)))
+            .merge(egress_filter_routes(Arc::clone(&control)))
             .merge(protocol_http::runner_routes(control));
     }
     router.with_state(state)

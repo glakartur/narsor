@@ -1,14 +1,17 @@
 //! The owner's settings of the task egress allowlist:
-//! `GET` and `PUT /control/v1/task-egress`.
+//! `GET` and `PUT /control/v1/task-egress`, and the blocked attempts:
+//! `GET /control/v1/task-egress/attempts`.
 //!
 //! The entry rules (normalisation, validation, matching) live in
 //! `narsor_model::domain::task_egress`, whose `EgressEntry` reads and writes
 //! the same [`EgressEntryForm`]. This crate only carries the wire shape, so
 //! that a client without the model can read and send entries.
 
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use super::ImageCapability;
+use crate::identifier::TaskId;
 
 /// The wire form of one allowlist entry: an object with `host` or `cidr`,
 /// and optional `ports`. `{host: "api.example.com"}`,
@@ -101,3 +104,44 @@ pub const TASK_EGRESS_REVISION_CONFLICT: &str = "revision_conflict";
 pub const TASK_EGRESS_REQUIRED: &str = "task_egress_required";
 /// The `code` of the `400` for an entry that breaks the rules.
 pub const INVALID_EGRESS_ENTRY: &str = "invalid_egress_entry";
+
+/// The check of the filter that blocked an attempt: the name lookup, the
+/// TLS server name, the HTTP `Host` header or the address of other TCP.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EgressAttemptKind {
+    Dns,
+    Tls,
+    Http,
+    Tcp,
+}
+
+/// Blocked attempts of one task to one target, port and kind, merged.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EgressAttemptView {
+    /// The task whose filter reported the attempts.
+    pub task: TaskId,
+    /// The host name or the IPv4 address. A name that broke the rules of
+    /// the filter starts with `~` and has each other character replaced
+    /// by `-`.
+    pub target: String,
+    pub port: u16,
+    pub kind: EgressAttemptKind,
+    /// How many attempts the record merges.
+    pub count: u32,
+    pub first_at: DateTime<Utc>,
+    pub last_at: DateTime<Utc>,
+}
+
+/// `GET /control/v1/task-egress/attempts[?task=<id>]`: the blocked attempts
+/// that the server keeps, of the instance or of one task, the latest
+/// attempt first. The server keeps a record for 7 days after its last
+/// attempt.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EgressAttemptsView {
+    pub records: Vec<EgressAttemptView>,
+}
+
+/// The `code` of the `400` for a blocked-attempt report that breaks the
+/// rules. The message never repeats the report's text.
+pub const INVALID_EGRESS_ATTEMPT_REPORT: &str = "invalid_egress_attempt_report";
