@@ -3,7 +3,8 @@
 # context from the two release archives:
 #
 #   glibc/  narsor-linux-x86_64-gnu.tar.gz unpacked (server, controller, CLI)
-#   musl/   narsor-runtime-linux-x86_64-musl.tar.gz unpacked (static runtime bundle)
+#   musl/   narsor-runtime-linux-x86_64-musl.tar.gz unpacked (static runtime bundle
+#           and the static egress filter)
 #
 # No image contains a harness (Claude Code, Codex, ...): a harness is in the
 # published image of runtime-runner, installed by a component or in its base.
@@ -50,6 +51,30 @@ COPY glibc/narsor-gateway /opt/narsor/bin/narsor-gateway
 ENV PATH=/opt/narsor/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 USER 65532:65532
 ENTRYPOINT ["/opt/narsor/bin/narsor-gateway"]
+
+# Egress init: runs as root in the init container of a task Pod and applies
+# the nftables rules that send the task's traffic to the filter. `nft` needs
+# root and NET_ADMIN; nothing else runs here. The binary is static.
+FROM ${DEBIAN} AS egress-init
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends nftables \
+    && rm -rf /var/lib/apt/lists/*
+COPY musl/narsor-egress-filter /opt/narsor/bin/narsor-egress-filter
+USER 0:0
+ENTRYPOINT ["/opt/narsor/bin/narsor-egress-filter", "init"]
+
+# Egress filter: the sidecar that checks DNS names, TLS server names and
+# HTTP hosts of a task Pod against the allowlist. It reports blocked
+# attempts to the server over HTTPS, so it carries a CA bundle. The binary
+# is static.
+FROM ${DEBIAN} AS egress-filter
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+COPY musl/narsor-egress-filter /opt/narsor/bin/narsor-egress-filter
+ENV PATH=/opt/narsor/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+USER 65532:65532
+ENTRYPOINT ["/opt/narsor/bin/narsor-egress-filter", "run"]
 
 # Runtime bundle: never run itself. The task Pod's init container runs
 # `cp -a /narsor/. /opt/narsor/` (busybox provides cp); these binaries are

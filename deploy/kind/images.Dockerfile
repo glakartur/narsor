@@ -55,3 +55,20 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 COPY bin/narsor-server bin/narsor-observer-worker bin/narsor-cli /opt/narsor/bin/
 COPY dev-oidc.py /opt/narsor/bin/dev-oidc.py
+
+# The egress filter of the task Pods, from bin/narsor-egress-filter (a
+# release that has it). egress-init runs as root with NET_ADMIN and applies
+# the nftables rules; egress-filter is the sidecar, as uid 65532.
+FROM debian:trixie-slim AS egress-init
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends nftables \
+    && rm -rf /var/lib/apt/lists/*
+COPY bin/narsor-egress-filter /opt/narsor/bin/narsor-egress-filter
+USER 0:0
+
+FROM debian:trixie-slim AS egress-filter
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+COPY bin/narsor-egress-filter /opt/narsor/bin/narsor-egress-filter
+USER 65532:65532

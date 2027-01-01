@@ -8,6 +8,11 @@
 # image, a control plane URL and an enrollment code), then writes the files
 # for the live cluster smoke test.
 #
+# The site NetworkPolicy (narsor-site-task-egress) and the task egress
+# acceptance test (tests/kind/task-egress.sh) need a network plugin that
+# enforces NetworkPolicies. kindnet, the default CNI of kind 0.24 and later,
+# enforces them; with an older kind, install a CNI such as Calico.
+#
 # Usage:
 #   deploy/kind/setup.sh            # create or update the cluster
 #   deploy/kind/setup.sh --delete   # delete the cluster and its local files
@@ -75,6 +80,15 @@ create_namespace() {
         | kube apply -f -
 }
 
+# The parameter of the test admission policy narsor-task-pods: without it
+# the namespace admits no Pod. The narsor-instance chart renders it;
+# deploy/kind/server.sh sets the egress-init image. An existing one stays.
+create_task_egress_config_map() {
+    kube -n "$NAMESPACE" get configmap narsor-task-egress >/dev/null 2>&1 && return
+    kube -n "$NAMESPACE" create configmap narsor-task-egress \
+        --from-literal=required=false --from-literal=initImage=
+}
+
 # A copy of kind's default local-path class. Narsor refuses a class whose
 # volumes outlive their claims, because archive must destroy task storage.
 create_storage_class() {
@@ -135,6 +149,7 @@ main() {
 
     kube apply -f "$POLICIES"
     create_namespace
+    create_task_egress_config_map
     kube -n "$NAMESPACE" apply -f "$PROFILE_MANIFESTS"
     apply_manifest workload-serviceaccount.yaml
     apply_manifest controller-rbac.yaml

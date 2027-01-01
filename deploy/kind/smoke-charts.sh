@@ -119,6 +119,8 @@ build_images() {
     SERVER_IMAGE="$(image server)"
     CONTROLLER_IMAGE="$(image controller)"
     RUNTIME_IMAGE="$(image runtime)"
+    EGRESS_INIT_IMAGE="$(image egress-init)"
+    EGRESS_FILTER_IMAGE="$(image egress-filter)"
 
     local oidc="$REGISTRY/narsor/narsor-dev-oidc"
     docker build --quiet -f deploy/kind/dev-oidc.Dockerfile -t "$oidc:smoke" deploy/kind >&2
@@ -127,7 +129,7 @@ build_images() {
     OIDC_IMAGE="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$oidc:smoke" \
         | grep -m1 "^$oidc@sha256:")"
     for reference in "$SERVER_IMAGE" "$CONTROLLER_IMAGE" "$RUNTIME_IMAGE" \
-        "$GATEWAY_IMAGE" "$OIDC_IMAGE"; do
+        "$EGRESS_INIT_IMAGE" "$EGRESS_FILTER_IMAGE" "$GATEWAY_IMAGE" "$OIDC_IMAGE"; do
         [[ "$reference" == *@sha256:* ]] || fail "image without a digest: '$reference'"
     done
     ok "images pushed by digest"
@@ -173,6 +175,8 @@ images:
   server: $SERVER_IMAGE
   controller: $CONTROLLER_IMAGE
   runtime: $RUNTIME_IMAGE
+  egressInit: $EGRESS_INIT_IMAGE
+  egressFilter: $EGRESS_FILTER_IMAGE
 server:
   extraContainers:
     - name: oidc

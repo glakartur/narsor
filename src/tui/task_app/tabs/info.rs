@@ -8,6 +8,15 @@
 //! moves (an environment refresh is a new generation). While the read runs
 //! the row is absent; a failed read says so. Ages are counted from the moment
 //! the summary was made (`as_of`), not from the clock of this terminal.
+//!
+//! Under the facts, *Blocked egress* lists what the task's egress filter
+//! blocked: one record per target, port and check, with its count. That list
+//! is a keyed background read of its own ([`DetailJob::EgressAttempts`]),
+//! made when the tab is shown and again at most every
+//! [`ATTEMPTS_PERIOD`] while it stays shown; a failed read keeps the last
+//! list and says why.
+
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use ratatui::layout::Rect;
@@ -15,29 +24,105 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 
-use crate::controller_protocol::{Freshness, TaskSummary};
+use crate::api::ClientError;
+use crate::controller_protocol::{EgressAttemptView, EgressAttemptsView, Freshness, TaskSummary};
 use crate::tui::keymap::Action;
 use crate::tui::style::{Role, Styles};
 use narsor_protocol::controller::{QueueReason, TaskState};
 
 use super::super::super::scroll::one_line;
+use super::super::background::{DetailJob, JobKey, Outcome};
 use super::super::detail::short_age;
+use super::super::egress::kind_word;
+use super::super::TaskApp;
 use crate::cli::task_text::{pause_reason_text, task_state_name, without_slot};
 
-/// What the tab remembers per task: how far it is scrolled.
+/// How often the blocked attempts are read again while the tab is shown.
+pub const ATTEMPTS_PERIOD: Duration = Duration::from_secs(30);
+
+/// What the tab remembers per task: how far it is scrolled, and the blocked
+/// egress attempts of the task as last read.
 #[derive(Debug, Clone)]
 pub struct Info {
     top: usize,
     height: usize,
+    /// `None` before the first answer; a failure keeps the last list.
+    attempts: Option<Vec<EgressAttemptView>>,
+    attempts_failure: Option<String>,
+    attempts_read_at: Option<Instant>,
 }
 
 impl Default for Info {
     fn default() -> Self {
-        Self { top: 0, height: 10 }
+        Self {
+            top: 0,
+            height: 10,
+            attempts: None,
+            attempts_failure: None,
+            attempts_read_at: None,
+        }
     }
 }
 
 impl Info {
+    /// Takes an answer of the read of the blocked attempts in.
+    pub fn set_attempts(&mut self, read: Result<Vec<EgressAttemptView>, String>) {
+        self.attempts_read_at = Some(Instant::now());
+        match read {
+            Ok(records) => {
+                self.attempts = Some(records);
+                self.attempts_failure = None;
+            }
+            Err(reason) => self.attempts_failure = Some(reason),
+        }
+    }
+
+    /// Whether the blocked attempts are due for a read at `now`.
+    fn attempts_due(&self, now: Instant) -> bool {
+        self.attempts_read_at
+            .is_none_or(|at| now.saturating_duration_since(at) >= ATTEMPTS_PERIOD)
+    }
+
+    /// The *Blocked egress* part of the tab: a blank line, the heading and
+    /// one row per record.
+    pub fn attempt_lines(&self, styles: &Styles, stale: bool) -> Vec<Line<'static>> {
+        let mut sheet = Sheet {
+            styles,
+            stale,
+            lines: vec![Line::raw("")],
+        };
+        sheet.lines.push(Line::styled(
+            "Blocked egress",
+            styles.of(sheet.grey(Role::Focus)),
+        ));
+        if let Some(reason) = &self.attempts_failure {
+            sheet.row("read", format!("failed: {reason}"), Role::Problem);
+        }
+        match &self.attempts {
+            None if self.attempts_failure.is_none() => {
+                sheet.row("attempts", "being read…", Role::Done)
+            }
+            None => {}
+            Some(records) if records.is_empty() => sheet.row("attempts", "none", Role::Done),
+            Some(records) => {
+                for record in records {
+                    sheet.row(
+                        kind_word(record.kind),
+                        format!(
+                            "{}:{} · {}× · last {}",
+                            record.target,
+                            record.port,
+                            record.count,
+                            record.last_at.format("%Y-%m-%d %H:%M UTC")
+                        ),
+                        Role::Attention,
+                    );
+                }
+            }
+        }
+        sheet.lines
+    }
+
     /// The first line shown.
     pub fn top(&self) -> usize {
         self.top
@@ -340,11 +425,58 @@ pub fn render(
     task: &TaskSummary,
     stale: bool,
 ) {
-    let lines = lines(task, styles, stale);
+    let mut lines = lines(task, styles, stale);
+    lines.extend(info.attempt_lines(styles, stale));
     info.height = usize::from(area.height).max(1);
     info.top = info.top.min(lines.len().saturating_sub(info.height));
     let shown: Vec<Line> = lines.into_iter().skip(info.top).take(info.height).collect();
     frame.render_widget(Paragraph::new(shown), area);
+}
+
+impl TaskApp {
+    /// Starts the read of the blocked egress attempts of `task_id` when they
+    /// are due.
+    pub(in crate::tui::task_app) fn start_egress_attempts_read(&mut self, task_id: &str) {
+        if !self
+            .detail
+            .view_mut(task_id)
+            .info
+            .attempts_due(Instant::now())
+        {
+            return;
+        }
+        let Ok(task) = narsor_protocol::identifier::TaskId::parse(task_id) else {
+            return;
+        };
+        let client = self.client.clone();
+        let id = task_id.to_string();
+        self.background.start(
+            JobKey::Detail(id.clone(), DetailJob::EgressAttempts),
+            async move {
+                let read = client.control_task_egress_attempts(Some(&task)).await;
+                Outcome::new(move |app: &mut TaskApp| app.on_egress_attempts_read(&id, read))
+            },
+        );
+    }
+
+    fn on_egress_attempts_read(
+        &mut self,
+        task_id: &str,
+        read: Result<EgressAttemptsView, ClientError>,
+    ) {
+        if !self
+            .list
+            .tasks()
+            .iter()
+            .any(|task| task.task_id.as_str() == task_id)
+        {
+            return;
+        }
+        let read = self
+            .settle("Info, blocked egress", task_id, read)
+            .map(|view| view.records);
+        self.detail.view_mut(task_id).info.set_attempts(read);
+    }
 }
 
 /// Whether the task holds a slot, and what that means for the
@@ -358,5 +490,48 @@ fn slot_text(task: &TaskSummary) -> &'static str {
         "held"
     } else {
         "none"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::{TimeZone, Utc};
+    use narsor_protocol::controller::{EgressAttemptKind, EgressAttemptView};
+    use narsor_protocol::identifier::TaskId;
+
+    use super::*;
+
+    #[test]
+    fn the_info_tab_lists_blocked_attempts_of_the_task_with_their_count() {
+        let at = Utc.with_ymd_and_hms(2027, 1, 1, 12, 0, 0).unwrap();
+        let mut info = Info::default();
+        info.set_attempts(Ok(vec![EgressAttemptView {
+            task: TaskId::parse("task-1").unwrap(),
+            target: "other.example.com".to_string(),
+            port: 443,
+            kind: EgressAttemptKind::Tls,
+            count: 3,
+            first_at: at,
+            last_at: at,
+        }]));
+
+        let text: Vec<String> = info
+            .attempt_lines(&Styles::new(true), false)
+            .iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect()
+            })
+            .collect();
+
+        assert_eq!(text[1], "Blocked egress", "{text:?}");
+        assert!(
+            text.iter().any(|line| line.contains("tls")
+                && line.contains("other.example.com:443")
+                && line.contains("3×")),
+            "{text:?}"
+        );
     }
 }

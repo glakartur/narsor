@@ -151,8 +151,11 @@ Cluster contract of narsor-u-alice:
   quota-fits-task        function   delivered
   no-privileged-pods     hardening  delivered
   no-host-path           hardening  delivered
+  capabilities-only-in-egress-init  hardening  delivered
+  egress-filter-required-enforced   hardening  not applicable: the instance does not require the egress filter (taskEgress.required)
   controller-protected   hardening  delivered
   task-egress-limited    hardening  delivered
+  site-egress-protected  hardening  delivered
 Instance narsor-u-alice is ready.
 URL:        https://alice.narsor.example.com
 Claim code: nsc-3f9c…
@@ -216,8 +219,9 @@ and the controller start. In order, `add`:
    `helm upgrade --install narsor-u-<user>` in `system_namespace` with the
    server and the controller at 0 replicas.
 3. **Checks after the install.** It checks `quota-fits-task`,
-   `no-privileged-pods`, `no-host-path`, `controller-protected` and
-   `task-egress-limited`, which need the controller's service account, its
+   `no-privileged-pods`, `no-host-path`, `capabilities-only-in-egress-init`,
+   `egress-filter-required-enforced`, `controller-protected`,
+   `task-egress-limited` and `site-egress-protected`, which need the controller's service account, its
    Role, its state PVC and the profile's manifests. It prints one line per
    outcome: `delivered`, `not delivered: <reason>` or
    `unverified: <reason>`, with `(accepted as <state> <time>)` for an
@@ -239,7 +243,7 @@ flowchart TD
     start(["narsor-admin instance add alice"]) --> pre["1. Checks before the install:<br/>render the chart, configuration rules,<br/>task-storage-deletes"]
     pre -- "not delivered" --> stop0["stop: nothing written"]
     pre -- ok --> inst["2. Install, held:<br/>namespace (create mode), manifests/,<br/>Secrets, helm upgrade --install<br/>at 0 replicas"]
-    inst --> post["3. Checks after the install:<br/>quota-fits-task, no-privileged-pods,<br/>no-host-path, controller-protected,<br/>task-egress-limited"]
+    inst --> post["3. Checks after the install:<br/>quota-fits-task, no-privileged-pods,<br/>no-host-path, capabilities-only-in-egress-init,<br/>egress-filter-required-enforced, controller-protected,<br/>task-egress-limited, site-egress-protected"]
     post --> dec{"4. every outcome delivered<br/>or accepted?"}
     dec -- no --> stop1["stop: instance stays at 0 replicas;<br/>fix or --accept, then run again"]
     dec -- yes --> up["5. Start: scale up, write the registry,<br/>wait for the controller's lease"]
@@ -278,8 +282,11 @@ Cluster contract of narsor-u-alice:
   quota-fits-task        function   delivered
   no-privileged-pods     hardening  not delivered: a privileged task Pod was accepted (accepted as not delivered 2026-12-12T10:00:00Z)
   no-host-path           hardening  delivered
+  capabilities-only-in-egress-init  hardening  delivered
+  egress-filter-required-enforced   hardening  not applicable: the instance does not require the egress filter (taskEgress.required)
   controller-protected   hardening  delivered
   task-egress-limited    hardening  delivered
+  site-egress-protected  hardening  delivered
 ```
 
 `doctor` takes the namespace from the registry. It reads `backend.yaml`
@@ -310,11 +317,20 @@ impersonation, `doctor` creates a probe Pod and deletes it after the check:
   `kubectl create --dry-run=server --as=system:serviceaccount:<namespace>:narsor-controller`
   of the controller's own task Pod: first unchanged (the control), then
   changed only in the forbidden field.
+- `capabilities-only-in-egress-init` dry-runs a task Pod with `NET_ADMIN`
+  in the runner container, and `egress-filter-required-enforced` a task Pod
+  without the egress filter. The second runs only when the chart value
+  `taskEgress.required` of the release is true; else it is `not applicable`.
+  See [The task egress filter](task-egress.md).
 - `controller-protected` runs
   `kubectl delete pvc narsor-controller-state --dry-run=server --as=…`
   against the existing state PVC.
 - `task-egress-limited` looks for a NetworkPolicy with `Egress` in its
   `policyTypes` that selects task Pods.
+- `site-egress-protected` dry-runs a delete of the NetworkPolicy
+  `narsor-site-task-egress`, impersonating each subject of
+  `owner.kubeSubjects`. It needs the `impersonate` right for them; a probe
+  Pod cannot send it.
 
 With a probe Pod, the report starts with its name:
 

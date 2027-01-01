@@ -34,6 +34,13 @@ rules:
   - apiGroups: [""]
     resources: ["configmaps"]
     verbs: ["list", "create", "delete"]
+  # The task egress allowlist that the egress filters of task Pods mount:
+  # the controller creates it with the right above, then reads and changes
+  # it by this one name only.
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["narsor-task-egress-allowlist"]
+    verbs: ["get", "update", "patch"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

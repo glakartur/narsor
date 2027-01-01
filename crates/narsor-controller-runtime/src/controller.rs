@@ -107,6 +107,15 @@
 //! backend remove its old images ([`ExecutionBackend::collect_images`]), but
 //! only for a new active version and every [`IMAGES_INTERVAL`].
 //!
+//! # The task egress allowlist
+//!
+//! Each heartbeat answer names the revision of the instance's effective
+//! task egress allowlist. When it is not the revision written last, the
+//! controller reads the list ([`ControllerLink::task_egress`]) and lets the
+//! backend write it where the filters of running task Pods read it
+//! ([`ExecutionBackend::keep_task_egress`]). A failed read or write is
+//! logged and tried again at the next heartbeat.
+//!
 //! The controller never replaces a lost workload by itself (R13). A
 //! replacement comes only with a new desired generation: an owner's
 //! `start`/`resume`, or the control plane's resume policy, which acts on
@@ -130,11 +139,12 @@ use crate::launch_specs::{verify_launch_spec, LaunchSpecs};
 use narsor_model::domain::{ResolvedEnvironment, TaskLaunchSpec};
 use narsor_protocol::controller::{
     AckResponse, ActiveRuntime, ActiveRuntimeQuery, CatalogueVersionId, CommandAck,
-    CommandsResponse, DesiredAction, DesiredCommand, EnvironmentReport, EnvironmentReportResponse,
-    HeartbeatRequest, HeartbeatResponse, ImageCapability, LeaseView, Observation, ObservedSummary,
-    ObserverWorkerCredentialRequest, ObserverWorkerCredentialResponse, RemainingResource,
-    ReportRequest, ReportResponse, ResourceIdentity, ResourcePart, RunnerCredentialRequest,
-    RunnerCredentialResponse, RunnerState, RuntimeKind,
+    CommandsResponse, ControllerTaskEgress, DesiredAction, DesiredCommand, EnvironmentReport,
+    EnvironmentReportResponse, HeartbeatRequest, HeartbeatResponse, ImageCapability, LeaseView,
+    Observation, ObservedSummary, ObserverWorkerCredentialRequest,
+    ObserverWorkerCredentialResponse, RemainingResource, ReportRequest, ReportResponse,
+    ResourceIdentity, ResourcePart, RunnerCredentialRequest, RunnerCredentialResponse, RunnerState,
+    RuntimeKind,
 };
 use narsor_protocol::identifier::TaskId;
 use narsor_protocol::launch::unrunnable_launch_spec_version;
@@ -184,6 +194,10 @@ pub trait ControllerLink: Send + Sync + 'static {
         &self,
         query: &ActiveRuntimeQuery,
     ) -> impl Future<Output = Result<ActiveRuntime, ClientError>> + Send;
+    /// `GET /controller/v1/task-egress`: the effective task egress
+    /// allowlist of the instance and its revision.
+    fn task_egress(&self)
+        -> impl Future<Output = Result<ControllerTaskEgress, ClientError>> + Send;
     /// `GET /controller/v1/component-files/{sha256}`: one component file or
     /// `start` script, not checked against its hash. Refused with
     /// `component_file_gone` when no kept version has it.
@@ -553,6 +567,9 @@ pub struct Controller<B, L> {
     /// The same for the old images. It stays as it is while the images that
     /// are needed are not all known, so the next pass tries again.
     images_collected: Option<(Option<CatalogueVersionId>, Instant)>,
+    /// The revision of the task egress allowlist that the backend wrote
+    /// last; a heartbeat that names another one has it read and written.
+    task_egress_written: Option<String>,
 }
 
 /// The cached desired state and where it was read.
@@ -634,6 +651,7 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
             catalogue: None,
             copies_kept: None,
             images_collected: None,
+            task_egress_written: None,
         }
     }
 
@@ -956,14 +974,43 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
     }
 
     /// Sends `report` and takes in which automation workers the server
-    /// wants.
+    /// wants, and a new task egress allowlist.
     async fn heartbeat(&mut self, report: HeartbeatRequest) -> Result<(), Interrupt> {
         if let Ok(answer) = self.call(self.link.heartbeat(&report)).await? {
             self.automation_workers
                 .want(answer.automation_worker, answer.set_automation_workers);
             self.catalogue = answer.catalogue;
+            if let Some(revision) = answer.task_egress {
+                self.keep_task_egress(&revision).await?;
+            }
         }
         self.last_report = Some(report);
+        Ok(())
+    }
+
+    /// Reads the task egress allowlist and has the backend write it, when
+    /// `revision`, the one the heartbeat named, is not the one written
+    /// last. A failure is logged and tried again at the next heartbeat.
+    async fn keep_task_egress(&mut self, revision: &str) -> Result<(), Interrupt> {
+        if self.task_egress_written.as_deref() == Some(revision) {
+            return Ok(());
+        }
+        let allowlist = match self.call(self.link.task_egress()).await? {
+            Ok(allowlist) => allowlist,
+            Err(reason) => {
+                tracing::warn!(%reason, "controller: the task egress allowlist cannot be read");
+                return Ok(());
+            }
+        };
+        let url = &self.config.runner_control_plane_url;
+        match self.backend.keep_task_egress(&allowlist, url).await {
+            // The revision read, which a change since the heartbeat may
+            // have made newer than the one it named.
+            Ok(()) => self.task_egress_written = Some(allowlist.revision),
+            Err(error) => {
+                tracing::warn!(%error, "controller: the task egress allowlist cannot be written");
+            }
+        }
         Ok(())
     }
 
@@ -1334,6 +1381,9 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
             lease_epoch: context.epoch,
             launch_spec,
             control_plane_url: self.config.runner_control_plane_url.clone(),
+            egress_reporter: issued
+                .egress
+                .map(|grant| RunnerCredential::new(grant.reporter_credential)),
             credential: RunnerCredential::new(issued.credential),
             start,
         };
@@ -1724,6 +1774,9 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
             lease_epoch: context.epoch,
             launch_spec,
             control_plane_url: self.config.runner_control_plane_url.clone(),
+            egress_reporter: issued
+                .egress
+                .map(|grant| RunnerCredential::new(grant.reporter_credential)),
             credential: RunnerCredential::new(issued.credential),
             start: LaunchStart::default(),
         };
@@ -2426,9 +2479,9 @@ mod tests {
         WakeSignal, WorkerInstance, WorkerLaunch, WorkerPhase,
     };
     use narsor_protocol::controller::{
-        AutomationWorkerComponent, AutomationWorkerReport, ComponentStartManifest, ImageCapability,
-        InstanceId, KeptImages, PublishedTaskImage, ReportResponse, RunnerProgress, RuntimeKey,
-        TaskImageReference, WantedAutomationWorker,
+        AutomationWorkerComponent, AutomationWorkerReport, ComponentStartManifest,
+        EgressReporterGrant, ImageCapability, InstanceId, KeptImages, PublishedTaskImage,
+        ReportResponse, RunnerProgress, RuntimeKey, TaskImageReference, WantedAutomationWorker,
     };
     use std::collections::{BTreeSet, VecDeque};
     use std::sync::{Arc, Mutex};
@@ -2526,6 +2579,12 @@ mod tests {
         observe_error: Option<BackendError>,
         /// What every reader removal fails with.
         reader_stop_error: Option<BackendError>,
+        /// The revision and the control-plane URL of each allowlist written.
+        kept_task_egress: Vec<(String, String)>,
+        /// Writes of the allowlist that fail before one works.
+        failing_task_egress_writes: u32,
+        /// The filter credential of each workload and reader launch.
+        launched_reporters: Vec<Option<String>>,
     }
 
     impl StubBackend {
@@ -2560,6 +2619,9 @@ mod tests {
                     archive_answer: None,
                     observe_error: None,
                     reader_stop_error: None,
+                    kept_task_egress: Vec::new(),
+                    failing_task_egress_writes: 0,
+                    launched_reporters: Vec::new(),
                 })),
                 specs: LaunchSpecs::default(),
             }
@@ -2593,6 +2655,20 @@ mod tests {
         async fn keep_component_copies(&self, active: &[ComponentCopy]) -> BackendResult<()> {
             let names = active.iter().map(|copy| copy.manifest().component.clone());
             self.state().kept_copies.push(names.collect());
+            Ok(())
+        }
+        async fn keep_task_egress(
+            &self,
+            allowlist: &ControllerTaskEgress,
+            control_plane_url: &str,
+        ) -> BackendResult<()> {
+            let mut state = self.state();
+            if state.failing_task_egress_writes > 0 {
+                state.failing_task_egress_writes -= 1;
+                return Err(BackendError::transient("injected failure"));
+            }
+            let written = (allowlist.revision.clone(), control_plane_url.to_string());
+            state.kept_task_egress.push(written);
             Ok(())
         }
         async fn unsent_images(&self) -> BTreeMap<InstanceId, BTreeSet<String>> {
@@ -2705,6 +2781,12 @@ mod tests {
             self.state().work = Some(created.clone());
             self.state().launched_start = Some(launch.start.clone());
             self.state().launched_spec = Some(launch.launch_spec.clone());
+            self.state().launched_reporters.push(
+                launch
+                    .egress_reporter
+                    .as_ref()
+                    .map(|reporter| reporter.expose().to_string()),
+            );
             Ok(Provisioned {
                 workload: created,
                 created_workload: true,
@@ -2757,6 +2839,12 @@ mod tests {
             let started = workload(launch.generation, WorkloadPhase::Running);
             state.reader = Some(started.clone());
             state.launched_spec = Some(launch.launch_spec.clone());
+            state.launched_reporters.push(
+                launch
+                    .egress_reporter
+                    .as_ref()
+                    .map(|reporter| reporter.expose().to_string()),
+            );
             Ok(ReaderStart {
                 workload: started,
                 created: true,
@@ -2810,6 +2898,9 @@ mod tests {
         epoch: Arc<Mutex<u64>>,
         /// Whether the control plane refuses a reader credential.
         refuse_reader: Arc<Mutex<bool>>,
+        /// The filter credential it issues with each runner and reader
+        /// credential; `None` while the filter is off.
+        egress_reporter: Arc<Mutex<Option<String>>>,
         /// What launch-spec fetches answer before they serve `spec`.
         fetch_failures: Arc<Mutex<VecDeque<ClientError>>>,
         /// The launch spec the control plane serves.
@@ -2842,6 +2933,11 @@ mod tests {
         refuse_worker: Arc<Mutex<bool>>,
         /// The definition the last credential of a worker was asked for.
         worker_definition: Arc<Mutex<Option<String>>>,
+        /// The effective task egress allowlist it serves; `None` like an
+        /// older server.
+        task_egress: Arc<Mutex<Option<ControllerTaskEgress>>>,
+        /// How many times the allowlist was read.
+        task_egress_reads: Arc<Mutex<usize>>,
     }
 
     impl StubLink {
@@ -2918,6 +3014,12 @@ mod tests {
                 controller_id: "c".into(),
                 server_time: Utc::now(),
                 lease: Some(self.lease()),
+                task_egress: self
+                    .task_egress
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .map(|allowlist| allowlist.revision.clone()),
             })
         }
         async fn active_runtime(
@@ -2932,6 +3034,10 @@ mod tests {
                 .as_ref()
                 .and_then(|task| self.task_answers.lock().unwrap().get(task).cloned());
             Ok(of_task.unwrap_or_else(|| self.active.lock().unwrap().clone()))
+        }
+        async fn task_egress(&self) -> Result<ControllerTaskEgress, ClientError> {
+            *self.task_egress_reads.lock().unwrap() += 1;
+            Ok(self.task_egress.lock().unwrap().clone().unwrap_or_default())
         }
         async fn component_file(&self, sha256: &str) -> Result<Vec<u8>, ClientError> {
             let known = self.component_files.lock().unwrap().get(sha256).cloned();
@@ -3028,7 +3134,7 @@ mod tests {
             request: &RunnerCredentialRequest,
         ) -> Result<RunnerCredentialResponse, ClientError> {
             self.say("issue_runner_credential");
-            Ok(credential(task_id, request))
+            Ok(self.credential(task_id, request))
         }
         async fn issue_reader_credential(
             &self,
@@ -3042,7 +3148,7 @@ mod tests {
                     message: "nobody is reading it".into(),
                 });
             }
-            Ok(credential(task_id, request))
+            Ok(self.credential(task_id, request))
         }
         async fn fetch_launch_spec(
             &self,
@@ -3103,13 +3209,23 @@ mod tests {
         }
     }
 
-    fn credential(task_id: &str, request: &RunnerCredentialRequest) -> RunnerCredentialResponse {
-        RunnerCredentialResponse {
-            task_id: TaskId::parse(task_id).unwrap(),
-            generation: request.generation,
-            incarnation: request.incarnation.clone(),
-            credential: "nsr.test".into(),
-            expires_at: Utc::now() + chrono::Duration::minutes(5),
+    impl StubLink {
+        fn credential(
+            &self,
+            task_id: &str,
+            request: &RunnerCredentialRequest,
+        ) -> RunnerCredentialResponse {
+            let egress = self.egress_reporter.lock().unwrap().clone();
+            RunnerCredentialResponse {
+                task_id: TaskId::parse(task_id).unwrap(),
+                generation: request.generation,
+                incarnation: request.incarnation.clone(),
+                credential: "nsr.test".into(),
+                expires_at: Utc::now() + chrono::Duration::minutes(5),
+                egress: egress.map(|reporter_credential| EgressReporterGrant {
+                    reporter_credential,
+                }),
+            }
         }
     }
 
@@ -3199,6 +3315,7 @@ mod tests {
                 reads: Arc::default(),
                 epoch: Arc::new(Mutex::new(1)),
                 refuse_reader: Arc::new(Mutex::new(false)),
+                egress_reporter: Arc::default(),
                 fetch_failures: Arc::default(),
                 spec: Arc::new(Mutex::new(serde_json::to_value(launch_spec()).unwrap())),
                 long_polls_wait: Arc::default(),
@@ -3214,6 +3331,8 @@ mod tests {
                 wanted_set_workers: Arc::default(),
                 refuse_worker: Arc::default(),
                 worker_definition: Arc::default(),
+                task_egress: Arc::default(),
+                task_egress_reads: Arc::default(),
             };
             let mut config = ControllerConfig::new("http://cp.test");
             config.reader_restart_interval = Duration::from_secs(60);
@@ -3726,6 +3845,41 @@ mod tests {
             "at 0 s and about 5 s and 10 s"
         );
         assert!(!running.reported("WorkloadLost"), "a reader is no workload");
+    }
+
+    /// The server decides per Pod whether it gets the egress filter: the
+    /// filter credential it issues with a runner or reader credential
+    /// reaches the backend with that launch, and no credential means no
+    /// filter.
+    #[tokio::test]
+    async fn a_launch_carries_the_filter_credential_exactly_when_the_server_issues_one() {
+        for issued in [None, Some("nsf.task-1.secret".to_string())] {
+            let mut work = Rig::new(desired(RunnerState::Queued, DesiredAction::Start, false));
+            *work.link.egress_reporter.lock().unwrap() = issued.clone();
+            work.controller.step().await;
+            work.link.set(desired(
+                RunnerState::Provisioning,
+                DesiredAction::Provision,
+                false,
+            ));
+            work.controller.step().await;
+
+            let mut read = Rig::new(desired(
+                RunnerState::Stopped,
+                DesiredAction::KeepPaused,
+                true,
+            ));
+            *read.link.egress_reporter.lock().unwrap() = issued.clone();
+            read.controller.step().await;
+
+            for (what, rig) in [("workload", &work), ("reader", &read)] {
+                assert_eq!(
+                    rig.backend.state().launched_reporters,
+                    [issued.clone()],
+                    "{what}"
+                );
+            }
+        }
     }
 
     #[tokio::test]
@@ -4385,6 +4539,42 @@ mod tests {
         assert_eq!(looks(&rig), 2);
         rig.steps_for(IMAGES_INTERVAL).await;
         assert_eq!(looks(&rig), 3);
+    }
+
+    /// Running filters see a new allowlist within the heartbeat interval
+    /// and a kubelet refresh; the list itself is read only when a heartbeat
+    /// names a revision that was not written yet. A failed write is tried
+    /// again at the next heartbeat.
+    #[tokio::test(start_paused = true)]
+    async fn the_controller_fetches_the_allowlist_only_when_its_revision_changes() {
+        let mut rig = Rig::new(desired(RunnerState::Stopped, DesiredAction::Hold, false));
+        let serve = |rig: &Rig, revision: &str| {
+            *rig.link.task_egress.lock().unwrap() = Some(ControllerTaskEgress {
+                entries: Vec::new(),
+                revision: revision.into(),
+            });
+        };
+        let reads = |rig: &Rig| *rig.link.task_egress_reads.lock().unwrap();
+        let kept = |rig: &Rig| -> Vec<String> {
+            let state = rig.backend.state();
+            state
+                .kept_task_egress
+                .iter()
+                .map(|(revision, _)| revision.clone())
+                .collect()
+        };
+        serve(&rig, "r1");
+        rig.backend.state().failing_task_egress_writes = 1;
+
+        rig.steps_for(Duration::from_secs(60)).await;
+        assert_eq!((reads(&rig), kept(&rig)), (2, vec!["r1".to_string()]));
+
+        serve(&rig, "r2");
+        rig.steps_for(Duration::from_secs(60)).await;
+        assert_eq!(reads(&rig), 3);
+        assert_eq!(kept(&rig), ["r1", "r2"]);
+        let url = rig.backend.state().kept_task_egress[1].1.clone();
+        assert_eq!(url, "http://cp.test");
     }
 
     /// R6, R7: a change of whether the backend's Docker answers is sent at

@@ -208,6 +208,16 @@ pub struct KubernetesArgs {
     #[arg(long, env = "NARSOR_RUNTIME_BUNDLE", value_name = "IMAGE")]
     pub runtime_bundle: Option<String>,
 
+    /// The `egress-init` image of the task Pods, by digest. A task Pod with
+    /// the egress filter is refused without it.
+    #[arg(long, env = "NARSOR_EGRESS_INIT_IMAGE", value_name = "IMAGE")]
+    pub egress_init_image: Option<String>,
+
+    /// The `egress-filter` image of the task Pods, by digest. A task Pod
+    /// with the egress filter is refused without it.
+    #[arg(long, env = "NARSOR_EGRESS_FILTER_IMAGE", value_name = "IMAGE")]
+    pub egress_filter_image: Option<String>,
+
     /// The name of the Pod this controller runs in. With it and
     /// `--pod-uid` the controller runs the automation worker, in a Pod
     /// that Kubernetes removes together with this one.
@@ -383,6 +393,14 @@ async fn run_kubernetes(args: KubernetesArgs) -> Result<(), ControllerError> {
     {
         config.runtime_bundle = Some(bundle);
     }
+    config.egress_init_image = args
+        .egress_init_image
+        .clone()
+        .filter(|image| !image.is_empty());
+    config.egress_filter_image = args
+        .egress_filter_image
+        .clone()
+        .filter(|image| !image.is_empty());
     let access = cluster_access(&args.cluster, config.namespace.clone())?;
     let mut backend = KubernetesBackend::new(&access, config)
         .map_err(ControllerError::usage)?

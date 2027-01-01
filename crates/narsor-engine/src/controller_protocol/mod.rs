@@ -105,14 +105,14 @@ pub use crate::controller_client::wire;
 
 pub use client::{ClientOptions, ControllerClient, RunnerClient};
 pub use credentials::{
-    ControllerAuthenticator, ControllerIdentity, CredentialStore, ObserverWorkerKey,
-    RunnerAuthenticator, RunnerIdentity, RunnerRole,
+    ControllerAuthenticator, ControllerIdentity, CredentialStore, EgressReporterIdentity,
+    ObserverWorkerKey, RunnerAuthenticator, RunnerIdentity, RunnerRole,
 };
 pub use error::{ProtocolError, ProtocolResult};
 pub use service::{
     image_problems, task_actions, task_panel, AutoResumePass, AutomationWorkerPolicy,
-    BootstrapOutcome, BusyReason, ClaimedObserverRun, ObserverPass, ProtocolConfig,
-    ProtocolService, RunOutcome, RunReport, SleepVerdict, SlotReleasePass, SlotReleaseTimings,
-    WorkerPlacement, WorkerScope, LOCAL_OWNER,
+    BootstrapOutcome, BusyReason, ClaimedObserverRun, EffectiveEgressAllowlist, ObserverPass,
+    ProtocolConfig, ProtocolService, RunOutcome, RunReport, SleepVerdict, SlotReleasePass,
+    SlotReleaseTimings, WorkerPlacement, WorkerScope, LOCAL_OWNER,
 };
 pub use wire::*;

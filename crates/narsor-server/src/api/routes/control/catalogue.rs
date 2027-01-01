@@ -181,7 +181,8 @@ async fn post_restore(
 }
 
 /// Lets what waits for the catalogue look at the active version: tasks that
-/// wait for an image, and claims of the automation worker. A repeated request
+/// wait for an image, claims of the automation worker, and the watchers of
+/// the task egress allowlist (the sets bring entries). A repeated request
 /// does it again, because the first one may have ended before it did.
 fn announced(
     control: &ProtocolService,
@@ -189,6 +190,7 @@ fn announced(
 ) -> CatalogueCommitResponse {
     control.reschedule();
     control.wake_observer_claims();
+    control.notify_task_egress_change();
     committed
 }
 

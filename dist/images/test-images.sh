@@ -16,7 +16,7 @@ while read -r component ref; do
     images["$component"]="$ref"
 done
 
-for component in server controller runtime task-base gateway; do
+for component in server controller runtime task-base gateway egress-init egress-filter; do
     [[ -n "${images[$component]:-}" ]] || fail "no $component image in the input"
 done
 
@@ -76,5 +76,25 @@ in_image "$gateway" 'narsor-gateway --version' >/dev/null \
     || fail "gateway image: does not run as 65532:65532"
 in_image "$gateway" 'test -s /etc/ssl/certs/ca-certificates.crt' \
     || fail "gateway image: no CA bundle"
+
+init="${images[egress-init]}"
+in_image "$init" 'narsor-egress-filter --version && command -v nft' >/dev/null \
+    || fail "egress-init image: narsor-egress-filter or nft is missing"
+[[ "$(docker image inspect --format '{{json .Config.Entrypoint}}' "$init")" == '["/opt/narsor/bin/narsor-egress-filter","init"]' ]] \
+    || fail "egress-init image: the entrypoint is not 'narsor-egress-filter init'"
+[[ "$(in_image "$init" 'id -u')" == "0" ]] \
+    || fail "egress-init image: does not run as root (nft needs it)"
+
+filter="${images[egress-filter]}"
+in_image "$filter" 'narsor-egress-filter --version' >/dev/null \
+    || fail "egress-filter image: narsor-egress-filter is not on PATH"
+[[ "$(docker image inspect --format '{{json .Config.Entrypoint}}' "$filter")" == '["/opt/narsor/bin/narsor-egress-filter","run"]' ]] \
+    || fail "egress-filter image: the entrypoint is not 'narsor-egress-filter run'"
+[[ "$(in_image "$filter" 'ls /opt/narsor/bin')" == "narsor-egress-filter" ]] \
+    || fail "egress-filter image: /opt/narsor/bin must hold only narsor-egress-filter"
+[[ "$(in_image "$filter" 'id -u'):$(in_image "$filter" 'id -g')" == "65532:65532" ]] \
+    || fail "egress-filter image: does not run as 65532:65532"
+in_image "$filter" 'test -s /etc/ssl/certs/ca-certificates.crt' \
+    || fail "egress-filter image: no CA bundle"
 
 printf 'test-images: ok (%d images)\n' "${#images[@]}"

@@ -46,7 +46,9 @@ use super::detail::fit_cells;
 use super::harness::HarnessHeader;
 use super::list::{Counters, Slots};
 use super::mouse::Panel;
-use super::{actions, catalogue, detail, history, new_task, repositories, usage, view_menu};
+use super::{
+    actions, catalogue, detail, egress, history, new_task, repositories, usage, view_menu,
+};
 use super::{Focus, TaskApp, View};
 
 /// The narrowest terminal that shows anything but a request for more room.
@@ -307,6 +309,7 @@ fn render_view(frame: &mut Frame, area: Rect, app: &mut TaskApp, styles: &Styles
         View::Catalogue(dialog) => {
             catalogue::render(frame, area, dialog, catalogue_loading, styles)
         }
+        View::Egress(open) => egress::render(frame, area, open, styles, focused),
     }
 }
 

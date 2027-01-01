@@ -218,6 +218,7 @@ pub fn register_set(root: &Path, prefix: &str) {
         git_ref: None,
         commit: "0123456789ab".to_string(),
         fetched_at: chrono::Utc::now(),
+        egress: Vec::new(),
     };
     let copy = root.join(SETS_DIR).join(prefix);
     fs::create_dir_all(&copy).expect("the copy of the set");

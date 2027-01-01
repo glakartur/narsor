@@ -191,11 +191,14 @@ approval builds is in [The runtime images](../user/task-image.md#where-a-build-g
   Docker work mode, in local containers.
 * One image per task (no per-step images); a fixed `PATH` in the task
   container on Kubernetes.
-* Task egress on Kubernetes is limited only by a NetworkPolicy of the site
-  profile, which works only when the network plugin enforces
-  NetworkPolicies, and which the user (role `admin`) may edit. An
-  organisation that must keep agents away from other services enforces that
-  at cluster level.
+* Task egress on Kubernetes is limited by the
+  [egress filter](../operations/task-egress.md) in every task Pod (by host
+  name; the user owns its list) and by a NetworkPolicy of the site profile.
+  The NetworkPolicy works only when the network plugin enforces
+  NetworkPolicies. With the `rancher-kyverno` profile the user cannot change
+  it; with `vanilla` the user (role `admin`) may edit it, so an organisation
+  that must keep agents away from other services enforces that at cluster
+  level. The filter does not work with a local controller.
 * The internal port of the server speaks plain HTTP inside the cluster;
   NetworkPolicies and each route's own credential protect it.
 * No workspace revisions, no download or upload of a whole workspace, and no

@@ -134,6 +134,26 @@ pub enum DryRun {
     Refused(String),
 }
 
+/// Who a dry-run impersonates: a user, with the groups it claims.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Identity {
+    /// The user name (`kubectl --as`).
+    pub user: String,
+    /// The groups (`kubectl --as-group`); none: the ones the API server
+    /// gives the user.
+    pub groups: Vec<String>,
+}
+
+impl Identity {
+    /// The user `user`, without groups of its own.
+    pub fn user(user: impl Into<String>) -> Self {
+        Self {
+            user: user.into(),
+            groups: Vec::new(),
+        }
+    }
+}
+
 /// A PersistentVolumeClaim an instance's removal deletes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pvc {
@@ -270,9 +290,14 @@ pub trait Cluster {
         manifest: &serde_json::Value,
         user: &str,
     ) -> Result<DryRun>;
-    /// A server-side dry-run delete of one object as `user`.
-    fn dry_run_delete(&self, namespace: &str, kind: &str, name: &str, user: &str)
-        -> Result<DryRun>;
+    /// A server-side dry-run delete of one object as `identity`.
+    fn dry_run_delete(
+        &self,
+        namespace: &str,
+        kind: &str,
+        name: &str,
+        identity: &Identity,
+    ) -> Result<DryRun>;
     /// Creates the Pod `manifest`.
     fn create_pod(&self, manifest: &serde_json::Value) -> Result<()>;
     /// Waits until the Pod ended and returns its log; an error names why it

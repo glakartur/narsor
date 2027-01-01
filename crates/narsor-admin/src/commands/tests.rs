@@ -34,6 +34,8 @@ pub(crate) fn images(version: &str) -> ImageSet {
         server: image("server"),
         controller: image("controller"),
         runtime: image("runtime"),
+        egress_init: image("egress-init"),
+        egress_filter: image("egress-filter"),
         extra: BTreeMap::new(),
     }
 }
@@ -826,11 +828,15 @@ fn list_goes_on_past_an_instance_it_cannot_read() {
     assert!(out.contains("alice: deployment: connection lost"), "{out}");
 }
 
-/// The report line of `outcome` in `doctor`'s output.
-fn report_line<'a>(out: &'a str, outcome: &str) -> &'a str {
+/// The report line of `outcome` in `doctor`'s output, its columns
+/// separated by one space.
+fn report_line(out: &str, outcome: &str) -> String {
     out.lines()
-        .find(|line| line.trim_start().starts_with(outcome))
+        .find(|line| line.trim_start().starts_with(&format!("{outcome} ")))
         .unwrap_or_else(|| panic!("no {outcome} line in {out}"))
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 #[test]
@@ -953,7 +959,8 @@ fn quota(hard: serde_json::Value) -> serde_json::Value {
 }
 
 /// A quota that constrains a value refuses each Pod with a container that
-/// lacks it. The largest task of the fake instance is 2 CPU and 4 GiB.
+/// lacks it. The largest task of the fake instance is 2 CPU and 4 GiB; its
+/// egress filter requests 50m CPU and is limited to 200m.
 #[test]
 fn quota_fits_task_follows_the_defaulting_and_the_quota_of_kubernetes() {
     use serde_json::json;
@@ -968,10 +975,23 @@ fn quota_fits_task_follows_the_defaulting_and_the_quota_of_kubernetes() {
             "defaultRequest": {"cpu": "100m"},
         }]},
     });
+    let pod_limit = json!({
+        "metadata": {"name": "narsor-pod-limits"},
+        "spec": {"limits": [{"type": "Pod", "max": {"cpu": "2100m"}}]},
+    });
     // (admin values, quota, LimitRange, reported, not reported)
     let cases = [
         // Every value is set.
-        (CPU_LIMITS, json!({"limits.cpu": "2750m"}), None, "quota-fits-task function delivered", ""),
+        (CPU_LIMITS, json!({"limits.cpu": "2950m"}), None, "quota-fits-task function delivered", ""),
+        // The quota fits the task, but not the task with its egress filter.
+        (
+            CPU_LIMITS,
+            json!({"limits.cpu": "2750m"}),
+            None,
+            "ResourceQuota narsor-quota allows limits.cpu 2750m, but the server, the controller \
+             and the largest task with its egress filter need 2950m",
+            "",
+        ),
         // A missing limit of the containers.
         (
             "",
@@ -989,29 +1009,29 @@ fn quota_fits_task_follows_the_defaulting_and_the_quota_of_kubernetes() {
             "narsor-server init container observer-secrets: limits.cpu",
             "container server",
         ),
-        // The default of a LimitRange fills the two limits: 1 + 1 + 2 CPU.
-        ("", json!({"limits.cpu": "4"}), Some(&default_limit), "delivered", "not delivered"),
+        // The default of a LimitRange fills the two limits: 1 + 1 + 2 + 0.2 CPU.
+        ("", json!({"limits.cpu": "4200m"}), Some(&default_limit), "delivered", "not delivered"),
         (
             "",
             json!({"limits.cpu": "3"}),
             Some(&default_limit),
-            "ResourceQuota narsor-quota allows limits.cpu 3, but the server, the controller and the largest task need 4000m",
+            "ResourceQuota narsor-quota allows limits.cpu 3, but the server, the controller and the largest task with its egress filter need 4200m",
             "",
         ),
-        // The default request of a LimitRange: 100 + 50 + 2000.
+        // The default request of a LimitRange: 100 + 50 + 2000 + 50.
         (
             "values: {server: {resources: {requests: {cpu: null}}}}\n",
             json!({"requests.cpu": "2100m"}),
             Some(&default_limit),
-            "need 2150m",
+            "need 2200m",
             "",
         ),
-        // A limit is also the request: 500 + 50 + 2000.
+        // A limit is also the request: 500 + 50 + 2000 + 50.
         (
             "values:\n  server: {resources: {requests: {cpu: null}, limits: {cpu: 500m}}}\n",
             json!({"cpu": "2500m"}),
             None,
-            "ResourceQuota narsor-quota allows cpu 2500m, but the server, the controller and the largest task need 2550m",
+            "ResourceQuota narsor-quota allows cpu 2500m, but the server, the controller and the largest task with its egress filter need 2600m",
             "",
         ),
         // A request without its limit, under the other name of the key.
@@ -1027,11 +1047,21 @@ fn quota_fits_task_follows_the_defaulting_and_the_quota_of_kubernetes() {
             "values: {server: {secretsInit: {resources: {requests: {cpu: 600m}}}}}\n",
             json!({"requests.cpu": "2600m"}),
             None,
-            "need 2650m",
+            "need 2700m",
             "",
         ),
         // No quota constrains the missing limits.
-        ("", json!({"requests.cpu": "2100m"}), None, "delivered", "not delivered"),
+        ("", json!({"requests.cpu": "2150m"}), None, "delivered", "not delivered"),
+        // A LimitRange of a Pod that admits the task, but not the task with
+        // its egress filter.
+        (
+            "",
+            json!({}),
+            Some(&pod_limit),
+            "LimitRange narsor-pod-limits caps a Pod below the largest task with its egress \
+             filter (2200m CPU, 4224Mi memory)",
+            "",
+        ),
     ];
     for (values, hard, limit_range, reported, not_reported) in cases {
         let cluster = FakeCluster::default();
@@ -1110,7 +1140,7 @@ fn a_rerun_checks_the_task_resources_the_held_instance_has() {
         .expect_err("held");
         let out = String::from_utf8(out).unwrap();
         assert!(
-            report_line(&out, "quota-fits-task").contains("need 2100m"),
+            report_line(&out, "quota-fits-task").contains("need 2150m"),
             "{out}"
         );
     }
@@ -1118,8 +1148,12 @@ fn a_rerun_checks_the_task_resources_the_held_instance_has() {
 }
 
 /// The outcomes that are checked as the controller.
-const CONTROLLER_OUTCOMES: [&str; 3] =
-    ["no-privileged-pods", "no-host-path", "controller-protected"];
+const CONTROLLER_OUTCOMES: [&str; 4] = [
+    "no-privileged-pods",
+    "no-host-path",
+    "capabilities-only-in-egress-init",
+    "controller-protected",
+];
 const RANCHER_REFUSAL: &str =
     "Error from server (Forbidden): not allowed to impersonate service account";
 
@@ -1152,6 +1186,7 @@ fn drop_protection(cluster: &FakeCluster) {
     contract.privileged_allowed = true;
     contract.host_path_allowed = true;
     contract.state_pvc_delete_allowed = true;
+    contract.net_admin_allowed = true;
 }
 
 #[test]
@@ -1173,6 +1208,141 @@ fn doctor_dry_runs_task_pods_from_the_runtime_bundle() {
             "{pod}"
         );
     }
+    let control = &pods[0]["spec"]["initContainers"];
+    assert_eq!(control[0]["name"], "egress-init", "{control}");
+    assert_eq!(control[0]["image"], images("1.4.0").egress_init.as_str());
+    assert_eq!(control[1]["name"], "egress-filter", "{control}");
+    assert_eq!(control[1]["image"], images("1.4.0").egress_filter.as_str());
+}
+
+/// Alice's instance, ready; `values` are the admin values of `add`.
+fn ready_alice(values: &str) -> FakeCluster {
+    let cluster = FakeCluster::default();
+    add_ready(&cluster, &config(values), "alice", "1.4.0");
+    cluster
+}
+
+const REQUIRED: &str = "values: {taskEgress: {required: true}}\n";
+
+#[test]
+fn doctor_finds_net_admin_allowed_in_another_container() {
+    // Impersonated, then from a probe Pod.
+    for refusal in [None, Some(RANCHER_REFUSAL)] {
+        let cluster = ready_alice("");
+        cluster.contract.borrow_mut().impersonation_refused = refusal;
+        let (result, out) = doctor_alice(&cluster, true);
+        result.expect("delivered");
+        assert!(
+            report_line(&out, "capabilities-only-in-egress-init").contains("hardening delivered"),
+            "{out}"
+        );
+
+        cluster.contract.borrow_mut().net_admin_allowed = true;
+        let (result, out) = doctor_alice(&cluster, true);
+        let error = result.expect_err("missing").to_string();
+        assert!(
+            error.contains("capabilities-only-in-egress-init"),
+            "{error}"
+        );
+        assert!(
+            report_line(&out, "capabilities-only-in-egress-init").contains(
+                "not delivered: a task Pod with NET_ADMIN in the runner container was accepted"
+            ),
+            "{out}"
+        );
+    }
+}
+
+#[test]
+fn doctor_finds_a_pod_without_the_filter_admitted_when_required() {
+    let required = ready_alice(REQUIRED);
+    // The unchanged task Pod carries the filter, so it stays admitted.
+    let (result, out) = doctor_alice(&required, false);
+    result.expect("delivered");
+    assert!(
+        report_line(&out, "egress-filter-required-enforced").contains("hardening delivered"),
+        "{out}"
+    );
+    assert!(
+        report_line(&out, "no-host-path").contains("delivered"),
+        "{out}"
+    );
+
+    required.contract.borrow_mut().pod_without_filter_allowed = true;
+    let (result, out) = doctor_alice(&required, false);
+    let error = result.expect_err("missing").to_string();
+    assert!(error.contains("egress-filter-required-enforced"), "{error}");
+    assert!(
+        report_line(&out, "egress-filter-required-enforced")
+            .contains("not delivered: a task Pod without the egress filter was accepted"),
+        "{out}"
+    );
+
+    let not_required = ready_alice("");
+    not_required
+        .contract
+        .borrow_mut()
+        .pod_without_filter_allowed = true;
+    let (result, out) = doctor_alice(&not_required, false);
+    result.expect("not applicable does not hold the install");
+    assert!(
+        report_line(&out, "egress-filter-required-enforced").contains("not applicable"),
+        "{out}"
+    );
+}
+
+#[test]
+fn doctor_finds_that_the_owner_can_delete_the_site_egress_policy() {
+    let cluster = ready_alice("");
+    let (result, out) = doctor_alice(&cluster, false);
+    result.expect("delivered");
+    assert!(
+        report_line(&out, "site-egress-protected").contains("hardening delivered"),
+        "{out}"
+    );
+    // The report follows the order of the outcomes.
+    let reported: Vec<&str> = out
+        .lines()
+        .skip(1)
+        .filter_map(|line| line.split_whitespace().next())
+        .collect();
+    let all: Vec<&str> = doctor::OutcomeId::ALL.iter().map(|id| id.name()).collect();
+    assert_eq!(reported, all, "{out}");
+
+    cluster.contract.borrow_mut().site_egress_delete_allowed = true;
+    let (result, out) = doctor_alice(&cluster, false);
+    let error = result.expect_err("missing").to_string();
+    assert!(
+        error.contains("not delivered: site-egress-protected"),
+        "{error}"
+    );
+    assert!(
+        report_line(&out, "site-egress-protected").contains(
+            "not delivered: a delete of the NetworkPolicy narsor-site-task-egress by the owner \
+             User alice was accepted"
+        ),
+        "{out}"
+    );
+
+    // The probe Pod runs as the controller and cannot answer for the owner.
+    const USER_REFUSAL: &str = "users \"alice\" is forbidden: User \"bob\" cannot impersonate \
+                                resource \"users\" in API group \"\" at the cluster scope";
+    {
+        let mut contract = cluster.contract.borrow_mut();
+        contract.impersonation_refused = Some(RANCHER_REFUSAL);
+        contract.owner_impersonation_refused = Some(USER_REFUSAL);
+    }
+    let (result, out) = doctor_alice(&cluster, true);
+    let error = result.expect_err("unverified").to_string();
+    assert!(
+        error.contains("unverified: site-egress-protected"),
+        "{error}"
+    );
+    let line = report_line(&out, "site-egress-protected");
+    assert!(
+        line.contains("unverified: ") && line.contains("cannot impersonate resource"),
+        "{out}"
+    );
 }
 
 #[test]
@@ -1244,7 +1414,7 @@ fn a_probe_pod_that_cannot_answer_leaves_the_outcomes_unverified_and_is_deleted(
         (
             |cluster| cluster.contract.borrow_mut().quota_refuses_pods = true,
             "exceeded quota",
-            &CONTROLLER_OUTCOMES[..2],
+            &CONTROLLER_OUTCOMES[..3],
         ),
         (
             |cluster| cluster.fail_once.set(Some("delete_probe_pods")),
@@ -1374,7 +1544,14 @@ fn accepting_again_records_a_wider_state_and_never_a_narrower_one() {
     assert_ne!(wider.at, "2026-12-12T10:00:00Z");
 
     cluster.contract.borrow_mut().quota_refuses_pods = true;
-    let (result, _) = add_accepting(&cluster, &["no-host-path", "no-privileged-pods"]);
+    let (result, _) = add_accepting(
+        &cluster,
+        &[
+            "no-host-path",
+            "no-privileged-pods",
+            "capabilities-only-in-egress-init",
+        ],
+    );
     result.expect("covered");
     assert_eq!(accepted(&cluster), wider);
 
@@ -1395,7 +1572,8 @@ fn a_stopped_add_names_both_states_and_shows_no_acceptance_it_did_not_record() {
     let error = result.expect_err("stopped").to_string();
     for part in [
         "not delivered: task-egress-limited;",
-        "unverified: no-privileged-pods, controller-protected;",
+        "unverified: no-privileged-pods, capabilities-only-in-egress-init, controller-protected, \
+         site-egress-protected;",
         // This run did not record no-host-path: the next one needs it too.
         "--accept no-host-path`",
     ] {

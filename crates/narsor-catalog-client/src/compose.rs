@@ -249,6 +249,7 @@ mod tests {
             git_ref: None,
             commit: commit.to_string(),
             fetched_at,
+            egress: Vec::new(),
         };
         let path = format!("{}/{SET_META_FILE}", set_dir("team"));
         let file = FileEntry::new(serde_json::to_vec(&meta).unwrap(), false);

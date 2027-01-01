@@ -27,6 +27,8 @@ mod runner_channel;
 mod scheduling;
 mod sleep;
 pub use sleep::{BusyReason, SleepVerdict};
+mod task_egress;
+pub use task_egress::EffectiveEgressAllowlist;
 mod task_image;
 pub use task_image::image_problems;
 mod tasks;
@@ -48,6 +50,7 @@ use crate::materials::{MaterialLimits, MaterialStore};
 use crate::observers::ObserverStore;
 use crate::orchestration::{ControlPlane, OwnerRef, ResumePolicy};
 use crate::persistence::read_stats::{self, IoStats};
+use crate::persistence::{TaskEgressAttemptsStore, TaskEgressStore};
 use reads::Relay;
 
 /// Converts a configured period; one too large for the calendar counts as
@@ -242,6 +245,15 @@ pub struct ProtocolService {
     deliveries: runner_channel::Deliveries,
     /// The runner requests in flight, for the admission limits.
     runner_admission: runner_channel::RunnerAdmission,
+    /// The owner's task egress settings.
+    task_egress: TaskEgressStore,
+    /// The blocked attempts that the task egress filters reported.
+    task_egress_attempts: TaskEgressAttemptsStore,
+    /// The platform administrator made the task egress filter required.
+    task_egress_required: bool,
+    /// Counts the changes of what the effective task egress allowlist is
+    /// made of: the owner's settings and the active catalogue version.
+    task_egress_changes: watch::Sender<u64>,
 }
 
 impl std::fmt::Debug for ProtocolService {
@@ -281,7 +293,13 @@ impl ProtocolService {
         let (changes, _) = broadcast::channel(CHANGE_CHANNEL_CAPACITY);
         let materials = MaterialStore::new(control.store().paths(), MaterialLimits::default());
         let observers = ObserverStore::new(control.store().paths().clone());
+        let task_egress = TaskEgressStore::new(control.store().paths());
+        let task_egress_attempts = TaskEgressAttemptsStore::new(control.store().paths());
         Self {
+            task_egress,
+            task_egress_attempts,
+            task_egress_required: false,
+            task_egress_changes: watch::Sender::new(0),
             materials,
             observers,
             automation_worker: AutomationWorkerPolicy::default(),
@@ -318,6 +336,14 @@ impl ProtocolService {
     /// all backends, `None` for no limit.
     pub fn with_max_concurrent_tasks(self, limit: Option<u32>) -> Self {
         *self.lock_max_concurrent_tasks() = limit;
+        self
+    }
+
+    /// Returns the service with the task egress filter required by the
+    /// platform administrator (`server.task_egress.required`): the owner
+    /// cannot turn it off.
+    pub fn with_task_egress_required(mut self, required: bool) -> Self {
+        self.task_egress_required = required;
         self
     }
 

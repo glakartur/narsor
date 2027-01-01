@@ -14,15 +14,19 @@
 //!   generation from the control plane, D58). An init container per bundle
 //!   copies the pinned runtime bundle (and each tool package) into an
 //!   `emptyDir`; the main container runs the repository's own pinned base
-//!   image with its command replaced by `narsor-runner` (R20, R21);
+//!   image with its command replaced by `narsor-runner` (R20, R21). When the
+//!   launch carries a filter credential, two init containers come first:
+//!   `egress-init`, which sets the task's egress rules and ends, and the
+//!   `egress-filter` native sidecar (see "The egress filter" below);
 //! * a **reader Pod** `narsor-…-reader` (D63) — the task's read-only runner
 //!   while an owner reads a stopped task: the same images and the same
 //!   storage claim, mounted `readOnly`, so the platform itself refuses a
 //!   write whatever the runner does. Never beside the workload Pod: the
 //!   controller removes it first, and the claim is `ReadWriteOnce`;
 //! * a **Secret** `narsor-…-launch-…` per incarnation — the runner
-//!   credential only, mounted read-only *outside* the task storage (the
-//!   runner fetches the launch spec itself and checks it against the
+//!   credential, and the filter credential when the Pod has the filter,
+//!   each key mounted read-only into its own container only and *outside*
+//!   the task storage (the runner fetches the launch spec itself and checks it against the
 //!   `--launch-digest` in its arguments, R5) and owned by the Pod, so the garbage collector removes it with
 //!   its Pod and the controller never needs permission to delete Secrets.
 //!
@@ -40,13 +44,35 @@
 //! used, and nothing of the base image is changed: no derived image is ever
 //! built (R20).
 //!
+//! # The egress filter
+//!
+//! The server decides per Pod: a launch carries a filter credential exactly
+//! when the filter was on when the server issued the Pod's credential, and
+//! exactly then [`pod`] and [`reader_pod`] add, before the bundles:
+//!
+//! | init container | runs | as | may |
+//! |---|---|---|---|
+//! | `egress-init` | `narsor-egress-filter init`, then ends | UID 0 | add `NET_ADMIN`, the only added capability of the Pod |
+//! | `egress-filter` | `narsor-egress-filter run`, `restartPolicy: Always` (native sidecar) | UID 65532, read-only root | nothing |
+//!
+//! The sidecar mounts only the allowlist ConfigMap (projected, no
+//! `subPath`, so the kubelet refreshes it in a running Pod) and the
+//! reporter key of the launch Secret. The runner mounts neither. As a
+//! native sidecar with a startup probe (`narsor-egress-filter ready`) the
+//! filter listens before any task code runs, and the Pod still ends when
+//! the runner does. The images come from the
+//! controller's `NARSOR_EGRESS_INIT_IMAGE` and `NARSOR_EGRESS_FILTER_IMAGE`;
+//! without one, or without a digest, the launch is refused: a Pod never
+//! starts without its filter.
+//!
 //! # Validation before creation
 //!
 //! [`plan`] refuses, before a single API call, everything the adapter cannot
 //! run faithfully: an image without a digest, a missing base image or
-//! runtime bundle, a tool name that is not a DNS label, a secret reference
-//! name unsafe as a file name, an unusable resource profile, a control plane
-//! URL that is not http(s). Which registries and Secrets a Pod may use, and
+//! runtime bundle, a missing egress filter image when the filter is on, a
+//! tool name that is not a DNS label, a secret reference name unsafe as a
+//! file name, an unusable resource profile, a control plane URL that is not
+//! http(s). Which registries and Secrets a Pod may use, and
 //! what a Pod may ask of its node, is the cluster's admission policy.
 
 use std::collections::BTreeMap;
@@ -57,7 +83,14 @@ use super::{component_copies, names};
 use narsor_controller_runtime::backend::{
     BackendError, BackendResult, TaskResources, WorkloadLaunch,
 };
-use narsor_model::domain::{ImageReference, ResolvedImage, SecretReference, TaskLaunchSpec};
+use narsor_model::domain::task_egress::{
+    ALLOWLIST_CONFIG_MAP, ALLOWLIST_FILE_ENV, ALLOWLIST_FILE_KEY, CONTROL_PLANE_URL_ENV,
+    DEFAULT_ALLOWLIST_FILE, DEFAULT_REPORTER_CREDENTIAL_FILE, EGRESS_FILTER_UID,
+    REPORTER_CREDENTIAL_FILE_ENV, TASK_ID_ENV,
+};
+use narsor_model::domain::{
+    ImageReference, ImageSpec, ResolvedImage, SecretReference, TaskLaunchSpec,
+};
 use narsor_protocol::controller::{ImageCapability, ImageUser};
 use narsor_shared::config::{HarnessHome, AGENT_ARGS_ENV};
 pub use narsor_shared::kubernetes_backend::{split_secret_key, KubernetesBackendConfig};
@@ -137,9 +170,22 @@ pub const RUNNER_CONTAINER: &str = "runner";
 /// key of the same name.
 const RUNNER_ARGS_CONFIG_MAP: &str = "narsor-controller-config";
 const RUNNER_ARGS_CONFIG_KEY: &str = AGENT_ARGS_ENV;
-/// Key of the runner credential in the launch Secret, its only key: the
-/// runner fetches the launch spec itself (R5).
+/// Key of the runner credential in the launch Secret: the runner fetches
+/// the launch spec itself (R5).
 pub const CREDENTIAL_KEY: &str = "credential";
+/// Key of the filter credential in the launch Secret, present when the Pod
+/// has the egress filter. Only the filter's volume projects it.
+pub const REPORTER_CREDENTIAL_KEY: &str = "egress-reporter-credential";
+/// The init container that sets the task's egress rules and ends.
+pub const EGRESS_INIT_CONTAINER: &str = "egress-init";
+/// The native sidecar that filters the task's egress.
+pub const EGRESS_FILTER_CONTAINER: &str = "egress-filter";
+/// The controller's environment variable with the `egress-init` image.
+pub const EGRESS_INIT_IMAGE_ENV: &str = "NARSOR_EGRESS_INIT_IMAGE";
+/// The controller's environment variable with the `egress-filter` image.
+pub const EGRESS_FILTER_IMAGE_ENV: &str = "NARSOR_EGRESS_FILTER_IMAGE";
+/// The program of both egress filter images.
+pub const EGRESS_FILTER_PROGRAM: &str = "/opt/narsor/bin/narsor-egress-filter";
 /// The `PATH` after the bundle directories: the conventional system
 /// directories. Kubernetes cannot append to an image's own `PATH`, so the
 /// main container's `PATH` is spelled out in full.
@@ -218,6 +264,18 @@ pub struct LaunchPlan {
     /// recorded lines of the task's hosts), which the backend adds after
     /// [`plan`]; none by default.
     pub ssh_args: Vec<String>,
+    /// The images of the egress filter, when the launch carries a filter
+    /// credential; `None`: the Pod has no filter.
+    pub egress_filter: Option<EgressFilterImages>,
+}
+
+/// The pinned images of the two egress filter containers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EgressFilterImages {
+    /// The `egress-init` image.
+    pub init: String,
+    /// The `egress-filter` image.
+    pub filter: String,
 }
 
 fn rejected(message: impl Into<String>) -> BackendError {
@@ -236,6 +294,27 @@ fn check_image(what: &str, image: &ResolvedImage) -> BackendResult<String> {
         )));
     }
     Ok(image.pinned.clone())
+}
+
+/// The egress filter images of `config`, each refused when it is missing or
+/// has no digest: with the filter on, a Pod never starts without it.
+fn egress_filter_images(config: &KubernetesBackendConfig) -> BackendResult<EgressFilterImages> {
+    let image = |env: &str, image: &Option<String>| match image.as_deref() {
+        None | Some("") => Err(rejected(format!(
+            "the egress filter is on, but the controller has no image for it: set {env} \
+             (the chart sets it from the release's images)"
+        ))),
+        Some(reference) => match ImageSpec::pinned(reference).check() {
+            Ok(_) => Ok(reference.to_string()),
+            Err(_) => Err(rejected(format!(
+                "{env} '{reference}' is not an image pinned by digest"
+            ))),
+        },
+    };
+    Ok(EgressFilterImages {
+        init: image(EGRESS_INIT_IMAGE_ENV, &config.egress_init_image)?,
+        filter: image(EGRESS_FILTER_IMAGE_ENV, &config.egress_filter_image)?,
+    })
 }
 
 /// The base image a Pod pulls: the published reference
@@ -388,6 +467,10 @@ pub fn plan(
             "control plane URL '{url}' is not http(s)"
         )));
     }
+    let egress_filter = match launch.egress_reporter {
+        Some(_) => Some(egress_filter_images(config)?),
+        None => None,
+    };
 
     Ok(LaunchPlan {
         environment_identity: environment.identity.clone(),
@@ -402,6 +485,7 @@ pub fn plan(
             limits,
         },
         ssh_args: Vec::new(),
+        egress_filter,
     })
 }
 
@@ -424,6 +508,122 @@ pub(super) fn container_security() -> Value {
         "capabilities": { "drop": ["ALL"] },
         "seccompProfile": { "type": "RuntimeDefault" },
     })
+}
+
+/// `egress-init`: root with `NET_ADMIN` only, the one container of the Pod
+/// with an added capability. A non-root user cannot use an added
+/// capability without privilege escalation, which stays off. The container
+/// values win over the Pod's `runAsNonRoot` and `runAsUser`.
+fn egress_init_security() -> Value {
+    json!({
+        "privileged": false,
+        "allowPrivilegeEscalation": false,
+        "runAsNonRoot": false,
+        "runAsUser": 0,
+        "capabilities": { "drop": ["ALL"], "add": ["NET_ADMIN"] },
+        "seccompProfile": { "type": "RuntimeDefault" },
+    })
+}
+
+/// `egress-filter`: its own UID, which the egress rules exempt, no
+/// capability and a read-only root file system (it writes nothing).
+fn egress_filter_security() -> Value {
+    json!({
+        "privileged": false,
+        "allowPrivilegeEscalation": false,
+        "runAsNonRoot": true,
+        "runAsUser": EGRESS_FILTER_UID,
+        "runAsGroup": EGRESS_FILTER_UID,
+        "readOnlyRootFilesystem": true,
+        "capabilities": { "drop": ["ALL"] },
+        "seccompProfile": { "type": "RuntimeDefault" },
+    })
+}
+
+/// `path` as its directory and its file name.
+fn dir_and_file(path: &'static str) -> (&'static str, &'static str) {
+    path.rsplit_once('/').expect("an absolute path")
+}
+
+/// The launch Secret volume of the runner: its own key only.
+fn launch_volume(launch_secret: &str) -> Value {
+    json!({
+        "name": "narsor-launch",
+        "secret": {
+            "secretName": launch_secret,
+            "defaultMode": 0o440,
+            "items": [{ "key": CREDENTIAL_KEY, "path": CREDENTIAL_KEY }],
+        },
+    })
+}
+
+/// The two egress filter init containers, in their order, and the volumes
+/// only the sidecar mounts: the allowlist ConfigMap and the reporter key of
+/// `launch_secret`.
+fn egress_filter_parts(
+    config: &KubernetesBackendConfig,
+    launch: &WorkloadLaunch,
+    images: &EgressFilterImages,
+    launch_secret: &str,
+) -> (Vec<Value>, Vec<Value>) {
+    let resources = container_resources(config.egress_filter_resources());
+    let (allowlist_dir, allowlist_file) = dir_and_file(DEFAULT_ALLOWLIST_FILE);
+    let (reporter_dir, reporter_file) = dir_and_file(DEFAULT_REPORTER_CREDENTIAL_FILE);
+    let containers = vec![
+        json!({
+            "name": EGRESS_INIT_CONTAINER,
+            "image": images.init,
+            "command": [EGRESS_FILTER_PROGRAM, "init"],
+            "resources": resources,
+            "securityContext": egress_init_security(),
+            "terminationMessagePolicy": "FallbackToLogsOnError",
+        }),
+        json!({
+            "name": EGRESS_FILTER_CONTAINER,
+            "image": images.filter,
+            "command": [EGRESS_FILTER_PROGRAM, "run"],
+            "restartPolicy": "Always",
+            // Without a startup probe a native sidecar counts as started
+            // when its process starts, before its listeners are bound.
+            "startupProbe": {
+                "exec": { "command": [EGRESS_FILTER_PROGRAM, "ready"] },
+                "periodSeconds": 1,
+                "timeoutSeconds": 2,
+                "failureThreshold": 30,
+            },
+            "env": [
+                { "name": TASK_ID_ENV, "value": launch.task_id.as_str() },
+                { "name": CONTROL_PLANE_URL_ENV, "value": launch.control_plane_url },
+                { "name": ALLOWLIST_FILE_ENV, "value": DEFAULT_ALLOWLIST_FILE },
+                { "name": REPORTER_CREDENTIAL_FILE_ENV, "value": DEFAULT_REPORTER_CREDENTIAL_FILE },
+            ],
+            "volumeMounts": [
+                { "name": "egress-allowlist", "mountPath": allowlist_dir, "readOnly": true },
+                { "name": "egress-reporter", "mountPath": reporter_dir, "readOnly": true },
+            ],
+            "resources": resources,
+            "securityContext": egress_filter_security(),
+            "terminationMessagePolicy": "FallbackToLogsOnError",
+        }),
+    ];
+    let volumes = vec![
+        json!({
+            "name": "egress-allowlist",
+            "projected": { "sources": [{ "configMap": {
+                "name": ALLOWLIST_CONFIG_MAP,
+                "items": [{ "key": ALLOWLIST_FILE_KEY, "path": allowlist_file }],
+            }}]},
+        }),
+        json!({
+            "name": "egress-reporter",
+            "secret": {
+                "secretName": launch_secret,
+                "defaultMode": 0o440,
+                "items": [{ "key": REPORTER_CREDENTIAL_KEY, "path": reporter_file }],
+            },
+        }),
+    ];
+    (containers, volumes)
 }
 
 fn labels(task: &TaskResources, component: &str) -> serde_json::Map<String, Value> {
@@ -519,11 +719,13 @@ pub fn pod(
     let mut volumes = vec![
         json!({ "name": "task-storage", "persistentVolumeClaim": { "claimName": task.storage } }),
         json!({ "name": "narsor-runtime", "emptyDir": {} }),
-        json!({
-            "name": "narsor-launch",
-            "secret": { "secretName": launch_secret, "defaultMode": 0o440 },
-        }),
+        launch_volume(&launch_secret),
     ];
+    if let Some(images) = &plan.egress_filter {
+        let (filter, filter_volumes) = egress_filter_parts(config, launch, images, &launch_secret);
+        init_containers.splice(0..0, filter);
+        volumes.extend(filter_volumes);
+    }
     let mut mounts = vec![
         json!({ "name": "task-storage", "mountPath": TASK_MOUNT }),
         json!({ "name": "narsor-runtime", "mountPath": RUNTIME_MOUNT, "readOnly": true }),
@@ -732,6 +934,28 @@ pub fn reader_pod(
     .map(str::to_string)
     .collect();
 
+    let mut init_containers = vec![json!({
+        "name": "runtime-bundle",
+        "image": plan.runtime_bundle,
+        "command": INSTALL_COMMAND,
+        "volumeMounts": [{ "name": "narsor-runtime", "mountPath": RUNTIME_MOUNT }],
+        "resources": resources,
+        "securityContext": container_security(),
+    })];
+    let mut volumes = vec![
+        json!({
+            "name": "task-storage",
+            "persistentVolumeClaim": { "claimName": task.storage, "readOnly": true },
+        }),
+        json!({ "name": "narsor-runtime", "emptyDir": {} }),
+        launch_volume(&launch_secret),
+    ];
+    if let Some(images) = &plan.egress_filter {
+        let (filter, filter_volumes) = egress_filter_parts(config, launch, images, &launch_secret);
+        init_containers.splice(0..0, filter);
+        volumes.extend(filter_volumes);
+    }
+
     json!({
         "apiVersion": "v1",
         "kind": "Pod",
@@ -750,14 +974,7 @@ pub fn reader_pod(
             "hostPID": false,
             "hostIPC": false,
             "securityContext": pod_security(config),
-            "initContainers": [{
-                "name": "runtime-bundle",
-                "image": plan.runtime_bundle,
-                "command": INSTALL_COMMAND,
-                "volumeMounts": [{ "name": "narsor-runtime", "mountPath": RUNTIME_MOUNT }],
-                "resources": resources,
-                "securityContext": container_security(),
-            }],
+            "initContainers": init_containers,
             "containers": [{
                 "name": RUNNER_CONTAINER,
                 "image": plan.base_image,
@@ -776,17 +993,7 @@ pub fn reader_pod(
                 "securityContext": container_security(),
                 "terminationMessagePolicy": "FallbackToLogsOnError",
             }],
-            "volumes": [
-                {
-                    "name": "task-storage",
-                    "persistentVolumeClaim": { "claimName": task.storage, "readOnly": true },
-                },
-                { "name": "narsor-runtime", "emptyDir": {} },
-                {
-                    "name": "narsor-launch",
-                    "secret": { "secretName": launch_secret, "defaultMode": 0o440 },
-                },
-            ],
+            "volumes": volumes,
         },
     })
 }
@@ -802,7 +1009,8 @@ pub fn launch_secret(
 }
 
 /// The launch Secret of one incarnation of the Pod `pod_name` — the
-/// workload's or the reader's — owned by that Pod.
+/// workload's or the reader's — owned by that Pod: the runner credential,
+/// and the filter credential when the launch carries one.
 pub fn launch_secret_of(
     namespace: &str,
     task: &TaskResources,
@@ -810,6 +1018,11 @@ pub fn launch_secret_of(
     launch: &WorkloadLaunch,
     pod_uid: &str,
 ) -> BackendResult<Value> {
+    let mut data = serde_json::Map::new();
+    data.insert(CREDENTIAL_KEY.into(), launch.credential.expose().into());
+    if let Some(reporter) = &launch.egress_reporter {
+        data.insert(REPORTER_CREDENTIAL_KEY.into(), reporter.expose().into());
+    }
     Ok(json!({
         "apiVersion": "v1",
         "kind": "Secret",
@@ -822,9 +1035,7 @@ pub fn launch_secret_of(
             "annotations": { INCARNATION_ANNOTATION: launch.incarnation },
             "ownerReferences": [owner_reference(pod_name, pod_uid)],
         },
-        "stringData": {
-            CREDENTIAL_KEY: launch.credential.expose(),
-        },
+        "stringData": data,
     }))
 }
 

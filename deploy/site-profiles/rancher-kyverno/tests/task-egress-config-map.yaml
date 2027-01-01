@@ -1,0 +1,9 @@
+# The ConfigMap narsor-task-egress as the narsor-instance chart renders it.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: narsor-task-egress
+  namespace: default
+data:
+  required: "true"
+  initImage: registry.example/narsor/narsor-egress-init@sha256:1111111111111111111111111111111111111111111111111111111111111111

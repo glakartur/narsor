@@ -48,9 +48,12 @@ With the role `admin` in your namespace you own:
   approve it (see [The first approval](../install/README.md#the-first-approval)).
   The approval builds the [images](task-image.md) with your own Docker or
   Podman and pushes them to your registry. It needs no `kubectl`;
+- the [task egress](#task-egress) list: the hosts your tasks may reach
+  (you set it with `narsor-cli egress`, not with `kubectl`);
 - the controller's settings (`backend.yaml`) in the ConfigMap
   `narsor-controller-config`: the task resources (default and largest),
-  within the namespace quota, the name of the task Secret, and the log level
+  within the namespace quota, the size of the egress filter containers
+  (`egress_filter_resources`), the name of the task Secret, and the log level
   of the automation workers (`automation_worker_log`);
 - Secrets: the task Secret `narsor-task-secrets` (Git tokens and every
   secret that `runtime-runner` or a profile declares, one key per secret
@@ -76,6 +79,48 @@ How tasks find their secrets, and how to create the task Secret, is in
 [Secrets](catalogue.md#secrets); the
 automation secrets on Kubernetes are in
 [The observer worker](../operations/observer-worker.md#secrets-on-kubernetes).
+
+## Task egress
+
+The egress filter in every task Pod lets a task reach only the hosts of
+your list. The filter is on by default. Its list starts empty: **a task
+reaches no external host until you add entries.** The model is in
+[The task egress filter](../operations/task-egress.md). It works on
+Kubernetes only; with a local controller the commands say so.
+
+```bash
+narsor-cli egress status
+narsor-cli egress add pypi.org git.example.org:22,2222 '*.registry.example.org' 10.0.0.0/8:5432
+narsor-cli egress remove pypi.org
+narsor-cli egress attempts --task <TASK_ID>
+```
+
+| Entry | Allows |
+| --- | --- |
+| `host` | port 443 |
+| `host:22,2222` | the listed ports |
+| `*.example.org` | one label level below `example.org` |
+| `10.0.0.0/8:5432` | an IPv4 network on the listed ports (a CIDR needs ports) |
+
+| Task | CLI | TUI | Web |
+| --- | --- | --- | --- |
+| See the state and the lists | `egress status` | view *Egress* (`Alt+6`) | page *Task egress* (`#/task-egress`) |
+| Turn on or off | `egress on`, `egress off` | `o` | *Turn on*, *Turn off* |
+| Add or remove an own entry | `egress add`, `egress remove` | `a`, `d` | *Add*, *Remove…* |
+| See blocked attempts | `egress attempts [--task ID]`, `task show` | the view, and *Blocked egress* in the *Info* tab of a task | the page, and the *Info* tab of a task |
+
+- On or off applies to task Pods that start after the change. A change of
+  the entries reaches running tasks within 2 minutes.
+- The entries of [catalog sets](catalogue.md#the-set-file) are also
+  allowed. They are read-only, shown with the set prefix, and change with
+  a catalogue approval.
+- When the platform administrator requires the filter, you cannot turn it
+  off: `egress off` fails with `The platform administrator requires the
+  egress filter for this instance.`
+- A blocked attempt shows the task, the host or address, the port and the
+  check (`dns`, `tls`, `http` or `tcp`). Repeats of one task merge into one
+  record with a count. Records stay for 7 days after the last attempt.
+- Only your own login changes these settings. A task cannot.
 
 ## The log of the automation worker
 

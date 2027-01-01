@@ -30,6 +30,13 @@ a profile sets:
 | `manifests` | the directory applied to every instance namespace; a relative path is relative to `admin.yaml` |
 | `allow_probe_pod` | `true` permits `doctor` and `instance add` to check the contract from a short-lived Pod when the cluster refuses to impersonate the controller. `rancher-kyverno` sets it |
 
+## Placeholders in `manifests/`
+
+| Profile | File | Placeholder | Replace with |
+| --- | --- | --- | --- |
+| `rancher-kyverno` | `manifests/kyverno-policy.yaml`, rule `task-storage-uses-the-task-class` | `CHANGE-ME` | the `task_storage_class` of `admin.yaml` |
+| `rancher-kyverno` | `manifests/kyverno-policy.yaml`, rule `site-objects-change-only-by-platform-administrators` | `CHANGE-ME` (a user and a group) | the users and groups of the platform administrators, including whoever runs `narsor-admin`. Only they may create, change or delete `narsor-site-task-egress`, `narsor-cluster-contract` and `narsor-task-egress` |
+
 ## Rules for `manifests/`
 
 - Only namespaced objects. A cluster-scoped object (a StorageClass, a
@@ -40,3 +47,7 @@ a profile sets:
 
 Run `narsor-admin doctor` after a change: it reports which contract
 outcomes the cluster delivers.
+
+`rancher-kyverno/tests/` is a Kyverno CLI test of that profile's policy,
+not a manifest. Run it after you change the policy:
+`kyverno test deploy/site-profiles/rancher-kyverno/tests`.

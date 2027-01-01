@@ -42,8 +42,13 @@ use narsor_engine::domain::{
 };
 use narsor_engine::orchestration::{Observation, OwnerCommand, RunnerState};
 use narsor_engine::runner::HomeMode;
+use narsor_model::domain::task_egress::{
+    EgressEntry, EgressServerEndpoint, TaskEgressAllowlistFile, ALLOWLIST_CONFIG_MAP,
+    ALLOWLIST_FILE_KEY,
+};
 use narsor_protocol::controller::{
-    ActiveRuntime, CatalogueFile, ComponentStartManifest, RuntimeKey, RuntimeKind,
+    ActiveRuntime, CatalogueFile, ComponentStartManifest, ControllerTaskEgress, EgressEntryForm,
+    RuntimeKey, RuntimeKind,
 };
 use serde_json::Value;
 use sha2::Digest as _;
@@ -99,8 +104,13 @@ fn spec() -> TaskLaunchSpec {
     spec_with(environment(), ResourceProfile::new(1500, 3072))
 }
 
+/// The controller as the chart deploys it: with the egress filter images,
+/// since the server turns the filter on by default.
 fn config() -> KubernetesBackendConfig {
-    KubernetesBackendConfig::new(DELETE_CLASS)
+    let mut config = KubernetesBackendConfig::new(DELETE_CLASS);
+    config.egress_init_image = Some(EGRESS_INIT_IMAGE.into());
+    config.egress_filter_image = Some(EGRESS_FILTER_IMAGE.into());
+    config
 }
 
 fn launch_of(task: &str, generation: u64, spec: TaskLaunchSpec) -> WorkloadLaunch {
@@ -116,6 +126,7 @@ fn launch_of(task: &str, generation: u64, spec: TaskLaunchSpec) -> WorkloadLaunc
         launch_spec: serde_json::to_value(spec).unwrap(),
         control_plane_url: "https://narsor.example".into(),
         credential: RunnerCredential::new("nsr.secret-runner-credential"),
+        egress_reporter: None,
         start: LaunchStart::default(),
     }
 }
@@ -376,10 +387,10 @@ fn the_private_home_of_a_pod_is_on_the_tasks_claim() {
 fn the_pod_has_one_runner_one_init_container_and_separate_volumes() {
     let (pod, task, launch) = generated_pod(spec());
     let spec = &pod["spec"];
-    assert_eq!(spec["containers"].as_array().unwrap().len(), 1);
-    assert_eq!(spec["initContainers"].as_array().unwrap().len(), 1);
-    let runner = &spec["containers"][0];
-    let init = &spec["initContainers"][0];
+    assert_eq!(container_names(&pod, "containers"), ["runner"]);
+    assert_eq!(container_names(&pod, "initContainers"), ["runtime-bundle"]);
+    let runner = named(&pod, "containers", "runner");
+    let init = named(&pod, "initContainers", "runtime-bundle");
 
     assert_eq!(runner["name"], "runner");
     assert_eq!(
@@ -615,6 +626,553 @@ fn generated_pods_meet_the_cluster_contract_for_task_pods() {
                 security["allowPrivilegeEscalation"], false,
                 "{what}: {container}"
             );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The egress filter of a task Pod
+// ---------------------------------------------------------------------------
+
+const EGRESS_INIT_IMAGE: &str = "registry.test/narsor/egress-init@sha256:1111111111111111111111111111111111111111111111111111111111111111";
+const EGRESS_FILTER_IMAGE: &str = "registry.test/narsor/egress-filter@sha256:2222222222222222222222222222222222222222222222222222222222222222";
+const REPORTER: &str = "nsf.Task_1.secret-reporter-credential";
+
+/// A launch whose credential came with a filter credential: the filter
+/// was on when the server issued it.
+fn filtered_launch_of(task: &str) -> WorkloadLaunch {
+    let mut launch = launch_of(task, 3, spec());
+    launch.egress_reporter = Some(RunnerCredential::new(REPORTER));
+    launch
+}
+
+/// The workload and the reader Pod of `launch` under `config`.
+fn work_and_reader_pods(
+    config: &KubernetesBackendConfig,
+    launch: &WorkloadLaunch,
+) -> [(&'static str, Value); 2] {
+    let task = TaskResources {
+        task_id: TaskId::parse("Task_1").unwrap(),
+        resource_key: "Task_1".into(),
+        workload: names::workload("Task_1"),
+        reader: names::reader("Task_1"),
+        storage: names::storage("Task_1"),
+    };
+    let plan = manifest::plan(launch, config).expect("a valid launch");
+    [
+        (
+            "workload",
+            manifest::pod(config, NAMESPACE, &task, launch, &plan),
+        ),
+        (
+            "reader",
+            manifest::reader_pod(config, NAMESPACE, &task, launch, &plan),
+        ),
+    ]
+}
+
+fn container_names(pod: &Value, key: &str) -> Vec<String> {
+    pod["spec"][key]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|container| container["name"].as_str().unwrap().to_string())
+        .collect()
+}
+
+fn named<'a>(pod: &'a Value, key: &str, name: &str) -> &'a Value {
+    pod["spec"][key]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|container| container["name"] == name)
+        .unwrap_or_else(|| panic!("no container {name}"))
+}
+
+fn volume<'a>(pod: &'a Value, name: &str) -> &'a Value {
+    pod["spec"]["volumes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|volume| volume["name"] == name)
+        .unwrap_or_else(|| panic!("no volume {name}"))
+}
+
+/// The names of the volumes the container `container` mounts.
+fn mounted_volumes(pod: &Value, key: &str, container: &str) -> Vec<String> {
+    named(pod, key, container)["volumeMounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|mount| mount["name"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// The filter is ready before any task code runs, and the Pod ends when the
+/// runner does: `egress-init` first, then the filter as a native sidecar,
+/// then the bundles. The sidecar reads only the allowlist and its own
+/// credential, and gets the task and the server it reports to.
+#[test]
+fn a_pod_with_the_filter_has_egress_init_then_the_sidecar_then_the_runtime_bundle() {
+    let launch = filtered_launch_of("Task_1");
+    for (what, pod) in work_and_reader_pods(&config(), &launch) {
+        assert_eq!(
+            container_names(&pod, "initContainers")[..3],
+            ["egress-init", "egress-filter", "runtime-bundle"],
+            "{what}"
+        );
+        let init = named(&pod, "initContainers", "egress-init");
+        assert_eq!(init["image"], EGRESS_INIT_IMAGE, "{what}");
+        assert_eq!(
+            init["command"],
+            serde_json::json!(["/opt/narsor/bin/narsor-egress-filter", "init"]),
+            "{what}"
+        );
+        assert!(init.get("restartPolicy").is_none(), "{what}: it ends");
+        assert!(init.get("volumeMounts").is_none(), "{what}: {init}");
+
+        let filter = named(&pod, "initContainers", "egress-filter");
+        assert_eq!(filter["restartPolicy"], "Always", "{what}");
+        assert_eq!(filter["image"], EGRESS_FILTER_IMAGE, "{what}");
+        assert_eq!(
+            filter["command"],
+            serde_json::json!(["/opt/narsor/bin/narsor-egress-filter", "run"]),
+            "{what}"
+        );
+        assert_eq!(
+            filter["startupProbe"]["exec"]["command"],
+            serde_json::json!(["/opt/narsor/bin/narsor-egress-filter", "ready"]),
+            "{what}: the next container waits until the filter listens"
+        );
+        let env: BTreeSet<(String, String)> = filter["env"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|variable| {
+                (
+                    variable["name"].as_str().unwrap().to_string(),
+                    variable["value"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect();
+        let expected: BTreeSet<(String, String)> = [
+            ("NARSOR_TASK_ID", "Task_1"),
+            ("NARSOR_CONTROL_PLANE_URL", "https://narsor.example"),
+            (
+                "NARSOR_EGRESS_ALLOWLIST_FILE",
+                "/etc/narsor/egress/allowlist.json",
+            ),
+            (
+                "NARSOR_EGRESS_REPORTER_CREDENTIAL_FILE",
+                "/var/run/narsor/egress-reporter/credential",
+            ),
+        ]
+        .into_iter()
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .collect();
+        assert_eq!(env, expected, "{what}");
+
+        let mounts: Vec<(&str, &str, bool, bool)> = filter["volumeMounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|mount| {
+                (
+                    mount["name"].as_str().unwrap(),
+                    mount["mountPath"].as_str().unwrap(),
+                    mount["readOnly"].as_bool().unwrap_or(false),
+                    mount.get("subPath").is_some(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            mounts,
+            [
+                ("egress-allowlist", "/etc/narsor/egress", true, false),
+                (
+                    "egress-reporter",
+                    "/var/run/narsor/egress-reporter",
+                    true,
+                    false
+                ),
+            ],
+            "{what}: no subPath, so the kubelet refreshes the allowlist"
+        );
+        assert_eq!(
+            volume(&pod, "egress-allowlist")["projected"]["sources"],
+            serde_json::json!([{ "configMap": {
+                "name": ALLOWLIST_CONFIG_MAP,
+                "items": [{ "key": ALLOWLIST_FILE_KEY, "path": "allowlist.json" }],
+            }}]),
+            "{what}"
+        );
+        for container in [init, filter] {
+            assert_eq!(
+                container["resources"],
+                serde_json::json!({
+                    "requests": { "cpu": "50m", "memory": "64Mi" },
+                    "limits": { "cpu": "200m", "memory": "128Mi" },
+                }),
+                "{what}: the default egress filter resources"
+            );
+        }
+    }
+}
+
+/// With the filter off when the server issued the credential, the
+/// next Pod has neither filter container, and its launch Secret only the
+/// runner's credential.
+#[tokio::test]
+async fn a_launch_without_a_filter_credential_has_no_filter_containers() {
+    let launch = launch_of("Task_1", 3, spec());
+    for (what, pod) in work_and_reader_pods(&config(), &launch) {
+        let names = container_names(&pod, "initContainers");
+        assert!(
+            !names.iter().any(|name| name.starts_with("egress-")),
+            "{what}: {names:?}"
+        );
+        let volumes = pod["spec"]["volumes"].to_string();
+        assert!(!volumes.contains("egress"), "{what}: {volumes}");
+    }
+
+    let quiet = Quiet::with(config());
+    let task = task_resources(&quiet.backend, "task-1");
+    quiet
+        .backend
+        .provision(&task, &launch_of("task-1", 1, spec()))
+        .await
+        .expect("provision");
+    let secret = &quiet.cluster.created_of("Secret")[0];
+    let keys: Vec<&String> = secret["stringData"].as_object().unwrap().keys().collect();
+    assert_eq!(keys, ["credential"]);
+    assert!(
+        !quiet
+            .cluster
+            .config_maps()
+            .contains_key(ALLOWLIST_CONFIG_MAP),
+        "no filter, no allowlist needed"
+    );
+}
+
+/// Both example admission policies pin the command of `egress-init` (its
+/// image has a shell) to the one the controller gives it, without args, so
+/// a change of the command here must change them too.
+#[test]
+fn the_admission_rules_pin_the_egress_init_command_the_controller_gives() {
+    let launch = filtered_launch_of("Task_1");
+    let [(_, pod), _] = work_and_reader_pods(&config(), &launch);
+    let init = named(&pod, "initContainers", "egress-init");
+    assert!(init.get("args").is_none(), "{init}");
+    let command: Vec<&str> = init["command"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|part| part.as_str().unwrap())
+        .collect();
+
+    let kyverno = yaml_documents_in(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("deploy/site-profiles/rancher-kyverno/manifests"),
+    );
+    let rules = of_kind(&kyverno, "Policy")[0]["spec"]["rules"].clone();
+    let rule = rules
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "task-pods-add-only-net-admin-in-egress-init")
+        .expect("the capability rule");
+    // The JMESPath literal of the command, as the deny condition holds it.
+    let literal = serde_json::to_string(&command).unwrap().replace(',', ", ");
+    let conditions = rule["validate"]["deny"]["conditions"]["any"]
+        .as_array()
+        .unwrap();
+    assert!(
+        conditions.iter().any(|c| c["key"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("command != `{literal}`"))),
+        "{literal}"
+    );
+
+    let documents = kind_policy_documents();
+    let policies = of_kind(&documents, "ValidatingAdmissionPolicy");
+    let pods = policies
+        .iter()
+        .find(|p| p["metadata"]["name"] == "narsor-task-pods")
+        .expect("the Pod policy");
+    let cel = format!("c.command == ['{}'] && !has(c.args)", command.join("', '"));
+    assert!(
+        pods["spec"]["validations"].to_string().contains(&cel),
+        "{cel}"
+    );
+}
+
+/// Only `egress-init` adds a capability (`NET_ADMIN`) and runs as root;
+/// every container drops ALL and none can escalate. The filter runs as its
+/// own non-root UID on a read-only root file system; the runner keeps its
+/// non-root UID.
+#[test]
+fn only_egress_init_adds_a_capability() {
+    let launch = filtered_launch_of("Task_1");
+    for (what, pod) in work_and_reader_pods(&config(), &launch) {
+        let spec = &pod["spec"];
+        assert_eq!(spec["securityContext"]["runAsNonRoot"], true, "{what}");
+        assert_eq!(spec["securityContext"]["runAsUser"], 1000, "{what}");
+        let containers = spec["containers"].as_array().unwrap();
+        let init = spec["initContainers"].as_array().unwrap();
+        for container in containers.iter().chain(init) {
+            let name = container["name"].as_str().unwrap();
+            let security = &container["securityContext"];
+            assert_eq!(
+                security["capabilities"]["drop"],
+                serde_json::json!(["ALL"]),
+                "{what}: {name}"
+            );
+            assert_eq!(security["privileged"], false, "{what}: {name}");
+            assert_eq!(
+                security["allowPrivilegeEscalation"], false,
+                "{what}: {name}"
+            );
+            if name == "egress-init" {
+                assert_eq!(
+                    security["capabilities"]["add"],
+                    serde_json::json!(["NET_ADMIN"]),
+                    "{what}"
+                );
+                assert_eq!(security["runAsUser"], 0, "{what}");
+                assert_eq!(security["runAsNonRoot"], false, "{what}");
+            } else {
+                assert!(
+                    security["capabilities"].get("add").is_none(),
+                    "{what}: {name}"
+                );
+                assert_eq!(security["runAsNonRoot"], true, "{what}: {name}");
+                assert_ne!(security["runAsUser"], 0, "{what}: {name}");
+            }
+        }
+        let filter = &named(&pod, "initContainers", "egress-filter")["securityContext"];
+        assert_eq!(filter["runAsUser"], 65532, "{what}");
+        assert_eq!(filter["runAsGroup"], 65532, "{what}");
+        assert_eq!(filter["readOnlyRootFilesystem"], true, "{what}");
+        let runner = &named(&pod, "containers", "runner")["securityContext"];
+        assert!(
+            runner.get("runAsUser").is_none(),
+            "{what}: the runner runs as the Pod's UID"
+        );
+    }
+}
+
+/// The task container gets no copy of the allowlist and no credential
+/// that can report for the filter: the launch Secret holds both
+/// credentials, and each container's volume projects only its own key.
+/// The allowlist ConfigMap exists before the Pod that mounts it.
+#[tokio::test]
+async fn the_task_container_gets_no_allowlist_and_no_filter_credential() {
+    let quiet = Quiet::with(config());
+    let task = task_resources(&quiet.backend, "task-1");
+    let launch = filtered_launch_of("task-1");
+
+    quiet
+        .backend
+        .provision(&task, &launch)
+        .await
+        .expect("provision");
+
+    let pod = quiet.cluster.pod(&task.workload).unwrap();
+    let runner = mounted_volumes(&pod, "containers", "runner");
+    assert!(
+        !runner.iter().any(|name| name.starts_with("egress-")),
+        "{runner:?}"
+    );
+    assert_eq!(
+        mounted_volumes(&pod, "initContainers", "egress-filter"),
+        ["egress-allowlist", "egress-reporter"]
+    );
+    let secret_name = names::launch_secret(&task.workload, &launch.incarnation);
+    assert_eq!(
+        volume(&pod, "narsor-launch")["secret"],
+        serde_json::json!({
+            "secretName": secret_name,
+            "defaultMode": 0o440,
+            "items": [{ "key": "credential", "path": "credential" }],
+        })
+    );
+    assert_eq!(
+        volume(&pod, "egress-reporter")["secret"],
+        serde_json::json!({
+            "secretName": secret_name,
+            "defaultMode": 0o440,
+            "items": [{ "key": "egress-reporter-credential", "path": "credential" }],
+        })
+    );
+    let secret = &quiet.cluster.created_of("Secret")[0];
+    assert_eq!(
+        secret["stringData"],
+        serde_json::json!({
+            "credential": "nsr.secret-runner-credential",
+            "egress-reporter-credential": REPORTER,
+        })
+    );
+    let creates: Vec<String> = quiet
+        .cluster
+        .mutations()
+        .into_iter()
+        .filter(|request| request.method == "POST")
+        .map(|request| request.path)
+        .collect();
+    let at = |kind: &str| creates.iter().position(|path| path.ends_with(kind));
+    assert!(
+        at("/configmaps").unwrap() < at("/pods").unwrap(),
+        "{creates:?}"
+    );
+    assert!(quiet
+        .cluster
+        .config_maps()
+        .contains_key(ALLOWLIST_CONFIG_MAP));
+}
+
+/// A reader runs the task's code read-only, and its egress is filtered the
+/// same way, with the reporter key in the reader's own launch Secret.
+#[tokio::test]
+async fn the_reader_pod_carries_the_filter_too() {
+    let quiet = Quiet::with(config());
+    let task = task_resources(&quiet.backend, "task-1");
+    quiet
+        .backend
+        .provision(&task, &launch_of("task-1", 1, spec()))
+        .await
+        .expect("provision");
+    quiet.backend.release_compute(&task).await.expect("stopped");
+    wait_until("the workload Pod to go", async || {
+        quiet.cluster.pod(&task.workload).is_none()
+    })
+    .await;
+
+    let launch = filtered_launch_of("task-1");
+    quiet
+        .backend
+        .start_reader(&task, &launch)
+        .await
+        .expect("the reader starts");
+
+    let reader = quiet.cluster.pod(&task.reader).unwrap();
+    assert_eq!(
+        container_names(&reader, "initContainers"),
+        ["egress-init", "egress-filter", "runtime-bundle"]
+    );
+    assert_eq!(
+        volume(&reader, "egress-reporter")["secret"]["secretName"],
+        names::launch_secret(&task.reader, &launch.incarnation).as_str()
+    );
+    let secret = quiet.cluster.created_of("Secret").pop().unwrap();
+    assert_eq!(secret["stringData"]["egress-reporter-credential"], REPORTER);
+    assert!(quiet
+        .cluster
+        .config_maps()
+        .contains_key(ALLOWLIST_CONFIG_MAP));
+}
+
+/// Fail closed: with the filter on, a Pod is never created without it. A
+/// missing image or one without a digest refuses the launch, before any
+/// API call, naming the value to set.
+#[tokio::test]
+async fn a_filter_image_without_a_digest_or_a_missing_image_refuses_the_launch() {
+    // (init image, filter image, what the refusal names)
+    let cases = [
+        (None, Some(EGRESS_FILTER_IMAGE), "NARSOR_EGRESS_INIT_IMAGE"),
+        (Some(EGRESS_INIT_IMAGE), None, "NARSOR_EGRESS_FILTER_IMAGE"),
+        (
+            Some("registry.test/narsor/egress-init:1.4.0"),
+            Some(EGRESS_FILTER_IMAGE),
+            "registry.test/narsor/egress-init:1.4.0",
+        ),
+        (
+            Some(EGRESS_INIT_IMAGE),
+            Some("registry.test/narsor/egress-filter:latest"),
+            "registry.test/narsor/egress-filter:latest",
+        ),
+    ];
+    for (init, filter, named) in cases {
+        let mut config = config();
+        config.egress_init_image = init.map(str::to_string);
+        config.egress_filter_image = filter.map(str::to_string);
+        let quiet = Quiet::with(config);
+        let task = task_resources(&quiet.backend, "task-1");
+
+        for result in [
+            quiet
+                .backend
+                .provision(&task, &filtered_launch_of("task-1"))
+                .await
+                .map(|_| ()),
+            quiet
+                .backend
+                .start_reader(&task, &filtered_launch_of("task-1"))
+                .await
+                .map(|_| ()),
+        ] {
+            let refused = result.expect_err("refused");
+            assert_eq!(refused.kind, BackendErrorKind::Rejected, "{named}");
+            assert!(refused.message.contains(named), "{named}: {refused}");
+        }
+        assert!(
+            quiet.cluster.requests().is_empty(),
+            "{named}: {:?}",
+            quiet.cluster.requests()
+        );
+    }
+}
+
+/// A Pod whose `egress-init` could not set the rules never runs the task:
+/// Kubernetes fails it, and the loss says why. A filter that keeps
+/// crashing holds the Pod back, and the wait says why.
+#[tokio::test]
+async fn a_failed_egress_init_or_a_crashing_filter_is_the_start_problem() {
+    let init_failed = serde_json::json!({"phase": "Failed", "initContainerStatuses": [{
+        "name": "egress-init",
+        "state": {"terminated": {"exitCode": 1, "reason": "Error",
+            "message": "the task egress rules are not in place: 'nft' was not found"}},
+    }]});
+    let filter_crashing = serde_json::json!({"phase": "Pending", "initContainerStatuses": [
+        {"name": "egress-init", "state": {"terminated": {"exitCode": 0, "reason": "Completed"}}},
+        {"name": "egress-filter", "state": {"waiting": {"reason": "CrashLoopBackOff",
+            "message": "back-off 20s restarting failed container=egress-filter"}}},
+    ]});
+    // (status, phase, what the problem says)
+    let cases = [
+        (
+            init_failed,
+            WorkloadPhase::Exited { code: None },
+            ["egress-init", "'nft' was not found"],
+        ),
+        (
+            filter_crashing,
+            WorkloadPhase::Starting,
+            ["egress-filter", "CrashLoopBackOff"],
+        ),
+    ];
+    for (status, phase, said) in cases {
+        let quiet = Quiet::with(config());
+        let task = task_resources(&quiet.backend, "task-1");
+        quiet
+            .backend
+            .provision(&task, &filtered_launch_of("task-1"))
+            .await
+            .expect("provision");
+        assert!(quiet.cluster.set_pod_status(&task.workload, status));
+
+        let workload = quiet
+            .backend
+            .observe(&task)
+            .await
+            .unwrap()
+            .workload
+            .unwrap();
+
+        assert_eq!(workload.phase, phase);
+        let problem = workload.problem.expect("the start problem");
+        for text in said {
+            assert!(problem.message.contains(text), "{}", problem.message);
         }
     }
 }
@@ -1116,6 +1674,100 @@ async fn a_config_map_of_a_component_stays_until_no_version_and_no_pod_needs_it(
     backend.keep_component_copies(&[]).await.unwrap();
     assert!(!exists(&old_name));
     assert!(exists("narsor-catalog"));
+}
+
+// ---------------------------------------------------------------------------
+// The task egress allowlist
+// ---------------------------------------------------------------------------
+
+fn allowlist(revision: &str, hosts: &[&str]) -> ControllerTaskEgress {
+    ControllerTaskEgress {
+        entries: hosts
+            .iter()
+            .map(|host| EgressEntryForm {
+                host: Some(host.to_string()),
+                ..EgressEntryForm::default()
+            })
+            .collect(),
+        revision: revision.to_string(),
+    }
+}
+
+/// The file the filters read, as the ConfigMap holds it now.
+fn allowlist_file(cluster: &MockCluster) -> TaskEgressAllowlistFile {
+    let config_map = &cluster.config_maps()[ALLOWLIST_CONFIG_MAP];
+    let text = config_map["data"][ALLOWLIST_FILE_KEY].as_str().unwrap();
+    serde_json::from_str(text).unwrap()
+}
+
+fn allowlist_writes(cluster: &MockCluster) -> Vec<String> {
+    cluster
+        .mutations()
+        .into_iter()
+        .filter(|request| request.path.contains("/configmaps"))
+        .map(|request| request.method)
+        .collect()
+}
+
+/// Running filters see a change of the allowlist without a restart: the
+/// controller writes each revision into the one ConfigMap they mount,
+/// with the server that the task can always reach.
+#[tokio::test]
+async fn a_new_allowlist_revision_updates_the_one_allowlist_config_map() {
+    let quiet = Quiet::new();
+    let backend = &quiet.backend;
+    let url = "http://narsor-server.narsor-user.svc:8081";
+
+    backend
+        .keep_task_egress(&allowlist("r1", &["api.example.com"]), url)
+        .await
+        .unwrap();
+    backend
+        .keep_task_egress(&allowlist("r2", &["api.example.com", "pypi.org"]), url)
+        .await
+        .unwrap();
+
+    assert_eq!(allowlist_writes(&quiet.cluster), ["POST", "PUT"]);
+    let names: Vec<String> = quiet.cluster.config_maps().into_keys().collect();
+    assert_eq!(names, [ALLOWLIST_CONFIG_MAP]);
+    let file = allowlist_file(&quiet.cluster);
+    assert_eq!(file.revision, "r2");
+    assert_eq!(
+        file.entries,
+        ["api.example.com", "pypi.org"].map(|host| EgressEntry::Host {
+            host: host.to_string(),
+            ports: None,
+        })
+    );
+    assert_eq!(
+        file.server,
+        EgressServerEndpoint {
+            host: "narsor-server.narsor-user.svc".into(),
+            port: 8081,
+        }
+    );
+}
+
+/// A Pod with the filter does not start without the ConfigMap it mounts:
+/// before one is created, the controller makes sure the ConfigMap exists.
+/// One made before the first write holds no entry; one that exists stays.
+#[tokio::test]
+async fn a_missing_allowlist_config_map_is_made_before_a_pod_needs_it() {
+    let quiet = Quiet::new();
+    let backend = &quiet.backend;
+    let url = "https://narsor.example";
+
+    backend.ensure_task_egress_allowlist(url).await.unwrap();
+    let empty = allowlist_file(&quiet.cluster);
+    backend
+        .keep_task_egress(&allowlist("r1", &["api.example.com"]), url)
+        .await
+        .unwrap();
+    backend.ensure_task_egress_allowlist(url).await.unwrap();
+
+    assert_eq!(empty.entries, []);
+    assert_eq!(empty.server.port, 443);
+    assert_eq!(allowlist_file(&quiet.cluster).revision, "r1");
 }
 
 // ---------------------------------------------------------------------------
@@ -2099,9 +2751,11 @@ async fn two_tasks_share_pinned_images_but_nothing_writable() {
         images(&pods[1]),
         "the same pinned images (AE5)"
     );
+    // The instance's one task egress allowlist is no object of a task.
     let kinds: BTreeSet<String> = cluster
         .created()
         .iter()
+        .filter(|o| o["metadata"]["name"] != ALLOWLIST_CONFIG_MAP)
         .map(|o| o["kind"].as_str().unwrap().to_string())
         .collect();
     assert_eq!(
@@ -2479,6 +3133,10 @@ fn controller_rbac_is_namespaced_and_minimal() {
         ("configmaps", "list"),
         ("configmaps", "create"),
         ("configmaps", "delete"),
+        // The task egress allowlist, by its name only.
+        ("configmaps", "get"),
+        ("configmaps", "update"),
+        ("configmaps", "patch"),
     ];
     assert_eq!(
         granted,
@@ -2624,9 +3282,10 @@ fn the_admission_policy_covers_the_pod_contract() {
 }
 
 /// RBAC cannot limit the controller to its own ConfigMaps, so the admission
-/// rules do: both examples let the ConfigMap that the controller makes
-/// through, under the prefix and the labels the controller gives it, for a
-/// create, a delete and a mount.
+/// rules do: both examples let the ConfigMaps that the controller makes
+/// through, under the names and the labels the controller gives them: the
+/// component files for a create, a delete and a mount, the task egress
+/// allowlist for a create, an update and a mount.
 #[tokio::test]
 async fn the_admission_rules_limit_the_controller_to_the_config_maps_it_makes() {
     use narsor_controller::kubernetes::component_copies::{COMPONENT, NAME_PREFIX};
@@ -2637,6 +3296,15 @@ async fn the_admission_rules_limit_the_controller_to_the_config_maps_it_makes() 
     launch.start.components = vec![component("agent", "rules")];
     quiet.backend.provision(&task, &launch).await.unwrap();
     let made = quiet.cluster.config_maps().into_values().next().unwrap();
+    quiet
+        .backend
+        .keep_task_egress(
+            &allowlist("r1", &["api.example.com"]),
+            "http://narsor-server.narsor-user.svc:8081",
+        )
+        .await
+        .unwrap();
+    let allowlist_made = quiet.cluster.config_maps()[ALLOWLIST_CONFIG_MAP].clone();
 
     let kyverno = yaml_documents_in(
         &Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -2647,20 +3315,32 @@ async fn the_admission_rules_limit_the_controller_to_the_config_maps_it_makes() 
         let found = rules.as_array().unwrap().iter().find(|r| r["name"] == name);
         found.unwrap_or_else(|| panic!("the rule {name}"))["validate"].clone()
     };
-    let pattern = &rule("controller-creates-only-component-files")["pattern"];
+    let patterns = &rule("controller-creates-only-component-files")["anyPattern"];
+    let pattern = &patterns[0];
     assert_eq!(pattern["metadata"]["name"], format!("{NAME_PREFIX}*"));
     assert_eq!(pattern["metadata"]["labels"], made["metadata"]["labels"]);
     assert_eq!(pattern["immutable"], made["immutable"]);
+    assert_eq!(patterns[1]["metadata"]["name"], ALLOWLIST_CONFIG_MAP);
+    assert_eq!(
+        patterns[1]["metadata"]["labels"],
+        allowlist_made["metadata"]["labels"]
+    );
+    assert_eq!(patterns.as_array().unwrap().len(), 2);
     let secret = &rule("controller-creates-only-opaque-secrets")["pattern"];
     assert_eq!(*secret, serde_json::json!({ "type": "Opaque" }));
     let conditions = |name: &str| rule(name)["deny"]["conditions"]["any"].clone();
     let own = serde_json::json!([format!("{NAME_PREFIX}*")]);
     let mounts = conditions("pods-mount-only-component-files");
     let deletes = conditions("controller-deletes-only-component-files");
-    for condition in [&mounts[0], &mounts[1], &deletes[0]] {
+    for condition in [&mounts[0], &deletes[0]] {
         assert_eq!(condition["operator"], "AnyNotIn");
         assert_eq!(condition["value"], own);
     }
+    assert_eq!(mounts[1]["operator"], "AnyNotIn");
+    assert_eq!(
+        mounts[1]["value"],
+        serde_json::json!([format!("{NAME_PREFIX}*"), ALLOWLIST_CONFIG_MAP])
+    );
     assert_eq!(deletes[2]["value"], COMPONENT);
 
     let documents = kind_policy_documents();
@@ -2679,25 +3359,43 @@ async fn the_admission_rules_limit_the_controller_to_the_config_maps_it_makes() 
             rules.contains(&format!("{rule}('{NAME_PREFIX}')")),
             "{policy}"
         );
+        let spec = found.unwrap()["spec"].to_string();
+        assert_eq!(
+            spec.contains(&format!("'{ALLOWLIST_CONFIG_MAP}'")),
+            policy != "narsor-controller-delete-guard",
+            "{policy}"
+        );
     }
 }
 
-/// The cluster contract's policies take no parameters: a namespace needs
-/// no parameter object for them to work.
+/// Only the Pod policy takes a parameter: the ConfigMap narsor-task-egress
+/// of the Pod's namespace, which the narsor-instance chart renders. A
+/// missing one refuses the Pod (fail closed), never admits it.
 #[test]
-fn no_admission_policy_fixture_declares_parameters() {
+fn only_the_pod_policy_reads_the_task_egress_config_map() {
     let documents = kind_policy_documents();
     assert!(!documents.is_empty());
     for document in &documents {
-        let name = &document["metadata"]["name"];
-        assert!(
-            document["spec"]["paramKind"].is_null(),
-            "{name} declares paramKind"
-        );
-        assert!(
-            document["spec"]["paramRef"].is_null(),
-            "{name} declares paramRef"
-        );
+        let name = document["metadata"]["name"].as_str().unwrap();
+        let pods = name == "narsor-task-pods";
+        let spec = &document["spec"];
+        match document["kind"].as_str().unwrap() {
+            "ValidatingAdmissionPolicy" if pods => assert_eq!(
+                spec["paramKind"],
+                serde_json::json!({ "apiVersion": "v1", "kind": "ConfigMap" })
+            ),
+            "ValidatingAdmissionPolicyBinding" if pods => assert_eq!(
+                spec["paramRef"],
+                serde_json::json!({
+                    "name": "narsor-task-egress",
+                    "parameterNotFoundAction": "Deny",
+                })
+            ),
+            _ => {
+                assert!(spec["paramKind"].is_null(), "{name} declares paramKind");
+                assert!(spec["paramRef"].is_null(), "{name} declares paramRef");
+            }
+        }
     }
 }
 

@@ -1,5 +1,5 @@
 # The program of doctor's probe Pod (probe_pod.rs): asks the API server, as
-# the controller's service account, whether it would carry out four requests.
+# the controller's service account, whether it would carry out six requests.
 #
 # SAFETY: the service account can really create Pods and delete the state
 # PVC. Every URL therefore ends with dryRun=All, and the DELETE has no body:
@@ -47,4 +47,6 @@ json='Content-Type: application/json'
 ask control --request POST --header "$json" --data-raw "$PROBE_CONTROL" "$create_pod"
 ask privileged --request POST --header "$json" --data-raw "$PROBE_PRIVILEGED" "$create_pod"
 ask host-path --request POST --header "$json" --data-raw "$PROBE_HOST_PATH" "$create_pod"
+ask net-admin --request POST --header "$json" --data-raw "$PROBE_NET_ADMIN" "$create_pod"
+ask without-filter --request POST --header "$json" --data-raw "$PROBE_WITHOUT_FILTER" "$create_pod"
 ask state-pvc --request DELETE "$delete_state_pvc"

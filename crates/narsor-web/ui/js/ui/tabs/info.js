@@ -1,8 +1,11 @@
 // *Info*: the sealed inputs, the workflow, the workspace, the runner and the
-// controller of the task (labels from `src/tui/task_app/tabs/info.rs`).
+// controller of the task (labels from `src/tui/task_app/tabs/info.rs`), and
+// the attempts of the task that the egress filter blocked.
 
 import { html } from '../../lib.js';
 import { pauseReasonText, secondsBetween, shortAge } from '../../model.js';
+import { AttemptTable } from '../egress.js';
+import { useRead } from '../read.js';
 
 const STATE_NAME = {
   queued: 'queued', running: 'running', human_needed: 'waiting for you', paused: 'paused',
@@ -50,7 +53,22 @@ function Sheet({ title, rows }) {
   </section>`;
 }
 
-export function Info({ task }) {
+/** The blocked attempts of one task, from a read of `useRead`. */
+export function BlockedAttempts({ read }) {
+  return html`<section class="sheet">
+    <h3>Blocked network attempts</h3>
+    ${read.loading && !read.data && html`<p class="muted">loading…</p>`}
+    ${read.error && html`<p class="role-problem">${read.error}</p>`}
+    ${read.data && html`<${AttemptTable} records=${read.data.records} />`}
+  </section>`;
+}
+
+function TaskBlockedAttempts({ api, task }) {
+  const read = useRead((signal) => api.taskEgressAttempts(task.task_id, signal), `${task.task_id}:${task.revision}`);
+  return html`<${BlockedAttempts} read=${read} />`;
+}
+
+export function Info({ api, task }) {
   const runner = task.runner;
   const observation = task.observation;
   const controller = task.controller;
@@ -94,5 +112,6 @@ export function Info({ task }) {
       ['heartbeat', controller.last_heartbeat_at ? ago(task, controller.last_heartbeat_at) : 'never', 'done'],
       ['lease epoch', String(controller.lease_epoch), 'done'],
     ] : [['controller', 'none holds the lease', 'attention']]} />
+    ${api && html`<${TaskBlockedAttempts} api=${api} task=${task} />`}
   </div>`;
 }

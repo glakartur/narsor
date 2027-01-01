@@ -1,0 +1,29 @@
+# The namespace owner deletes the site objects: refused.
+apiVersion: cli.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: site-objects-deleted-by-the-owner
+policies:
+  - ../../manifests/kyverno-policy.yaml
+resources:
+  - ../../manifests/task-egress.yaml
+  - ../../manifests/kyverno-policy.yaml
+  - ../task-egress-config-map.yaml
+userinfo: user-info.yaml
+variables: ../deletes.yaml
+results:
+  - policy: narsor-cluster-contract
+    rule: site-objects-change-only-by-platform-administrators
+    kind: NetworkPolicy
+    resources: [narsor-site-task-egress]
+    result: fail
+  - policy: narsor-cluster-contract
+    rule: site-objects-change-only-by-platform-administrators
+    kind: Policy
+    resources: [narsor-cluster-contract]
+    result: fail
+  - policy: narsor-cluster-contract
+    rule: site-objects-change-only-by-platform-administrators
+    kind: ConfigMap
+    resources: [narsor-task-egress]
+    result: fail

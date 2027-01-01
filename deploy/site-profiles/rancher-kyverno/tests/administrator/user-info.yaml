@@ -1,0 +1,10 @@
+# A platform administrator listed in the policy: the example policy lists
+# the placeholder CHANGE-ME, which a site replaces with its own users.
+apiVersion: cli.kyverno.io/v1alpha1
+kind: UserInfo
+metadata:
+  name: administrator
+userInfo:
+  username: CHANGE-ME
+  groups:
+    - system:authenticated

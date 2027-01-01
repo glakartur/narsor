@@ -16,7 +16,7 @@
 # Progress goes to stderr.
 set -euo pipefail
 
-components=(server controller runtime task-base gateway)
+components=(server controller runtime task-base gateway egress-init egress-filter)
 
 fail() {
     printf 'build-images: %s\n' "$*" >&2

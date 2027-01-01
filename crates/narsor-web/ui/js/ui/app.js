@@ -1,6 +1,6 @@
 // The shell: the header with the view menu, the current view (tasks,
-// history, automations, repositories, catalogue or catalog sets, each a page
-// with its own address),
+// history, automations, repositories, catalogue, catalog sets or task
+// egress, each a page with its own address),
 // the notification and the dialogs. Keyboard shortcuts (`keys.js`) follow
 // the TUI where they make sense in a browser; they do nothing while the
 // focus is in a text field.
@@ -20,6 +20,7 @@ import { Help } from './help.js';
 import { useNow, useStore } from './hooks.js';
 import { Queues } from './queues.js';
 import { CatalogSets } from './sets.js';
+import { TaskEgress } from './egress.js';
 import { pageKeyAction } from '../keys.js';
 import { hashOf, routeOf } from '../store.js';
 import { TaskList } from './tasklist.js';
@@ -203,6 +204,7 @@ export function App({ store, onSignOut }) {
     repositories: () => html`<${Repositories} store=${store} state=${state} />`,
     catalogue: () => html`<${Catalogue} store=${store} state=${state} />`,
     sets: () => html`<${CatalogSets} store=${store} />`,
+    egress: () => html`<${TaskEgress} store=${store} />`,
   };
 
   return html`

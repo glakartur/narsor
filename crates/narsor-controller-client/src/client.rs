@@ -16,7 +16,7 @@ use serde::Serialize;
 use super::pop::{rotation_message, ControllerCredential, ControllerKey};
 use super::wire::*;
 use narsor_protocol::api::{MaterialUploadResponse, MaterialView, BUNDLE_CONTENT_TYPE};
-use narsor_protocol::controller::{ActiveRuntime, ActiveRuntimeQuery};
+use narsor_protocol::controller::{ActiveRuntime, ActiveRuntimeQuery, ControllerTaskEgress};
 use narsor_shared::api_error::{handle_json_response, ClientError};
 
 /// Bound of a plain request; a long-poll adds its own wait on top.
@@ -414,6 +414,14 @@ impl ControllerClient {
     ) -> Result<ActiveRuntime, ClientError> {
         self.transport
             .get("/controller/v1/runtime", query, Duration::ZERO)
+            .await
+    }
+
+    /// `GET /controller/v1/task-egress`: the effective task egress
+    /// allowlist of the instance and its revision.
+    pub async fn task_egress(&self) -> Result<ControllerTaskEgress, ClientError> {
+        self.transport
+            .get("/controller/v1/task-egress", &(), Duration::ZERO)
             .await
     }
 

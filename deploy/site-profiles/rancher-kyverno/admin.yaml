@@ -32,6 +32,14 @@ namespace:
 # manifests/kyverno-policy.yaml.
 task_storage_class: CHANGE-ME
 
+# The platform administrators: only they may change or delete the site's
+# objects in an instance namespace (the NetworkPolicy
+# narsor-site-task-egress, the Kyverno Policy narsor-cluster-contract and the
+# ConfigMap narsor-task-egress of the chart). Replace the CHANGE-ME users
+# and groups of the rule site-objects-change-only-by-platform-administrators
+# in manifests/kyverno-policy.yaml with yours, and include whoever runs
+# narsor-admin: that rule also refuses their changes.
+
 # Applied with `kubectl apply -n <instance namespace>` to every instance.
 # No ResourceQuota or LimitRange: they come from the Rancher project, and a
 # project owner can only read them. A project can set a ResourceQuota
@@ -51,8 +59,8 @@ values:
     trustedProxies: [10.42.0.0/16]
     # A quota on limits.cpu without a LimitRange refuses a container that has
     # no CPU limit. The limits of the server, the controller and the largest
-    # task fit together into 2 CPU and 2 GiB. Raise them after the namespace
-    # quota is raised.
+    # task with its egress filter sidecar fit together into 2 CPU and 2 GiB.
+    # Raise them after the namespace quota is raised.
     resources: {limits: {cpu: 500m}}
   controller:
     resources: {limits: {cpu: 250m}}

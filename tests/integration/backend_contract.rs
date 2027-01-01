@@ -766,6 +766,7 @@ async fn removing_a_dead_runners_workload_kills_what_it_left_running() {
         .unwrap(),
         control_plane_url: "http://127.0.0.1:9".into(),
         credential: RunnerCredential::new("nsr.test"),
+        egress_reporter: None,
         start: Default::default(),
     };
     backend.provision(&task, &launch).await.expect("provision");

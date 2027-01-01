@@ -6,6 +6,7 @@ use crate::controller_protocol::service::ProtocolService;
 use crate::controller_protocol::wire::*;
 use crate::domain::TaskLaunchSpec;
 use crate::orchestration::{RunnerState, TaskRecord};
+use narsor_protocol::controller::EgressReporterGrant;
 
 impl ProtocolService {
     /// Issues the credential of a new runner incarnation, replacing the
@@ -60,21 +61,42 @@ impl ProtocolService {
         }
         gate(&record)?;
         let incarnation = self.checked_incarnation(&request.incarnation)?;
-        let (session, credential) = self.credentials.issue_runner_session(
+        let reporter = self.filter_on_for_new_pod();
+        let issued = self.credentials.issue_session_with_reporter(
             role,
             &record.task_id,
             incarnation,
             record.generation,
             lease.epoch,
             self.config.runner_credential_ttl,
+            reporter,
         )?;
         Ok(RunnerCredentialResponse {
-            task_id: session.task_id,
-            generation: session.launch_generation,
-            incarnation: session.incarnation,
-            credential: credential.expose().to_string(),
-            expires_at: session.expires_at,
+            task_id: issued.session.task_id,
+            generation: issued.session.launch_generation,
+            incarnation: issued.session.incarnation,
+            credential: issued.credential.expose().to_string(),
+            expires_at: issued.session.expires_at,
+            egress: issued.reporter.map(|reporter| EgressReporterGrant {
+                reporter_credential: reporter.expose().to_string(),
+            }),
         })
+    }
+
+    /// Whether the Pod that a credential is issued for gets the egress
+    /// filter, and so a filter credential. The settings decide per Pod at
+    /// its launch. When they cannot be read, the Pod gets the filter: a
+    /// filter with the last allowlist the controller wrote blocks too much,
+    /// a missing one blocks nothing.
+    fn filter_on_for_new_pod(&self) -> bool {
+        self.task_egress_effective_enabled()
+            .unwrap_or_else(|error| {
+                tracing::warn!(
+                    %error,
+                    "task egress: cannot read whether the filter is on; the new Pod gets it"
+                );
+                true
+            })
     }
 
     /// The incarnation a controller names for a credential, trimmed, or a
@@ -140,3 +162,144 @@ impl ProtocolService {
 
 /// Longest incarnation identifier accepted (a Pod UID is 36 characters).
 const MAX_INCARNATION_LEN: usize = 256;
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use chrono::Duration;
+    use narsor_protocol::controller::{RunnerCredentialRequest, SetTaskEgressRequest};
+    use serde_json::json;
+
+    use crate::controller_protocol::credentials::ControllerIdentity;
+    use crate::controller_protocol::service::test_launches::NoLaunches;
+    use crate::controller_protocol::service::ProtocolService;
+    use crate::domain::{
+        ResolvedEnvironment, ResourceProfile, TaskId, TaskLaunchSpec, TaskWorkspace,
+    };
+    use crate::orchestration::{
+        ControlPlane, ControllerReport, NewTask, Observation, ObservedSummary, OwnerRef,
+        SchedulingPolicy,
+    };
+    use crate::persistence::ServerStatePaths;
+
+    struct TempRoot(std::path::PathBuf);
+
+    impl Drop for TempRoot {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Whether the runner credential that a lease holder gets for a
+    /// provisioning task carries a filter credential, with the owner's
+    /// choice `enabled` and the administrator's `required`.
+    fn carries_filter_credential(enabled: bool, required: bool) -> bool {
+        let root = TempRoot(
+            std::env::temp_dir().join(format!("narsor-sessions-{}", uuid::Uuid::new_v4())),
+        );
+        let service = ProtocolService::new(
+            ControlPlane::new(ServerStatePaths::new(root.0.join("state"))),
+            Arc::new(NoLaunches::over(root.0.join("catalog"))),
+        );
+        // The owner's choice first: a required filter cannot be turned off.
+        if !enabled {
+            service
+                .set_task_egress(SetTaskEgressRequest {
+                    enabled: false,
+                    own_entries: Vec::new(),
+                    revision: 0,
+                })
+                .unwrap();
+        }
+        let service = service.with_task_egress_required(required);
+        let (_, code) = service
+            .credentials
+            .create_enrollment(None, Duration::minutes(10))
+            .unwrap();
+        let signed = crate::auth::pop::signed_enrollment_request(
+            code.expose(),
+            &crate::auth::pop::ControllerKey::generate(),
+        );
+        let controller = service
+            .credentials
+            .redeem_enrollment(&signed.enrollment_code, &signed.public_key, &signed.proof)
+            .unwrap()
+            .unwrap();
+        let control = service.control_plane();
+        let lease = control
+            .acquire_lease(&controller.controller_id, Duration::days(1))
+            .unwrap();
+        let task_id = TaskId::parse("task-1").unwrap();
+        let spec = TaskLaunchSpec::new(
+            "steps",
+            1,
+            json!({}),
+            TaskWorkspace::default(),
+            ResolvedEnvironment::harness_only("claude-code"),
+            ResourceProfile::new(1000, 2048),
+        );
+        control
+            .create_task(NewTask::new(task_id.clone(), OwnerRef::new("owner"), spec))
+            .unwrap();
+        control
+            .schedule(&SchedulingPolicy {
+                max_concurrent_tasks: Some(1),
+                ..SchedulingPolicy::default()
+            })
+            .unwrap();
+        let generation = control.task(&task_id).unwrap().generation;
+        control
+            .report(ControllerReport {
+                task_id: task_id.clone(),
+                lease: lease.token(),
+                desired_generation: generation,
+                observation: Observation::StartAccepted,
+                resource: None,
+                summary: ObservedSummary {
+                    workload_present: true,
+                    storage_present: true,
+                    runner_status: None,
+                    detail: None,
+                    cause: None,
+                    remaining: Vec::new(),
+                },
+                observed_at: control.now(),
+            })
+            .unwrap();
+
+        let response = service
+            .issue_runner_credential(
+                &ControllerIdentity {
+                    controller_id: controller.controller_id,
+                },
+                task_id.as_str(),
+                RunnerCredentialRequest {
+                    lease_epoch: lease.epoch,
+                    generation,
+                    incarnation: "pod-1".into(),
+                },
+            )
+            .unwrap();
+        response.egress.is_some_and(|egress| {
+            egress
+                .reporter_credential
+                .starts_with(&format!("nsf.{task_id}."))
+        })
+    }
+
+    #[test]
+    fn the_credential_response_carries_a_filter_credential_only_when_the_filter_is_on() {
+        for (enabled, required, expected) in [
+            (true, false, true),
+            (false, false, false),
+            (false, true, true),
+        ] {
+            assert_eq!(
+                carries_filter_credential(enabled, required),
+                expected,
+                "enabled: {enabled}, required: {required}"
+            );
+        }
+    }
+}

@@ -82,6 +82,9 @@ Kubernetes:
   (with a claim code or `--owner`), doctor, list, remove, upgrade.
 - [Cluster contract](operations/cluster-contract.md) — what the cluster must
   deliver, and how `doctor` checks it.
+- [The task egress filter](operations/task-egress.md) — the filter in every
+  task Pod on Kubernetes: the allowlist, required mode, blocked attempts,
+  resources.
 - [The gateway and sleeping instances](operations/gateway.md) — routing,
   sleep and wake, values.
 - [The instance chart](operations/instance-chart.md) — chart values, objects,

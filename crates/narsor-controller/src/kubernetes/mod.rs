@@ -14,6 +14,7 @@
 //! | release compute | delete the Pod (UID precondition) |
 //! | archive | delete the Pod, then — once it is gone — the PVC |
 //! | component files (KTD11) | ConfigMaps `narsor-component-{hash}`, no owner ([`component_copies`]) |
+//! | task egress allowlist | one mutable ConfigMap `narsor-task-egress-allowlist`, no owner ([`task_egress`]) |
 //! | reader (D63) | a second Pod `narsor-{key}-{hash}-reader`, the same PVC mounted `readOnly` |
 //!
 //! Why not a Job or a StatefulSet: both would restart or replace a Pod on
@@ -30,7 +31,9 @@
 //! `Running`, `Succeeded`/`Failed` are `Exited` with the runner container's
 //! exit code. While a Pod is `Pending`, an image it cannot pull or a
 //! `PodScheduled=False` condition is its start problem ([`start_problem`]),
-//! kept after the timeout so the loss names it. `Unknown` (the node stopped reporting) is an observation
+//! kept after the timeout so the loss names it. So is an `egress-filter`
+//! sidecar that keeps failing, and an `egress-init` that failed (which
+//! makes Kubernetes fail the Pod before the runner starts). `Unknown` (the node stopped reporting) is an observation
 //! failure: the controller then reports the task Unknown rather than
 //! guessing it dead while a partitioned node may still run it.
 //!
@@ -94,6 +97,7 @@ pub mod component_copies;
 pub mod manifest;
 pub mod names;
 pub mod objects;
+pub mod task_egress;
 mod watch;
 
 use std::sync::{Arc, Once};
@@ -115,8 +119,11 @@ use narsor_controller_runtime::backend::{
     WorkloadLaunch, WorkloadPhase, WorkloadState,
 };
 use narsor_controller_runtime::component_start::ComponentCopy;
+use narsor_model::domain::task_egress::TaskEgressAllowlistFile;
 use narsor_model::domain::TaskId;
-use narsor_protocol::controller::{RemainingResource, ResourcePart, RuntimeKey};
+use narsor_protocol::controller::{
+    ControllerTaskEgress, RemainingResource, ResourcePart, RuntimeKey,
+};
 
 /// The Kubernetes adapter. Cloning shares the HTTP client and the Pod
 /// watch; each clone is woken by it on its own.
@@ -139,6 +146,9 @@ pub struct KubernetesBackend {
     /// Read while the ConfigMaps of components and then the Pod that names
     /// them are created, written while unused ones are removed.
     component_changes: Arc<RwLock<()>>,
+    /// The task egress allowlist file written last ([`task_egress`]), to
+    /// make the ConfigMap again when it is missing before a Pod start.
+    task_egress: Arc<std::sync::Mutex<Option<TaskEgressAllowlistFile>>>,
 }
 
 impl Clone for KubernetesBackend {
@@ -152,6 +162,7 @@ impl Clone for KubernetesBackend {
             ssh_host_keys: self.ssh_host_keys.clone(),
             own_pod: self.own_pod.clone(),
             component_changes: Arc::clone(&self.component_changes),
+            task_egress: Arc::clone(&self.task_egress),
         }
     }
 }
@@ -195,6 +206,7 @@ impl KubernetesBackend {
             ssh_host_keys: None,
             own_pod: None,
             component_changes: Arc::default(),
+            task_egress: Arc::default(),
         })
     }
 
@@ -339,6 +351,7 @@ impl KubernetesBackend {
         }
         let namespace = self.client.namespace();
         let pod = manifest::pod(&self.config, namespace, task, launch, &plan);
+        let filtered = plan.egress_filter.is_some();
 
         let created_storage = match self.get_pvc(task).await? {
             Some(pvc) if pvc.metadata.deletion_timestamp.is_some() => {
@@ -364,6 +377,10 @@ impl KubernetesBackend {
             }
         };
 
+        if filtered {
+            self.ensure_task_egress_allowlist(&launch.control_plane_url)
+                .await?;
+        }
         let pods = self.client.core_path("pods", None);
         // Held until the Pod names the ConfigMaps, so that none is removed.
         let changes = self.component_changes.read().await;
@@ -462,6 +479,10 @@ impl KubernetesBackend {
                     task.storage
                 )))
             }
+        }
+        if plan.egress_filter.is_some() {
+            self.ensure_task_egress_allowlist(&launch.control_plane_url)
+                .await?;
         }
         let pods = self.client.core_path("pods", None);
         let created = match self.client.create(&pods, &pod).await? {
@@ -693,6 +714,15 @@ impl ExecutionBackend for KubernetesBackend {
         self.sync_component_copies(active).await
     }
 
+    async fn keep_task_egress(
+        &self,
+        allowlist: &ControllerTaskEgress,
+        control_plane_url: &str,
+    ) -> BackendResult<()> {
+        self.write_task_egress_allowlist(allowlist, control_plane_url)
+            .await
+    }
+
     /// The node pulls the image.
     async fn prepare_automation_worker(
         &self,
@@ -753,13 +783,12 @@ pub fn launched_under_epoch(pod: &Value) -> Option<u64> {
 }
 
 /// Why the Pending Pod `pod` does not start, when Kubernetes says it in a
-/// way the owner can act on: an image it cannot pull, or no node for it
-/// (#308). Kept after the start timeout, so the loss names it.
+/// way the owner can act on: an image it cannot pull, no node for it
+/// (#308), or an egress filter container that fails. Kept after the start
+/// timeout, so the loss names it. A failed `egress-init` fails the Pod
+/// before the runner starts, so it is read in a failed Pod too.
 pub fn start_problem(pod: &Pod) -> Option<StartProblem> {
     let status = &pod.status;
-    if !matches!(status.phase.as_deref(), None | Some("Pending")) {
-        return None;
-    }
     let said = |reason: Option<&str>, message: Option<&str>| {
         let message = crate::automation_worker::last_line(message);
         match (reason, message) {
@@ -768,6 +797,32 @@ pub fn start_problem(pod: &Pod) -> Option<StartProblem> {
             (None, None) => "no reason given".to_string(),
         }
     };
+    let pending = matches!(status.phase.as_deref(), None | Some("Pending"));
+    let filter_failed = status.init_container_statuses.iter().find_map(|container| {
+        let name = container.name.as_str();
+        let watched = name == manifest::EGRESS_INIT_CONTAINER
+            || (pending && name == manifest::EGRESS_FILTER_CONTAINER);
+        if !watched {
+            return None;
+        }
+        let state = &container.state;
+        let failed = match (&state.terminated, &state.waiting) {
+            (Some(ended), _) if ended.exit_code.is_some_and(|code| code != 0) => {
+                Some(said(ended.reason.as_deref(), ended.message.as_deref()))
+            }
+            (_, Some(waiting)) if waiting.reason.as_deref() == Some("CrashLoopBackOff") => {
+                Some(said(waiting.reason.as_deref(), waiting.message.as_deref()))
+            }
+            _ => None,
+        }?;
+        Some(StartProblem {
+            cause: ProvisioningFailureCause::Unknown,
+            message: format!("the egress filter container '{name}' failed: {failed}"),
+        })
+    });
+    if filter_failed.is_some() || !pending {
+        return filter_failed;
+    }
     if let Some(waiting) = status.waiting().filter(|waiting| {
         matches!(
             waiting.reason.as_deref(),

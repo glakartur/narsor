@@ -120,6 +120,12 @@ limits: {cpu: 250m, memory: 128Mi}
       {{- toYaml .Values.gateway.podLabels | nindent 6 }}
 {{- end -}}
 
+{{/* "true" or "false": taskEgress.required. The values of a release older
+     than taskEgress do not have the key (`helm upgrade --reuse-values`). */}}
+{{- define "narsor-instance.taskEgressRequired" -}}
+{{- if (.Values.taskEgress | default dict).required -}}true{{- else -}}false{{- end -}}
+{{- end -}}
+
 {{/* The server's config.yaml. */}}
 {{- define "narsor-instance.serverConfig" -}}
 global:
@@ -132,6 +138,9 @@ server:
   # The controller Deployment enrolls from outside.
   controller: external
   max_concurrent_tasks: {{ int .Values.backend.maxConcurrentTasks }}
+  # taskEgress.required: the owner cannot turn the task egress filter off.
+  task_egress:
+    required: {{ include "narsor-instance.taskEgressRequired" . }}
   bind: "0.0.0.0:{{ .Values.server.publicPort }}"
   # Controllers, runners and the observer worker; no proxy check.
   internal:

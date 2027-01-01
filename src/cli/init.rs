@@ -912,6 +912,11 @@ const OPTIONAL_SETTINGS: &[(SettingKey, &str, &str)] = &[
         "true runs observer scripts as the server's own user, without isolation: for a trial only.",
     ),
     (
+        SettingKey::TaskEgressRequired,
+        "false",
+        "true makes the egress filter of Kubernetes task Pods required: the user cannot turn it off.",
+    ),
+    (
         SettingKey::WebBind,
         "127.0.0.1:8484",
         "Address narsor-web (the browser interface) listens on; loopback only.",

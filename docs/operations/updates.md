@@ -4,6 +4,51 @@ This page tells you what to do before and after an update that changes the
 protocol between the processes or the stored data. Updates that are not
 listed here need no special order.
 
+## Update to the task egress filter
+
+Every task Pod on Kubernetes gets the [egress filter](task-egress.md): the
+init container `egress-init` and the sidecar `egress-filter`. The filter is
+on after the update, also in an existing instance, and its list is empty.
+The server stores its settings in `task-egress/` of its state. Nothing else
+is migrated.
+
+### What changes
+
+| Area | Before | After |
+| --- | --- | --- |
+| Task egress to external hosts | Limited by the site NetworkPolicy only. | Also by the filter: **tasks reach no external host until the user adds entries** with `narsor-cli egress add`. Tell your users before the update. |
+| `images.json` | Five images. | Also `egress-init` and `egress-filter`. `narsor-admin` refuses an `images.json` without them (`images.egress-init is missing`). A mirror needs both. |
+| Chart values | — | `images.egressInit`, `images.egressFilter` (from `images.json`), `taskEgress.required`, `backend.egressFilterResources`. `narsor-admin upgrade --images` sets the images. With Helm by hand, pass them at every upgrade. |
+| Controller Role | No update right on ConfigMaps. | `get`, `update` and `patch` on the ConfigMap `narsor-task-egress-allowlist`. The chart upgrade grants them. |
+| Admission rules | `egress-init` does not exist. | Only `egress-init` may add `NET_ADMIN` and run as root; only `egress-filter` mounts the allowlist. Update the policies of your site (see the [example](cluster-contract.md#example-validatingadmissionpolicies)). |
+| `rancher-kyverno` profile | — | The policy has new rules and the `CHANGE-ME` subjects of `site-objects-change-only-by-platform-administrators`. Apply the new `manifests/` before the chart upgrade. |
+| Pod Security | — | A namespace with `baseline` or `restricted` refuses `NET_ADMIN`: exempt the user `system:serviceaccount:<instance namespace>:narsor-controller`, not the namespace ([why](task-egress.md#what-the-cluster-must-deliver)). |
+| Catalog set file | An unknown key is a problem. | The optional key `egress` (see [The set file](../user/catalogue.md#the-set-file)). An older server refuses a set with it. |
+| `backend.yaml` | `run_as_user` may be any UID. | `run_as_user: 65532` is refused: it is the UID of the filter. The optional key `egress_filter_resources` is new. |
+| `narsor-admin doctor` | Six outcomes. | Three more: `capabilities-only-in-egress-init`, `egress-filter-required-enforced`, `site-egress-protected`. `quota-fits-task` counts the sidecar. An earlier acceptance has no state for the new ones; accept them after a check if you need to. |
+| `server.task_egress.required` | — | New server setting, default `false`. |
+
+### Update order
+
+1. Update the site: the new admission rules and, for `rancher-kyverno`,
+   the new `manifests/` (`narsor-admin` applies them on `instance add` only:
+   apply them to an existing namespace by hand). Exempt the controller's
+   service account from Pod Security when needed.
+2. Update the server, then the controller and the images
+   (`images.egressInit` and `images.egressFilter` with the controller).
+   Update the server first: the controller reads the list from it.
+3. Run `narsor-admin doctor <user>`.
+4. Tell the users that they fill the list. Optionally set
+   `taskEgress.required: true`.
+
+### Rollback
+
+The previous controller starts task Pods without the filter. A required
+filter (`taskEgress.required`) and the new Kyverno rules refuse those Pods:
+remove `required` first. The previous server ignores `task-egress/` in its
+state; the files stay. The entries of a set file with the key `egress`
+stop the approval of that set on the previous build.
+
 ## Update to the cause of a failed provisioning
 
 The observation of a workload and the record of a loss carry an optional

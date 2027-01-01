@@ -64,6 +64,10 @@ pub struct ImageSet {
     pub controller: String,
     /// The runtime image: the runtime bundle of the task Pods.
     pub runtime: String,
+    /// The `egress-init` image: applies the firewall rules of a task Pod.
+    pub egress_init: String,
+    /// The `egress-filter` image: the filter sidecar of a task Pod.
+    pub egress_filter: String,
     /// Every other image of the release (`gateway`, and `task-base`, which
     /// releases still ship as a base for task images but the instance
     /// chart does not use).
@@ -113,6 +117,8 @@ impl ImageSet {
             server: take("server")?,
             controller: take("controller")?,
             runtime: take("runtime")?,
+            egress_init: take("egress-init")?,
+            egress_filter: take("egress-filter")?,
             extra: images,
         })
     }
@@ -185,7 +191,15 @@ mod tests {
 
     fn images_json(schema: u32, version: &str, server: &str, skip: Option<&str>) -> String {
         let mut images = serde_json::Map::new();
-        for key in ["server", "controller", "runtime", "task-base", "gateway"] {
+        for key in [
+            "server",
+            "controller",
+            "runtime",
+            "task-base",
+            "gateway",
+            "egress-init",
+            "egress-filter",
+        ] {
             if Some(key) == skip {
                 continue;
             }
@@ -241,6 +255,35 @@ mod tests {
             set.extra.get("gateway").map(String::as_str),
             Some(format!("ghcr.io/x/narsor-gateway@{DIGEST}").as_str())
         );
+    }
+
+    #[test]
+    fn images_json_with_the_egress_images_fills_the_chart_values() {
+        let server = format!("ghcr.io/x/narsor-server@{DIGEST}");
+        let set = ImageSet::parse(&images_json(1, "1.4.0", &server, None), None).unwrap();
+        assert_eq!(
+            set.egress_init,
+            format!("ghcr.io/x/narsor-egress-init@{DIGEST}")
+        );
+        assert_eq!(
+            set.egress_filter,
+            format!("ghcr.io/x/narsor-egress-filter@{DIGEST}")
+        );
+        assert!(!set.extra.contains_key("egress-init"));
+    }
+
+    #[test]
+    fn an_images_json_without_egress_images_is_refused_for_this_release() {
+        let server = format!("ghcr.io/x/narsor-server@{DIGEST}");
+        for key in ["egress-init", "egress-filter"] {
+            let error = ImageSet::parse(&images_json(1, "1.4.0", &server, Some(key)), None)
+                .expect_err(key)
+                .to_string();
+            assert!(
+                error.contains(&format!("images.{key} is missing")),
+                "{error}"
+            );
+        }
     }
 
     #[test]

@@ -1766,3 +1766,30 @@ pub fn default_harness_line(selection: &HarnessSelectionSnapshot) -> String {
         ),
     }
 }
+
+/// The "Blocked egress" section of the task view: the attempts of the task
+/// that its egress filter blocked. Empty when there are none.
+pub fn blocked_egress_lines(
+    attempts: &crate::controller_protocol::EgressAttemptsView,
+    now: DateTime<Utc>,
+) -> Vec<ToneLine> {
+    if attempts.records.is_empty() {
+        return Vec::new();
+    }
+    let mut lines = vec![ToneLine::new("Blocked egress", Tone::Warning)];
+    lines.extend(attempts.records.iter().map(|record| {
+        ToneLine::new(
+            format!(
+                "  {}:{} {} · {} attempt{} · last {} ago",
+                record.target,
+                record.port,
+                super::egress_text::attempt_kind_name(record.kind),
+                record.count,
+                if record.count == 1 { "" } else { "s" },
+                age(now, record.last_at)
+            ),
+            Tone::Normal,
+        )
+    }));
+    lines
+}

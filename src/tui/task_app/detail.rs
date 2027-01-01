@@ -107,7 +107,7 @@ pub struct TaskDetail {
     pub(super) attempts: Attempts,
     pub(super) conversation: Conversation,
     pub(super) events: Events,
-    info: Info,
+    pub(super) info: Info,
     pub(super) state: State,
     pub(super) conductor: Conductor,
     /// The answer panel at the bottom (U10).
@@ -798,6 +798,9 @@ impl TaskApp {
         }
         if tab == DetailTab::State {
             self.start_state_read(&id);
+        }
+        if tab == DetailTab::Info {
+            self.start_egress_attempts_read(&id);
         }
 
         // The timeline first: the other reads are made of what it says.

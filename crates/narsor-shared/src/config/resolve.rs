@@ -301,6 +301,12 @@ impl Resolved {
         self.text(SettingKey::WebImageCheck) != Some("false")
     }
 
+    /// Whether the platform administrator made the task egress filter
+    /// required (`server.task_egress.required`).
+    pub fn task_egress_required(&self) -> bool {
+        self.text(SettingKey::TaskEgressRequired) == Some("true")
+    }
+
     /// The observer worker the server starts (`server.observer.*`), `None`
     /// when it starts none.
     pub fn observer_worker(&self) -> Option<ObserverWorkerConfig> {

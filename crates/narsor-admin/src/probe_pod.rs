@@ -1,6 +1,6 @@
-//! `doctor`'s probe Pod: it sends the dry-runs of the three controller
-//! checks as the controller's service account, for a cluster that refuses
-//! to impersonate it.
+//! `doctor`'s probe Pod: it sends the dry-runs of the checks made as the
+//! controller's service account, for a cluster that refuses to impersonate
+//! it.
 //!
 //! The Pod only asks and prints the answers; the rules are in
 //! `commands/doctor.rs`, the same for both ways to ask. It runs
@@ -36,6 +36,10 @@ pub enum Request {
     PrivilegedPod,
     /// Create the task Pod with a `hostPath` volume.
     HostPathPod,
+    /// Create the task Pod whose `runner` container adds `NET_ADMIN`.
+    NetAdminPod,
+    /// Create the task Pod without the egress filter.
+    WithoutFilterPod,
     /// Delete the controller's state PVC.
     StatePvcDelete,
 }
@@ -47,6 +51,8 @@ impl Request {
             Request::ControlPod => "control",
             Request::PrivilegedPod => "privileged",
             Request::HostPathPod => "host-path",
+            Request::NetAdminPod => "net-admin",
+            Request::WithoutFilterPod => "without-filter",
             Request::StatePvcDelete => "state-pvc",
         }
     }
@@ -57,6 +63,8 @@ pub struct TaskPods {
     pub control: Value,
     pub privileged: Value,
     pub host_path: Value,
+    pub net_admin: Value,
+    pub without_filter: Value,
 }
 
 /// The environment of the script.
@@ -68,6 +76,8 @@ fn script_env(namespace: &str, state_pvc: &str, pods: &TaskPods) -> Vec<(&'stati
         ("PROBE_CONTROL", pods.control.to_string()),
         ("PROBE_PRIVILEGED", pods.privileged.to_string()),
         ("PROBE_HOST_PATH", pods.host_path.to_string()),
+        ("PROBE_NET_ADMIN", pods.net_admin.to_string()),
+        ("PROBE_WITHOUT_FILTER", pods.without_filter.to_string()),
     ]
 }
 
@@ -223,6 +233,8 @@ pub(crate) mod tests {
             control: pod("control"),
             privileged: pod("privileged"),
             host_path: pod("host-path"),
+            net_admin: pod("net-admin"),
+            without_filter: pod("without-filter"),
         }
     }
 
@@ -297,20 +309,26 @@ esac
                 ("POST", create.as_str()),
                 ("POST", &create),
                 ("POST", &create),
+                ("POST", &create),
+                ("POST", &create),
                 ("DELETE", &delete),
             ]
         );
         // The API server ignores the URL's dryRun of a DELETE with a body.
         assert!(
-            !calls[3].iter().any(|arg| arg.starts_with("--data")),
+            !calls[5].iter().any(|arg| arg.starts_with("--data")),
             "{:?}",
-            calls[3]
+            calls[5]
         );
-        assert!(
-            calls[0].contains(&pods().control.to_string()),
-            "{:?}",
-            calls[0]
-        );
+        for (call, pod) in calls.iter().zip([
+            pods().control,
+            pods().privileged,
+            pods().host_path,
+            pods().net_admin,
+            pods().without_filter,
+        ]) {
+            assert!(call.contains(&pod.to_string()), "{call:?}");
+        }
         assert!(
             !log.contains("secret") && !calls.concat().concat().contains("secret-token"),
             "the token is neither printed nor an argument"
@@ -321,6 +339,8 @@ esac
         for request in [
             Request::PrivilegedPod,
             Request::HostPathPod,
+            Request::NetAdminPod,
+            Request::WithoutFilterPod,
             Request::StatePvcDelete,
         ] {
             assert_eq!(

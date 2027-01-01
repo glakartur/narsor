@@ -24,6 +24,8 @@
 //!     daemon.instance.lock            -- held by the running daemon
 //!     auth/…                          -- network-mode installation owner
 //!     agent-harness.json              -- operator-selected default harness
+//!     task-egress/settings.json       -- the owner's task egress settings:
+//!                                        filter on or off, own entries
 //!     orchestration/…                 -- control-plane task records, leases,
 //!                                        controller identities, runner sessions
 //!     observer-worker-session.json    -- digest of the latest controller-
@@ -100,6 +102,19 @@ pub const CLAIM_CODE_FILE: &str = "claim-code";
 /// may mount the configuration catalogue read-only while still allowing an
 /// operator to change the live default through the API.
 pub const AGENT_HARNESS_SELECTION_FILE: &str = "agent-harness.json";
+
+/// Directory of the task egress allowlist state, inside
+/// [`SERVER_STATE_DIR`].
+pub const TASK_EGRESS_DIR: &str = "task-egress";
+
+/// The owner's task egress settings (filter on or off, own entries), inside
+/// [`TASK_EGRESS_DIR`]. State owned by the server, like
+/// [`AGENT_HARNESS_SELECTION_FILE`]: a change needs no catalogue approval.
+pub const TASK_EGRESS_SETTINGS_FILE: &str = "settings.json";
+
+/// The blocked attempts that the task egress filters reported, merged and
+/// kept for a bounded time, inside [`TASK_EGRESS_DIR`].
+pub const TASK_EGRESS_ATTEMPTS_FILE: &str = "attempts.json";
 
 /// Digest of the latest controller-issued automation worker credential.
 pub const OBSERVER_WORKER_SESSION_FILE: &str = "observer-worker-session.json";
@@ -647,6 +662,20 @@ impl ServerStatePaths {
     /// `{state}/narsor-server/agent-harness.json`
     pub fn agent_harness_selection_file(&self) -> PathBuf {
         self.dir.join(AGENT_HARNESS_SELECTION_FILE)
+    }
+
+    /// `{state}/narsor-server/task-egress/settings.json`
+    pub fn task_egress_settings_file(&self) -> PathBuf {
+        self.dir
+            .join(TASK_EGRESS_DIR)
+            .join(TASK_EGRESS_SETTINGS_FILE)
+    }
+
+    /// `{state}/narsor-server/task-egress/attempts.json`
+    pub fn task_egress_attempts_file(&self) -> PathBuf {
+        self.dir
+            .join(TASK_EGRESS_DIR)
+            .join(TASK_EGRESS_ATTEMPTS_FILE)
     }
 
     /// `{state}/narsor-server/observer-worker-session.json`

@@ -37,6 +37,7 @@ members = [
     "crates/narsor-protocol",
     "crates/narsor-shared",
     "crates/narsor-observer-worker",
+    "crates/narsor-egress-filter",
     "crates/narsor-runner",
     "crates/narsor-server",
     "crates/narsor-web",
@@ -56,6 +57,8 @@ narsor-protocol = { path = "crates/narsor-protocol" }
 narsor-shared = { path = "crates/narsor-shared" }
 narsor-api-client = { path = "crates/narsor-api-client" }
 narsor-catalog-client = { path = "crates/narsor-catalog-client" }
+# The task egress entry rules (`narsor-cli egress add` parses the shorthand).
+narsor-model = { path = "crates/narsor-model" }
 
 tokio = { version = "1", features = ["full"] }
 

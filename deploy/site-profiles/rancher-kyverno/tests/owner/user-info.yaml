@@ -1,0 +1,11 @@
+# The namespace owner: bound to the ClusterRole admin in the namespace,
+# not a platform administrator.
+apiVersion: cli.kyverno.io/v1alpha1
+kind: UserInfo
+metadata:
+  name: owner
+userInfo:
+  username: alice@example.com
+  groups:
+    - developers
+    - system:authenticated

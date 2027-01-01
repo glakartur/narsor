@@ -35,7 +35,7 @@
 //! hidden rows, so what help lists is all that works. Movement is the arrows,
 //! `Home`/`End` and `PgUp`/`PgDn` only (R12); the vim keys `j`/`k`/`h`/`l`,
 //! `g`/`G` are gone. The views are reached through the view menu (`Esc` on a
-//! view's root list, `Alt+0`) or `Alt+1…5`, and so are Harness and Limit; the
+//! view's root list, `Alt+0`) or `Alt+1…6`, and so are Harness and Limit; the
 //! mouse is `F5`, a new task `N`, a queued task moves with `+`/`-` only. This
 //! reverses the aliases A3 of the 2026-11-28 keys plan and KTD4 of the
 //! 2026-11-29 removals plan kept for habits and for terminals that do not
@@ -120,11 +120,14 @@ pub enum Context {
     Catalogue,
     /// A question of the catalogue view over the text it is about.
     CatalogueConfirm,
+    /// The task egress view: the allowlist, the on/off switch and the
+    /// blocked attempts.
+    Egress,
 }
 
 impl Context {
     /// Every context, in the order help and tests walk them.
-    pub const ALL: [Context; 25] = [
+    pub const ALL: [Context; 26] = [
         Context::Global,
         Context::List,
         Context::Details,
@@ -150,6 +153,7 @@ impl Context {
         Context::RepositoryEdits,
         Context::Catalogue,
         Context::CatalogueConfirm,
+        Context::Egress,
     ];
 
     /// The name help uses.
@@ -179,6 +183,7 @@ impl Context {
             Self::RepositoryEdits => "repositories: edits",
             Self::Catalogue => "catalogue",
             Self::CatalogueConfirm => "catalogue: question",
+            Self::Egress => "egress",
         }
     }
 
@@ -390,6 +395,12 @@ pub enum Action {
     AddRepository,
     /// Remove the selected repository from the owner's folder.
     RemoveRepository,
+    /// Add an own entry to the task egress allowlist.
+    AddEgressEntry,
+    /// Remove the selected own entry from the task egress allowlist.
+    RemoveEgressEntry,
+    /// Turn the task egress filter on or off.
+    ToggleEgress,
     /// Write the problem log of the last half hour to a temporary file.
     DumpProblems,
     ToggleMouse,
@@ -433,9 +444,8 @@ pub fn section_of(action: Action) -> Section {
         }
         ActionMenu | NewTask | MoveUp | MoveDown | OpenLink | Comment | Submit | Newline
         | ClearDraft | Confirm | Accept | Compose | UndoDecision | RereadState | RetrySend
-        | AddRepository | RemoveRepository | Quit | Help | DumpProblems | ToggleMouse => {
-            Section::Actions
-        }
+        | AddRepository | RemoveRepository | AddEgressEntry | RemoveEgressEntry | ToggleEgress
+        | Quit | Help | DumpProblems | ToggleMouse => Section::Actions,
     }
 }
 
@@ -625,6 +635,7 @@ const GO_TO_HISTORY: &str = "show History";
 const GO_TO_AUTOMATIONS: &str = "show Automations";
 const GO_TO_REPOSITORIES: &str = "show Repositories";
 const GO_TO_CATALOGUE: &str = "show Catalogue";
+const GO_TO_EGRESS: &str = "show Egress";
 
 const MOUSE_ON_DESCRIPTION: &str =
     "mouse on: wheel and click; F5 turns it off so a drag selects text";
@@ -687,6 +698,13 @@ pub static BINDINGS: &[Binding] = &[
         Action::GoToView(4),
         "",
         GO_TO_CATALOGUE,
+    ),
+    bind(
+        Context::Global,
+        Key::alt(KeyCode::Char('6')),
+        Action::GoToView(5),
+        "",
+        GO_TO_EGRESS,
     ),
     bind(
         Context::Global,
@@ -1581,6 +1599,51 @@ pub static BINDINGS: &[Binding] = &[
         "scroll the description up",
     ),
 
+    // The task egress view: the own entries and the set entries, the switch,
+    // and the blocked attempts under them.
+    bind(
+        Context::Egress,
+        Key::code(KeyCode::Esc),
+        Action::ViewMenu,
+        "menu",
+        VIEW_MENU_FROM_LIST,
+    ),
+    bind(
+        Context::Egress,
+        Key::char('a'),
+        Action::AddEgressEntry,
+        "add",
+        "add an own entry: host, host:22,2222 or 10.0.0.0/8:5432",
+    ),
+    bind(
+        Context::Egress,
+        Key::char('d'),
+        Action::RemoveEgressEntry,
+        "delete",
+        "delete the selected own entry (needs confirmation); set entries change only in their set",
+    ),
+    bind(
+        Context::Egress,
+        Key::char('o'),
+        Action::ToggleEgress,
+        "on/off",
+        "turn the egress filter on or off; not while the platform administrator requires it",
+    ),
+    bind(
+        Context::Egress,
+        Key::code(KeyCode::Down),
+        Action::Down,
+        "selection",
+        "next entry",
+    ),
+    bind(
+        Context::Egress,
+        Key::code(KeyCode::Up),
+        Action::Up,
+        "",
+        "previous entry",
+    ),
+
     // The catalogue view: a text that can be long, and the entries under it.
     bind(
         Context::Catalogue,
@@ -1858,7 +1921,7 @@ pub static BINDINGS: &[Binding] = &[
         "to the last line",
     ),
     // The view menu: it takes every key while it is open (the modal
-    // contract), so it lists its own `q` and `Alt+1…5`.
+    // contract), so it lists its own `q` and `Alt+1…6`.
     bind(
         Context::ViewMenu,
         Key::code(KeyCode::Up),
@@ -1928,6 +1991,13 @@ pub static BINDINGS: &[Binding] = &[
         Action::GoToView(4),
         "",
         GO_TO_CATALOGUE,
+    ),
+    bind(
+        Context::ViewMenu,
+        Key::alt(KeyCode::Char('6')),
+        Action::GoToView(5),
+        "",
+        GO_TO_EGRESS,
     ),
     // The `?` help window: these keys scroll it; any other key closes it.
     bind(Context::Help, Key::code(KeyCode::Up), Action::Up, "", "scroll the help up"),
@@ -2353,6 +2423,7 @@ pub fn everywhere_label(action: Action, mouse_captured: bool) -> Option<&'static
         Action::GoToView(2) => "Automations",
         Action::GoToView(3) => "Repositories",
         Action::GoToView(4) => "Catalogue",
+        Action::GoToView(5) => "Egress",
         Action::DumpProblems => "dump logs",
         Action::ToggleMouse if mouse_captured => "mouse off",
         Action::ToggleMouse => "mouse on",

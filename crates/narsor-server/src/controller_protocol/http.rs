@@ -1,6 +1,6 @@
 //! HTTP binding of the protocol: routers, credential gates and handlers.
 //!
-//! Four routers, merged into the daemon's API by `crate::api::routes`:
+//! Five routers, merged into the daemon's API by `crate::api::routes`:
 //!
 //! | router | gate | prefix |
 //! | --- | --- | --- |
@@ -8,6 +8,7 @@
 //! | [`controller_routes`] | controller credential → [`ControllerIdentity`] | `/controller/v1` |
 //! | [`runner_routes`] | runner credential → [`RunnerIdentity`] | `/runner/v1` |
 //! | [`observer_routes`] | observer run token → `Principal::ObserverRun`; an automation worker's credential → `Principal::ObserverWorker` | `/observer/v1` |
+//! | [`egress_filter_routes`](super::egress_filter_http::egress_filter_routes) | a task Pod's egress filter credential → [`EgressReporterIdentity`](narsor_engine::controller_protocol::credentials::EgressReporterIdentity) | `/egress-filter/v1` |
 //!
 //! Each gate answers every refusal with a bare `401` — the same rule as the
 //! API's token gate, so a credential is never confirmed or denied by
@@ -60,7 +61,10 @@ use narsor_engine::materials::{
 };
 use narsor_engine::orchestration::{OwnerRef, TaskEvent};
 use narsor_engine::persistence::read_stats::IoStats;
-use narsor_protocol::controller::{ActiveRuntime, ActiveRuntimeQuery, MAX_SNAPSHOT_BODY};
+use narsor_protocol::controller::{
+    ActiveRuntime, ActiveRuntimeQuery, ControllerTaskEgress, EgressAttemptsView,
+    SetTaskEgressRequest, TaskEgressView, MAX_SNAPSHOT_BODY,
+};
 
 pub use super::observer_http::observer_routes;
 
@@ -234,6 +238,14 @@ where
         .route(
             "/control/v1/concurrency-limit",
             get(get_concurrency_limit).put(put_concurrency_limit),
+        )
+        .route(
+            "/control/v1/task-egress",
+            get(get_task_egress).put(put_task_egress),
+        )
+        .route(
+            "/control/v1/task-egress/attempts",
+            get(get_task_egress_attempts),
         )
         .route("/control/v1/usage", get(get_usage))
         .route("/control/v1/executions", get(list_executions))
@@ -442,6 +454,10 @@ where
         .route(
             "/controller/v1/component-files/{sha256}",
             get(get_component_file),
+        )
+        .route(
+            "/controller/v1/task-egress",
+            get(get_controller_task_egress),
         )
         .route("/controller/v1/key", post(post_rotate_key))
         .route("/controller/v1/lease", post(post_acquire_lease))
@@ -822,6 +838,41 @@ async fn put_concurrency_limit(
     ))
 }
 
+async fn get_task_egress(
+    State(service): State<Service>,
+    Extension(_owner): Extension<OwnerRef>,
+) -> ProtocolResult<Json<TaskEgressView>> {
+    Ok(Json(blocking(&service, |s| s.task_egress_view()).await?))
+}
+
+async fn put_task_egress(
+    State(service): State<Service>,
+    Extension(_owner): Extension<OwnerRef>,
+    Json(request): Json<SetTaskEgressRequest>,
+) -> ProtocolResult<Json<TaskEgressView>> {
+    Ok(Json(
+        blocking(&service, move |s| s.set_task_egress(request)).await?,
+    ))
+}
+
+/// The query of `GET /control/v1/task-egress/attempts`.
+#[derive(Debug, serde::Deserialize)]
+struct EgressAttemptsQuery {
+    /// Only the attempts of this task.
+    task: Option<String>,
+}
+
+async fn get_task_egress_attempts(
+    State(service): State<Service>,
+    Query(query): Query<EgressAttemptsQuery>,
+) -> ProtocolResult<Json<EgressAttemptsView>> {
+    let view = blocking(&service, move |service| {
+        service.task_egress_attempts(query.task.as_deref())
+    })
+    .await?;
+    Ok(Json(view))
+}
+
 async fn get_usage(
     State(service): State<Service>,
     Extension(_owner): Extension<OwnerRef>,
@@ -1177,6 +1228,18 @@ async fn get_active_runtime(
     Ok(Json(
         blocking(&service, move |s| s.active_runtime(&query)).await?,
     ))
+}
+
+/// `GET /controller/v1/task-egress`: the effective task egress allowlist,
+/// which the controller writes where the filters of task Pods read it.
+async fn get_controller_task_egress(
+    State(service): State<Service>,
+) -> ProtocolResult<Json<ControllerTaskEgress>> {
+    let allowlist = blocking(&service, |s| s.task_egress_allowlist()).await?;
+    Ok(Json(ControllerTaskEgress {
+        entries: allowlist.entries.into_iter().map(Into::into).collect(),
+        revision: allowlist.revision,
+    }))
 }
 
 /// `GET /controller/v1/component-files/{sha256}`: the bytes of one component

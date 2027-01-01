@@ -33,6 +33,7 @@ use narsor_engine::persistence::ServerStatePaths;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
+use super::egress_filter_http::egress_filter_routes;
 use super::http::{controller_routes, owner_routes, runner_routes};
 use super::test_support::NoLaunches;
 use crate::auth_gate::{require_owner, OwnerAuth};
@@ -53,10 +54,11 @@ const OWNER_LIMIT: StdDuration = StdDuration::from_millis(800);
 /// Long enough for the polls of the locked task to reach the workers.
 const SETTLE: StdDuration = StdDuration::from_millis(300);
 
-/// A task and the credential of its runner.
+/// A task and the credentials of its runner and of its Pod's egress filter.
 struct Runner {
     task_id: TaskId,
     token: String,
+    reporter: String,
     /// The last snapshot sequence sent, shared by every sender of this runner.
     sequence: Arc<AtomicU64>,
 }
@@ -105,20 +107,22 @@ impl Fixture {
                         launch_spec(),
                     ))
                     .unwrap();
-                let (_, credential) = service
+                let issued = service
                     .credentials()
-                    .issue_runner_session(
+                    .issue_session_with_reporter(
                         RunnerRole::Worker,
                         &task_id,
                         "pod-1",
                         1,
                         0,
                         Duration::hours(1),
+                        true,
                     )
                     .unwrap();
                 Runner {
                     task_id,
-                    token: credential.expose().to_string(),
+                    token: issued.credential.expose().to_string(),
+                    reporter: issued.reporter.unwrap().expose().to_string(),
                     sequence: Arc::new(AtomicU64::new(0)),
                 }
             })
@@ -130,10 +134,11 @@ impl Fixture {
         }
     }
 
-    /// The daemon's arrangement: runner routes behind their gate, controller
-    /// routes behind theirs, owner routes behind the owner gate.
+    /// The daemon's arrangement: runner, egress filter and controller
+    /// routes behind their gates, owner routes behind the owner gate.
     fn router(&self) -> Router {
         runner_routes(Arc::clone(&self.service))
+            .merge(egress_filter_routes(Arc::clone(&self.service)))
             .merge(controller_routes(Arc::clone(&self.service)))
             .merge(
                 owner_routes(Arc::clone(&self.service)).layer(middleware::from_fn_with_state(
@@ -283,6 +288,7 @@ fn spawn_loop(
     let runner = Runner {
         task_id: runner.task_id.clone(),
         token: runner.token.clone(),
+        reporter: runner.reporter.clone(),
         sequence: Arc::clone(&runner.sequence),
     };
     let stop = Arc::clone(stop);
@@ -370,6 +376,7 @@ async fn a_snapshot_of_one_task_is_accepted_while_another_tasks_lock_is_held() {
             let task = Runner {
                 task_id: fx.runners[0].task_id.clone(),
                 token: fx.runners[0].token.clone(),
+                reporter: fx.runners[0].reporter.clone(),
                 sequence: Arc::clone(&fx.runners[0].sequence),
             };
             tokio::spawn(async move { send_poll(router, &task).await.status() })
@@ -380,6 +387,7 @@ async fn a_snapshot_of_one_task_is_accepted_while_another_tasks_lock_is_held() {
     let other = Runner {
         task_id: fx.runners[1].task_id.clone(),
         token: fx.runners[1].token.clone(),
+        reporter: fx.runners[1].reporter.clone(),
         sequence: Arc::clone(&fx.runners[1].sequence),
     };
     // Timed from here on the test thread: the wait for a free worker counts.
@@ -467,6 +475,7 @@ async fn a_runner_session_that_cannot_be_read_answers_503_while_a_stale_credenti
     let current = Runner {
         task_id: runner.task_id.clone(),
         token: newer.expose().to_string(),
+        reporter: String::new(),
         sequence: Arc::clone(&runner.sequence),
     };
 
@@ -554,6 +563,7 @@ fn copy_of(runner: &Runner) -> Runner {
     Runner {
         task_id: runner.task_id.clone(),
         token: runner.token.clone(),
+        reporter: runner.reporter.clone(),
         sequence: Arc::clone(&runner.sequence),
     }
 }

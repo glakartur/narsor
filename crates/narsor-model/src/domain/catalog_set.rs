@@ -13,6 +13,10 @@
 //! queues: [queues/merge-requests.yaml]
 //! repositories: [repositories/app.yml]
 //! components: [components/glab]
+//! egress:                          # optional: task egress allowlist entries
+//!   - host: pypi.org
+//!   - cidr: 10.2.0.0/16
+//!     ports: [5432]
 //! ```
 //!
 //! The registration file names the sets of the instance:
@@ -51,6 +55,7 @@ pub use narsor_shared::qualified_name::{
 
 use crate::domain::observer_name::name_like_problem;
 use crate::domain::runtime_catalog::is_relative_inside;
+use crate::domain::task_egress::EgressEntry;
 
 /// The only set file version this server reads.
 pub const SET_FILE_VERSION: u32 = 1;
@@ -153,6 +158,10 @@ pub struct SetFile {
     /// The runtime files of the set, named by path.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtimes: Option<SetRuntimes>,
+    /// The task egress allowlist entries that the set adds to the instance.
+    /// They reach the instance only with a catalogue approval.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub egress: Vec<EgressEntry>,
 }
 
 /// The `runtimes` map of the set file: the path of each runtime file of the
@@ -254,6 +263,14 @@ impl SetFile {
                     }
                 }
             }
+        }
+        for entry in &self.egress {
+            problems.extend(
+                entry
+                    .problems()
+                    .into_iter()
+                    .map(|problem| format!("egress: {problem}")),
+            );
         }
         problems
     }
@@ -581,6 +598,19 @@ mod tests {
             .iter()
             .any(|problem| problem.contains("'ci-green', which is listed twice")));
         assert_eq!(problems.len(), 7, "{problems:?}");
+    }
+
+    #[test]
+    fn a_set_file_with_an_invalid_egress_entry_has_a_problem() {
+        let file = set_file("name: x\negress: [{host: pypi.org}, {cidr: 10.0.0.0/8}]\n");
+
+        let problems = file.problems();
+
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(
+            problems[0].starts_with("egress: ") && problems[0].contains("'10.0.0.0/8'"),
+            "{problems:?}"
+        );
     }
 
     #[test]

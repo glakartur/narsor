@@ -127,6 +127,7 @@ fn place_name(stack: Stack, tab: Option<DetailTab>) -> String {
             Context::Catalogue => "Catalogue",
             Context::CatalogueConfirm => "Catalogue: question",
             Context::RepositoryEdits => "Repositories",
+            Context::Egress => "Egress",
             Context::Axis
             | Context::HistoryAxis
             | Context::StepConversation

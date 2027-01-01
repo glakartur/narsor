@@ -3,6 +3,7 @@
 //! the manifest stops runners from receiving `runner.agent_args` without any
 //! error.
 
+use narsor_controller::kubernetes::manifest::{EGRESS_FILTER_IMAGE_ENV, EGRESS_INIT_IMAGE_ENV};
 use narsor_controller_runtime::environment::RUNTIME_BUNDLE_ENV;
 use narsor_engine::config::AGENT_ARGS_ENV;
 
@@ -81,10 +82,11 @@ fn yaml_documents(path: &std::path::Path) -> Vec<serde_json::Value> {
 }
 
 /// The controller has the same rights from the chart and from the plain
-/// manifest. Both let it list, create and delete the ConfigMaps of the
-/// component files, and never change or read one by name.
+/// manifest. It may list, create and delete the ConfigMaps of the component
+/// files, and read and change by name only the ConfigMap of the task egress
+/// allowlist: no rule lets it change any other ConfigMap.
 #[test]
-fn the_controller_can_only_list_create_and_delete_config_maps() {
+fn the_controller_may_update_only_the_allowlist_config_map() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let [plain, chart] = [
         "deploy/kubernetes/controller-rbac.yaml",
@@ -103,10 +105,29 @@ fn the_controller_can_only_list_create_and_delete_config_maps() {
         .iter()
         .filter(|rule| rule["resources"].to_string().contains("configmaps"))
         .collect();
-    assert_eq!(config_maps.len(), 1);
+    let unrestricted: Vec<&serde_json::Value> = config_maps
+        .iter()
+        .copied()
+        .filter(|rule| rule["resourceNames"].is_null())
+        .collect();
+    let by_name: Vec<&serde_json::Value> = config_maps
+        .iter()
+        .copied()
+        .filter(|rule| !rule["resourceNames"].is_null())
+        .collect();
+    assert_eq!(unrestricted.len(), 1, "{config_maps:?}");
     assert_eq!(
-        config_maps[0]["verbs"],
+        unrestricted[0]["verbs"],
         serde_json::json!(["list", "create", "delete"])
+    );
+    assert_eq!(by_name.len(), 1, "{config_maps:?}");
+    assert_eq!(
+        by_name[0]["resourceNames"],
+        serde_json::json!(["narsor-task-egress-allowlist"])
+    );
+    assert_eq!(
+        by_name[0]["verbs"],
+        serde_json::json!(["get", "update", "patch"])
     );
 }
 
@@ -366,7 +387,8 @@ fn amount(quantity: &serde_json::Value) -> u64 {
 
 /// A namespace quota on CPU and memory without a LimitRange refuses a Pod
 /// when one container lacks a value. The `rancher-kyverno` profile starts
-/// in a namespace with such a quota of 2 CPU and 2 GiB.
+/// in a namespace with such a quota of 2 CPU and 2 GiB. The largest task
+/// Pod carries the egress filter sidecar with its default resources.
 #[test]
 fn the_rancher_profile_fits_a_quota_without_a_limit_range() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -381,17 +403,28 @@ fn the_rancher_profile_fits_a_quota_without_a_limit_range() {
     );
 
     let task = &profile["backend"]["maxResources"];
-    for kind in ["requests", "limits"] {
-        for (resource, task, quota) in [
-            ("cpu", &task["cpuMillicores"], 2000),
-            ("memory", &task["memoryMib"], 2048),
+    assert_eq!(
+        profile["backend"]["egressFilterResources"],
+        serde_json::json!({})
+    );
+    let filter = narsor_shared::kubernetes_backend::KubernetesBackendConfig::new("task")
+        .egress_filter_resources();
+    for (kind, filter) in [("requests", filter.requests), ("limits", filter.limits)] {
+        for (resource, task, filter, quota) in [
+            (
+                "cpu",
+                &task["cpuMillicores"],
+                u64::from(filter.cpu_millicores),
+                2000,
+            ),
+            ("memory", &task["memoryMib"], filter.memory_mib, 2048),
         ] {
             let of = |resources: &serde_json::Value| amount(&resources[kind][resource]);
             let server = of(&profile["server"]["resources"]);
             let init = of(&profile["server"]["secretsInit"]["resources"]);
             let controller = of(&profile["controller"]["resources"]);
             assert!(init <= server, "{kind}.{resource} of the init container");
-            let sum = server + controller + task.as_u64().unwrap();
+            let sum = server + controller + task.as_u64().unwrap() + filter;
             assert!(sum <= quota, "{kind}.{resource}: {sum} of {quota}");
         }
     }
@@ -470,6 +503,8 @@ fn chart_values(version: &str) -> serde_json::Value {
             "server": release_image("server", version),
             "controller": release_image("controller", version),
             "runtime": release_image("runtime", version),
+            "egressInit": release_image("egress-init", version),
+            "egressFilter": release_image("egress-filter", version),
         },
         "oidc": {"issuer": "https://issuer.example", "audience": "narsor"},
         "server": {"trustedProxies": ["10.0.0.0/8"]},
@@ -522,10 +557,11 @@ fn the_chart_renders_the_owner_rule_only_with_a_value_and_never_with_an_owner_su
 }
 
 /// The controller Deployment, which every upgrade renders again, carries
-/// the runtime bundle of the release. The chart holds no catalogue, also
-/// with the values of a release that seeded one.
+/// the runtime bundle and the egress filter images of the release. The
+/// chart holds no catalogue, also with the values of a release that seeded
+/// one.
 #[test]
-fn the_chart_takes_the_runtime_bundle_of_the_release_and_holds_no_catalogue() {
+fn the_chart_takes_the_task_pod_images_of_the_release_and_holds_no_catalogue() {
     let Some(first) = helm_template(&chart_values("1.4.0")) else {
         eprintln!("skipping: `helm` is not on PATH");
         return;
@@ -558,14 +594,17 @@ fn the_chart_takes_the_runtime_bundle_of_the_release_and_holds_no_catalogue() {
             "{version}: {rendered}"
         );
         assert_prepares_observer_secrets(object("Deployment", "narsor-server"));
-        assert_eq!(
-            controller_env(
-                object("Deployment", "narsor-controller"),
-                RUNTIME_BUNDLE_ENV
-            ),
-            Some(release_image("runtime", version)),
-            "{version}"
-        );
+        for (env, image) in [
+            (RUNTIME_BUNDLE_ENV, "runtime"),
+            (EGRESS_INIT_IMAGE_ENV, "egress-init"),
+            (EGRESS_FILTER_IMAGE_ENV, "egress-filter"),
+        ] {
+            assert_eq!(
+                controller_env(object("Deployment", "narsor-controller"), env),
+                Some(release_image(image, version)),
+                "{version}: {env}"
+            );
+        }
     }
 }
 
@@ -630,10 +669,10 @@ fn the_ingress_of_the_gateway_lets_the_largest_approval_through() {
     assert!(template.contains(&limit), "no {limit}");
 }
 
-/// The plain controller manifest names the release's runtime bundle by
-/// digest, as the chart does.
+/// The plain controller manifest names the release's runtime bundle and
+/// egress filter images by digest, as the chart does.
 #[test]
-fn the_plain_controller_manifest_names_the_runtime_bundle_by_digest() {
+fn the_plain_controller_manifest_names_the_task_pod_images_by_digest() {
     let path =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("deploy/kubernetes/controller.yaml");
     let documents = yaml_documents(&path);
@@ -641,8 +680,14 @@ fn the_plain_controller_manifest_names_the_runtime_bundle_by_digest() {
         .iter()
         .find(|object| object["kind"] == "Deployment")
         .expect("the controller Deployment");
-    let bundle = controller_env(deployment, RUNTIME_BUNDLE_ENV).expect("the runtime bundle");
-    assert!(bundle.contains("narsor-runtime@sha256:"), "{bundle}");
+    for (env, image) in [
+        (RUNTIME_BUNDLE_ENV, "narsor-runtime@sha256:"),
+        (EGRESS_INIT_IMAGE_ENV, "narsor-egress-init@sha256:"),
+        (EGRESS_FILTER_IMAGE_ENV, "narsor-egress-filter@sha256:"),
+    ] {
+        let value = controller_env(deployment, env).unwrap_or_else(|| panic!("no {env}"));
+        assert!(value.contains(image), "{env}: {value}");
+    }
 }
 
 /// The value of the variable `name` of the first container of
@@ -730,10 +775,11 @@ fn seeded_backend_yaml(extra: serde_json::Value) -> Option<Result<String, String
     }))
 }
 
-/// The worker and reader resources reach the seeded `backend.yaml` only
-/// when set, and `backend.defaultResources` takes either shape.
+/// The worker, reader and egress filter resources reach the seeded
+/// `backend.yaml` only when set, and `backend.defaultResources` takes
+/// either shape.
 #[test]
-fn the_chart_seeds_worker_and_reader_resources_only_when_set() {
+fn the_chart_seeds_worker_reader_and_egress_filter_resources_only_when_set() {
     use narsor_shared::kubernetes_backend::{config_problems, KubernetesBackendConfig};
 
     let Some(unset) = seeded_backend_yaml(serde_json::json!({})) else {
@@ -743,6 +789,7 @@ fn the_chart_seeds_worker_and_reader_resources_only_when_set() {
     let unset = unset.expect("the chart renders");
     assert!(!unset.contains("automation_worker_resources"), "{unset}");
     assert!(!unset.contains("reader_resources"), "{unset}");
+    assert!(!unset.contains("egress_filter_resources"), "{unset}");
 
     let set = seeded_backend_yaml(serde_json::json!({
         "automationWorkerResources": {
@@ -750,6 +797,10 @@ fn the_chart_seeds_worker_and_reader_resources_only_when_set() {
             "requests": {"cpuMillicores": 50, "memoryMib": 64},
         },
         "readerResources": {"cpuMillicores": 100, "memoryMib": 128},
+        "egressFilterResources": {
+            "limits": {"cpuMillicores": 300, "memoryMib": 192},
+            "requests": {"cpuMillicores": 80, "memoryMib": 96},
+        },
         "defaultResources": {
             "limits": {"cpuMillicores": 1000, "memoryMib": 2048},
             "requests": {"cpuMillicores": 250, "memoryMib": 1024},
@@ -777,6 +828,10 @@ fn the_chart_seeds_worker_and_reader_resources_only_when_set() {
     );
     assert_eq!(config.reader_resources(), pair(((100, 128), (100, 128))));
     assert_eq!(
+        config.egress_filter_resources(),
+        pair(((80, 96), (300, 192)))
+    );
+    assert_eq!(
         config.task_requests(config.max_task_resources()),
         pair(((250, 1024), (1000, 2048))).requests
     );
@@ -792,4 +847,130 @@ fn the_chart_refuses_requests_without_limits() {
     };
     let error = rendered.expect_err("requests without limits");
     assert!(error.contains("backend.readerResources"), "{error}");
+}
+
+/// The objects of a rendered chart, as JSON.
+fn rendered_documents(rendered: &str) -> Vec<serde_json::Value> {
+    serde_yaml::Deserializer::from_str(rendered)
+        .filter_map(|document| {
+            let value: serde_yaml::Value = serde::Deserialize::deserialize(document).ok()?;
+            (!value.is_null()).then(|| serde_json::to_value(value).unwrap())
+        })
+        .collect()
+}
+
+/// One chart value makes the filter required: the server reads it from its
+/// configuration, and the site admission policy from the ConfigMap
+/// `narsor-task-egress`, together with the pinned `egress-init` image.
+#[test]
+fn the_chart_renders_the_required_flag_for_the_server_and_for_kyverno() {
+    let rendered_with = |required: Option<bool>| {
+        let mut values = chart_values("1.4.0");
+        if let Some(required) = required {
+            merge(
+                &mut values,
+                &serde_json::json!({"taskEgress": {"required": required}}),
+            );
+        }
+        helm_template(&values).map(|rendered| rendered_documents(&rendered.expect("renders")))
+    };
+    let Some(default) = rendered_with(None) else {
+        eprintln!("skipping: `helm` is not on PATH");
+        return;
+    };
+    for (documents, required) in [
+        (default, false),
+        (rendered_with(Some(true)).unwrap(), true),
+        (rendered_with(Some(false)).unwrap(), false),
+    ] {
+        let object = |kind: &str, name: &str| {
+            documents
+                .iter()
+                .find(|object| object["kind"] == kind && object["metadata"]["name"] == name)
+                .unwrap_or_else(|| panic!("no {kind} {name}"))
+                .clone()
+        };
+        let config = object("ConfigMap", "narsor-server-config");
+        let config: serde_json::Value =
+            serde_yaml::from_str(config["data"]["config.yaml"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            config["server"]["task_egress"]["required"],
+            serde_json::json!(required)
+        );
+        let site = object("ConfigMap", "narsor-task-egress");
+        assert_eq!(site["metadata"]["namespace"], "narsor-u-alice");
+        assert_eq!(
+            site["data"],
+            serde_json::json!({
+                "required": required.to_string(),
+                "initImage": release_image("egress-init", "1.4.0"),
+            })
+        );
+    }
+}
+
+/// The rancher-kyverno policy carries the three rules of the task egress
+/// filter, reads the required flag and the `egress-init` image from the
+/// chart's ConfigMap, and keeps the site's own objects for the platform
+/// administrators.
+#[test]
+fn the_rancher_policy_has_the_three_egress_rules() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let documents = yaml_documents(
+        &root.join("deploy/site-profiles/rancher-kyverno/manifests/kyverno-policy.yaml"),
+    );
+    let rules = documents[0]["spec"]["rules"].as_array().unwrap();
+    let rule = |name: &str| {
+        rules
+            .iter()
+            .find(|rule| rule["name"] == name)
+            .unwrap_or_else(|| panic!("no rule {name}"))
+    };
+    for name in [
+        "task-pods-add-only-net-admin-in-egress-init",
+        "task-pods-carry-the-egress-filter",
+    ] {
+        let text = rule(name).to_string();
+        assert!(text.contains("narsor-task-egress"), "{name}: {text}");
+    }
+    assert!(rule("task-pods-add-only-net-admin-in-egress-init")
+        .to_string()
+        .contains("initImage"));
+    assert!(rule("task-pods-carry-the-egress-filter")
+        .to_string()
+        .contains("required"));
+
+    let site = rule("site-objects-change-only-by-platform-administrators");
+    let mut protected: Vec<(String, String)> = site["match"]["any"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|filter| {
+            let resources = &filter["resources"];
+            assert_eq!(
+                resources["operations"],
+                serde_json::json!(["CREATE", "UPDATE", "DELETE"])
+            );
+            let kinds = resources["kinds"].as_array().unwrap().clone();
+            let names = resources["names"].as_array().unwrap().clone();
+            kinds.into_iter().flat_map(move |kind| {
+                names.clone().into_iter().map(move |name| {
+                    (
+                        kind.as_str().unwrap().to_string(),
+                        name.as_str().unwrap().to_string(),
+                    )
+                })
+            })
+        })
+        .collect();
+    protected.sort();
+    assert_eq!(
+        protected,
+        [
+            ("ConfigMap", "narsor-task-egress"),
+            ("NetworkPolicy", "narsor-site-task-egress"),
+            ("kyverno.io/v1/Policy", "narsor-cluster-contract"),
+        ]
+        .map(|(kind, name)| (kind.to_string(), name.to_string()))
+    );
 }

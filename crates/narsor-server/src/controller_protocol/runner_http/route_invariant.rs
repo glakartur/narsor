@@ -1,9 +1,10 @@
-//! The launch-definition invariant on every runner route: no request a
-//! runner sends changes its task's launch spec or environment, the
-//! catalogue, or the objects of another task.
+//! The launch-definition invariant on every runner route and on the route
+//! of the task Pod's egress filter: no request a runner or its filter sends
+//! changes its task's launch spec or environment, the catalogue, or the
+//! objects of another task.
 //!
-//! The runner route list comes from the same routes the router is built
-//! from, so a new runner route fails these tests until it has a row.
+//! The route lists come from the same routes the routers are built from,
+//! so a new runner or filter route fails these tests until it has a row.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -19,6 +20,7 @@ use narsor_engine::orchestration::{
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
+use super::super::egress_filter_http::egress_filter_route_list;
 use super::super::http::{runner_route_list, runner_routes};
 use super::{
     body_text, launch_spec, request, show_pending_input, start_task, Fixture, Runner, LOCAL_OWNER,
@@ -37,6 +39,16 @@ struct RouteCall {
     answers: StatusCode,
     /// What the route may write, and so why it keeps the invariant.
     writes: &'static str,
+    /// Whose credential the call carries.
+    sender: Sender,
+}
+
+/// The holder of a credential in a task Pod.
+#[derive(Clone, Copy)]
+enum Sender {
+    Runner,
+    /// The Pod's egress filter.
+    Filter,
 }
 
 enum Payload {
@@ -70,6 +82,7 @@ fn call(
         payload,
         answers,
         writes,
+        sender: Sender::Runner,
     }
 }
 
@@ -265,6 +278,28 @@ fn route_calls(other: &OtherTask) -> Vec<RouteCall> {
             S::CREATED,
             "a material of its own",
         ),
+        RouteCall {
+            sender: Sender::Filter,
+            ..call(
+                M::POST,
+                "/egress-filter/v1/attempts",
+                "/egress-filter/v1/attempts",
+                naming(
+                    other,
+                    json!({ "records": [{
+                        "task": task,
+                        "target": "other.example.com",
+                        "port": 443,
+                        "kind": "tls",
+                        "count": 1,
+                        "first_at": chrono::Utc::now(),
+                        "last_at": chrono::Utc::now(),
+                    }] }),
+                ),
+                S::NO_CONTENT,
+                "blocked attempts filed under its own task, whatever the report names",
+            )
+        },
         call(
             M::POST,
             "/runner/v1/renew",
@@ -423,19 +458,24 @@ async fn no_runner_route_changes_the_launch_definition_the_catalogue_or_another_
     let calls = route_calls(&other);
 
     let called: BTreeSet<_> = calls.iter().map(|c| (c.method.clone(), c.route)).collect();
-    let listed: BTreeSet<_> = runner_route_list().into_iter().collect();
-    assert_eq!(called, listed, "every runner route needs one row");
+    let listed: BTreeSet<_> = runner_route_list()
+        .into_iter()
+        .chain(egress_filter_route_list())
+        .collect();
+    assert_eq!(
+        called, listed,
+        "every runner and filter route needs one row"
+    );
 
     let before = protected(&fx, runner, &other.task_id);
     for call in calls {
+        let token = match call.sender {
+            Sender::Runner => &runner.token,
+            Sender::Filter => &runner.reporter,
+        };
         let response = router
             .clone()
-            .oneshot(runner_request(
-                &call.method,
-                &call.uri,
-                &runner.token,
-                call.payload,
-            ))
+            .oneshot(runner_request(&call.method, &call.uri, token, call.payload))
             .await
             .unwrap();
         let status = response.status();

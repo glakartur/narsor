@@ -556,3 +556,20 @@ fn a_complete_network_client_config_is_accepted() {
         })
     );
 }
+
+#[test]
+fn the_task_egress_filter_is_required_only_when_the_platform_administrator_says_so() {
+    let file = ConfigFile::new(&network_with_oidc(""));
+    let required = |pairs: &[(&str, &str)]| {
+        let env = environment(pairs);
+        configure(&file.resolve(Scope::SERVER, &env), &env)
+            .unwrap_or_else(|problems| panic!("refused: {problems:?}"))
+            .task_egress_required
+    };
+
+    assert!(!required(&[]));
+    assert!(required(&[(
+        "NARSOR_SERVER__TASK_EGRESS__REQUIRED",
+        "true"
+    )]));
+}

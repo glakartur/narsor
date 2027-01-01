@@ -49,6 +49,8 @@ helm install narsor-alice deploy/helm/narsor-instance -n narsor-system \
   --set images.server=ghcr.io/OWNER/narsor-server@sha256:… \
   --set images.controller=ghcr.io/OWNER/narsor-controller@sha256:… \
   --set images.runtime=ghcr.io/OWNER/narsor-runtime@sha256:… \
+  --set images.egressInit=ghcr.io/OWNER/narsor-egress-init@sha256:… \
+  --set images.egressFilter=ghcr.io/OWNER/narsor-egress-filter@sha256:… \
   --set storageClass=narsor-delete \
   --set oidc.issuer=https://issuer.example \
   --set oidc.audience=narsor-api \
@@ -72,6 +74,8 @@ refuses a release in the instance namespace.
 | `user` | required; lowercase letters, digits and `-` (not first or last), at most 54 characters | namespace suffix |
 | `namespace` | `narsor-u-<user>` | every object; must exist (the chart does not create it) and must not be the release namespace |
 | `images.server`, `.controller`, `.runtime` | required, by digest | Deployments; `.runtime` is the runtime bundle of the task Pods, given to the controller as `NARSOR_RUNTIME_BUNDLE` at every install and upgrade |
+| `images.egressInit`, `.egressFilter` | by digest; `narsor-admin` sets them from `images.json` | the egress filter of the task Pods, given to the controller as `NARSOR_EGRESS_INIT_IMAGE` and `NARSOR_EGRESS_FILTER_IMAGE` at every install and upgrade. While the filter is on, the controller starts no task Pod without both |
+| `taskEgress.required` | `false` | `true`: the user cannot turn the [egress filter](task-egress.md) off, and the admission policy of the `rancher-kyverno` profile refuses a task Pod without it. The chart writes it to `server.task_egress.required` and to the ConfigMap `narsor-task-egress` (with `images.egressInit`) |
 | `oidc.issuer`, `oidc.audience` | required | `server.oidc.*` |
 | `oidc.clientId`, `oidc.clientScopes`, `oidc.clientExtraParams` (a map), `oidc.clientRedirectUri` | empty (no login configuration) | `server.oidc.client_*`; see [the login configuration](oidc-login.md) |
 | `server.trustedProxies` | required, non-empty list | `server.tls.trusted_proxies` |
@@ -87,6 +91,7 @@ refuses a release in the instance namespace.
 | `backend.defaultResources` | `{cpuMillicores: 1000, memoryMib: 2048}` | `default_task_resources` of the seeded `backend.yaml`; flat, or `{limits: {…}, requests: {…}}` (see [Pod resources](#pod-resources)) |
 | `backend.maxResources` | `{cpuMillicores: 2000, memoryMib: 4096}` | `max_task_resources`; always flat: it caps the size (the limits) of a task |
 | `backend.automationWorkerResources`, `backend.readerResources` | unset (the seeded `backend.yaml` has no key) | `automation_worker_resources`, `reader_resources`; flat or nested like `backend.defaultResources` |
+| `backend.egressFilterResources` | unset: requests `50m/64Mi`, limits `200m/128Mi` | `egress_filter_resources`: the size of each of the two egress filter containers of a task Pod; flat or nested |
 | `backend.storageMib`, `backend.startTimeoutSecs` | `10240`, `900` | `storage_mib`, `start_timeout_secs` of the seeded `backend.yaml` |
 | `backend.profileSecret` | `""` | `claude_profile_secret` of the seeded `backend.yaml` |
 | `backend.taskSecret` | `narsor-task-secrets` | `task_secret` of the seeded `backend.yaml`; the chart does not create the Secret (see [The task Secret](#the-task-secret)) |
@@ -118,8 +123,10 @@ instance.
 
 `narsor-server-public` lets only the gateway (or
 `publicFrom`) reach the public port; `narsor-server-internal` lets Pods of
-the namespace and the gateway reach the internal port. Task egress is not
-part of the chart: the example site profiles carry a `narsor-site-task-egress`
+the namespace and the gateway reach the internal port. The
+[egress filter](task-egress.md) in each task Pod limits task egress by host
+name; the chart configures it (images, `taskEgress.required`, resources).
+The NetworkPolicy is not part of the chart: the example site profiles carry a `narsor-site-task-egress`
 NetworkPolicy that lets task Pods reach the server's internal port, DNS,
 and addresses outside the private, link-local, loopback and multicast
 ranges, with a commented block to open your Git hosts. The `admin` role may
@@ -287,6 +294,7 @@ automation_worker_resources:
 | Task | the size the user asks for, else the limits of `default_task_resources`; never above `max_task_resources` | the requests of `default_task_resources`, each value capped at the limit of the task; without requests: the limits |
 | Automation worker (and its init container) | `automation_worker_resources`, else `default_task_resources` | the same sources; a missing request is the limit |
 | Reader | `reader_resources`, else `250m` and `512Mi` | the same sources; a missing request is the limit |
+| Egress filter (each of `egress-init` and `egress-filter`, in every task and reader Pod) | `egress_filter_resources`, else `200m` and `128Mi` | the same sources; else `50m` and `64Mi` |
 
 For example, with limits `1000m/2048Mi` and requests `250m/1024Mi` in
 `default_task_resources`, a task that asks for nothing gets requests
@@ -321,7 +329,7 @@ this: its dry-run task Pod requests its limits.
 | `narsor-controller` | 1 | `controller.resources` |
 | Automation worker | one for each set that has automations | `automation_worker_resources` |
 | Reader | one for each stopped task that is read | `reader_resources` |
-| Task | at most `backend.maxConcurrentTasks` | the task's own (above) |
+| Task | at most `backend.maxConcurrentTasks` | the task's own (above), and the `egress-filter` sidecar while the filter is on (`egress-init` ends first and adds nothing) |
 
 The namespace quota must admit these Pods when they run together. For `N`
 parallel tasks, `W` workers and `R` readers, count requests and limits
@@ -403,11 +411,15 @@ kubectl -n narsor-u-alice rollout status deploy/narsor-server
 helm upgrade narsor-alice deploy/helm/narsor-instance -n narsor-system \
   --reuse-values --set seed=false \
   --set images.controller=…@sha256:… \
-  --set images.runtime=…@sha256:…
+  --set images.runtime=…@sha256:… \
+  --set images.egressInit=…@sha256:… \
+  --set images.egressFilter=…@sha256:…
 ```
 
 `images.runtime` reaches the controller Deployment as
-`NARSOR_RUNTIME_BUNDLE` at every upgrade. New tasks and refreshed tasks run
+`NARSOR_RUNTIME_BUNDLE` at every upgrade; `images.egressInit` and
+`images.egressFilter` reach it as `NARSOR_EGRESS_INIT_IMAGE` and
+`NARSOR_EGRESS_FILTER_IMAGE`. New tasks and refreshed tasks run
 the runner of the new bundle; the user changes nothing.
 
 The controller runs `narsor-controller kubernetes`; every argument comes
@@ -430,8 +442,11 @@ kubectl apply -f deploy/kubernetes/controller.yaml             # backend.yaml, s
 ```
 
 In `controller.yaml`, set the Narsor release images **by digest**: the
-controller image and `NARSOR_RUNTIME_BUNDLE` (the `runtime` image of the
-release's `images.json`). Set both again at every upgrade. Also set
+controller image, `NARSOR_RUNTIME_BUNDLE` (the `runtime` image of the
+release's `images.json`), and `NARSOR_EGRESS_INIT_IMAGE` and
+`NARSOR_EGRESS_FILTER_IMAGE` (its `egress-init` and `egress-filter` images).
+Set them again at every upgrade. Without the two egress images no task Pod
+starts while the filter is on. Also set
 `NARSOR_CONTROL_PLANE` (the URL the controller uses) and, when task Pods
 reach the control plane under another URL, `NARSOR_RUNNER_CONTROL_PLANE`.
 Task Pods need network egress to that URL.

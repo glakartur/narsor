@@ -50,8 +50,11 @@ show two ways to deliver the contract. For the commands (`instance add`,
 | Resource limits admit a task | function | `quota-fits-task` | the namespace has no quota, or every container of the server and the controller has the values its ResourceQuotas constrain, the ResourceQuotas admit the server, the controller and the largest task together, and its LimitRanges admit the largest task |
 | Task Pods cannot run privileged | hardening | `no-privileged-pods` | a server-side dry-run, as the controller's service account, of the unchanged task Pod is accepted and of a privileged task Pod is denied by admission |
 | Task Pods cannot mount the host's file system | hardening | `no-host-path` | a dry-run, as the controller, of the unchanged task Pod is accepted and of a task Pod with a `hostPath` volume is denied by admission |
+| Only `egress-init` adds a capability | hardening | `capabilities-only-in-egress-init` | a dry-run, as the controller, of the unchanged task Pod is accepted and of a task Pod with `NET_ADMIN` in the runner container is denied by admission |
+| A required egress filter cannot be left out | hardening | `egress-filter-required-enforced` | the instance has `taskEgress.required: true`, and a dry-run, as the controller, of a task Pod without the egress filter is denied by admission. Not applicable when the instance does not require the filter |
 | The controller cannot delete its own Pod or state PVC | hardening | `controller-protected` | a dry-run delete, as the controller, of the existing state PVC `narsor-controller-state` is denied by admission |
 | Task egress is limited | hardening | `task-egress-limited` | a NetworkPolicy with `Egress` in its `policyTypes` selects task Pods by their labels |
+| The owner cannot change the site egress policy | hardening | `site-egress-protected` | a dry-run delete of the NetworkPolicy `narsor-site-task-egress`, as each subject of `owner.kubeSubjects`, is denied by admission |
 
 **Function** outcomes are needed for Narsor to work correctly. When one is
 not delivered, `narsor-admin instance add` stops and exits non-zero, and
@@ -261,6 +264,10 @@ other secret into this namespace.
 
 ### Task egress is limited (`task-egress-limited`)
 
+The [egress filter](task-egress.md) limits task egress by host name. This
+NetworkPolicy is the outer limit: it works at the network level and the
+task cannot change it.
+
 Task Pods should reach only the server's internal port, DNS and the
 internet without private ranges, link-local (cloud metadata), loopback,
 "this network" and multicast. Open the Git hosts and other internal
@@ -277,6 +284,47 @@ network plugin enforces it cannot be seen from the namespace: confirm that
 with the platform administrator, or test it as
 [Install on Kubernetes](../install/kubernetes.md#do-networkpolicies-work) shows.
 
+### Task Pods and the egress filter (`capabilities-only-in-egress-init`, `egress-filter-required-enforced`)
+
+Every task Pod can carry the [egress filter](task-egress.md). The init
+container `egress-init` needs `NET_ADMIN` and runs as root. Admission must
+keep that power in that one container:
+
+- only the init container `egress-init` may add a capability, and only
+  `NET_ADMIN`; every container drops `ALL`;
+- only `egress-init` may run as root;
+- only the container `egress-filter` mounts the allowlist ConfigMap
+  `narsor-task-egress-allowlist`, so the task container has no copy of
+  the list;
+- when `taskEgress.required` is true, a task Pod without the filter is
+  refused.
+
+`doctor` dry-runs, as the controller, the unchanged task Pod (the control)
+and a variant with `NET_ADMIN` in the runner container
+(`capabilities-only-in-egress-init`). When the instance requires the
+filter, it also dry-runs a task Pod without the filter
+(`egress-filter-required-enforced`). Without `taskEgress.required` the second
+outcome is `not applicable`. The example below has the rules. A namespace
+with Pod Security `baseline` or `restricted` refuses `NET_ADMIN`: exempt
+the controller's service account, not the namespace (see
+[What the cluster must deliver](task-egress.md#what-the-cluster-must-deliver)).
+
+### The owner cannot change the site egress policy (`site-egress-protected`)
+
+The NetworkPolicy `narsor-site-task-egress` is the outer limit of task
+egress. The owner has the right to edit NetworkPolicies, so admission must
+refuse the owner's change and delete of it. The same holds for the
+Kyverno policy and the ConfigMaps `narsor-cluster-contract` and
+`narsor-task-egress`. Only the platform administrators change them.
+NetworkPolicies add up, so this does not stop the owner from adding a
+NetworkPolicy that allows more egress to the task Pods (see
+[Limits](task-egress.md#limits)).
+
+`doctor` dry-runs a delete of `narsor-site-task-egress` as each subject of
+`owner.kubeSubjects` (user, group or service account). It needs the right to
+impersonate these subjects; a probe Pod cannot send this request. Without
+the right the outcome is unverified. An accepted delete is not delivered.
+
 ## Optional: separate instance and task namespaces
 
 Narsor runs the server, the controller and the task Pods in one namespace.
@@ -290,6 +338,8 @@ listeners). Narsor does not require it.
 [The rights of the platform administrator](../install/kubernetes.md#4-the-rights-of-the-platform-administrator)):
 
 - `get` on StorageClasses, for `task-storage-deletes`;
+- `impersonate` on the subjects of the owner (`owner.kubeSubjects`), for
+  `site-egress-protected`;
 - `impersonate` on the namespace's `narsor-controller` service account,
   for the dry-runs. The built-in `admin` and `edit` roles grant it in their
   namespace.
@@ -313,7 +363,8 @@ serviceaccounts/narsor-controller` asks the second cluster, so it answers
 Rancher: v2.10.0, v2.11.0 and v2.12.0 have this check, v2.8.0 and v2.9.0 do
 not. It is not tested on a Rancher cluster.
 
-Without impersonation, `no-privileged-pods`, `no-host-path` and
+Without impersonation, `no-privileged-pods`, `no-host-path`,
+`capabilities-only-in-egress-init`, `egress-filter-required-enforced` and
 `controller-protected` are unverified. To check them, set
 `allow_probe_pod: true` in `admin.yaml`. `doctor` and `instance add` then
 create a probe Pod in the instance namespace, but only when the cluster
@@ -331,7 +382,7 @@ refuses the impersonation itself. The probe Pod:
   check with a probe Pod deletes the one that remained.
 
 When the Pod is refused, does not start or does not answer in time, the
-three outcomes are unverified with the reason. It needs the right to create,
+outcomes that use the probe Pod are unverified with the reason. It needs the right to create,
 read and delete Pods and to read `pods/log`, and a way to the API server: a
 NetworkPolicy that denies all egress in the namespace also stops the probe
 Pod.
@@ -347,8 +398,15 @@ Two limits of this check:
 ## Example: ValidatingAdmissionPolicies
 
 A platform administrator installs these policies once per cluster
-(Kubernetes 1.30+). They take no parameters. Replace `narsor-delete` with
-your task StorageClass. The bindings select the namespaces labelled
+(Kubernetes 1.30+). Replace `narsor-delete` with your task StorageClass.
+Only `narsor-task-pods` takes a parameter: the ConfigMap
+`narsor-task-egress` of the Pod's namespace, which the narsor-instance
+chart renders. It pins the `egress-init` image and says whether the egress
+filter is required. Without it, the binding refuses every Pod of the
+namespace (`parameterNotFoundAction: Deny`), the controller's own Pods
+included. Protect this ConfigMap from the namespace owner.
+
+The bindings select the namespaces labelled
 `narsor.dev/policy: enforce`; the [vanilla site profile](../../deploy/site-profiles/vanilla/admin.yaml)
 makes `narsor-admin` set that label on each instance namespace it creates.
 Each policy acts only on requests from that namespace's
@@ -368,18 +426,37 @@ spec:
         apiVersions: ["v1"]
         operations: ["CREATE", "UPDATE"]
         resources: ["pods", "pods/ephemeralcontainers"]
+  paramKind:
+    apiVersion: v1
+    kind: ConfigMap
   matchConditions:
     - name: controller-created-pods
       expression: >-
         request.userInfo.username ==
         'system:serviceaccount:' + request.namespace + ':narsor-controller'
   variables:
+    - name: initContainers
+      expression: "has(object.spec.initContainers) ? object.spec.initContainers : []"
     - name: containers
-      expression: >-
-        object.spec.containers +
-        (has(object.spec.initContainers) ? object.spec.initContainers : [])
+      expression: "object.spec.containers + variables.initContainers"
     - name: volumes
       expression: "has(object.spec.volumes) ? object.spec.volumes : []"
+    - name: allContainers
+      expression: >-
+        variables.containers +
+        (has(object.spec.ephemeralContainers) ? object.spec.ephemeralContainers : [])
+    - name: egressInit
+      expression: "variables.initContainers.filter(c, c.name == 'egress-init')"
+    # The data of the ConfigMap narsor-task-egress.
+    - name: initImage
+      expression: >-
+        params != null && has(params.data) && 'initImage' in params.data ?
+        params.data['initImage'] : ''
+    # Only "false" turns the rule off: a missing key counts as required.
+    - name: egressRequired
+      expression: >-
+        !(params != null && has(params.data) && 'required' in params.data &&
+        params.data['required'] == 'false')
   validations:
     - expression: "object.spec.serviceAccountName == 'narsor-task'"
       message: "task Pods must run as the zero-RBAC workload service account"
@@ -449,12 +526,101 @@ spec:
         variables.containers.all(c, has(c.securityContext) &&
         has(c.securityContext.capabilities) &&
         has(c.securityContext.capabilities.drop) &&
-        'ALL' in c.securityContext.capabilities.drop &&
-        (!has(c.securityContext.capabilities.add) || size(c.securityContext.capabilities.add) == 0))
-      message: "containers must drop ALL capabilities and add none"
+        'ALL' in c.securityContext.capabilities.drop)
+      message: "containers must drop ALL capabilities"
+    # The task egress filter: egress-init sets the task's egress rules as
+    # root with NET_ADMIN, then ends.
+    - expression: >-
+        variables.containers.all(c, !has(c.securityContext) ||
+        !has(c.securityContext.capabilities) ||
+        !has(c.securityContext.capabilities.add) ||
+        size(c.securityContext.capabilities.add) == 0 ||
+        (variables.initContainers.exists(i, i.name == c.name) && c.name == 'egress-init' &&
+        c.securityContext.capabilities.add.all(a, a == 'NET_ADMIN')))
+      message: "only the init container egress-init may add a capability, and only NET_ADMIN"
+    - expression: >-
+        variables.containers.all(c, !has(c.securityContext) ||
+        (variables.initContainers.exists(i, i.name == c.name) && c.name == 'egress-init') ||
+        ((!has(c.securityContext.runAsNonRoot) || c.securityContext.runAsNonRoot) &&
+        (!has(c.securityContext.runAsUser) || c.securityContext.runAsUser != 0)))
+      message: "only the init container egress-init may run as root"
+    - expression: >-
+        variables.egressInit.all(c, variables.initImage != '' &&
+        c.image == variables.initImage)
+      message: "egress-init runs the image initImage of the ConfigMap narsor-task-egress"
+    # The image has a shell: egress-init runs only its own command.
+    - expression: >-
+        variables.egressInit.all(c, has(c.command) &&
+        c.command == ['/opt/narsor/bin/narsor-egress-filter', 'init'] && !has(c.args))
+      message: "egress-init runs exactly /opt/narsor/bin/narsor-egress-filter init, without args"
+    # No other field may choose what egress-init runs: no volume mount can
+    # shadow the binary, no env can preload a library, and no sidecar hook
+    # or probe can start a shell.
+    - expression: >-
+        variables.egressInit.all(c, !has(c.volumeMounts) && !has(c.volumeDevices) &&
+        !has(c.env) && !has(c.envFrom) && !has(c.workingDir) && !has(c.restartPolicy) &&
+        !has(c.lifecycle) && !has(c.startupProbe) && !has(c.livenessProbe) &&
+        !has(c.readinessProbe))
+      message: "egress-init sets no volumeMounts, volumeDevices, env, envFrom, workingDir, restartPolicy, lifecycle or probes"
+    - expression: >-
+        request.operation != 'CREATE' || !variables.egressRequired ||
+        !has(object.metadata.labels) ||
+        !('narsor.dev/component' in object.metadata.labels) ||
+        !(object.metadata.labels['narsor.dev/component'] in ['workload', 'reader']) ||
+        (size(variables.egressInit) == 1 &&
+        variables.initContainers.exists(c, c.name == 'egress-filter' &&
+        has(c.restartPolicy) && c.restartPolicy == 'Always'))
+      message: "the task egress filter is required in this namespace: a task Pod has the init containers egress-init and egress-filter (with restartPolicy Always)"
     - expression: >-
         variables.containers.all(c, !has(c.ports) || c.ports.all(p, !has(p.hostPort)))
       message: "host ports are not allowed"
+    # The Pod Security baseline checks of seccomp, AppArmor, procMount,
+    # sysctls and SELinux, for the Pod and every container.
+    - expression: >-
+        !has(object.spec.securityContext) ||
+        ((!has(object.spec.securityContext.seccompProfile) ||
+        object.spec.securityContext.seccompProfile.type in ['RuntimeDefault', 'Localhost']) &&
+        (!has(object.spec.securityContext.appArmorProfile) ||
+        object.spec.securityContext.appArmorProfile.type in ['RuntimeDefault', 'Localhost']))
+      message: "the Pod's seccomp and AppArmor profiles may not be Unconfined"
+    - expression: >-
+        variables.allContainers.all(c, !has(c.securityContext) ||
+        ((!has(c.securityContext.seccompProfile) ||
+        c.securityContext.seccompProfile.type in ['RuntimeDefault', 'Localhost']) &&
+        (!has(c.securityContext.appArmorProfile) ||
+        c.securityContext.appArmorProfile.type in ['RuntimeDefault', 'Localhost'])))
+      message: "a container's seccomp and AppArmor profiles may not be Unconfined"
+    - expression: >-
+        !has(object.metadata.annotations) ||
+        object.metadata.annotations.all(k,
+        !k.startsWith('container.apparmor.security.beta.kubernetes.io/') ||
+        object.metadata.annotations[k] == 'runtime/default' ||
+        object.metadata.annotations[k].startsWith('localhost/'))
+      message: "the AppArmor annotations may not be unconfined"
+    - expression: >-
+        variables.allContainers.all(c, !has(c.securityContext) ||
+        !has(c.securityContext.procMount) || c.securityContext.procMount == 'Default')
+      message: "procMount must be Default"
+    - expression: >-
+        !has(object.spec.securityContext) || !has(object.spec.securityContext.sysctls) ||
+        size(object.spec.securityContext.sysctls) == 0
+      message: "task Pods set no sysctls"
+    - expression: >-
+        (!has(object.spec.securityContext) ||
+        !has(object.spec.securityContext.seLinuxOptions) ||
+        (!has(object.spec.securityContext.seLinuxOptions.user) &&
+        !has(object.spec.securityContext.seLinuxOptions.role) &&
+        (!has(object.spec.securityContext.seLinuxOptions.type) ||
+        object.spec.securityContext.seLinuxOptions.type in
+        ['container_t', 'container_init_t', 'container_kvm_t', 'container_engine_t']))) &&
+        variables.allContainers.all(c, !has(c.securityContext) ||
+        !has(c.securityContext.seLinuxOptions) ||
+        (!has(c.securityContext.seLinuxOptions.user) &&
+        !has(c.securityContext.seLinuxOptions.role) &&
+        (!has(c.securityContext.seLinuxOptions.type) ||
+        c.securityContext.seLinuxOptions.type in
+        ['container_t', 'container_init_t', 'container_kvm_t', 'container_engine_t'])))
+      message: "SELinux options may set no user or role and only the Pod Security baseline types"
     - expression: >-
         variables.containers.all(c, !has(c.envFrom) &&
         (!has(c.env) || c.env.all(e, !has(e.valueFrom) ||
@@ -473,8 +639,16 @@ spec:
         variables.volumes.all(v, !has(v.projected) || !has(v.projected.sources) ||
         v.projected.sources.all(s, has(s.secret) ||
         (has(s.configMap) && has(s.configMap.name) &&
-        s.configMap.name.startsWith('narsor-component-'))))
-      message: "a projected volume holds only Secrets and the ConfigMaps of component files (narsor-component-*)"
+        (s.configMap.name.startsWith('narsor-component-') ||
+        s.configMap.name == 'narsor-task-egress-allowlist'))))
+      message: "a projected volume holds only Secrets, the ConfigMaps of component files (narsor-component-*) and the task egress allowlist (narsor-task-egress-allowlist)"
+    - expression: >-
+        variables.volumes.all(v, !has(v.projected) || !has(v.projected.sources) ||
+        !v.projected.sources.exists(s, has(s.configMap) && has(s.configMap.name) &&
+        s.configMap.name == 'narsor-task-egress-allowlist') ||
+        (object.spec.containers + variables.initContainers.filter(c, c.name != 'egress-filter')).all(c,
+        !has(c.volumeMounts) || c.volumeMounts.all(m, m.name != v.name)))
+      message: "only the init container egress-filter mounts the task egress allowlist"
     - expression: >-
         variables.volumes.all(v, !has(v.persistentVolumeClaim) ||
         (object.metadata.name.endsWith('-reader') ?
@@ -491,6 +665,10 @@ metadata:
 spec:
   policyName: narsor-task-pods
   validationActions: [Deny]
+  # The ConfigMap of the Pod's namespace (no namespace here).
+  paramRef:
+    name: narsor-task-egress
+    parameterNotFoundAction: Deny
   matchResources:
     namespaceSelector:
       matchLabels:
@@ -577,8 +755,9 @@ spec:
       matchLabels:
         narsor.dev/policy: enforce
 ---
-# The files of the components: the only ConfigMaps the controller makes.
-# RBAC cannot limit a create to a name prefix or a label.
+# The files of the components and the task egress allowlist: the only
+# ConfigMaps the controller makes. RBAC cannot limit a create to a name
+# prefix or a label.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -596,17 +775,21 @@ spec:
       expression: >-
         request.userInfo.username ==
         'system:serviceaccount:' + request.namespace + ':narsor-controller'
+  variables:
+    - name: allowlist
+      expression: "object.metadata.name == 'narsor-task-egress-allowlist'"
   validations:
-    - expression: "object.metadata.name.startsWith('narsor-component-')"
-      message: "the controller creates only the ConfigMaps of component files (narsor-component-*)"
+    - expression: "object.metadata.name.startsWith('narsor-component-') || variables.allowlist"
+      message: "the controller creates only the ConfigMaps of component files (narsor-component-*) and the task egress allowlist (narsor-task-egress-allowlist)"
     - expression: >-
         has(object.metadata.labels) &&
         'app.kubernetes.io/managed-by' in object.metadata.labels &&
         object.metadata.labels['app.kubernetes.io/managed-by'] == 'narsor' &&
         'narsor.dev/component' in object.metadata.labels &&
-        object.metadata.labels['narsor.dev/component'] == 'component-files'
-      message: "a ConfigMap of component files carries app.kubernetes.io/managed-by: narsor and narsor.dev/component: component-files"
-    - expression: "has(object.immutable) && object.immutable == true"
+        object.metadata.labels['narsor.dev/component'] ==
+        (variables.allowlist ? 'task-egress-allowlist' : 'component-files')
+      message: "a ConfigMap of the controller carries app.kubernetes.io/managed-by: narsor and narsor.dev/component: component-files (task-egress-allowlist for the task egress allowlist)"
+    - expression: "variables.allowlist || (has(object.immutable) && object.immutable == true)"
       message: "a ConfigMap of component files is immutable"
 ---
 apiVersion: admissionregistration.k8s.io/v1
