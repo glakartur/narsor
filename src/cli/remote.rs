@@ -27,10 +27,11 @@ use narsor_shared::catalog_paths::WORKFLOWS_DIR;
 use serde_json::{Map, Value};
 
 use super::task_text::{
-    age, archiving_report_lines, awaiting_input, command_outcome, conversation_lines,
-    conversation_origin, default_harness_line, detail_lines, event_line, force_archive_question,
-    list_line, next_waiting, record_unreadable_detail, refresh_outcome_lines, safe_json,
-    status_badge, task_state_name, waiting_summary, PAGE_BYTE_BUDGET,
+    age, archiving_report_lines, awaiting_input, blocked_egress_lines, command_outcome,
+    conversation_lines, conversation_origin, default_harness_line, detail_lines, event_line,
+    force_archive_question, list_line, next_waiting, record_unreadable_detail,
+    refresh_outcome_lines, safe_json, status_badge, task_state_name, waiting_summary,
+    PAGE_BYTE_BUDGET,
 };
 use crate::api::login::{self, FlowEnvironment};
 use crate::api::{
@@ -1383,6 +1384,15 @@ pub async fn task(
             let conversation = client.control_conversation(&task_id).await.ok();
             for line in detail_lines(&task, timeline.as_ref(), conversation.as_ref()) {
                 println!("{}", line.text);
+            }
+            // The attempts the task's egress filter blocked: best effort,
+            // like the timeline (an older server has no such route).
+            if let Ok(task_ref) = crate::domain::TaskId::parse(task_id.as_str()) {
+                if let Ok(attempts) = client.control_task_egress_attempts(Some(&task_ref)).await {
+                    for line in blocked_egress_lines(&attempts, task.as_of) {
+                        println!("{}", line.text);
+                    }
+                }
             }
             if !task.attention.is_empty() {
                 // The next task that waits on you, like the TUI's `Space`:

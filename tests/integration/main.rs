@@ -48,6 +48,7 @@ mod cli_execution_reads;
 mod cli_force_archive;
 mod cli_queue;
 mod cli_task_create;
+mod cli_task_egress;
 mod cli_task_text;
 mod conductor_chat;
 mod conductor_decision;

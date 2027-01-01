@@ -35,6 +35,8 @@ pub mod client_server;
 pub mod commands;
 pub mod control_text;
 pub mod daemon;
+pub mod egress;
+pub mod egress_text;
 pub mod harness_profile;
 pub mod init;
 pub mod observer_effect;
@@ -294,6 +296,14 @@ pub enum Command {
         command: queue::QueueCommand,
     },
 
+    /// The egress filter of your tasks on Kubernetes: on or off, the hosts
+    /// they may reach and the attempts it blocked.
+    Egress {
+        /// What to do.
+        #[command(subcommand)]
+        command: egress::EgressCommand,
+    },
+
     /// Your catalogue folder and the approved catalogue of the instance:
     /// the differences, the approval, new versions and catalog sets.
     Catalog {
@@ -551,6 +561,7 @@ impl Command {
             | Command::Daemon { .. }
             | Command::Secret { .. }
             | Command::Queue { .. }
+            | Command::Egress { .. }
             | Command::Catalog { .. } => false,
             // Configured by its own flags and environment only, like the
             // runner: it reads no Narsor configuration file. Its operator
@@ -694,6 +705,7 @@ pub async fn run(cli: Cli, config: Resolved) -> i32 {
             .await
         }
         Command::Queue { command } => queue::queue(command, &target, &state, &flags).await,
+        Command::Egress { command } => egress::egress(command, &target, &state, &flags).await,
         Command::Catalog { command } => {
             catalog::catalog(command, &target, &config, &state, &flags).await
         }

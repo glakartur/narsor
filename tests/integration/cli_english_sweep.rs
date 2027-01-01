@@ -11,7 +11,7 @@ use std::sync::Arc;
 use chrono::{Duration, Utc};
 use clap::Parser;
 use narsor::cli::task_text;
-use narsor::cli::Cli;
+use narsor::cli::{egress, egress_text, Cli, Command};
 use narsor_api_client::api::token::TokenSource;
 use narsor_api_client::api::{ApiClient, ClientError};
 use narsor_engine::config::file;
@@ -304,6 +304,49 @@ async fn the_cli_texts_of_a_task_in_each_state_are_english() {
     assert!(
         polish.is_empty(),
         "Polish text in the CLI output: {polish:#?}"
+    );
+}
+
+/// `narsor-cli egress ARGS…` on the served control plane: what it prints
+/// or the message it fails with.
+async fn egress_text(client: &ApiClient, args: &[&str]) -> String {
+    let argv = ["narsor-cli", "egress"].iter().chain(args);
+    let Command::Egress { command } = Cli::try_parse_from(argv).unwrap().command else {
+        panic!("an egress command");
+    };
+    match egress::operate(client, command, Utc::now).await {
+        Ok(text) => text,
+        Err(error) => error.message,
+    }
+}
+
+#[tokio::test]
+async fn the_egress_texts_are_english() {
+    let fx = Fixture::new().await;
+    let mut texts = Vec::new();
+    for args in [
+        &["status"][..],
+        &["add", "api.example.com", "10.2.0.0/16:5432"],
+        &["add", "not a host"],
+        &["remove", "other.example.com"],
+        &["off"],
+        &["on"],
+        &["attempts"],
+        &["attempts", "--task", TASK],
+    ] {
+        texts.push(egress_text(&fx.client, args).await);
+    }
+    texts.push(egress_text::LOCAL_NOTICE.to_string());
+    texts.push(egress_text::REQUIRED_REFUSAL.to_string());
+
+    assert!(
+        texts[1].contains("api.example.com:443"),
+        "the sweep reads a changed list: {texts:#?}"
+    );
+    let polish: Vec<&String> = texts.iter().filter(|text| is_polish(text)).collect();
+    assert!(
+        polish.is_empty(),
+        "Polish text in the egress output: {polish:#?}"
     );
 }
 

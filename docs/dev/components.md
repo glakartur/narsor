@@ -101,7 +101,7 @@ graph TD
 
 | Crate | Depends on |
 |---|---|
-| `narsor` (root) | api-client, catalog-client, protocol, shared |
+| `narsor` (root) | api-client, catalog-client, model, protocol, shared |
 | `narsor-web` | api-client, catalog-client, protocol, shared |
 | `narsor-observer-worker` | api-client, model, protocol, shared |
 | `narsor-egress-filter` | model |
