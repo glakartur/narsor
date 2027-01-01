@@ -6,8 +6,13 @@
 //! its last time. Nothing ages the records out in the background: every
 //! read and every write first drops the records whose last attempt is
 //! [`ATTEMPT_RETENTION`] old or older, and a read never shows them. At
-//! most [`MAX_RECORDS_PER_TASK`] records of one task and [`MAX_RECORDS`] in
-//! all are kept; past a cap the records with the oldest last time go.
+//! most [`MAX_RECORDS_PER_TASK`] records of one task are kept: past that cap
+//! a record of a new target, port or kind is dropped while the kept records
+//! still merge repeats, so that a task cannot push its own earlier records
+//! out with a flood of new targets. At most [`MAX_RECORDS`] records in all
+//! are kept; past that cap the records with the oldest last time go, so that
+//! records of tasks that stopped long ago cannot hold out those of new tasks
+//! (one task alone cannot reach it).
 //!
 //! A missing file holds no records; reading creates no file. One mutex
 //! covers each read and each read-change-write, so two reports never lose
@@ -86,6 +91,8 @@ impl TaskEgressAttemptsStore {
         let _guard = self.guard();
         let mut records = read_records(&self.path)?;
         prune(&mut records, now);
+        let mut of_task = records.iter().filter(|record| record.task == *task).count();
+        let mut dropped = 0_usize;
         for mut attempt in attempts {
             attempt.last_at = attempt.last_at.min(now);
             attempt.first_at = attempt.first_at.min(attempt.last_at);
@@ -102,14 +109,26 @@ impl TaskEgressAttemptsStore {
                     kept.first_at = kept.first_at.min(attempt.first_at);
                     kept.last_at = kept.last_at.max(attempt.last_at);
                 }
-                None => records.push(EgressAttemptRecord {
-                    task: task.clone(),
-                    attempt,
-                }),
+                None if of_task >= MAX_RECORDS_PER_TASK => dropped += 1,
+                None => {
+                    of_task += 1;
+                    records.push(EgressAttemptRecord {
+                        task: task.clone(),
+                        attempt,
+                    });
+                }
             }
         }
+        if dropped > 0 {
+            tracing::warn!(
+                task = %task,
+                dropped,
+                limit = MAX_RECORDS_PER_TASK,
+                "blocked attempts to new targets were not kept: the task has too many records"
+            );
+        }
         prune(&mut records, now);
-        cap(&mut records, task);
+        records.truncate(MAX_RECORDS);
         let envelope = PersistedAttempts {
             version: ENVELOPE_VERSION,
             records,
@@ -144,20 +163,6 @@ impl TaskEgressAttemptsStore {
 fn prune(records: &mut Vec<EgressAttemptRecord>, now: DateTime<Utc>) {
     records.retain(|record| record.attempt.last_at + ATTEMPT_RETENTION > now);
     records.sort_by(|a, b| b.attempt.last_at.cmp(&a.attempt.last_at));
-}
-
-/// Keeps the caps on records ordered the latest first: only the task that
-/// just reported can pass its own cap.
-fn cap(records: &mut Vec<EgressAttemptRecord>, task: &TaskId) {
-    let mut of_task = 0;
-    records.retain(|record| {
-        if record.task != *task {
-            return true;
-        }
-        of_task += 1;
-        of_task <= MAX_RECORDS_PER_TASK
-    });
-    records.truncate(MAX_RECORDS);
 }
 
 fn read_records(path: &Path) -> Result<Vec<EgressAttemptRecord>, TaskEgressAttemptsError> {
@@ -240,13 +245,16 @@ mod tests {
         );
     }
 
+    /// A task cannot push its own earlier records out with a flood of new
+    /// targets: past its cap a new record is dropped, a repeat still counts.
     #[test]
-    fn records_older_than_seven_days_are_pruned_and_caps_drop_the_oldest() {
+    fn records_older_than_seven_days_are_pruned_and_a_task_past_its_cap_keeps_its_first_records() {
         let root = temp_state();
         let store = TaskEgressAttemptsStore::new(&ServerStatePaths::new(&root.0));
         let task = TaskId::parse("task-t").unwrap();
         let other = TaskId::parse("task-o").unwrap();
         let now = at(0) + Duration::days(8);
+        let later = now + Duration::days(1);
         store
             .record(&other, vec![attempt("old.example.com", at(0))], at(0))
             .unwrap();
@@ -262,21 +270,24 @@ mod tests {
                     )
                 })
                 .collect();
-            store
-                .record(&task, attempts, now + Duration::days(1))
-                .unwrap();
+            store.record(&task, attempts, later).unwrap();
         }
+        store
+            .record(&task, vec![attempt("h0.example.com", later)], later)
+            .unwrap();
 
-        let kept = store.records(Some(&task), now + Duration::days(1)).unwrap();
+        let kept = store.records(Some(&task), later).unwrap();
         assert_eq!(kept.len(), MAX_RECORDS_PER_TASK);
+        let first = kept
+            .iter()
+            .find(|record| record.attempt.target == "h0.example.com")
+            .expect("the first record is kept");
+        assert_eq!(first.attempt.count, 2, "a repeat past the cap still counts");
         assert!(kept
             .iter()
-            .all(|record| record.attempt.target != "h0.example.com"));
-        assert!(kept
-            .iter()
-            .any(|record| record.attempt.target == "h1.example.com"));
+            .all(|record| record.attempt.target != "h200.example.com"));
         assert!(store
-            .records(None, now + Duration::days(1))
+            .records(None, later)
             .unwrap()
             .iter()
             .all(|r| r.task == task));

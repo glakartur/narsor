@@ -1,7 +1,11 @@
 //! Reports blocked attempts to the Narsor server.
 //!
 //! Repeated blocks of one target, port and kind merge into one record with
-//! a count and the first and last time. At most one batch of at most
+//! a count and the first and last time. At most [`MAX_PENDING_RECORDS`]
+//! records wait; at the cap the records that wait are kept and a block of a
+//! new key is dropped and counted (repeats still merge), so that a task
+//! cannot push an earlier attempt out with a flood of new names. The count
+//! of dropped blocks is logged when the next batch goes out. At most one batch of at most
 //! [`MAX_REPORT_RECORDS`] records goes out every [`REPORT_INTERVAL`], one
 //! send at a time. A failed send keeps its records for the next batch; a
 //! batch that the server refuses as invalid (400) is dropped, so that one
@@ -11,6 +15,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -23,7 +28,7 @@ use narsor_model::domain::task_egress::{
 /// How often the filter sends a batch at most.
 pub const REPORT_INTERVAL: Duration = Duration::from_secs(10);
 /// The most merged records that wait for a send; the server keeps no more
-/// for one task. At the cap the record with the oldest last time goes.
+/// for one task. At the cap a record of a new key is dropped.
 pub const MAX_PENDING_RECORDS: usize = 200;
 /// The server route that takes the reports, below the control-plane URL.
 pub const ATTEMPTS_ROUTE: &str = "/egress-filter/v1/attempts";
@@ -54,6 +59,8 @@ type Key = (String, u16, EgressCheckKind);
 #[derive(Debug, Default)]
 pub struct Reporter {
     pending: Mutex<HashMap<Key, EgressAttempt>>,
+    /// The blocks of new keys dropped at the cap since the last batch.
+    dropped: AtomicU64,
 }
 
 impl Reporter {
@@ -68,7 +75,9 @@ impl Reporter {
             first_at: at,
             last_at: at,
         };
-        merge(&mut self.lock(), attempt);
+        if !merge(&mut self.lock(), attempt) {
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     /// Sends one batch with `sender`, if records wait.
@@ -76,6 +85,14 @@ impl Reporter {
         let records = self.take_batch();
         if records.is_empty() {
             return;
+        }
+        let dropped = self.dropped.swap(0, Ordering::Relaxed);
+        if dropped > 0 {
+            tracing::warn!(
+                dropped,
+                limit = MAX_PENDING_RECORDS,
+                "blocked attempts to new targets were not reported: too many targets wait"
+            );
         }
         let report = EgressAttemptReport {
             records: records.clone(),
@@ -97,7 +114,9 @@ impl Reporter {
                 );
                 let mut pending = self.lock();
                 for record in records {
-                    merge(&mut pending, record);
+                    if !merge(&mut pending, record) {
+                        self.dropped.fetch_add(1, Ordering::Relaxed);
+                    }
                 }
             }
         }
@@ -134,8 +153,8 @@ impl Reporter {
 
 /// Adds `attempt` to the record of its key: the counts add up to at most
 /// [`MAX_ATTEMPT_COUNT`], the times widen. A new key beyond
-/// [`MAX_PENDING_RECORDS`] pushes out the record with the oldest last time.
-fn merge(pending: &mut HashMap<Key, EgressAttempt>, attempt: EgressAttempt) {
+/// [`MAX_PENDING_RECORDS`] is dropped: returns `false` then.
+fn merge(pending: &mut HashMap<Key, EgressAttempt>, attempt: EgressAttempt) -> bool {
     let key = (attempt.target.clone(), attempt.port, attempt.kind);
     if let Some(record) = pending.get_mut(&key) {
         record.count = record
@@ -144,18 +163,13 @@ fn merge(pending: &mut HashMap<Key, EgressAttempt>, attempt: EgressAttempt) {
             .min(MAX_ATTEMPT_COUNT);
         record.first_at = record.first_at.min(attempt.first_at);
         record.last_at = record.last_at.max(attempt.last_at);
-        return;
+        return true;
     }
     if pending.len() >= MAX_PENDING_RECORDS {
-        let oldest = pending
-            .iter()
-            .min_by_key(|(_, record)| record.last_at)
-            .map(|(key, _)| key.clone());
-        if let Some(oldest) = oldest {
-            pending.remove(&oldest);
-        }
+        return false;
     }
     pending.insert(key, attempt);
+    true
 }
 
 /// Sends the reports over HTTP to the Narsor server, with the reporter
@@ -289,5 +303,39 @@ mod tests {
             ["other.example.com"],
             "the refused batch is dropped"
         );
+    }
+
+    /// A task cannot push its one real attempt out with a flood of new
+    /// names before the next send.
+    #[tokio::test]
+    async fn a_real_attempt_made_first_survives_a_flood_past_the_cap() {
+        let reporter = Reporter::default();
+        reporter.blocked("exfil.example.com", 443, EgressCheckKind::Tls, at(1));
+        for index in 0..MAX_PENDING_RECORDS + 50 {
+            reporter.blocked(
+                &format!("junk{index}.example.com"),
+                53,
+                EgressCheckKind::Dns,
+                at(2),
+            );
+        }
+        reporter.blocked("exfil.example.com", 443, EgressCheckKind::Tls, at(3));
+        let sender = RecordingSender::delivering();
+
+        for _ in 0..MAX_PENDING_RECORDS.div_ceil(MAX_REPORT_RECORDS) + 1 {
+            reporter.flush(&sender).await;
+        }
+
+        let sent = sender.records().concat();
+        assert_eq!(
+            sent.len(),
+            MAX_PENDING_RECORDS,
+            "new names past the cap are dropped"
+        );
+        let real = sent
+            .iter()
+            .find(|record| record.target == "exfil.example.com")
+            .expect("the real attempt is reported");
+        assert_eq!((real.count, real.first_at, real.last_at), (2, at(1), at(3)));
     }
 }

@@ -4,7 +4,12 @@
 //! The task's queries arrive on `127.0.0.1:15053` (UDP and TCP). A query
 //! for a name that the allowlist allows (or for a search expansion of one)
 //! goes to the Pod's upstream resolver; its answer goes back to the task,
-//! and the IPs in it become usable for plain TCP to that name. Other names
+//! and the IPs in it become usable for plain TCP to that name. An address
+//! that points back into the Pod or at no host (loopback, link-local such
+//! as cloud metadata, `0.0.0.0/8`, multicast, broadcast) is removed from the
+//! answer first, so that a listed name cannot open it; private ranges stay,
+//! because in-cluster services and internal hosts are listed on purpose.
+//! Other names
 //! get NXDOMAIN. Only a query for an unlisted name itself is reported, not
 //! its search expansions, and an AAAA query for a listed name gets an empty
 //! answer, because IPv6 egress is always dropped.
@@ -30,6 +35,7 @@ use hickory_proto::rr::{Name, RData, RecordType};
 use narsor_model::domain::task_egress::EgressCheckKind;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
+use tokio::sync::Semaphore;
 
 use crate::filter::Filter;
 use crate::policy::{Attempt, Decision};
@@ -46,6 +52,9 @@ pub const RESOLV_CONF: &str = "/etc/resolv.conf";
 pub const EXPANSION_MEMORY: Duration = Duration::from_secs(10);
 /// The most names that the resolver keeps for [`EXPANSION_MEMORY`].
 const MAX_EXPANDED_NAMES: usize = 1024;
+/// The most TCP clients that the resolver serves at once; a client past it
+/// is closed at once.
+const MAX_TCP_CONNECTIONS: usize = 64;
 
 /// The transport of one DNS exchange.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -242,10 +251,7 @@ impl Resolver {
             return encode(reply(&request, ResponseCode::NoError));
         }
         match self.upstream.exchange(query.to_vec(), transport).await {
-            Ok(answer) => {
-                self.remember(&listed, &answer);
-                Some(answer)
-            }
+            Ok(answer) => self.accept(&listed, &request, answer),
             Err(error) => {
                 tracing::warn!(%error, "the upstream resolver did not answer a query of the task");
                 encode(reply(&request, ResponseCode::ServFail))
@@ -314,18 +320,33 @@ impl Resolver {
         }
     }
 
-    /// Makes the IPv4 addresses of `answer` usable for plain TCP to the
-    /// listed name `listed`.
-    fn remember(&self, listed: &str, answer: &[u8]) {
-        let Ok(answer) = Message::from_vec(answer) else {
-            return;
+    /// The upstream `answer` to `request` for the listed name `listed`,
+    /// without the A records that [`is_never_a_target`]; the rest become
+    /// usable for plain TCP to `listed`. An answer that cannot be decoded
+    /// goes back as it is and opens nothing.
+    fn accept(&self, listed: &str, request: &Message, answer: Vec<u8>) -> Option<Vec<u8>> {
+        let Ok(mut message) = Message::from_vec(&answer) else {
+            return Some(answer);
         };
-        for record in &answer.answers {
+        let received = message.answers.len();
+        message
+            .answers
+            .retain(|record| !matches!(&record.data, RData::A(a) if is_never_a_target(a.0)));
+        for record in &message.answers {
             if let RData::A(a) = &record.data {
                 let ttl = Duration::from_secs(u64::from(record.ttl));
                 self.filter.answered(listed, a.0, ttl);
             }
         }
+        if message.answers.len() == received {
+            return Some(answer);
+        }
+        tracing::warn!(
+            name = %listed,
+            removed = received - message.answers.len(),
+            "removed addresses inside the Pod or of no host from the answer for a listed name"
+        );
+        encode(message).or_else(|| encode(reply(request, ResponseCode::ServFail)))
     }
 
     /// Answers the queries that arrive on `socket`, for ever.
@@ -351,8 +372,10 @@ impl Resolver {
         }
     }
 
-    /// Answers the queries of each TCP client of `listener`, for ever.
+    /// Answers the queries of each TCP client of `listener`, for ever, at
+    /// most [`MAX_TCP_CONNECTIONS`] clients at once.
     pub async fn serve_tcp(self: Arc<Self>, listener: TcpListener) {
+        let slots = Arc::new(Semaphore::new(MAX_TCP_CONNECTIONS));
         loop {
             let mut stream = match listener.accept().await {
                 Ok((stream, _)) => stream,
@@ -361,8 +384,17 @@ impl Resolver {
                     continue;
                 }
             };
+            let Ok(slot) = Arc::clone(&slots).try_acquire_owned() else {
+                tracing::warn!(
+                    limit = MAX_TCP_CONNECTIONS,
+                    "closed a DNS client over TCP: too many at once"
+                );
+                drop(stream);
+                continue;
+            };
             let resolver = Arc::clone(&self);
             tokio::spawn(async move {
+                let _slot = slot;
                 while let Ok(Ok(query)) =
                     tokio::time::timeout(TCP_IDLE_TIMEOUT, read_framed(&mut stream)).await
                 {
@@ -402,10 +434,22 @@ fn encode(message: Message) -> Option<Vec<u8>> {
     message.to_vec().ok()
 }
 
+/// Whether `ip` points back into the Pod or at no host: loopback,
+/// link-local (cloud metadata), `0.0.0.0/8`, multicast or broadcast. No
+/// DNS answer makes such an address usable. Private ranges are targets.
+fn is_never_a_target(ip: Ipv4Addr) -> bool {
+    ip.is_loopback()
+        || ip.is_link_local()
+        || ip.octets()[0] == 0
+        || ip.is_multicast()
+        || ip.is_broadcast()
+}
+
 /// The lookups that the filter makes for itself: the address of a name that
 /// it allows, and of the Narsor server for its reports. A name is tried with
-/// the search list and `ndots` of the Pod's resolver configuration, as the
-/// Pod's own resolver does.
+/// the search list of the Pod's resolver configuration, but a name with a
+/// dot is tried as written first (see [`Lookup::candidates`]). An address
+/// that [`is_never_a_target`] is never returned.
 pub struct Lookup {
     upstream: Arc<dyn Upstream>,
     conf: ResolvConf,
@@ -435,8 +479,11 @@ impl Lookup {
     }
 
     /// The names to try for `name`, in order: as written first when it has
-    /// `ndots` dots or more, else the search expansions first. A name with
-    /// a final dot is tried only as written.
+    /// a dot, then the search expansions; a name without a dot tries the
+    /// search expansions first. Unlike the Pod's resolver this ignores
+    /// `ndots`, so that an in-namespace Service named like an expansion
+    /// (`github.com.<namespace>.svc.cluster.local`) cannot take the lookup
+    /// of a dotted name. A name with a final dot is tried only as written.
     fn candidates(&self, name: &str) -> Vec<String> {
         if let Some(absolute) = name.strip_suffix('.') {
             return vec![absolute.to_string()];
@@ -446,7 +493,7 @@ impl Lookup {
             .search
             .iter()
             .map(|suffix| format!("{name}.{suffix}"));
-        if name.matches('.').count() >= self.conf.ndots {
+        if name.contains('.') {
             std::iter::once(name.to_string())
                 .chain(expansions)
                 .collect()
@@ -457,8 +504,8 @@ impl Lookup {
         }
     }
 
-    /// The A records of `name`: over UDP, and over TCP when the UDP answer
-    /// is truncated. Empty when the name has none.
+    /// The A records of `name` that are targets: over UDP, and over TCP
+    /// when the UDP answer is truncated. Empty when the name has none.
     async fn query_a(&self, name: &str) -> io::Result<Vec<Ipv4Addr>> {
         let name = Name::from_ascii(format!("{name}."))
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
@@ -489,7 +536,7 @@ impl Lookup {
             .answers
             .iter()
             .filter_map(|record| match &record.data {
-                RData::A(a) => Some(a.0),
+                RData::A(a) if !is_never_a_target(a.0) => Some(a.0),
                 _ => None,
             })
             .collect())
@@ -664,5 +711,62 @@ mod tests {
         let sender = RecordingSender::delivering();
         reporter.flush(&sender).await;
         assert!(sender.records().is_empty());
+    }
+
+    /// A listed name that resolves to an address of the Pod itself
+    /// (loopback, link-local, unspecified) gives the task no address and
+    /// opens nothing; a private address is a legitimate in-cluster target.
+    #[tokio::test]
+    async fn a_listed_name_that_resolves_to_a_pod_local_address_opens_nothing() {
+        for (ip, usable) in [
+            (Ipv4Addr::new(127, 0, 0, 1), false),
+            (Ipv4Addr::new(169, 254, 169, 254), false),
+            (Ipv4Addr::new(0, 0, 0, 0), false),
+            (Ipv4Addr::new(0, 1, 2, 3), false),
+            (Ipv4Addr::new(10, 0, 0, 5), true),
+        ] {
+            let (filter, _) = filter_with(&["internal.example.com:5432"]);
+            let upstream = FakeUpstream::answering(&[("internal.example.com", ip)]);
+            let conf = ResolvConf::parse(SEARCH);
+            let resolver = Resolver::new(Arc::clone(&filter), upstream.clone(), &conf);
+            let lookup = Lookup::new(upstream, conf);
+
+            let answer = ask(&resolver, "internal.example.com.", RecordType::A).await;
+            let resolved = lookup.resolve("internal.example.com").await.ok();
+
+            let expected: Vec<Ipv4Addr> = if usable { vec![ip] } else { vec![] };
+            assert_eq!(ips(&answer), expected, "{ip}: the answer to the task");
+            assert_eq!(tcp_allowed(&filter, ip, 5432), usable, "{ip}: plain TCP");
+            assert_eq!(resolved, usable.then(|| vec![ip]), "{ip}: own lookup");
+        }
+    }
+
+    /// An in-namespace Service named like the search expansion of a dotted
+    /// name cannot take the filter's own lookup of that name.
+    #[tokio::test]
+    async fn the_filter_looks_up_a_dotted_name_as_written_before_its_expansions() {
+        let real = Ipv4Addr::new(140, 82, 112, 3);
+        let planted = Ipv4Addr::new(10, 244, 1, 9);
+        let server = Ipv4Addr::new(10, 96, 0, 20);
+        let upstream = FakeUpstream::answering(&[
+            ("github.com", real),
+            ("github.com.ns.svc.cluster.local", planted),
+            ("narsor-server.ns.svc.cluster.local", server),
+        ]);
+        let lookup = Lookup::new(upstream.clone(), ResolvConf::parse(SEARCH));
+
+        let dotted = lookup.resolve("github.com").await.unwrap();
+        let dotless = lookup.resolve("narsor-server").await.unwrap();
+
+        assert_eq!(dotted, [real]);
+        assert_eq!(
+            dotless,
+            [server],
+            "a dotless name uses the search list first"
+        );
+        assert_eq!(
+            upstream.asked(),
+            ["github.com", "narsor-server.ns.svc.cluster.local"]
+        );
     }
 }
