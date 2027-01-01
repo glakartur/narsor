@@ -131,7 +131,11 @@ interface does not know opens *Tasks*.
   TUI, a text filter, *hide ✓* (hide finished tasks) and *next ?* (the
   next task that waits for you). ▲ ▼ (or `+` / `-`) move a queued task.
 - **Details:** the workspaces, the status row, the usage row, and six tabs —
-  *Conversation* (the agent conversation, tool calls folded, subagents grouped),
+  *Conversation* (the agent conversation, tool calls folded, subagents grouped;
+  a prompt header names its author, see
+  [Running AI agents](agents.md#agentaction--running-an-ai-agent); *raw* on an
+  entry shows its fields and the raw line, see
+  [The task details](tui.md#the-task-details)),
   *Progress* (the steps; a chosen step shows its conversation), *Events*
   (the workflow events), *Conductor* (the conductor: chat, proposals,
   decisions), *State* (the execution state) and *Info*.

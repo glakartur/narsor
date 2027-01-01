@@ -219,7 +219,10 @@ One agent attempt's conversation, in order, read through the task's runner.
 category (`sent`, `thinking`, `agent`, `question`, `tool`, `result`,
 `technical`, `unclassified`) and the same one-line summary the TUI's
 *Conversation* tab shows. Lines that narsor wrote (the prompt, the outcome) are
-printed whole; an unclassified entry shows the start of its raw line. A line
+printed whole. A prompt line starts with the name of its author: `[USER]`,
+`[NARSOR]`, `[NARSOR (user content)]` or `[CONDUCTOR]` (see
+[Running AI agents](agents.md#agentaction--running-an-ai-agent)). An
+unclassified entry shows the start of its raw line. A line
 of a subagent is indented and starts with `↳ [name]`. An attempt with
 no conversation record — a script step, an agent step whose conversation
 never started, or a step from a log written before this feature existed — is
@@ -227,7 +230,7 @@ a readable failure, not silent empty output.
 
 ```console
 $ narsor-cli conversation 4f1c8f0e-...-9b21 3f9c2e10-...-77aa
-    1  2026-09-26T10:00:02+00:00  sent       [Narsor] implement the feature…
+    1  2026-09-26T10:00:02+00:00  sent       [NARSOR] implement the feature…
     2  2026-09-26T10:00:03+00:00  agent      I'll start by reading the existing tests.
     3  2026-09-26T10:00:04+00:00  tool       Bash cargo test
 ```
