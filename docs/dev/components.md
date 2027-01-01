@@ -25,6 +25,7 @@ decisions behind this structure, see `architecture.md`.
 | `narsor-controller` | The environment controller process: `narsor-controller local` and `narsor-controller kubernetes`. Local: `ControllerStatePaths`/`ControllerWorkPaths` (`local/paths.rs`, `narsor-controller-local/` below the roots it is given) and the wake sources (SIGCHLD of its runners, `docker events`). Kubernetes: the watch of its managed Pods. Helper commands on the computer of the controller: `local secret set`, `local docker check`. |
 | `narsor-docker` | The `docker` CLI behind the `DockerTransport` trait (with push and the registry digest of a tag), its in-memory fake for tests, and the build of a runtime image (`task_image.rs`: Dockerfile, build context, `version` scripts, the record of the image). Used by `narsor-catalog-client` and by the local controller's Docker mode (pull, run, garbage collection). |
 | `narsor-observer-worker` | The observer worker: claims the due runs of the catalogue's automations (`in`, `check`, `out`) and executes their scripts. In a container or a Pod it also hands the secrets of `runtime-automation` to every script (`deliveries.rs`) and runs the `start` scripts of its components once, before the first script. |
+| `narsor-egress-filter` | The egress filter of a Kubernetes task Pod. `init` (the `egress-init` init container) renders the nftables ruleset (`nft.rs`) and applies it with `nft -f -` (`init.rs`). `policy.rs` is the pure decision core: one attempt (DNS, TLS, HTTP, TCP) against the allowlist, with the Narsor server as an implicit entry, and the IPs that the filter resolved (`resolved.rs`). |
 | `narsor-auth` | Authentication rules shared by `narsor-server` and `narsor-gateway`: the OIDC access-token verifier (`oidc.rs`) and the TLS-terminating proxy rule (`proxy.rs`). Feature `test-support`: an in-process OIDC issuer for tests. |
 | `narsor-gateway` | The multi-user platform's entry: routes `/u/<user>/…` to the user's instance, counts its connections, puts idle instances to sleep and wakes them through their Deployments (`supervisor.rs`, `kube.rs`), and proxies without buffering (`proxy.rs`). Optionally signs users in on a login host as a confidential OIDC client (`login/`). |
 | `narsor-admin` | The platform administrator's tool: adds, lists, removes and upgrades the instances of a Kubernetes cluster through the `helm` and `kubectl` command-line tools (`cluster.rs` is that boundary; `cluster/fake.rs` is the in-memory fake for tests). It applies the operator's site profile (`config.rs`: namespace mode `create` or `existing`, namespace labels and annotations, task StorageClass, manifests directory) and keeps the instance registry with each instance's namespace, mode and accepted outcomes with the accepted state. `commands/doctor.rs` checks the configuration rules of the controller's `backend.yaml` and the cluster contract's outcomes in two phases around an install held at 0 replicas, with server-side dry-runs as the controller's service account against the task Pod of `task_pod.rs`. It impersonates the service account, or, when the cluster refuses that and `allow_probe_pod` is set, runs the probe Pod of `probe_pod.rs` (its program is `probe_pod.sh`); see [Administering Narsor on Kubernetes](../operations/narsor-admin.md#narsor-admin-doctor-user). |
@@ -45,6 +46,7 @@ graph TD
   obs[narsor-observer-worker] --> api
   obs --> model
   obs --> shared
+  egress[narsor-egress-filter] --> model
   admin[narsor-admin] --> shared
   gateway[narsor-gateway] --> auth[narsor-auth]
   gateway --> shared
@@ -102,6 +104,7 @@ graph TD
 | `narsor` (root) | api-client, catalog-client, protocol, shared |
 | `narsor-web` | api-client, catalog-client, protocol, shared |
 | `narsor-observer-worker` | api-client, model, protocol, shared |
+| `narsor-egress-filter` | model |
 | `narsor-admin` | protocol, shared |
 | `narsor-gateway` | auth, protocol, shared |
 | `narsor-auth` | protocol, shared |

@@ -1,0 +1,16 @@
+[package]
+name = "narsor-egress-filter"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "narsor_egress_filter"
+path = "src/lib.rs"
+
+[[bin]]
+name = "narsor-egress-filter"
+path = "src/main.rs"
+
+[dependencies]
+narsor-model = { path = "../narsor-model" }
+clap = { version = "4.6.10", features = ["derive"] }

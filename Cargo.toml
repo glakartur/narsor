@@ -37,6 +37,7 @@ members = [
     "crates/narsor-protocol",
     "crates/narsor-shared",
     "crates/narsor-observer-worker",
+    "crates/narsor-egress-filter",
     "crates/narsor-runner",
     "crates/narsor-server",
     "crates/narsor-web",

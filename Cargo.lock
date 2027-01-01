@@ -2077,6 +2077,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "narsor-egress-filter"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "narsor-model",
+]
+
+[[package]]
 name = "narsor-engine"
 version = "0.1.0"
 dependencies = [
