@@ -46,6 +46,10 @@ policies:
         values: *not-required
       - name: egress-init-with-args
         values: *not-required
+      - name: egress-init-mounts-a-volume
+        values: *not-required
+      - name: egress-init-with-a-post-start-hook
+        values: *not-required
       - name: workload-with-filter-required
         values: &required
           taskEgress:

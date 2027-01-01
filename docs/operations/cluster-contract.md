@@ -398,8 +398,15 @@ Two limits of this check:
 ## Example: ValidatingAdmissionPolicies
 
 A platform administrator installs these policies once per cluster
-(Kubernetes 1.30+). They take no parameters. Replace `narsor-delete` with
-your task StorageClass. The bindings select the namespaces labelled
+(Kubernetes 1.30+). Replace `narsor-delete` with your task StorageClass.
+Only `narsor-task-pods` takes a parameter: the ConfigMap
+`narsor-task-egress` of the Pod's namespace, which the narsor-instance
+chart renders. It pins the `egress-init` image and says whether the egress
+filter is required. Without it, the binding refuses every Pod of the
+namespace (`parameterNotFoundAction: Deny`), the controller's own Pods
+included. Protect this ConfigMap from the namespace owner.
+
+The bindings select the namespaces labelled
 `narsor.dev/policy: enforce`; the [vanilla site profile](../../deploy/site-profiles/vanilla/admin.yaml)
 makes `narsor-admin` set that label on each instance namespace it creates.
 Each policy acts only on requests from that namespace's
@@ -546,6 +553,15 @@ spec:
         variables.egressInit.all(c, has(c.command) &&
         c.command == ['/opt/narsor/bin/narsor-egress-filter', 'init'] && !has(c.args))
       message: "egress-init runs exactly /opt/narsor/bin/narsor-egress-filter init, without args"
+    # No other field may choose what egress-init runs: no volume mount can
+    # shadow the binary, no env can preload a library, and no sidecar hook
+    # or probe can start a shell.
+    - expression: >-
+        variables.egressInit.all(c, !has(c.volumeMounts) && !has(c.volumeDevices) &&
+        !has(c.env) && !has(c.envFrom) && !has(c.workingDir) && !has(c.restartPolicy) &&
+        !has(c.lifecycle) && !has(c.startupProbe) && !has(c.livenessProbe) &&
+        !has(c.readinessProbe))
+      message: "egress-init sets no volumeMounts, volumeDevices, env, envFrom, workingDir, restartPolicy, lifecycle or probes"
     - expression: >-
         request.operation != 'CREATE' || !variables.egressRequired ||
         !has(object.metadata.labels) ||

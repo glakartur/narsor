@@ -55,11 +55,12 @@ results:
     kind: Pod
     resources: [pod-seccomp-unconfined, egress-init-seccomp-unconfined, runner-app-armor-unconfined, app-armor-unconfined-annotation, egress-init-proc-mount-unmasked, pod-sysctls, egress-init-se-linux-spc-t, pod-se-linux-role]
     result: fail
-  # egress-init of the pinned image runs only its own command.
+  # egress-init of the pinned image runs only its own command, and no
+  # volume mount or sidecar hook chooses another.
   - policy: narsor-cluster-contract
     rule: task-pods-add-only-net-admin-in-egress-init
     kind: Pod
-    resources: [egress-init-of-another-command, egress-init-with-args]
+    resources: [egress-init-of-another-command, egress-init-with-args, egress-init-mounts-a-volume, egress-init-with-a-post-start-hook]
     result: fail
   # NET_ADMIN in the runner, and egress-init of an image other than the
   # pinned one.

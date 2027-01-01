@@ -329,7 +329,9 @@ spec:
     # image of the release, may add one (NET_ADMIN, to set the task's egress
     # rules) and run as root; every other container runs as non-root. The
     # image has a shell, so egress-init runs only its own command, without
-    # args.
+    # args. No other field may choose what it runs: no volume mount can
+    # shadow the binary, no env can preload a library, and no sidecar hook
+    # or probe can start a shell. The controller sets none of these fields.
     - name: task-pods-add-only-net-admin-in-egress-init
       match:
         any:
@@ -356,7 +358,9 @@ spec:
           non-root; only the init container egress-init with the image
           initImage of the ConfigMap narsor-task-egress may add a capability
           (only NET_ADMIN) and run as root; egress-init runs exactly
-          /opt/narsor/bin/narsor-egress-filter init, without args
+          /opt/narsor/bin/narsor-egress-filter init, without args, and sets
+          no volumeMounts, volumeDevices, env, envFrom, workingDir,
+          restartPolicy, lifecycle or probes
         deny:
           conditions:
             any:
@@ -373,6 +377,9 @@ spec:
                 operator: AnyNotIn
                 value: ["{{ taskEgress.initImage || '' }}"]
               - key: "{{ (request.object.spec.initContainers || `[]`)[?name == 'egress-init'] | [?command != `[\"/opt/narsor/bin/narsor-egress-filter\", \"init\"]` || args != null] | length(@) }}"
+                operator: GreaterThan
+                value: 0
+              - key: "{{ (request.object.spec.initContainers || `[]`)[?name == 'egress-init'] | [?volumeMounts || volumeDevices || env || envFrom || workingDir || restartPolicy || lifecycle || startupProbe || livenessProbe || readinessProbe] | length(@) }}"
                 operator: GreaterThan
                 value: 0
               - key: "{{ request.object.spec.securityContext.runAsNonRoot || `false` }}"
