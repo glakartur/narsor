@@ -15,8 +15,9 @@ use narsor_protocol::identifier::TaskId;
 use serde::{Deserialize, Serialize};
 
 /// The UID of the `egress-filter` container. The nftables rules exempt it,
-/// so the task UID must differ from it.
-pub const EGRESS_FILTER_UID: u32 = 65532;
+/// so the task UID must differ from it (the Kubernetes backend
+/// configuration refuses it as the task UID).
+pub const EGRESS_FILTER_UID: u32 = narsor_shared::kubernetes_backend::EGRESS_FILTER_UID;
 /// The port on which the filter accepts the redirected TCP connections.
 pub const EGRESS_FILTER_TCP_PORT: u16 = 15001;
 /// The port on which the filter's resolver answers the redirected DNS queries.

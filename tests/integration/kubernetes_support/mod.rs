@@ -983,14 +983,17 @@ impl MockCluster {
 /// The files that `source`, a ConfigMap source of a projected volume, puts
 /// into the volume; `None` while the ConfigMap or one of its keys is missing.
 fn config_map_files(state: &ClusterState, source: &Value) -> Option<Vec<(String, Vec<u8>)>> {
-    let data = &state.config_maps.get(source["name"].as_str()?)?["binaryData"];
+    let config_map = state.config_maps.get(source["name"].as_str()?)?;
     let items = source["items"].as_array()?.iter();
     items
         .map(|item| {
-            let content = data[item["key"].as_str()?].as_str()?;
-            let bytes = base64::engine::general_purpose::STANDARD
-                .decode(content)
-                .ok()?;
+            let key = item["key"].as_str()?;
+            let bytes = match config_map["data"][key].as_str() {
+                Some(text) => text.as_bytes().to_vec(),
+                None => base64::engine::general_purpose::STANDARD
+                    .decode(config_map["binaryData"][key].as_str()?)
+                    .ok()?,
+            };
             Some((item["path"].as_str()?.to_string(), bytes))
         })
         .collect()

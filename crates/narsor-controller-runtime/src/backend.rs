@@ -190,6 +190,12 @@ pub struct WorkloadLaunch {
     pub control_plane_url: String,
     /// The incarnation's credential, mounted read-only outside storage.
     pub credential: RunnerCredential,
+    /// The credential of the workload's egress filter, which the control
+    /// plane issues with the runner's or reader's credential exactly when
+    /// the filter is on. A backend that filters task egress adds the filter
+    /// exactly when it is present, and gives it only to the filter, never to
+    /// the runner.
+    pub egress_reporter: Option<RunnerCredential>,
     /// What the components of the active catalogue version bring to this
     /// start. A backend that runs images gives it to the runner beside the
     /// spec; it never becomes part of the pinned environment. Empty for a

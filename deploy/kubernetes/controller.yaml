@@ -2,8 +2,9 @@
 #
 # Before applying:
 #   * set the image digests of the Narsor release below: the controller
-#     image and NARSOR_RUNTIME_BUNDLE (the runtime bundle of the task Pods).
-#     Set both again at every upgrade;
+#     image, NARSOR_RUNTIME_BUNDLE (the runtime bundle of the task Pods), and
+#     NARSOR_EGRESS_INIT_IMAGE and NARSOR_EGRESS_FILTER_IMAGE (the egress
+#     filter of the task Pods). Set them again at every upgrade;
 #   * set NARSOR_CONTROL_PLANE (and NARSOR_RUNNER_CONTROL_PLANE when task
 #     Pods reach the control plane under another URL). In a cluster with the
 #     narsor-instance chart the URL is the server's internal Service,
@@ -129,6 +130,13 @@ spec:
             # the runtime bundle every task Pod mounts.
             - name: NARSOR_RUNTIME_BUNDLE
               value: ghcr.io/OWNER/narsor-runtime@sha256:0000000000000000000000000000000000000000000000000000000000000000
+            # The "egress-init" and "egress-filter" images of the release's
+            # images.json (by digest): the egress filter of a task Pod.
+            # Without them a task Pod that needs the filter is not started.
+            - name: NARSOR_EGRESS_INIT_IMAGE
+              value: ghcr.io/OWNER/narsor-egress-init@sha256:0000000000000000000000000000000000000000000000000000000000000000
+            - name: NARSOR_EGRESS_FILTER_IMAGE
+              value: ghcr.io/OWNER/narsor-egress-filter@sha256:0000000000000000000000000000000000000000000000000000000000000000
             - name: NARSOR_ENROLLMENT_CODE
               valueFrom:
                 secretKeyRef:

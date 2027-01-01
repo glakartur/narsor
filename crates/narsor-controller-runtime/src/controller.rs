@@ -1381,6 +1381,9 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
             lease_epoch: context.epoch,
             launch_spec,
             control_plane_url: self.config.runner_control_plane_url.clone(),
+            egress_reporter: issued
+                .egress
+                .map(|grant| RunnerCredential::new(grant.reporter_credential)),
             credential: RunnerCredential::new(issued.credential),
             start,
         };
@@ -1771,6 +1774,9 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
             lease_epoch: context.epoch,
             launch_spec,
             control_plane_url: self.config.runner_control_plane_url.clone(),
+            egress_reporter: issued
+                .egress
+                .map(|grant| RunnerCredential::new(grant.reporter_credential)),
             credential: RunnerCredential::new(issued.credential),
             start: LaunchStart::default(),
         };
@@ -2473,9 +2479,9 @@ mod tests {
         WakeSignal, WorkerInstance, WorkerLaunch, WorkerPhase,
     };
     use narsor_protocol::controller::{
-        AutomationWorkerComponent, AutomationWorkerReport, ComponentStartManifest, ImageCapability,
-        InstanceId, KeptImages, PublishedTaskImage, ReportResponse, RunnerProgress, RuntimeKey,
-        TaskImageReference, WantedAutomationWorker,
+        AutomationWorkerComponent, AutomationWorkerReport, ComponentStartManifest,
+        EgressReporterGrant, ImageCapability, InstanceId, KeptImages, PublishedTaskImage,
+        ReportResponse, RunnerProgress, RuntimeKey, TaskImageReference, WantedAutomationWorker,
     };
     use std::collections::{BTreeSet, VecDeque};
     use std::sync::{Arc, Mutex};
@@ -2577,6 +2583,8 @@ mod tests {
         kept_task_egress: Vec<(String, String)>,
         /// Writes of the allowlist that fail before one works.
         failing_task_egress_writes: u32,
+        /// The filter credential of each workload and reader launch.
+        launched_reporters: Vec<Option<String>>,
     }
 
     impl StubBackend {
@@ -2613,6 +2621,7 @@ mod tests {
                     reader_stop_error: None,
                     kept_task_egress: Vec::new(),
                     failing_task_egress_writes: 0,
+                    launched_reporters: Vec::new(),
                 })),
                 specs: LaunchSpecs::default(),
             }
@@ -2772,6 +2781,12 @@ mod tests {
             self.state().work = Some(created.clone());
             self.state().launched_start = Some(launch.start.clone());
             self.state().launched_spec = Some(launch.launch_spec.clone());
+            self.state().launched_reporters.push(
+                launch
+                    .egress_reporter
+                    .as_ref()
+                    .map(|reporter| reporter.expose().to_string()),
+            );
             Ok(Provisioned {
                 workload: created,
                 created_workload: true,
@@ -2824,6 +2839,12 @@ mod tests {
             let started = workload(launch.generation, WorkloadPhase::Running);
             state.reader = Some(started.clone());
             state.launched_spec = Some(launch.launch_spec.clone());
+            state.launched_reporters.push(
+                launch
+                    .egress_reporter
+                    .as_ref()
+                    .map(|reporter| reporter.expose().to_string()),
+            );
             Ok(ReaderStart {
                 workload: started,
                 created: true,
@@ -2877,6 +2898,9 @@ mod tests {
         epoch: Arc<Mutex<u64>>,
         /// Whether the control plane refuses a reader credential.
         refuse_reader: Arc<Mutex<bool>>,
+        /// The filter credential it issues with each runner and reader
+        /// credential; `None` while the filter is off.
+        egress_reporter: Arc<Mutex<Option<String>>>,
         /// What launch-spec fetches answer before they serve `spec`.
         fetch_failures: Arc<Mutex<VecDeque<ClientError>>>,
         /// The launch spec the control plane serves.
@@ -3110,7 +3134,7 @@ mod tests {
             request: &RunnerCredentialRequest,
         ) -> Result<RunnerCredentialResponse, ClientError> {
             self.say("issue_runner_credential");
-            Ok(credential(task_id, request))
+            Ok(self.credential(task_id, request))
         }
         async fn issue_reader_credential(
             &self,
@@ -3124,7 +3148,7 @@ mod tests {
                     message: "nobody is reading it".into(),
                 });
             }
-            Ok(credential(task_id, request))
+            Ok(self.credential(task_id, request))
         }
         async fn fetch_launch_spec(
             &self,
@@ -3185,14 +3209,23 @@ mod tests {
         }
     }
 
-    fn credential(task_id: &str, request: &RunnerCredentialRequest) -> RunnerCredentialResponse {
-        RunnerCredentialResponse {
-            task_id: TaskId::parse(task_id).unwrap(),
-            generation: request.generation,
-            incarnation: request.incarnation.clone(),
-            credential: "nsr.test".into(),
-            expires_at: Utc::now() + chrono::Duration::minutes(5),
-            egress: None,
+    impl StubLink {
+        fn credential(
+            &self,
+            task_id: &str,
+            request: &RunnerCredentialRequest,
+        ) -> RunnerCredentialResponse {
+            let egress = self.egress_reporter.lock().unwrap().clone();
+            RunnerCredentialResponse {
+                task_id: TaskId::parse(task_id).unwrap(),
+                generation: request.generation,
+                incarnation: request.incarnation.clone(),
+                credential: "nsr.test".into(),
+                expires_at: Utc::now() + chrono::Duration::minutes(5),
+                egress: egress.map(|reporter_credential| EgressReporterGrant {
+                    reporter_credential,
+                }),
+            }
         }
     }
 
@@ -3282,6 +3315,7 @@ mod tests {
                 reads: Arc::default(),
                 epoch: Arc::new(Mutex::new(1)),
                 refuse_reader: Arc::new(Mutex::new(false)),
+                egress_reporter: Arc::default(),
                 fetch_failures: Arc::default(),
                 spec: Arc::new(Mutex::new(serde_json::to_value(launch_spec()).unwrap())),
                 long_polls_wait: Arc::default(),
@@ -3811,6 +3845,41 @@ mod tests {
             "at 0 s and about 5 s and 10 s"
         );
         assert!(!running.reported("WorkloadLost"), "a reader is no workload");
+    }
+
+    /// The server decides per Pod whether it gets the egress filter: the
+    /// filter credential it issues with a runner or reader credential
+    /// reaches the backend with that launch, and no credential means no
+    /// filter.
+    #[tokio::test]
+    async fn a_launch_carries_the_filter_credential_exactly_when_the_server_issues_one() {
+        for issued in [None, Some("nsf.task-1.secret".to_string())] {
+            let mut work = Rig::new(desired(RunnerState::Queued, DesiredAction::Start, false));
+            *work.link.egress_reporter.lock().unwrap() = issued.clone();
+            work.controller.step().await;
+            work.link.set(desired(
+                RunnerState::Provisioning,
+                DesiredAction::Provision,
+                false,
+            ));
+            work.controller.step().await;
+
+            let mut read = Rig::new(desired(
+                RunnerState::Stopped,
+                DesiredAction::KeepPaused,
+                true,
+            ));
+            *read.link.egress_reporter.lock().unwrap() = issued.clone();
+            read.controller.step().await;
+
+            for (what, rig) in [("workload", &work), ("reader", &read)] {
+                assert_eq!(
+                    rig.backend.state().launched_reporters,
+                    [issued.clone()],
+                    "{what}"
+                );
+            }
+        }
     }
 
     #[tokio::test]

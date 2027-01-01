@@ -3,6 +3,7 @@
 //! the manifest stops runners from receiving `runner.agent_args` without any
 //! error.
 
+use narsor_controller::kubernetes::manifest::{EGRESS_FILTER_IMAGE_ENV, EGRESS_INIT_IMAGE_ENV};
 use narsor_controller_runtime::environment::RUNTIME_BUNDLE_ENV;
 use narsor_engine::config::AGENT_ARGS_ENV;
 
@@ -490,6 +491,8 @@ fn chart_values(version: &str) -> serde_json::Value {
             "server": release_image("server", version),
             "controller": release_image("controller", version),
             "runtime": release_image("runtime", version),
+            "egressInit": release_image("egress-init", version),
+            "egressFilter": release_image("egress-filter", version),
         },
         "oidc": {"issuer": "https://issuer.example", "audience": "narsor"},
         "server": {"trustedProxies": ["10.0.0.0/8"]},
@@ -542,10 +545,11 @@ fn the_chart_renders_the_owner_rule_only_with_a_value_and_never_with_an_owner_su
 }
 
 /// The controller Deployment, which every upgrade renders again, carries
-/// the runtime bundle of the release. The chart holds no catalogue, also
-/// with the values of a release that seeded one.
+/// the runtime bundle and the egress filter images of the release. The
+/// chart holds no catalogue, also with the values of a release that seeded
+/// one.
 #[test]
-fn the_chart_takes_the_runtime_bundle_of_the_release_and_holds_no_catalogue() {
+fn the_chart_takes_the_task_pod_images_of_the_release_and_holds_no_catalogue() {
     let Some(first) = helm_template(&chart_values("1.4.0")) else {
         eprintln!("skipping: `helm` is not on PATH");
         return;
@@ -578,14 +582,17 @@ fn the_chart_takes_the_runtime_bundle_of_the_release_and_holds_no_catalogue() {
             "{version}: {rendered}"
         );
         assert_prepares_observer_secrets(object("Deployment", "narsor-server"));
-        assert_eq!(
-            controller_env(
-                object("Deployment", "narsor-controller"),
-                RUNTIME_BUNDLE_ENV
-            ),
-            Some(release_image("runtime", version)),
-            "{version}"
-        );
+        for (env, image) in [
+            (RUNTIME_BUNDLE_ENV, "runtime"),
+            (EGRESS_INIT_IMAGE_ENV, "egress-init"),
+            (EGRESS_FILTER_IMAGE_ENV, "egress-filter"),
+        ] {
+            assert_eq!(
+                controller_env(object("Deployment", "narsor-controller"), env),
+                Some(release_image(image, version)),
+                "{version}: {env}"
+            );
+        }
     }
 }
 
@@ -650,10 +657,10 @@ fn the_ingress_of_the_gateway_lets_the_largest_approval_through() {
     assert!(template.contains(&limit), "no {limit}");
 }
 
-/// The plain controller manifest names the release's runtime bundle by
-/// digest, as the chart does.
+/// The plain controller manifest names the release's runtime bundle and
+/// egress filter images by digest, as the chart does.
 #[test]
-fn the_plain_controller_manifest_names_the_runtime_bundle_by_digest() {
+fn the_plain_controller_manifest_names_the_task_pod_images_by_digest() {
     let path =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("deploy/kubernetes/controller.yaml");
     let documents = yaml_documents(&path);
@@ -661,8 +668,14 @@ fn the_plain_controller_manifest_names_the_runtime_bundle_by_digest() {
         .iter()
         .find(|object| object["kind"] == "Deployment")
         .expect("the controller Deployment");
-    let bundle = controller_env(deployment, RUNTIME_BUNDLE_ENV).expect("the runtime bundle");
-    assert!(bundle.contains("narsor-runtime@sha256:"), "{bundle}");
+    for (env, image) in [
+        (RUNTIME_BUNDLE_ENV, "narsor-runtime@sha256:"),
+        (EGRESS_INIT_IMAGE_ENV, "narsor-egress-init@sha256:"),
+        (EGRESS_FILTER_IMAGE_ENV, "narsor-egress-filter@sha256:"),
+    ] {
+        let value = controller_env(deployment, env).unwrap_or_else(|| panic!("no {env}"));
+        assert!(value.contains(image), "{env}: {value}");
+    }
 }
 
 /// The value of the variable `name` of the first container of
@@ -750,10 +763,11 @@ fn seeded_backend_yaml(extra: serde_json::Value) -> Option<Result<String, String
     }))
 }
 
-/// The worker and reader resources reach the seeded `backend.yaml` only
-/// when set, and `backend.defaultResources` takes either shape.
+/// The worker, reader and egress filter resources reach the seeded
+/// `backend.yaml` only when set, and `backend.defaultResources` takes
+/// either shape.
 #[test]
-fn the_chart_seeds_worker_and_reader_resources_only_when_set() {
+fn the_chart_seeds_worker_reader_and_egress_filter_resources_only_when_set() {
     use narsor_shared::kubernetes_backend::{config_problems, KubernetesBackendConfig};
 
     let Some(unset) = seeded_backend_yaml(serde_json::json!({})) else {
@@ -763,6 +777,7 @@ fn the_chart_seeds_worker_and_reader_resources_only_when_set() {
     let unset = unset.expect("the chart renders");
     assert!(!unset.contains("automation_worker_resources"), "{unset}");
     assert!(!unset.contains("reader_resources"), "{unset}");
+    assert!(!unset.contains("egress_filter_resources"), "{unset}");
 
     let set = seeded_backend_yaml(serde_json::json!({
         "automationWorkerResources": {
@@ -770,6 +785,10 @@ fn the_chart_seeds_worker_and_reader_resources_only_when_set() {
             "requests": {"cpuMillicores": 50, "memoryMib": 64},
         },
         "readerResources": {"cpuMillicores": 100, "memoryMib": 128},
+        "egressFilterResources": {
+            "limits": {"cpuMillicores": 300, "memoryMib": 192},
+            "requests": {"cpuMillicores": 80, "memoryMib": 96},
+        },
         "defaultResources": {
             "limits": {"cpuMillicores": 1000, "memoryMib": 2048},
             "requests": {"cpuMillicores": 250, "memoryMib": 1024},
@@ -796,6 +815,10 @@ fn the_chart_seeds_worker_and_reader_resources_only_when_set() {
         pair(((50, 64), (250, 256)))
     );
     assert_eq!(config.reader_resources(), pair(((100, 128), (100, 128))));
+    assert_eq!(
+        config.egress_filter_resources(),
+        pair(((80, 96), (300, 192)))
+    );
     assert_eq!(
         config.task_requests(config.max_task_resources()),
         pair(((250, 1024), (1000, 2048))).requests

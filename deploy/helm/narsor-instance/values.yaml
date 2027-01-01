@@ -13,6 +13,12 @@ images:
   # The runtime bundle of the task Pods; the controller Deployment gets it
   # as NARSOR_RUNTIME_BUNDLE, so an upgrade changes it.
   runtime: ""
+  # The egress filter of the task Pods (the egress-init init container and
+  # the egress-filter sidecar); the controller Deployment gets them as
+  # NARSOR_EGRESS_INIT_IMAGE and NARSOR_EGRESS_FILTER_IMAGE. While the
+  # filter is on, the controller starts no task Pod without both.
+  egressInit: ""
+  egressFilter: ""
 
 # Required: the OIDC issuer the server trusts and the audience of its tokens.
 oidc:
@@ -87,6 +93,10 @@ backend:
   # 512Mi (requests equal limits), and the seeded backend.yaml has no key.
   automationWorkerResources: {}
   readerResources: {}
+  # The resources of each egress filter container of a task Pod, in either
+  # shape. Unset: requests 50m and 64Mi, limits 200m and 128Mi, and the
+  # seeded backend.yaml has no key.
+  egressFilterResources: {}
   storageMib: 10240
   startTimeoutSecs: 900
   # Optional name of the read-only Claude profile Secret.

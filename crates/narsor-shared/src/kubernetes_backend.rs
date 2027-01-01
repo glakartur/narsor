@@ -85,12 +85,28 @@ pub struct KubernetesBackendConfig {
     /// equal to limits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reader_resources: Option<ResourceSettings>,
+    /// Resources of each of the two egress filter containers of a task Pod
+    /// (`egress-init` and the `egress-filter` sidecar); not set: requests
+    /// 50m CPU and 64Mi, limits 200m and 128Mi. The sidecar adds them to the
+    /// Pod's demand; `egress-init` ends before the other containers start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub egress_filter_resources: Option<ResourceSettings>,
     /// The log level of every automation worker, a `tracing` filter such as
     /// `info` or `narsor=debug`. The controller gives it to each worker Pod
     /// as `RUST_LOG`; not set: the worker logs at `info`. A change takes
     /// effect when the controller restarts, which replaces the worker Pods.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub automation_worker_log: Option<String>,
+    /// The `egress-init` image of the task Pods, by digest. Not a key of
+    /// `backend.yaml`: the controller sets it from `NARSOR_EGRESS_INIT_IMAGE`
+    /// (which Helm renders from `images.egressInit` at every upgrade).
+    #[serde(skip)]
+    pub egress_init_image: Option<String>,
+    /// The `egress-filter` image of the task Pods, by digest. Not a key of
+    /// `backend.yaml`: the controller sets it from
+    /// `NARSOR_EGRESS_FILTER_IMAGE` (Helm: `images.egressFilter`).
+    #[serde(skip)]
+    pub egress_filter_image: Option<String>,
 }
 
 /// CPU and memory of a task Pod.
@@ -211,6 +227,23 @@ pub struct ResourcePair {
     pub limits: TaskResourceSettings,
 }
 
+/// The UID of the `egress-filter` container of a task Pod. The nftables
+/// rules of `egress-init` exempt it, so the task must never run as it.
+pub const EGRESS_FILTER_UID: u32 = 65532;
+
+/// The size of each egress filter container when `egress_filter_resources`
+/// is not set.
+const EGRESS_FILTER_DEFAULT: ResourceSettings = ResourceSettings {
+    limits: TaskResourceSettings {
+        cpu_millicores: 200,
+        memory_mib: 128,
+    },
+    requests: Some(TaskResourceSettings {
+        cpu_millicores: 50,
+        memory_mib: 64,
+    }),
+};
+
 /// The reader Pod's size when `reader_resources` is not set.
 const READER_DEFAULT: TaskResourceSettings = TaskResourceSettings {
     cpu_millicores: 250,
@@ -263,7 +296,10 @@ impl KubernetesBackendConfig {
             max_task_resources: None,
             automation_worker_resources: None,
             reader_resources: None,
+            egress_filter_resources: None,
             automation_worker_log: None,
+            egress_init_image: None,
+            egress_filter_image: None,
         }
     }
 
@@ -287,6 +323,15 @@ impl KubernetesBackendConfig {
     pub fn reader_resources(&self) -> ResourcePair {
         self.reader_resources
             .unwrap_or(ResourceSettings::flat(READER_DEFAULT))
+            .pair()
+    }
+
+    /// Requests and limits of each egress filter container:
+    /// `egress_filter_resources`, else requests 50m and 64Mi, limits 200m and
+    /// 128Mi.
+    pub fn egress_filter_resources(&self) -> ResourcePair {
+        self.egress_filter_resources
+            .unwrap_or(EGRESS_FILTER_DEFAULT)
             .pair()
     }
 
@@ -329,6 +374,12 @@ impl KubernetesBackendConfig {
         if self.run_as_user == 0 || self.run_as_group == 0 || self.fs_group == 0 {
             problems.push("run_as_user, run_as_group and fs_group must not be 0 (root)".into());
         }
+        if self.run_as_user == EGRESS_FILTER_UID {
+            problems.push(format!(
+                "run_as_user {EGRESS_FILTER_UID} is the egress filter's UID, which the egress \
+                 rules exempt: choose another UID for the task"
+            ));
+        }
         if let Some(secret) = &self.claude_profile_secret {
             if !is_dns_subdomain(secret) {
                 problems.push(format!(
@@ -362,6 +413,7 @@ impl KubernetesBackendConfig {
                 &self.automation_worker_resources,
             ),
             ("reader_resources", &self.reader_resources),
+            ("egress_filter_resources", &self.egress_filter_resources),
         ] {
             if let Some(settings) = settings {
                 resource_problems(key, settings, &mut problems);
@@ -452,6 +504,12 @@ mod tests {
             ("namespace: Narsor\n", "namespace 'Narsor'"),
             ("storage_mib: 0\n", "storage_mib"),
             ("claude_profile_secret: Profile\n", "claude_profile_secret"),
+            // The nftables rules exempt the filter's UID: a task with it
+            // would bypass the egress filter.
+            (
+                "run_as_user: 65532\n",
+                "run_as_user 65532 is the egress filter's UID",
+            ),
         ];
         for (extra, named) in cases {
             let problems = problems_of(extra);
@@ -499,11 +557,19 @@ mod tests {
                 format!("automation_worker_resources:\n{NESTED}"),
                 pair(amount(250, 256), amount(250, 256)),
             ),
+            (
+                "egress_filter_resources",
+                format!(
+                    "egress_filter_resources:\n{NESTED}  requests: {{ cpu_millicores: 20, memory_mib: 32 }}\n"
+                ),
+                pair(amount(20, 32), amount(250, 256)),
+            ),
         ];
         for (key, text, expected) in cases {
             let config = parse(&text);
             let resolved = match key {
                 "reader_resources" => config.reader_resources(),
+                "egress_filter_resources" => config.egress_filter_resources(),
                 _ => config.automation_worker_resources(),
             };
             assert_eq!(resolved, expected, "{text}");
@@ -549,8 +615,13 @@ mod tests {
     }
 
     #[test]
-    fn without_their_keys_the_worker_takes_the_task_default_and_the_reader_its_fixed_size() {
+    fn without_their_keys_the_worker_takes_the_task_default_and_the_reader_and_the_filter_their_fixed_size(
+    ) {
         let flat = parse("");
+        assert_eq!(
+            flat.egress_filter_resources(),
+            pair(amount(50, 64), amount(200, 128))
+        );
         assert_eq!(
             flat.automation_worker_resources(),
             pair(amount(1000, 2048), amount(1000, 2048))
