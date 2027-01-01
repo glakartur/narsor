@@ -56,6 +56,13 @@ CIDR.
 | Wildcard host | `*.registry.example.org` | exactly one label level: `npm.registry.example.org`, not `registry.example.org` and not `a.b.registry.example.org` |
 | CIDR with ports | `10.0.0.0/8:5432` | IPv4 addresses of the network on the listed ports. A CIDR needs ports. |
 
+The server refuses two entries that open too much:
+
+| Refused entry | Example | Message |
+| --- | --- | --- |
+| A CIDR wider than `/8` | `10.0.0.0/7`, `0.0.0.0/0` | `cidr '<cidr>' is wider than /8: list narrower networks` |
+| A wildcard over a top-level domain | `*.com` | `host '<host>' puts the wildcard over a top-level domain: name at least two labels after '*.'` |
+
 An entry lists at most 16 ports. A host is written in lower case; an IDN
 is stored as punycode.
 
