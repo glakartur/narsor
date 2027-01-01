@@ -21,8 +21,8 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use narsor_protocol::chat::{
-    ChatCategory, ChatElement, PromptAuthor, SubagentRef, TechnicalCategory, ToolResultStatus,
-    UnclassifiedReason,
+    prompt_header_label, ChatCategory, ChatElement, PromptSpeaker, SubagentRef, TechnicalCategory,
+    ToolResultStatus, UnclassifiedReason,
 };
 use serde_json::Value;
 
@@ -30,7 +30,7 @@ use crate::api::{ConversationEntryDto, ConversationEntrySource};
 
 use super::scroll::{one_line, sanitize};
 use super::transcript::{
-    utterance_header, TranscriptDetailLine, TranscriptEntry, TranscriptEntryId,
+    named_header, utterance_header, TranscriptDetailLine, TranscriptEntry, TranscriptEntryId,
     TranscriptPresentation,
 };
 
@@ -176,10 +176,69 @@ pub fn classify(entry: &ConversationEntryDto) -> Vec<TranscriptEvent> {
         .collect()
 }
 
-/// The transcript cards of one entry, one per element.
+/// The transcript cards of one entry, one per element. Every card carries
+/// the entry's record for the raw views.
 pub fn transcript_entries(entry: &ConversationEntryDto) -> Vec<TranscriptEntry> {
-    classify(entry).iter().map(agent_transcript_entry).collect()
+    let record: Arc<[String]> = record_lines(entry).into();
+    classify(entry)
+        .iter()
+        .map(|event| agent_transcript_entry(event).with_record(Arc::clone(&record)))
+        .collect()
 }
+
+/// Every datum of `entry`, one field per line: its number, time, source,
+/// subagent and each element with all its fields, then `raw:`. A present
+/// value is its JSON form, so an empty string differs from an absent field,
+/// which shows as `(none)`.
+fn record_lines(entry: &ConversationEntryDto) -> Vec<String> {
+    let value = |value: Option<Value>| {
+        value.map_or_else(|| NONE.to_owned(), |value| one_line(&value.to_string()))
+    };
+    let source = serde_json::to_value(entry.source).ok();
+    let mut lines = vec![
+        format!("entry: {}", entry.entry_number),
+        format!("timestamp: {}", entry.timestamp.to_rfc3339()),
+        format!(
+            "source: {}",
+            source
+                .as_ref()
+                .and_then(Value::as_str)
+                .map_or_else(|| NONE.to_owned(), one_line)
+        ),
+        format!(
+            "subagent.id: {}",
+            value(entry.subagent.as_ref().map(|s| Value::from(s.id.as_str())))
+        ),
+        format!(
+            "subagent.name: {}",
+            value(
+                entry
+                    .subagent
+                    .as_ref()
+                    .map(|s| Value::from(s.name.as_str()))
+            )
+        ),
+    ];
+    if entry.elements.is_empty() {
+        lines.push(format!("elements: {NONE}"));
+    }
+    for (index, element) in entry.elements.iter().enumerate() {
+        let record = element.record();
+        lines.push(format!("element {}:", index + 1));
+        lines.push(format!("  kind: {}", record.kind));
+        lines.extend(
+            record
+                .fields
+                .into_iter()
+                .map(|(name, field)| format!("  {name}: {}", value(field))),
+        );
+    }
+    lines.push("raw:".to_owned());
+    lines
+}
+
+/// How the raw view shows an absent field.
+const NONE: &str = "(none)";
 
 /// Projects one event into the presentation model shared with the
 /// conductor's chat.
@@ -208,11 +267,20 @@ pub(crate) fn agent_transcript_entry(event: &TranscriptEvent) -> TranscriptEntry
     } else {
         format!("{}.{}", event.entry_number, event.element_index + 1)
     };
-    let header = utterance_header(
-        presentation,
-        &format!("{speaker} · {}", event.kind.label()),
-        event.timestamp,
-    );
+    // A prompt names its author alone; every other element names its role
+    // and its speaker.
+    let header = match &event.element {
+        ChatElement::Prompt { author, .. } => named_header(
+            &prompt_header_label(*author),
+            event.kind.label(),
+            event.timestamp,
+        ),
+        _ => utterance_header(
+            presentation,
+            &format!("{speaker} · {}", event.kind.label()),
+            event.timestamp,
+        ),
+    };
     let mut transcript =
         TranscriptEntry::new(TranscriptEntryId::from(id), body, Arc::clone(&event.raw))
             .with_header(header)
@@ -230,9 +298,11 @@ pub(crate) fn agent_transcript_entry(event: &TranscriptEvent) -> TranscriptEntry
 fn voice(element: &ChatElement) -> (TranscriptPresentation, &'static str) {
     use TranscriptPresentation as P;
     match element {
-        ChatElement::Prompt { author, .. } => {
-            (P::Operator, author.map_or("Narsor", PromptAuthor::label))
-        }
+        ChatElement::Prompt { author, .. } => match PromptSpeaker::of(*author) {
+            PromptSpeaker::User => (P::Operator, "User"),
+            PromptSpeaker::Narsor => (P::Narsor, "Narsor"),
+            PromptSpeaker::Conductor => (P::Conductor, "Conductor"),
+        },
         ChatElement::UserMessage { .. } => (P::Operator, "Operator"),
         ChatElement::AgentText { .. } | ChatElement::AgentQuestion { .. } => (P::Agent, "Agent"),
         ChatElement::RunResult { is_error, .. } => {
@@ -658,10 +728,132 @@ mod tests {
                 "{expanded:?}"
             );
         }
-        assert!(
-            expanded[0].contains("USER · Narsor · sent · "),
-            "{expanded:?}"
+        assert!(expanded[0].contains("NARSOR · sent · "), "{expanded:?}");
+    }
+
+    #[test]
+    fn the_raw_view_of_an_old_prompt_shows_every_field_and_none_for_the_author() {
+        let raw = r#"{"event":"prompt","prompt":"Fix it."}"#;
+        let mut old = entry(
+            7,
+            raw,
+            vec![ChatElement::Prompt {
+                text: "Fix it.".into(),
+                resumed_session: Some("s-1".into()),
+                purpose: PromptPurpose::Step,
+                author: None,
+            }],
         );
+        old.source = ConversationEntrySource::Narsor;
+        let at = old.timestamp.to_rfc3339();
+
+        let shown = lines(transcript_entries(&old), DisplayMode::Raw, false);
+
+        let expected = [
+            "entry: 7".to_owned(),
+            format!("timestamp: {at}"),
+            "source: narsor".to_owned(),
+            "subagent.id: (none)".to_owned(),
+            "subagent.name: (none)".to_owned(),
+            "element 1:".to_owned(),
+            "  kind: prompt".to_owned(),
+            "  text: \"Fix it.\"".to_owned(),
+            "  resumed_session: \"s-1\"".to_owned(),
+            "  purpose: \"step\"".to_owned(),
+            "  author: (none)".to_owned(),
+            "raw:".to_owned(),
+            raw.to_owned(),
+        ];
+        assert_eq!(shown, expected);
+    }
+
+    #[test]
+    fn the_raw_view_of_a_subagent_entry_with_two_elements_lists_both_once() {
+        let mut two = entry(
+            4,
+            "the line",
+            vec![
+                ChatElement::ToolCall {
+                    call_id: Some("toolu_1".into()),
+                    tool: "Read".into(),
+                    summary: "a.rs".into(),
+                    input: json!({"file_path": "a.rs"}),
+                },
+                ChatElement::AgentText {
+                    text: "Reading.".into(),
+                },
+            ],
+        );
+        two.subagent = Some(SubagentRef {
+            id: "call-1".into(),
+            name: "explore".into(),
+        });
+
+        let shown = lines(transcript_entries(&two), DisplayMode::Raw, false);
+
+        for once in [
+            "subagent.id: \"call-1\"",
+            "subagent.name: \"explore\"",
+            "element 1:",
+            "element 2:",
+            "  kind: tool_call",
+            "  kind: agent_text",
+            "  call_id: \"toolu_1\"",
+            "  input: {\"file_path\":\"a.rs\"}",
+            "source: stdout",
+            "the line",
+        ] {
+            assert_eq!(
+                shown.iter().filter(|line| *line == once).count(),
+                1,
+                "{once}: {shown:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_prompt_header_names_its_author_only() {
+        use narsor_protocol::chat::PromptAuthor as A;
+        let cases = [
+            (
+                Some(A::Engine),
+                "NARSOR · sent · ",
+                TranscriptPresentation::Narsor,
+            ),
+            (
+                Some(A::EngineUser),
+                "NARSOR (user content) · sent · ",
+                TranscriptPresentation::Narsor,
+            ),
+            (
+                Some(A::Conductor),
+                "CONDUCTOR · sent · ",
+                TranscriptPresentation::Conductor,
+            ),
+            (
+                Some(A::User),
+                "USER · sent · ",
+                TranscriptPresentation::Operator,
+            ),
+            (None, "NARSOR · sent · ", TranscriptPresentation::Narsor),
+        ];
+        for (author, expected, presentation) in cases {
+            let element = ChatElement::Prompt {
+                text: "Go.".into(),
+                resumed_session: None,
+                purpose: PromptPurpose::Step,
+                author,
+            };
+            let card = &transcript_entries(&entry(1, "{}", vec![element]))[0];
+            assert!(
+                card.header.starts_with(expected),
+                "{author:?}: {}",
+                card.header
+            );
+            assert!(!card.header.contains("USER · Narsor"), "{}", card.header);
+            assert!(!card.header.contains("USER · Conductor"), "{}", card.header);
+            assert_eq!(card.presentation, presentation, "{author:?}");
+        }
     }
 
     #[test]

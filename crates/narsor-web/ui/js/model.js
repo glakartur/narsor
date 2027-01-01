@@ -454,3 +454,90 @@ export function queueEntryMark(task) {
   if (!entry?.queue) return null;
   return { glyph: QUEUE_ENTRY_GLYPH, queue: entry.queue, text: `queue ${entry.queue} · ${entry.step}` };
 }
+
+// Prompt authors and the raw record. The words mirror the one table in
+// `crates/narsor-protocol/src/chat.rs` (`PromptSpeaker`, `USER_CONTENT_MARK`,
+// `ELEMENT_FIELDS`); a test in `src/lib.rs` fails when they drift.
+
+/** The name a prompt header shows, by speaker. */
+export const PROMPT_LABELS = Object.freeze({ user: 'USER', narsor: 'NARSOR', conductor: 'CONDUCTOR' });
+
+/** Appended to the Narsor label when the prompt embeds content the user supplied. */
+export const USER_CONTENT_MARK = ' (user content)';
+
+/** The speaker of a prompt by its `author` wire value; absent or unknown is Narsor. */
+export function promptSpeaker(author) {
+  if (author === 'user') return 'user';
+  if (author === 'conductor') return 'conductor';
+  return 'narsor';
+}
+
+/** The name a prompt header shows for `author`, with the mark for user content. */
+export function promptHeaderLabel(author) {
+  const label = PROMPT_LABELS[promptSpeaker(author)];
+  return author === 'engine_user' ? `${label}${USER_CONTENT_MARK}` : label;
+}
+
+/** The field names of every element kind, in the order the raw record lists them. */
+export const ELEMENT_FIELDS = Object.freeze({
+  prompt: ['text', 'resumed_session', 'purpose', 'author'],
+  user_message: ['text'],
+  thinking: ['text', 'redacted'],
+  agent_text: ['text'],
+  agent_question: ['question', 'options', 'source', 'call_id'],
+  tool_call: ['call_id', 'tool', 'summary', 'input'],
+  tool_result: ['call_id', 'tool', 'call_summary', 'status', 'content', 'truncated'],
+  session_started: ['session_id', 'model', 'cli_version', 'cwd', 'permission_mode'],
+  run_result: ['text', 'structured_output', 'stop_reason', 'is_error', 'cost_usd', 'usage', 'subagent_stats', 'turns', 'duration_ms'],
+  technical: ['category', 'summary', 'data'],
+  unclassified: ['reason'],
+  unrecognized: [],
+});
+
+/**
+ * The value of a field the server omits when it has its default. Such a
+ * field is never absent, so the raw record shows the default, as the TUI does.
+ */
+const FIELD_DEFAULTS = Object.freeze({
+  thinking: { redacted: false },
+  agent_question: { options: [] },
+  tool_call: { summary: '', input: null },
+  tool_result: { content: '', truncated: false },
+  run_result: { is_error: false },
+  technical: { summary: '' },
+});
+
+const NONE = '(none)';
+
+/** A value of the raw record: its JSON form on one line, `(none)` when absent. */
+function recordValue(value) {
+  return value === undefined ? NONE : JSON.stringify(value);
+}
+
+/**
+ * Every datum of a conversation entry, one field per line, as the TUI's raw
+ * view shows it: number, time, source, subagent, each element with all its
+ * fields, then `raw:`.
+ */
+export function rawRecordLines(entry) {
+  const lines = [
+    `entry: ${entry.entry_number}`,
+    `timestamp: ${entry.timestamp}`,
+    `source: ${entry.source ?? NONE}`,
+    `subagent.id: ${recordValue(entry.subagent?.id)}`,
+    `subagent.name: ${recordValue(entry.subagent?.name)}`,
+  ];
+  const elements = entry.elements ?? [];
+  if (elements.length === 0) lines.push(`elements: ${NONE}`);
+  elements.forEach((element, index) => {
+    const kind = Object.hasOwn(ELEMENT_FIELDS, element.kind) ? element.kind : 'unrecognized';
+    const defaults = FIELD_DEFAULTS[kind] ?? {};
+    lines.push(`element ${index + 1}:`, `  kind: ${kind}`);
+    for (const field of ELEMENT_FIELDS[kind]) {
+      const value = Object.hasOwn(element, field) ? element[field] : defaults[field];
+      lines.push(`  ${field}: ${recordValue(value)}`);
+    }
+  });
+  lines.push('raw:');
+  return lines;
+}

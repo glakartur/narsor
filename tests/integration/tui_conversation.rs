@@ -283,7 +283,8 @@ fn an_unclassified_line_names_the_reason() {
     );
 }
 
-/// Raw mode shows the source line of an entry with three elements once.
+/// Raw mode shows the source line of an entry with three elements, and its
+/// record, once.
 #[test]
 fn raw_mode_shows_one_line_for_an_entry_with_three_elements() {
     let raw = r#"{"type":"assistant","three":"blocks"}"#;
@@ -308,8 +309,14 @@ fn raw_mode_shows_one_line_for_an_entry_with_three_elements() {
     assert_eq!(cards.len(), 4);
 
     let shown = lines(cards.clone(), DisplayMode::Raw, false);
-    let raw_lines: Vec<_> = shown.iter().filter(|line| !line.is_empty()).collect();
-    assert_eq!(raw_lines, [raw, "second line"], "{shown:?}");
+    // Each source line, and the record above it, shows once.
+    for once in [raw, "second line", "entry: 1", "entry: 2", "element 3:"] {
+        assert_eq!(
+            shown.iter().filter(|line| *line == once).count(),
+            1,
+            "{once}: {shown:?}"
+        );
+    }
 
     let chronology = lines(cards, DisplayMode::Chronology, false);
     assert_eq!(
@@ -360,7 +367,7 @@ fn narsor_and_stderr_entries_have_their_speakers() {
         .flat_map(transcript_entries)
         .collect();
     assert!(
-        cards[0].header.starts_with("USER · Narsor · sent · "),
+        cards[0].header.starts_with("NARSOR · sent · "),
         "{}",
         cards[0].header
     );

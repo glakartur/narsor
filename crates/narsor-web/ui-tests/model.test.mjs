@@ -213,3 +213,51 @@ test('a failed provisioning says what its cause means, what to do next and keeps
   const stopped = { ...unschedulable, resume: { ...unschedulable.resume, exhausted: { reason: 'r' } } };
   assert.match(model.provisioningFailure(stopped).nextStep, /^Narsor stopped trying/, 'no retry promised past the limit');
 });
+
+test('a prompt header names its author like the TUI', () => {
+  const cases = [
+    ['engine', 'NARSOR', 'narsor'],
+    ['engine_user', 'NARSOR (user content)', 'narsor'],
+    ['conductor', 'CONDUCTOR', 'conductor'],
+    ['user', 'USER', 'user'],
+    [undefined, 'NARSOR', 'narsor'],
+    ['something_new', 'NARSOR', 'narsor'],
+  ];
+  for (const [author, label, tone] of cases) {
+    assert.equal(model.promptHeaderLabel(author), label, String(author));
+    assert.equal(model.promptSpeaker(author), tone, String(author));
+  }
+});
+
+test('the raw record lists every field and none for an absent one', () => {
+  const entry = {
+    entry_number: 7,
+    timestamp: '2027-01-01T21:52:07Z',
+    source: 'narsor',
+    elements: [
+      { kind: 'prompt', text: 'Fix it.', purpose: 'step', resumed_session: 's-1' },
+      { kind: 'thinking', text: 'hm' },
+    ],
+  };
+
+  const lines = model.rawRecordLines(entry);
+
+  assert.deepEqual(lines, [
+    'entry: 7',
+    'timestamp: 2027-01-01T21:52:07Z',
+    'source: narsor',
+    'subagent.id: (none)',
+    'subagent.name: (none)',
+    'element 1:',
+    '  kind: prompt',
+    '  text: "Fix it."',
+    '  resumed_session: "s-1"',
+    '  purpose: "step"',
+    '  author: (none)',
+    'element 2:',
+    '  kind: thinking',
+    '  text: "hm"',
+    '  redacted: false',
+    'raw:',
+  ]);
+});

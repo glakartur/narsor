@@ -55,6 +55,23 @@ fn grouped_detail_lines<'a>(
         .collect()
 }
 
+/// The record of a folded card: the one record all its members share, else
+/// none. A folded card joins the raw lines of its members, so the record of
+/// one member above them would name the wrong entry. The record of each
+/// member stays in the Chronology and Raw views.
+fn folded_record(members: &[&TranscriptEntry]) -> Option<Arc<[String]>> {
+    let first = members.first()?.record.as_ref()?;
+    members
+        .iter()
+        .all(|member| {
+            member
+                .record
+                .as_ref()
+                .is_some_and(|record| Arc::ptr_eq(record, first))
+        })
+        .then(|| Arc::clone(first))
+}
+
 fn is_error_entry(entry: &TranscriptEntry) -> bool {
     entry.presentation == TranscriptPresentation::Error
         || entry.details.as_ref().is_some_and(|details| {
@@ -336,6 +353,7 @@ impl TranscriptState {
                             .chain(member.raw.iter().copied())
                     })
                     .collect();
+                operation.record = folded_record(&included);
                 operation.source_ids = included
                     .iter()
                     .flat_map(|member| member.source_ids.clone())
@@ -434,6 +452,7 @@ impl TranscriptState {
                         .chain(member.raw.iter().copied())
                 })
                 .collect();
+            group.record = folded_record(&included);
             group.source_ids = included
                 .iter()
                 .flat_map(|member| member.source_ids.clone())

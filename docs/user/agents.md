@@ -110,9 +110,21 @@ message:
     text: "Your notes from the last attempt: {{ local.memory }}"
 ```
 
-The schema is in [the workflow schema](../dev/workflow-schema.md). The conversation shows who wrote each prompt: Narsor,
-Narsor + user (a template that embeds `inputs` or `task` content), Conductor or
-User. A human answer pasted into a template is not detected and shows as Narsor.
+The schema is in [the workflow schema](../dev/workflow-schema.md).
+
+The conversation shows who wrote each prompt in its header,
+`<NAME> · sent · <time>`. The author selects the name and the colour:
+
+| Header name | Colour (TUI) | Prompt author |
+| --- | --- | --- |
+| `USER` | cyan | A person typed the answer. |
+| `NARSOR` | magenta | The engine, for example a reprompt. Also a prompt from an old record without author. |
+| `NARSOR (user content)` | magenta | A template that embeds `inputs` or `task` content. |
+| `CONDUCTOR` | brown | The conductor. |
+
+The TUI, the web UI and `narsor-cli conversation` use the same names. The
+names differ without colour. A human answer pasted into a template is not
+detected and shows as `NARSOR`.
 
 **The harness binary is a runtime prerequisite, like `git`.** It is never
 bundled and never installed; a missing one is reported as an action error

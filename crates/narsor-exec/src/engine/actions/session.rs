@@ -508,8 +508,8 @@ impl SessionRunner {
 
     /// Opens this attempt's conversation file, if there is a store to open it
     /// in, and writes the prompt entry — the first line any conversation ever
-    /// has: the prompt sent, the harness, and the session it continues, if
-    /// any — with a [`ChatElement::Prompt`] carrying the full prompt.
+    /// has: the prompt sent, the harness, the session it continues, if any,
+    /// and who wrote the prompt and why — with a [`ChatElement::Prompt`] carrying the full prompt.
     fn open_conversation(
         &self,
         request: &ActionRequest<'_>,
@@ -521,10 +521,14 @@ impl SessionRunner {
             return ConversationSink::none();
         };
         let sink = ConversationSink::open(store, request.action_execution_id);
+        // One author for the raw line and the element, so they never differ.
+        let author = request.author.unwrap_or(PromptAuthor::Engine);
         let entry = serde_json::json!({
             "event": "prompt",
             "harness": harness,
             "resumed_session": resume,
+            "author": author,
+            "purpose": request.purpose,
             "prompt": prompt,
         })
         .to_string();
@@ -532,7 +536,7 @@ impl SessionRunner {
             text: prompt.to_string(),
             resumed_session: resume.map(str::to_string),
             purpose: request.purpose,
-            author: Some(request.author.unwrap_or(PromptAuthor::Engine)),
+            author: Some(author),
         };
         sink.append_narsor(&entry, &[element]);
         match (&self.readings, request.execution_id) {

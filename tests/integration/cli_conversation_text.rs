@@ -11,7 +11,8 @@ use narsor::cli::commands::conversation_entry_lines;
 use narsor::tui::conversation::classify;
 use narsor_protocol::api::{ConversationEntryDto, ConversationEntrySource};
 use narsor_protocol::chat::{
-    ChatElement, PromptPurpose, SubagentRef, ToolResultStatus, UnclassifiedReason,
+    prompt_header_label, ChatElement, PromptAuthor, PromptPurpose, SubagentRef, ToolResultStatus,
+    UnclassifiedReason,
 };
 
 fn entry(
@@ -156,6 +157,33 @@ fn a_narsor_entry_prints_its_own_text_once() {
         "{}",
         lines[0]
     );
+}
+
+#[test]
+fn a_narsor_prompt_line_carries_the_label_of_its_author() {
+    let cases = [
+        (Some(PromptAuthor::Engine), "[NARSOR] "),
+        (Some(PromptAuthor::EngineUser), "[NARSOR (user content)] "),
+        (Some(PromptAuthor::Conductor), "[CONDUCTOR] "),
+        (Some(PromptAuthor::User), "[USER] "),
+        (None, "[NARSOR] "),
+    ];
+    for (author, label) in cases {
+        let lines = conversation_entry_lines(&entry(
+            ConversationEntrySource::Narsor,
+            b"{}",
+            vec![ChatElement::Prompt {
+                text: "go".to_string(),
+                resumed_session: None,
+                purpose: PromptPurpose::Step,
+                author,
+            }],
+        ));
+
+        assert!(lines[0].contains(label), "{author:?}: {}", lines[0]);
+        assert_eq!(label, format!("[{}] ", prompt_header_label(author)));
+        assert!(!lines[0].contains('\x1b'), "{}", lines[0]);
+    }
 }
 
 #[test]

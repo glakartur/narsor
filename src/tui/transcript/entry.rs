@@ -58,6 +58,8 @@ pub enum DisplayMode {
 pub enum TranscriptPresentation {
     Neutral,
     Operator,
+    /// A prompt Narsor itself wrote.
+    Narsor,
     Agent,
     Conductor,
     System,
@@ -70,6 +72,7 @@ impl TranscriptPresentation {
     pub fn role_label(self) -> &'static str {
         match self {
             Self::Operator => "USER",
+            Self::Narsor => "NARSOR",
             Self::Agent => "AGENT",
             Self::Conductor => "CONDUCTOR",
             Self::System => "SYSTEM",
@@ -85,9 +88,14 @@ pub fn utterance_header(
     speaker: &str,
     at: chrono::DateTime<chrono::Utc>,
 ) -> String {
+    named_header(presentation.role_label(), speaker, at)
+}
+
+/// The header of one utterance that names its author by `name` alone:
+/// `name · rest · ` and the full local date and time.
+pub fn named_header(name: &str, rest: &str, at: chrono::DateTime<chrono::Utc>) -> String {
     format!(
-        "{} · {speaker} · {}",
-        presentation.role_label(),
+        "{name} · {rest} · {}",
         at.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M:%S")
     )
 }
@@ -138,6 +146,12 @@ pub struct TranscriptEntry {
     /// Shared, not copied, by the entries of one source line and by every
     /// projection of the transcript.
     pub raw: Arc<[u8]>,
+    /// Every datum of the source record (number, time, source, subagent,
+    /// element fields), one line each, shown above [`Self::raw`] in the raw
+    /// views. Shared by the entries of one source line; none when the
+    /// adapter has no record to show, or on a folded card whose members
+    /// come from different records.
+    pub record: Option<Arc<[String]>>,
     /// Whether [`Self::raw`] is the same source line as the entry before
     /// it: one source line can yield several entries, and the global raw
     /// view shows that line once.
@@ -187,6 +201,7 @@ impl TranscriptEntry {
             clip_head: false,
             details: None,
             raw: raw.into(),
+            record: None,
             shares_previous_raw: false,
             grouping: None,
             subagent: None,
@@ -198,6 +213,12 @@ impl TranscriptEntry {
     /// Marks this entry as coming from `subagent` (none: the main agent).
     pub fn with_subagent(mut self, subagent: Option<SubagentRef>) -> Self {
         self.subagent = subagent;
+        self
+    }
+
+    /// Shows `record` above the raw bytes in the raw views.
+    pub fn with_record(mut self, record: impl Into<Arc<[String]>>) -> Self {
+        self.record = Some(record.into());
         self
     }
 

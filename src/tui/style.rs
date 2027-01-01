@@ -35,8 +35,8 @@
 //!
 //! # The conversation scale
 //!
-//! The transcript kinds (operator, agent, conductor, system, technical,
-//! error) are a separate scale in a separate panel ([`Styles::chat_header`],
+//! The transcript kinds (operator, Narsor, agent, conductor, system,
+//! technical, error) are a separate scale in a separate panel ([`Styles::chat_header`],
 //! [`Styles::chat_body`]). They used to be RGB fills; here each kind keeps its
 //! *distinction* as an ANSI foreground colour, and the role label in the
 //! header (`USER`, `AGENT`, …) carries it for `NO_COLOR`.
@@ -434,16 +434,17 @@ impl Styles {
 
     /// The header of a conversation entry of this kind.
     ///
-    /// Colour follows the entry's nature: the operator is cyan, the agent
-    /// green, the conductor magenta (its role colour — not amber, since
-    /// yellow means "needs you"), system and technical entries recede in
-    /// dark grey, errors are bold red.
+    /// Colour follows the entry's nature: the operator is cyan, a prompt
+    /// Narsor wrote magenta, the agent green, the conductor brown (its role
+    /// colour — not amber, since yellow means "needs you"), system and
+    /// technical entries recede in dark grey, errors are bold red.
     pub fn chat_header(&self, kind: TranscriptPresentation) -> Style {
         let bold = Style::default().add_modifier(Modifier::BOLD);
         if self.no_color {
             return match kind {
                 TranscriptPresentation::Neutral => Style::default(),
                 TranscriptPresentation::Operator
+                | TranscriptPresentation::Narsor
                 | TranscriptPresentation::Agent
                 | TranscriptPresentation::Conductor => bold,
                 TranscriptPresentation::System | TranscriptPresentation::Technical => {
@@ -455,6 +456,7 @@ impl Styles {
         match kind {
             TranscriptPresentation::Neutral => Style::default(),
             TranscriptPresentation::Operator => bold.fg(Color::Cyan),
+            TranscriptPresentation::Narsor => bold.fg(Color::Magenta),
             TranscriptPresentation::Agent => bold.fg(Color::Green),
             TranscriptPresentation::Conductor => bold.fg(CONDUCTOR_BROWN),
             TranscriptPresentation::System => Style::default().fg(Color::DarkGray),

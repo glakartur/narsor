@@ -838,3 +838,64 @@ fn a_visible_row_names_the_entry_drawn_on_it() {
     );
     assert!(!transcript.select_row(5));
 }
+
+#[test]
+fn the_selected_raw_entry_shows_its_record_and_an_entry_without_one_shows_raw_only() {
+    let with_record = TranscriptEntry::new(
+        TranscriptEntryId::from("1"),
+        vec!["said".into()],
+        b"{\"a\":1}".to_vec(),
+    )
+    .with_record(vec!["entry: 1".into(), "raw:".into()]);
+    let without = TranscriptEntry::new(
+        TranscriptEntryId::from("2"),
+        vec!["chat".into()],
+        b"chat line".to_vec(),
+    );
+    let mut transcript = TranscriptState::new(TranscriptId::from("attempt"));
+    transcript.load(vec![with_record, without]);
+    let texts = |transcript: &TranscriptState, id: &str| -> Vec<String> {
+        transcript
+            .logical_lines()
+            .into_iter()
+            .filter(|line| line.entry_id.as_str() == id && !line.text.is_empty())
+            .map(|line| line.text)
+            .collect()
+    };
+
+    transcript.toggle_selected_raw();
+    assert_eq!(texts(&transcript, "2"), ["chat line"]);
+    transcript.line_up();
+    transcript.toggle_selected_raw();
+    assert_eq!(texts(&transcript, "1"), ["entry: 1", "raw:", "{\"a\":1}"]);
+
+    transcript.set_mode(DisplayMode::Raw);
+    let all: Vec<_> = transcript
+        .logical_lines()
+        .into_iter()
+        .map(|line| line.text)
+        .collect();
+    assert_eq!(all, ["entry: 1", "raw:", "{\"a\":1}", "", "chat line"]);
+}
+
+#[test]
+fn raw_of_a_folded_card_from_two_records_names_no_single_entry() {
+    let call = tool("one", "bash", "started").with_record(vec!["entry: 1".into(), "raw:".into()]);
+    let result =
+        tool("one", "bash", "completed").with_record(vec!["entry: 2".into(), "raw:".into()]);
+    let mut transcript = TranscriptState::new(TranscriptId::from("attempt"));
+    transcript.load(vec![call, result]);
+
+    transcript.toggle_selected_raw();
+
+    let texts: Vec<_> = transcript
+        .logical_lines()
+        .into_iter()
+        .map(|line| line.text)
+        .filter(|text| !text.is_empty())
+        .collect();
+    assert_eq!(
+        texts,
+        ["{\"id\":\"one\",\"phase\":\"started\"}\n{\"id\":\"one\",\"phase\":\"completed\"}"]
+    );
+}

@@ -643,22 +643,10 @@ impl TranscriptState {
         let nested =
             self.mode == DisplayMode::Rendered && entry.subagent.is_some() && !entry.group_header;
         let lines = match self.mode {
-            DisplayMode::Raw => {
-                vec![(
-                    raw_display(&entry.raw),
-                    TranscriptPresentation::Neutral,
-                    false,
-                    false,
-                )]
-            }
+            DisplayMode::Raw => raw_with_record(entry),
             DisplayMode::Rendered | DisplayMode::Chronology => {
                 if self.is_raw(&entry.id) {
-                    vec![(
-                        raw_display(&entry.raw),
-                        TranscriptPresentation::Neutral,
-                        false,
-                        false,
-                    )]
+                    raw_with_record(entry)
                 } else if entry.group_header {
                     let marker = if self.is_expanded(&entry.id) {
                         "▾"
@@ -746,4 +734,27 @@ impl TranscriptState {
             )
             .collect()
     }
+}
+
+/// The raw view of `entry`: its record, if it has one, then its raw bytes.
+fn raw_with_record(entry: &TranscriptEntry) -> Vec<(String, TranscriptPresentation, bool, bool)> {
+    entry
+        .record
+        .iter()
+        .flat_map(|record| record.iter())
+        .map(|line| {
+            (
+                line.clone(),
+                TranscriptPresentation::Technical,
+                false,
+                false,
+            )
+        })
+        .chain(std::iter::once((
+            raw_display(&entry.raw),
+            TranscriptPresentation::Neutral,
+            false,
+            false,
+        )))
+        .collect()
 }

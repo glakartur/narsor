@@ -204,16 +204,67 @@ pub enum PromptAuthor {
 }
 
 impl PromptAuthor {
-    /// The speaker label the conversation shows.
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Engine => "Narsor",
-            Self::EngineUser => "Narsor + user",
-            Self::Conductor => "Conductor",
-            Self::User => "User",
-            Self::Unrecognized => "Narsor",
+    /// True when the prompt comes from a template that embeds content the
+    /// user supplied.
+    pub fn embeds_user_content(self) -> bool {
+        self == Self::EngineUser
+    }
+}
+
+/// Who a prompt header names: one of three speakers, derived from the
+/// [`PromptAuthor`].
+///
+/// The one table of prompt labels: the TUI, the CLI and the web UI (through
+/// a mirror its tests check) name prompt authors with these words. Each
+/// client adds its own colour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptSpeaker {
+    /// A person.
+    User,
+    /// Narsor itself: the engine, also from a template with user content,
+    /// and any author this build does not know or a record did not keep.
+    Narsor,
+    /// The conductor.
+    Conductor,
+}
+
+/// Appended to the Narsor label when the prompt embeds content the user
+/// supplied.
+pub const USER_CONTENT_MARK: &str = " (user content)";
+
+impl PromptSpeaker {
+    /// Every speaker, in the order the docs list them.
+    pub const ALL: [PromptSpeaker; 3] = [Self::User, Self::Narsor, Self::Conductor];
+
+    /// The speaker of a prompt by `author`; an absent or unknown author is
+    /// Narsor.
+    pub fn of(author: Option<PromptAuthor>) -> Self {
+        match author {
+            Some(PromptAuthor::User) => Self::User,
+            Some(PromptAuthor::Conductor) => Self::Conductor,
+            Some(PromptAuthor::Engine | PromptAuthor::EngineUser | PromptAuthor::Unrecognized)
+            | None => Self::Narsor,
         }
     }
+
+    /// The upper-case name a prompt header shows.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::User => "USER",
+            Self::Narsor => "NARSOR",
+            Self::Conductor => "CONDUCTOR",
+        }
+    }
+}
+
+/// The name a prompt header shows for `author`: the speaker label, with
+/// [`USER_CONTENT_MARK`] when the prompt embeds user content.
+pub fn prompt_header_label(author: Option<PromptAuthor>) -> String {
+    let mut label = PromptSpeaker::of(author).label().to_owned();
+    if author.is_some_and(PromptAuthor::embeds_user_content) {
+        label.push_str(USER_CONTENT_MARK);
+    }
+    label
 }
 
 /// Where an agent question came from.
@@ -482,6 +533,209 @@ impl ChatElement {
             Self::Unclassified { reason } => reason.description().to_owned(),
             Self::Unrecognized => "element from a newer version".to_owned(),
         }
+    }
+}
+
+/// The field names of every element kind, in the order
+/// [`ChatElement::record`] lists them. `unrecognized` has no fields.
+pub const ELEMENT_FIELDS: &[(&str, &[&str])] = &[
+    ("prompt", &["text", "resumed_session", "purpose", "author"]),
+    ("user_message", &["text"]),
+    ("thinking", &["text", "redacted"]),
+    ("agent_text", &["text"]),
+    (
+        "agent_question",
+        &["question", "options", "source", "call_id"],
+    ),
+    ("tool_call", &["call_id", "tool", "summary", "input"]),
+    (
+        "tool_result",
+        &[
+            "call_id",
+            "tool",
+            "call_summary",
+            "status",
+            "content",
+            "truncated",
+        ],
+    ),
+    (
+        "session_started",
+        &[
+            "session_id",
+            "model",
+            "cli_version",
+            "cwd",
+            "permission_mode",
+        ],
+    ),
+    (
+        "run_result",
+        &[
+            "text",
+            "structured_output",
+            "stop_reason",
+            "is_error",
+            "cost_usd",
+            "usage",
+            "subagent_stats",
+            "turns",
+            "duration_ms",
+        ],
+    ),
+    ("technical", &["category", "summary", "data"]),
+    ("unclassified", &["reason"]),
+    ("unrecognized", &[]),
+];
+
+/// Every datum of one element, for a raw view: its wire `kind` and each
+/// field with its wire value, or `None` when an optional field is absent.
+///
+/// A field with a serde default that is not an `Option` always has a value:
+/// the stored element cannot tell an omitted default from a written one.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ElementRecord {
+    pub kind: &'static str,
+    pub fields: Vec<(&'static str, Option<Value>)>,
+}
+
+fn wire<T: Serialize>(value: &T) -> Option<Value> {
+    Some(serde_json::to_value(value).unwrap_or(Value::Null))
+}
+
+fn wire_opt<T: Serialize>(value: &Option<T>) -> Option<Value> {
+    value.as_ref().and_then(|value| wire(value))
+}
+
+impl ChatElement {
+    /// The kind and every field of the element; see [`ElementRecord`].
+    ///
+    /// Destructures each variant without `..`, so a new field does not
+    /// compile until it is listed here and in [`ELEMENT_FIELDS`].
+    pub fn record(&self) -> ElementRecord {
+        let (kind, fields) = match self {
+            Self::Prompt {
+                text,
+                resumed_session,
+                purpose,
+                author,
+            } => (
+                "prompt",
+                vec![
+                    ("text", wire(text)),
+                    ("resumed_session", wire_opt(resumed_session)),
+                    ("purpose", wire(purpose)),
+                    ("author", wire_opt(author)),
+                ],
+            ),
+            Self::UserMessage { text } => ("user_message", vec![("text", wire(text))]),
+            Self::Thinking { text, redacted } => (
+                "thinking",
+                vec![("text", wire(text)), ("redacted", wire(redacted))],
+            ),
+            Self::AgentText { text } => ("agent_text", vec![("text", wire(text))]),
+            Self::AgentQuestion {
+                question,
+                options,
+                source,
+                call_id,
+            } => (
+                "agent_question",
+                vec![
+                    ("question", wire(question)),
+                    ("options", wire(options)),
+                    ("source", wire(source)),
+                    ("call_id", wire_opt(call_id)),
+                ],
+            ),
+            Self::ToolCall {
+                call_id,
+                tool,
+                summary,
+                input,
+            } => (
+                "tool_call",
+                vec![
+                    ("call_id", wire_opt(call_id)),
+                    ("tool", wire(tool)),
+                    ("summary", wire(summary)),
+                    ("input", wire(input)),
+                ],
+            ),
+            Self::ToolResult {
+                call_id,
+                tool,
+                call_summary,
+                status,
+                content,
+                truncated,
+            } => (
+                "tool_result",
+                vec![
+                    ("call_id", wire_opt(call_id)),
+                    ("tool", wire_opt(tool)),
+                    ("call_summary", wire_opt(call_summary)),
+                    ("status", wire(status)),
+                    ("content", wire(content)),
+                    ("truncated", wire(truncated)),
+                ],
+            ),
+            Self::SessionStarted {
+                session_id,
+                model,
+                cli_version,
+                cwd,
+                permission_mode,
+            } => (
+                "session_started",
+                vec![
+                    ("session_id", wire_opt(session_id)),
+                    ("model", wire_opt(model)),
+                    ("cli_version", wire_opt(cli_version)),
+                    ("cwd", wire_opt(cwd)),
+                    ("permission_mode", wire_opt(permission_mode)),
+                ],
+            ),
+            Self::RunResult {
+                text,
+                structured_output,
+                stop_reason,
+                is_error,
+                cost_usd,
+                usage,
+                subagent_stats,
+                turns,
+                duration_ms,
+            } => (
+                "run_result",
+                vec![
+                    ("text", wire_opt(text)),
+                    ("structured_output", wire_opt(structured_output)),
+                    ("stop_reason", wire_opt(stop_reason)),
+                    ("is_error", wire(is_error)),
+                    ("cost_usd", wire_opt(cost_usd)),
+                    ("usage", wire_opt(usage)),
+                    ("subagent_stats", wire_opt(subagent_stats)),
+                    ("turns", wire_opt(turns)),
+                    ("duration_ms", wire_opt(duration_ms)),
+                ],
+            ),
+            Self::Technical {
+                category,
+                summary,
+                data,
+            } => (
+                "technical",
+                vec![
+                    ("category", wire(category)),
+                    ("summary", wire(summary)),
+                    ("data", wire_opt(data)),
+                ],
+            ),
+            Self::Unclassified { reason } => ("unclassified", vec![("reason", wire(reason))]),
+            Self::Unrecognized => ("unrecognized", Vec::new()),
+        };
+        ElementRecord { kind, fields }
     }
 }
 
@@ -883,5 +1137,91 @@ mod tests {
         let labels: Vec<_> = ChatCategory::ALL.iter().map(|c| c.label()).collect();
         let unique: std::collections::HashSet<_> = labels.iter().collect();
         assert_eq!(unique.len(), labels.len());
+    }
+
+    #[test]
+    fn every_prompt_author_maps_to_one_of_three_labels() {
+        let cases = [
+            (None, PromptSpeaker::Narsor, "NARSOR"),
+            (Some(PromptAuthor::Engine), PromptSpeaker::Narsor, "NARSOR"),
+            (
+                Some(PromptAuthor::EngineUser),
+                PromptSpeaker::Narsor,
+                "NARSOR (user content)",
+            ),
+            (
+                Some(PromptAuthor::Unrecognized),
+                PromptSpeaker::Narsor,
+                "NARSOR",
+            ),
+            (
+                Some(PromptAuthor::Conductor),
+                PromptSpeaker::Conductor,
+                "CONDUCTOR",
+            ),
+            (Some(PromptAuthor::User), PromptSpeaker::User, "USER"),
+        ];
+        for (author, speaker, label) in cases {
+            assert_eq!(PromptSpeaker::of(author), speaker, "{author:?}");
+            assert_eq!(prompt_header_label(author), label, "{author:?}");
+        }
+    }
+
+    #[test]
+    fn the_three_prompt_labels_differ_without_colour() {
+        let labels: Vec<_> = PromptSpeaker::ALL.iter().map(|s| s.label()).collect();
+        for (i, a) in labels.iter().enumerate() {
+            for (j, b) in labels.iter().enumerate() {
+                if i != j {
+                    assert!(!a.starts_with(b), "{a} starts with {b}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn element_fields_list_every_field_and_mark_absent_ones() {
+        let prompt = ChatElement::Prompt {
+            text: "Fix it.".into(),
+            resumed_session: Some("s-1".into()),
+            purpose: PromptPurpose::Step,
+            author: None,
+        };
+
+        let record = prompt.record();
+
+        assert_eq!(record.kind, "prompt");
+        assert_eq!(
+            record.fields,
+            vec![
+                ("text", Some(json!("Fix it."))),
+                ("resumed_session", Some(json!("s-1"))),
+                ("purpose", Some(json!("step"))),
+                ("author", None),
+            ]
+        );
+        let redacted = ChatElement::Thinking {
+            text: String::new(),
+            redacted: false,
+        }
+        .record();
+        assert_eq!(redacted.fields[1], ("redacted", Some(json!(false))));
+
+        let mut kinds: Vec<&str> = Vec::new();
+        for element in every_variant() {
+            let record = element.record();
+            let wire = serde_json::to_value(&element).unwrap();
+            assert_eq!(wire["kind"], json!(record.kind));
+            let names: Vec<_> = record.fields.iter().map(|(name, _)| *name).collect();
+            let listed = ELEMENT_FIELDS
+                .iter()
+                .find(|(kind, _)| *kind == record.kind)
+                .map(|(_, names)| names.to_vec());
+            assert_eq!(listed, Some(names), "{}", record.kind);
+            kinds.push(record.kind);
+        }
+        kinds.dedup();
+        let listed: Vec<_> = ELEMENT_FIELDS.iter().map(|(kind, _)| *kind).collect();
+        assert_eq!(kinds, listed);
     }
 }

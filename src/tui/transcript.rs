@@ -11,8 +11,8 @@ mod state;
 mod tests;
 
 pub use entry::{
-    utterance_header, DisplayMode, TranscriptDetailLine, TranscriptEntry, TranscriptEntryId,
-    TranscriptGrouping, TranscriptId, TranscriptPresentation,
+    named_header, utterance_header, DisplayMode, TranscriptDetailLine, TranscriptEntry,
+    TranscriptEntryId, TranscriptGrouping, TranscriptId, TranscriptPresentation,
 };
 pub use line::{raw_display, wrap_visible_lines, TranscriptLine};
 pub use state::{

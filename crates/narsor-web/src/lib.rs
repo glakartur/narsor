@@ -173,6 +173,29 @@ mod tests {
         }
     }
 
+    /// The web UI names prompt authors and lists element fields with the
+    /// words of the protocol table the TUI and the CLI use.
+    #[test]
+    fn the_web_ui_names_prompt_authors_like_the_other_clients() {
+        use narsor_protocol::chat::{PromptSpeaker, ELEMENT_FIELDS, USER_CONTENT_MARK};
+        let model = include_str!("../ui/js/model.js");
+        for speaker in PromptSpeaker::ALL {
+            let label = speaker.label();
+            let entry = format!("{}: '{label}'", label.to_lowercase());
+            assert!(model.contains(&entry), "{entry}");
+        }
+        assert!(model.contains(&format!("'{USER_CONTENT_MARK}'")));
+        for (kind, fields) in ELEMENT_FIELDS {
+            let list = fields
+                .iter()
+                .map(|field| format!("'{field}'"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let entry = format!("{kind}: [{list}]");
+            assert!(model.contains(&entry), "{entry}");
+        }
+    }
+
     #[tokio::test]
     async fn serves_modules_as_javascript() {
         let response = get_path("/ui/js/main.js").await;

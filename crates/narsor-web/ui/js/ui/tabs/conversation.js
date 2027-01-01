@@ -5,6 +5,7 @@
 
 import { html, useEffect, useRef, useState } from '../../lib.js';
 import { attemptsOf, bottomAnchoredScrollTop, clock, groupEntries, pagingDone } from '../../text.js';
+import { promptHeaderLabel, promptSpeaker, rawRecordLines } from '../../model.js';
 import { useRead } from '../read.js';
 
 const BYTE_BUDGET = 65_536;
@@ -60,13 +61,11 @@ function Pre({ text }) {
   return html`<pre class="msg-text">${text}</pre>`;
 }
 
-const AUTHOR = { engine: 'narsor', engine_user: 'narsor', conductor: 'conductor ⚡', user: 'You' };
-
 function Element({ element }) {
   switch (element.kind) {
     case 'prompt':
       return html`<div class="msg msg-prompt">
-        <div class="msg-head">${AUTHOR[element.author] ?? 'prompt'} · ${element.purpose ?? 'prompt'}</div>
+        <div class=${`msg-head speaker-${promptSpeaker(element.author)}`}>${promptHeaderLabel(element.author)} · ${element.purpose ?? 'prompt'}</div>
         <${Fold} summary=${element.text?.split('\n')[0]?.slice(0, 140) || 'prompt'}><${Pre} text=${element.text} /></${Fold}>
       </div>`;
     case 'user_message':
@@ -126,7 +125,7 @@ function Entry({ entry }) {
       ${entry.raw_base64 && html`<button class="link" onClick=${() => setRaw(!raw)}>${raw ? 'hide raw' : 'raw'}</button>`}
     </div>
     ${(entry.elements ?? []).map((element) => html`<${Element} element=${element} />`)}
-    ${raw && html`<${Pre} text=${rawText} />`}
+    ${raw && html`<${Pre} text=${`${rawRecordLines(entry).join('\n')}\n${rawText}`} />`}
   </div>`;
 }
 
