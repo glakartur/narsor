@@ -72,7 +72,10 @@ terminal state is archived with `narsor-cli task archive --force` (see
   that keeps restarting has its losses counted like any other. A loss with a
   permanent cause (`quota_exceeded`, `image_unavailable`, `refused`) gets no
   automatic resume: the task shows a [failed provisioning](#failed-provisioning)
-  at once. Each resume leaves an `AutoResumed` event; when the
+  at once. A runner that reports `secret_unavailable` (a declared secret has
+  no value) is a permanent cause too: the task stays `Interrupted` with one
+  message, and [A missing secret](#a-missing-secret) says what to
+  set. Each resume leaves an `AutoResumed` event; when the
   attempts run out the task stays `Interrupted` with "could not resume
   automatically: …" and an `AutoResumeExhausted` event. Still waiting for the
   owner (`resume`, `start` or `archive`): a task lost while pausing, a task
@@ -103,7 +106,9 @@ terminal state is archived with `narsor-cli task archive --force` (see
   record (`reader_lease`). The controller sees `reader_needed` in the
   desired state of the task and starts the reader as a workload of its own:
   on Kubernetes a second Pod `narsor-<key>-<hash>-reader` with the task's
-  PVC mounted `readOnly`; on `local` a second process. The reader takes the
+  PVC mounted `readOnly` (label `narsor.dev/role: reader`, annotation
+  `narsor.dev/role-description` with the removal rule); on `local` a second
+  process. The reader takes the
   storage lock like a working runner, writes nothing to the storage, and
   has its own credential (role `reader`, token prefix `nsrr.`, file
   `reader-session.json`) that the control plane refuses for every write. It
@@ -117,7 +122,12 @@ terminal state is archived with `narsor-cli task archive --force` (see
   snapshot and is not asked again in a loop.
 * **Reader and work never run together.** Before the controller starts,
   provisions or archives a task, it removes the reader and waits for
-  the confirmation. The command that resumes or archives the task ends the
+  the confirmation. A reader never starts beside a working Pod, alive or
+  dead. When the working Pod of a task ends with an error, the controller
+  stores how it ended in the task record, then deletes the Pod. Only then can
+  the reader start. The next start or resume creates the working Pod again,
+  with the same name on the same PVC. If the cluster refuses the deletion,
+  no reader starts and the task shows the cause from the cluster. The command that resumes or archives the task ends the
   lease in the same record update. The storage lock is the second guard: a
   reader that finds the storage busy stops and reports it. If a reader cannot
   start (for example the admission policy refuses the Pod), the reason is in
@@ -213,6 +223,37 @@ long the read-only runner of a stopped task (see [Lifecycle](#lifecycle))
 may idle before the control plane ends its lease and the controller removes
 it. Each is 1 to 86400 seconds. The server reads them at start, so a change
 applies after a restart.
+
+## How the runner ended
+
+An `Interrupted` task shows how its removed working Pod ended. `narsor-cli
+task show`, the TUI (*Info* tab) and the web details print it:
+
+```console
+Ended      the runner exited with code 3 (Error)
+Last lines
+  <the last lines the runner wrote>
+```
+
+| Part | Source |
+|---|---|
+| Exit code and reason | The status of the runner container in the Pod. |
+| Last lines | The termination message of the runner container: the kubelet keeps about the last 80 lines or 2 KB, and Narsor stores at most the last 2048 bytes. |
+
+The lines are absent when the backend recorded none. The local backends
+record the exit code only.
+
+### A missing secret
+
+A declared secret with no value makes the runner exit with code 3 and the
+problem `secret_unavailable`. Another start meets the same problem, so the
+task is not resumed automatically. It stays `Interrupted` and shows one
+message: the secret name, the Secret and key that hold it, and the next step.
+
+| Backend | Where the value lives | What to do |
+|---|---|---|
+| Kubernetes | The key with the name of the secret in the Secret `narsor-task-secrets` (or the Secret that the declaration names). | Set the key, then resume the task. See [Secrets](catalogue.md#secrets) and [Your instance on Kubernetes](kubernetes.md#pods-of-a-task). |
+| Local | The local secret store. | Run `narsor-cli secret set <name> --runtime runner`, then resume the task. |
 
 ## Failed provisioning
 

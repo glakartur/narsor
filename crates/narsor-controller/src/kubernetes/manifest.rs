@@ -203,6 +203,15 @@ pub const COMPONENT_LABEL: &str = "narsor.dev/component";
 pub const GENERATION_KEY: &str = "narsor.dev/launch-generation";
 /// Label and annotation: the lease epoch of the controller that launched it.
 pub const EPOCH_KEY: &str = "narsor.dev/lease-epoch";
+/// Label on a reader Pod: `reader`, its role beside the task's working Pod.
+pub const ROLE_LABEL: &str = "narsor.dev/role";
+/// Annotation on a reader Pod: what it is and when it goes, for a person
+/// who lists the task's Pods (#325).
+pub const ROLE_ANNOTATION: &str = "narsor.dev/role-description";
+/// The text of [`ROLE_ANNOTATION`] on a reader Pod.
+pub const READER_ROLE_DESCRIPTION: &str = "the read-only reader of the task: it serves reads of \
+     the stopped task's storage and is removed after the reader idle time without reads \
+     (server.slot_reader_idle_secs), or before the task starts work";
 /// Annotation: the full task id (a label value cannot hold every task id).
 pub const TASK_ID_ANNOTATION: &str = "narsor.dev/task-id";
 /// Annotation: the resource key the names derive from.
@@ -900,6 +909,7 @@ pub fn reader_pod(
     let mut labels = labels(task, READER_COMPONENT);
     labels.insert(GENERATION_KEY.into(), launch.generation.to_string().into());
     labels.insert(EPOCH_KEY.into(), launch.lease_epoch.to_string().into());
+    labels.insert(ROLE_LABEL.into(), READER_COMPONENT.into());
     let mut annotations = task_annotations(task);
     annotations.insert(
         INCARNATION_ANNOTATION.into(),
@@ -915,6 +925,7 @@ pub fn reader_pod(
         SPEC_DIGEST_ANNOTATION.into(),
         plan.spec_digest.clone().into(),
     );
+    annotations.insert(ROLE_ANNOTATION.into(), READER_ROLE_DESCRIPTION.into());
     let args: Vec<String> = [
         "--task-id",
         launch.task_id.as_str(),

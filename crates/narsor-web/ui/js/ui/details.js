@@ -4,7 +4,7 @@
 
 import { html } from '../lib.js';
 import {
-  branchText, notice, provisioningFailure, pullRequest, queueEntryMark, queueText, readiness, secondsBetween, shortAge,
+  branchText, lossTermination, notice, provisioningFailure, pullRequest, queueEntryMark, queueText, readiness, secondsBetween, shortAge,
   shortIdentifier, stateIcon, statusWord, stepIcon, titleOf,
 } from '../model.js';
 import { STORAGE_DELETED, sumUsage, usageLine } from '../text.js';
@@ -100,6 +100,7 @@ function DetailsBody({ store, state, task, now, onBack, onActions, onQueue }) {
   const mark = queueEntryMark(task);
   const note = notice(task);
   const provisioning = provisioningFailure(task);
+  const ended = lossTermination(task);
   const started = readiness(task) === 'started';
   const timelineRead = useRead(
     (signal) => (started ? api.timeline(task.task_id, signal) : Promise.resolve(null)),
@@ -139,6 +140,8 @@ function DetailsBody({ store, state, task, now, onBack, onActions, onQueue }) {
           ${provisioning?.explanation && html`<p class="notice role-problem">${provisioning.explanation}</p>`}
           ${provisioning?.nextStep && html`<p class="notice role-attention">Next step: ${provisioning.nextStep}</p>`}
           ${provisioning?.detail && html`<p class="notice small-text pre-line">Detail: ${provisioning.detail}</p>`}
+          ${ended && html`<p class="notice role-problem">Ended: ${ended.summary}</p>`}
+          ${ended?.lines.length > 0 && html`<p class="notice small-text pre-line mono">Last lines:\n${ended.lines.join('\n')}</p>`}
           ${timelineRead.error && html`<p class="tab-note role-attention">${timelineRead.error}</p>`}
         </div>
         <div class="tabs" role="tablist" aria-label="Tabs">

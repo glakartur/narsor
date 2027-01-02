@@ -57,6 +57,21 @@ export function lossState(task) {
   return null;
 }
 
+/**
+ * How the removed workload of an interrupted task ended, as its loss record
+ * keeps it (#325): the summary line and the last lines the runner wrote, in
+ * the words of the TUI and the CLI. `null` when the loss kept nothing.
+ */
+export function lossTermination(task) {
+  if (task.runner_state !== 'interrupted') return null;
+  const ended = task.resume?.last_loss?.termination;
+  if (!ended) return null;
+  let summary = ended.exit_code != null ? `the runner exited with code ${ended.exit_code}` : 'the runner ended';
+  if (ended.reason) summary += ` (${ended.reason})`;
+  const lines = String(ended.message ?? '').split('\n').filter((line) => line.trim() !== '');
+  return { summary, lines };
+}
+
 /** Whether a loss leaves the task waiting for the operator. */
 export function lossNeedsOwner(loss) {
   return loss !== null && loss.kind !== 'auto_resume';

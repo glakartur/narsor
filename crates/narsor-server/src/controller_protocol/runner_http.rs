@@ -873,6 +873,7 @@ fn start_task(fx: &Fixture, runner: &Runner) {
                 observation,
                 resource: None,
                 summary: ObservedSummary {
+                    termination: None,
                     workload_present: true,
                     storage_present: true,
                     runner_status: None,
@@ -1118,6 +1119,7 @@ async fn stop_task(fx: &Fixture, runner: &Runner) {
             observation: Observation::PausedAtSafePoint,
             resource: None,
             summary: ObservedSummary {
+                termination: None,
                 workload_present: false,
                 storage_present: true,
                 runner_status: None,
@@ -1627,6 +1629,7 @@ fn archive_task(fx: &Fixture, runner: &Runner) {
             observation: Observation::ResourcesDeleted,
             resource: None,
             summary: ObservedSummary {
+                termination: None,
                 workload_present: false,
                 storage_present: false,
                 runner_status: None,

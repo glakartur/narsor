@@ -132,6 +132,7 @@ use crate::automation_worker::AutomationWorkers;
 use crate::backend::{
     BackendError, BackendErrorKind, ExecutionBackend, PreLaunch, ProvisioningFailureCause, Removal,
     RunnerCredential, TaskObservation, TaskResources, WorkloadLaunch, WorkloadPhase, WorkloadState,
+    WorkloadTermination,
 };
 use crate::component_start::{ComponentCopy, ComponentFiles, FetchProblem, LaunchStart};
 use crate::environment::{published_image, requested_profile};
@@ -1210,10 +1211,13 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
             DesiredAction::Hold if command.runner_state == RunnerState::Unknown => {
                 self.confirm_loss(&context).await
             }
-            // Interrupted: the owner or the resume policy decides (R13). The
-            // dead runner's workload may still be on the platform, so a
-            // reader waits for it to be no longer alive.
-            DesiredAction::Hold => self.tend_reader(&context, true).await,
+            // Interrupted: the owner or the resume policy decides (R13). A
+            // dead runner's workload goes — its end is in the loss report —
+            // and no reader starts while any working workload is there.
+            DesiredAction::Hold => match self.remove_dead_work(&context).await? {
+                Progress::Settled => self.tend_reader(&context, true).await,
+                settling => Ok(settling),
+            },
             DesiredAction::Archive => self.archive(&context).await,
             // Never cached: applying a read drops the task instead.
             DesiredAction::Forget => Ok(Progress::Settled),
@@ -1628,6 +1632,40 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
         Ok(Progress::Settled)
     }
 
+    /// Interrupted: removes the working runner's workload once it is dead
+    /// (#325). The loss report that made the task `Interrupted` already
+    /// carries how it ended, and a start or resume creates it again under
+    /// the same name; a live one stays (R13). `Settled` when no dead
+    /// workload is left; a removal the backend refuses is reported with its
+    /// cause, and no reader starts.
+    async fn remove_dead_work(&mut self, context: &TaskContext<'_>) -> Result<Progress, Interrupt> {
+        let Some(observed) = self.observe(context, false).await? else {
+            // Nothing is known: `start_reader` observes again before it
+            // starts anything.
+            return Ok(Progress::Settled);
+        };
+        let Some(workload) = &observed.workload else {
+            return Ok(Progress::Settled);
+        };
+        if !matches!(workload.phase, WorkloadPhase::Exited { .. }) {
+            return Ok(Progress::Settled);
+        }
+        match self.backend.release_compute(&context.task).await {
+            Ok(removal) if removal.is_complete() => Ok(Progress::Settled),
+            Ok(_) => Ok(Progress::Settling),
+            Err(error) => {
+                let task_id = &context.command.task_id;
+                tracing::warn!(task = %task_id, %error, "controller: removing the dead workload failed");
+                let detail = format!(
+                    "the runner's dead workload cannot be removed: {}",
+                    error.message
+                );
+                self.report_status(context, &observed, &detail).await?;
+                Ok(Progress::Settling)
+            }
+        }
+    }
+
     /// Stopped: no compute may exist; storage stays.
     async fn keep_paused(&mut self, context: &TaskContext<'_>) -> Result<Progress, Interrupt> {
         let Some(observed) = self.observe(context, false).await? else {
@@ -1653,7 +1691,7 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
     /// reported — the control plane's read answers "starting" until a reader
     /// connects, and the owner asks again. `work_may_live` is true when the
     /// task's working runner may still be on the platform (Interrupted): no
-    /// reader starts beside one that lives.
+    /// reader starts beside a working workload, alive or dead (#325).
     async fn tend_reader(
         &mut self,
         context: &TaskContext<'_>,
@@ -1697,7 +1735,7 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
     }
 
     /// Starts the task's reader, unless one started or died too recently, or
-    /// the task's working runner may still live.
+    /// a working workload of the task is still on the platform.
     async fn start_reader(
         &mut self,
         context: &TaskContext<'_>,
@@ -1714,14 +1752,7 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
         }
         if work_may_live {
             match self.backend.observe(&context.task).await {
-                Ok(observed)
-                    if observed
-                        .workload
-                        .as_ref()
-                        .is_some_and(|w| w.phase.is_alive()) =>
-                {
-                    return Ok(Progress::Settling)
-                }
+                Ok(observed) if observed.workload.is_some() => return Ok(Progress::Settling),
                 Ok(_) => {}
                 Err(error) => {
                     tracing::warn!(task = %task_id, %error, "controller: the task cannot be observed; no reader yet");
@@ -2466,6 +2497,20 @@ fn summary(observed: &TaskObservation, detail: &str) -> ObservedSummary {
         detail: Some(detail.to_string()),
         cause: start_problem(observed).map(|problem| problem.cause),
         remaining: Vec::new(),
+        termination: termination(observed),
+    }
+}
+
+/// How the observed workload ended, when it did: what the backend recorded,
+/// or at least the exit code (#325).
+fn termination(observed: &TaskObservation) -> Option<WorkloadTermination> {
+    let workload = observed.workload.as_ref()?;
+    let WorkloadPhase::Exited { code } = workload.phase else {
+        return None;
+    };
+    match &workload.termination {
+        Some(termination) => Some(termination.clone()),
+        None => code.map(|code| WorkloadTermination::new(Some(code), None, None)),
     }
 }
 
@@ -2521,6 +2566,7 @@ mod tests {
             launch_generation,
             phase,
             problem: None,
+            termination: None,
         }
     }
 
@@ -2582,6 +2628,8 @@ mod tests {
         observe_error: Option<BackendError>,
         /// What every reader removal fails with.
         reader_stop_error: Option<BackendError>,
+        /// What every removal of the compute fails with.
+        release_error: Option<BackendError>,
         /// The revision and the control-plane URL of each allowlist written.
         kept_task_egress: Vec<(String, String)>,
         /// Writes of the allowlist that fail before one works.
@@ -2622,6 +2670,7 @@ mod tests {
                     archive_answer: None,
                     observe_error: None,
                     reader_stop_error: None,
+                    release_error: None,
                     kept_task_egress: Vec::new(),
                     failing_task_egress_writes: 0,
                     launched_reporters: Vec::new(),
@@ -2806,6 +2855,9 @@ mod tests {
         }
         async fn release_compute(&self, _task: &TaskResources) -> BackendResult<Removal> {
             self.say("release_compute");
+            if let Some(error) = self.state().release_error.clone() {
+                return Err(error);
+            }
             Ok(match self.state().work.take() {
                 Some(_) => Removal::Removed,
                 None => Removal::AlreadyAbsent,
@@ -4101,14 +4153,52 @@ mod tests {
         assert_eq!(count(&rig.log, "start_reader"), 0, "{:?}", said(&rig.log));
         assert_eq!(count(&rig.log, "issue_reader_credential"), 0);
 
-        // Once the dead runner's workload is no longer alive, a reader may.
-        rig.backend.state().work = Some(workload(1, WorkloadPhase::Exited { code: None }));
+        assert_eq!(count(&rig.log, "release_compute"), 0, "a live one stays");
+    }
+
+    #[tokio::test]
+    async fn a_dead_working_pod_is_removed_before_a_reader_starts() {
+        // #325: the runner exited 3 (a missing secret); its Pod must not
+        // stay beside the reader of the same task.
+        let mut rig = Rig::new(desired(RunnerState::Interrupted, DesiredAction::Hold, true));
+        rig.backend.state().work = Some(workload(1, WorkloadPhase::Exited { code: Some(3) }));
+
         rig.controller.step().await;
-        assert_eq!(count(&rig.log, "start_reader"), 1);
+        rig.controller.step().await;
+
+        let log = said(&rig.log);
+        let released = position(&rig.log, "release_compute");
+        assert!(released.is_some(), "the dead working Pod goes: {log:?}");
+        assert!(rig.backend.state().work.is_none(), "{log:?}");
+        // Once the dead Pod is gone, the interrupted task still gets its
+        // reader, and only one.
+        let started = position(&rig.log, "start_reader");
+        assert!(
+            started.is_some(),
+            "a reader starts after the removal: {log:?}"
+        );
+        assert!(released < started, "no reader beside it: {log:?}");
+        assert_eq!(count(&rig.log, "start_reader"), 1, "{log:?}");
+    }
+
+    #[tokio::test]
+    async fn a_dead_working_pod_that_cannot_be_removed_keeps_the_reader_away() {
+        let mut rig = Rig::new(desired(RunnerState::Interrupted, DesiredAction::Hold, true));
+        rig.backend.state().work = Some(workload(1, WorkloadPhase::Exited { code: Some(3) }));
+        rig.backend.state().release_error = Some(BackendError::rejected("pods is forbidden"));
+
+        rig.controller.step().await;
+
+        let log = said(&rig.log);
+        assert_eq!(count(&rig.log, "start_reader"), 0, "{log:?}");
+        assert_eq!(count(&rig.log, "provision"), 0, "{log:?}");
         assert_eq!(
-            count(&rig.log, "release_compute"),
-            0,
-            "the dead one is not ours to touch"
+            count(
+                &rig.log,
+                "detail the runner's dead workload cannot be removed: pods is forbidden"
+            ),
+            1,
+            "{log:?}"
         );
     }
 
