@@ -19,6 +19,7 @@ use narsor_protocol::controller::{
 };
 use narsor_shared::config::Resolved;
 use narsor_shared::private_files::PrivateFileLock;
+use narsor_shared::qualified_name::set_prefix_problem;
 
 use crate::choice::{Choice, Selection};
 use crate::compose::registrations;
@@ -37,14 +38,16 @@ use crate::merge::{merged_base, own_items, plan};
 use crate::note::{folder_note, FolderNote};
 use crate::overview::{
     BaseView, Conflict, ConflictFile, LastCheckView, LeftOut, MergeReport, NewAddress, Overview,
-    ProblemView, ProposalId, RestorePreview, UnsentView, VersionView,
+    OwnConfig, ProblemView, ProposalId, RestorePreview, UnsentView, VersionView,
 };
 use crate::owner_folder::{registry_refusal, OwnerFolder};
 use crate::secrets::LocalSecrets;
 use crate::server::CatalogueServer;
 use crate::shown::Shown;
+use crate::sources::source_views;
 use crate::state::{
-    Base, InstanceState, LastCheckState, Merging, StateStore, Unsent, UpstreamState,
+    set_problem_start, source_key, Base, InstanceState, LastCheckState, Merging, StateStore,
+    Unsent, UpstreamState,
 };
 
 /// Makes the fetcher of catalog sets for a check that may ask or not.
@@ -200,6 +203,7 @@ impl CatalogueClient {
             last_check: None,
             proposal: None,
             job: self.job(),
+            sources: Vec::new(),
         };
         let mut situation = match self.situation(status).await {
             Ok(situation) => situation,
@@ -241,7 +245,31 @@ impl CatalogueClient {
                     })
                     .collect();
                 overview.conflicts = conflicts(&situation, folder);
-                overview.proposal = Some(draft(&situation, folder, &selection)?.proposal);
+            }
+            // Each source alone: every source, and no new version of a
+            // runtime. It is staged before the draft of the selection.
+            let every_source = Selection::without_upstream();
+            let all = match &situation.folder {
+                Some(folder) => Some(draft(&situation, folder, &every_source)?),
+                None => None,
+            };
+            let own = OwnConfig {
+                folder: overview.folder.clone(),
+                address: overview.address.clone(),
+            };
+            let state = &situation.state;
+            overview.sources = source_views(
+                &situation,
+                own,
+                &overview.conflicts,
+                all.as_ref(),
+                |prefix| state.source_check(prefix).as_ref().map(last_check_view),
+            );
+            if let Some(folder) = &situation.folder {
+                overview.proposal = Some(match all {
+                    Some(all) if selection == every_source => all.proposal,
+                    _ => draft(&situation, folder, &selection)?.proposal,
+                });
             }
             overview.lacks_catalogue = lacks_catalogue(&overview);
             Ok(overview)
@@ -511,9 +539,23 @@ impl CatalogueClient {
     /// Fetches the catalog sets and reads the versions of the tools. Only
     /// what has the consent of the owner is fetched or run.
     pub async fn check(&self, prompts: Prompts) -> Result<LastCheckView, Error> {
+        self.check_scope(CheckScope::All, prompts).await
+    }
+
+    /// [`Self::check`] of one source: the own catalogue reads the versions
+    /// of the tools and fetches no set, a set is fetched alone and reads no
+    /// version. It gives and records the last check of that source; only a
+    /// check of everything is the last check that the automatic check
+    /// counts from.
+    pub async fn check_scope(
+        &self,
+        scope: CheckScope,
+        prompts: Prompts,
+    ) -> Result<LastCheckView, Error> {
         let cancel = self.stop_token();
         let (lock, situation) = self.begin().await?;
-        self.run_check(lock, situation, prompts, cancel).await
+        self.run_check(lock, situation, scope, prompts, cancel)
+            .await
     }
 
     /// [`Self::check`] in the background when the last one is older than
@@ -540,6 +582,7 @@ impl CatalogueClient {
         &self,
         lock: PrivateFileLock,
         mut situation: Situation,
+        scope: CheckScope,
         prompts: Prompts,
         cancel: CancelToken,
     ) -> Result<LastCheckView, Error> {
@@ -548,22 +591,81 @@ impl CatalogueClient {
         let checking = self.inner.checking.clone();
         blocking(move || {
             let _lock = lock;
+            let only = match &scope {
+                CheckScope::Set(prefix) => Some(registered_set(&situation, prefix)?),
+                _ => None,
+            };
             // Before the first look at the token: `shutdown` cancels first
             // and then takes it.
             let _checking = checking.blocking_lock();
-            let mut problems = fetch_sets(&situation, fetcher, &cancel)?;
-            situation.state = situation.store.read()?;
-            let found = read_upstream(&situation, engine.as_ref(), cancel, &mut problems)?;
-            let last_check = LastCheckState {
-                at: situation.now,
-                problems,
+            let mut problems = match scope {
+                CheckScope::Own => Vec::new(),
+                _ => fetch_sets(&situation, fetcher, &cancel, only.as_deref())?,
             };
-            let view = last_check_view(&last_check);
+            situation.state = situation.store.read()?;
+            let found = match scope {
+                CheckScope::Set(_) => BTreeMap::new(),
+                _ => {
+                    let mut own = Vec::new();
+                    let found = read_upstream(&situation, engine.as_ref(), cancel, &mut own)?;
+                    problems.extend(own.into_iter().map(|problem| (None, problem)));
+                    found
+                }
+            };
+            let at = situation.now;
+            let of = |prefix: Option<&str>| LastCheckState {
+                at,
+                problems: problems
+                    .iter()
+                    .filter(|(source, _)| source.as_deref() == prefix)
+                    .map(|(_, problem)| problem.clone())
+                    .collect(),
+            };
+            let folder = situation.folder.as_ref().map(|folder| &folder.files);
+            let registered = folder.map(registered_prefixes).unwrap_or_default();
+            let (view, records) = match &scope {
+                CheckScope::All => {
+                    let whole = LastCheckState {
+                        at,
+                        problems: problems
+                            .iter()
+                            .map(|(_, problem)| problem.clone())
+                            .collect(),
+                    };
+                    let mut records = vec![(source_key(None), of(None))];
+                    for prefix in &registered {
+                        records.push((source_key(Some(prefix)), of(Some(prefix))));
+                    }
+                    (whole, records)
+                }
+                CheckScope::Own => (of(None), vec![(source_key(None), of(None))]),
+                CheckScope::Set(prefix) => {
+                    let record = of(Some(prefix));
+                    (record.clone(), vec![(source_key(Some(prefix)), record)])
+                }
+            };
+            let shown = last_check_view(&view);
             situation.store.update(|state| {
-                state.last_check = Some(last_check);
+                if scope == CheckScope::All {
+                    state.last_check = Some(view);
+                    // The sets that are no longer registered go.
+                    state.checks.clear();
+                } else if state.checks.is_empty() {
+                    // A state file of an older client: the other sources
+                    // keep the last whole check as their own record.
+                    let sources = std::iter::once(None)
+                        .chain(registered.iter().map(|prefix| Some(prefix.as_str())));
+                    let kept: Vec<_> = sources
+                        .filter_map(|prefix| {
+                            Some((source_key(prefix), state.source_check(prefix)?))
+                        })
+                        .collect();
+                    state.checks.extend(kept);
+                }
+                state.checks.extend(records);
                 state.upstream.extend(found);
             })?;
-            Ok(view)
+            Ok(shown)
         })
         .await
     }
@@ -954,12 +1056,65 @@ fn check_stopped() -> Error {
     Error::refused("the check for new versions was stopped")
 }
 
-/// Fetches each registered set that has a consent. Gives the problems.
+/// The prefix of each set that `files` registers, in file order.
+fn registered_prefixes(files: &Files) -> Vec<String> {
+    let entries = registrations(files).entries.into_iter();
+    entries
+        .map(|entry| entry.set.prefix)
+        .filter(|prefix| set_prefix_problem(prefix).is_none())
+        .collect()
+}
+
+/// `prefix` when the folder registers it without a problem: only such a set
+/// can be checked alone.
+fn registered_set(situation: &Situation, prefix: &str) -> Result<String, Error> {
+    let read = registrations(&require_folder(situation)?.files);
+    let entry = read.entries.iter().find(|entry| entry.set.prefix == prefix);
+    let start = set_problem_start(prefix);
+    match entry {
+        None if read.is_unreadable() => Err(Error::Refused(
+            read.problems
+                .iter()
+                .map(|problem| Shown::line(format!("catalog-sets.yaml: {problem}")))
+                .collect(),
+        )),
+        None => Err(Error::refused(format!(
+            "{start} is not in catalog-sets.yaml, so it cannot be checked"
+        ))),
+        Some(entry) if !entry.is_usable() => Err(Error::Refused(
+            entry
+                .problems
+                .iter()
+                .map(|problem| Shown::line(format!("{start}: {problem}")))
+                .collect(),
+        )),
+        Some(_) => Ok(prefix.to_string()),
+    }
+}
+
+/// What a check looks at: everything, or one source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CheckScope {
+    /// Every set, and the versions of the tools of every runtime.
+    All,
+    /// The versions of the tools of every runtime, and no set.
+    Own,
+    /// This set alone, and no version of a tool.
+    Set(String),
+}
+
+/// A problem of a check with the prefix of its set; `None`: the own
+/// catalogue, `catalog-sets.yaml` and the versions of the tools.
+type SourceProblem = (Option<String>, String);
+
+/// Fetches each registered set that has a consent, or only the set `only`.
+/// Gives the problems in the order they were found.
 fn fetch_sets(
     situation: &Situation,
     fetcher: Arc<dyn SetFetcher>,
     cancel: &CancelToken,
-) -> Result<Vec<String>, Error> {
+    only: Option<&str>,
+) -> Result<Vec<SourceProblem>, Error> {
     let Some(folder) = &situation.folder else {
         return Ok(Vec::new());
     };
@@ -968,8 +1123,15 @@ fn fetch_sets(
     // The job lock is held, so what is there is of a client that was killed.
     sync.store().sweep().map_err(Error::disk)?;
     let read = registrations(&folder.files);
-    let mut problems = read.problems.clone();
-    if !read.has_problems() {
+    let mut problems: Vec<SourceProblem> = match only {
+        Some(_) => Vec::new(),
+        None => read
+            .problems
+            .iter()
+            .map(|problem| (None, problem.clone()))
+            .collect(),
+    };
+    if !read.has_problems() && only.is_none() {
         let registered: BTreeSet<&str> = read.usable().map(|set| set.prefix.as_str()).collect();
         for prefix in situation.state.fetched.keys() {
             if !registered.contains(prefix.as_str()) {
@@ -980,15 +1142,19 @@ fn fetch_sets(
             }
         }
     }
-    for set in read.usable() {
+    let chosen = read
+        .usable()
+        .filter(|set| only.is_none_or(|only| set.prefix == only));
+    for set in chosen {
         if cancel.is_cancelled() {
             return Err(check_stopped());
         }
         let prefix = &set.prefix;
+        let start = set_problem_start(prefix);
         if !situation.state.consents.contains(&registration_id(set).0) {
-            problems.push(format!(
-                "the catalog set '{prefix}' was not fetched: its registration waits for your \
-                 consent"
+            problems.push((
+                Some(prefix.clone()),
+                format!("{start} was not fetched: its registration waits for your consent"),
             ));
             continue;
         }
@@ -1001,7 +1167,7 @@ fn fetch_sets(
             Err(found) => problems.extend(
                 found
                     .iter()
-                    .map(|problem| format!("the catalog set '{prefix}': {problem}")),
+                    .map(|problem| (Some(prefix.clone()), format!("{start}: {problem}"))),
             ),
         }
     }

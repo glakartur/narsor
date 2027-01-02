@@ -27,6 +27,17 @@ pub enum Choice {
 const OWN: &str = "own";
 const SET: &str = "set:";
 
+impl Choice {
+    /// The choice of a source of catalogue files.
+    pub(crate) fn of(source: &narsor_catalog::layout::CatalogSource) -> Self {
+        use narsor_catalog::layout::CatalogSource;
+        match source {
+            CatalogSource::Own => Self::Own,
+            CatalogSource::Set(prefix) => Self::Set(prefix.clone()),
+        }
+    }
+}
+
 impl fmt::Display for Choice {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -79,13 +90,16 @@ pub struct Selection {
     /// Leaves out the new versions of every runtime, whichever runtimes
     /// the catalogue has.
     no_upstream: bool,
+    /// Takes this one source and nothing else, whichever sources the
+    /// catalogue has.
+    only: Option<Choice>,
 }
 
 impl Selection {
     pub fn without(choices: impl IntoIterator<Item = Choice>) -> Self {
         Self {
             without: choices.into_iter().collect(),
-            no_upstream: false,
+            ..Self::default()
         }
     }
 
@@ -97,7 +111,19 @@ impl Selection {
         }
     }
 
+    /// Only the source `choice`: every other source and every new version of
+    /// a runtime stay as they are approved.
+    pub fn only(choice: &Choice) -> Self {
+        Self {
+            only: Some(choice.clone()),
+            ..Self::default()
+        }
+    }
+
     pub fn includes(&self, choice: &Choice) -> bool {
+        if let Some(only) = &self.only {
+            return choice == only;
+        }
         let is_upstream = matches!(choice, Choice::Upstream(_));
         !(self.without.contains(choice) || self.no_upstream && is_upstream)
     }
@@ -107,6 +133,19 @@ impl Selection {
 mod tests {
     use super::*;
     use narsor_protocol::controller::RuntimeKind;
+
+    #[test]
+    fn only_one_source_leaves_out_every_other_source_and_every_upstream_change() {
+        let set = |prefix: &str| Choice::Set(prefix.to_string());
+        let runner = Choice::Upstream(RuntimeKind::Runner.into());
+
+        let only = Selection::only(&set("a"));
+
+        assert!(only.includes(&set("a")));
+        for left_out in [Choice::Own, set("b"), runner] {
+            assert!(!only.includes(&left_out), "{left_out}");
+        }
+    }
 
     #[test]
     fn every_choice_is_read_back_from_its_text_also_a_set_named_like_another_one() {

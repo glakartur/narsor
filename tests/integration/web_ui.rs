@@ -19,7 +19,7 @@ use reqwest::{redirect, Method, StatusCode};
 use serde_json::{json, Value};
 
 use crate::catalogue_approval::{
-    fill_with_set, workflow, Computer, Instance, SetRepository, TempDir,
+    fetch_set, fill_with_set, workflow, Computer, Instance, SetRepository, TempDir,
 };
 
 const SESSION: &str = "session-token-of-the-test";
@@ -357,21 +357,26 @@ async fn the_queue_reads_go_through_and_the_observer_management_routes_are_gone(
 }
 
 #[tokio::test]
-async fn the_catalog_sets_page_is_served_and_the_old_routes_are_unknown() {
+async fn the_catalog_sets_address_leads_to_the_catalogue() {
     let root = TempRoot::new();
     let server = server(&root).await;
     let base = format!("http://{}", web(&server, TokenMode::Server).await);
 
+    // The sets are a pane of the catalogue: the page of its own is gone and
+    // its old address opens the catalogue.
     let app = served(&base, "/ui/js/ui/app.js").await;
-    assert!(app.contains("from './sets.js'"), "app.js imports the page");
+    assert!(!app.contains("sets.js"), "app.js has no page of sets");
     let store = served(&base, "/ui/js/store.js").await;
     assert!(
-        store.contains("#/catalog-sets"),
-        "store.js knows its address"
+        store.contains("case 'catalog-sets': return { page: 'catalogue' };"),
+        "store.js sends the old address to the catalogue"
     );
-    // The page reads the approved sets, and nothing in it updates one.
-    let sets = served(&base, "/ui/js/ui/sets.js").await;
-    assert!(sets.contains("approvedCatalogue") && !sets.contains("Update now"));
+    let page = http()
+        .get(format!("{base}/ui/js/ui/sets.js"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(page.status(), StatusCode::NOT_FOUND);
 
     // The gateway passes the read to the server, which has no such route any
     // more. It does not pass the update.
@@ -721,6 +726,94 @@ async fn an_approval_takes_only_what_the_page_showed() {
     owner.computer.client.wait_job().await;
     assert_eq!(owner.get("/job").await["result"]["result"], "approved");
     assert_eq!(owner.instance.active().await.number, 1);
+}
+
+/// The row of `choice` in the overview that the page reads.
+fn row<'a>(overview: &'a Value, choice: &str) -> &'a Value {
+    let rows = overview["sources"]
+        .as_array()
+        .expect("the rows of the sources");
+    rows.iter()
+        .find(|row| row["choice"] == choice)
+        .unwrap_or_else(|| panic!("no row {choice}: {overview}"))
+}
+
+#[tokio::test]
+async fn a_check_from_the_page_fetches_only_its_set_and_refuses_a_runtime() {
+    let owner = Owner::new(TokenMode::Server).await;
+    fill_with_set(&owner.computer);
+    fetch_set(&owner.computer).await;
+    let fetched = owner.repository.fetched_sets().len();
+
+    let (refused, _) = owner.post("/check?source=runtime-runner", json!({})).await;
+    let (checked, _) = owner.post("/check?source=team", json!({})).await;
+
+    assert_eq!(refused, StatusCode::BAD_REQUEST);
+    assert_eq!(checked, StatusCode::OK);
+    assert_eq!(owner.repository.fetched_sets()[fetched..], ["team"]);
+    let overview = owner.get("").await;
+    let time = |at: &Value| {
+        at.as_str()
+            .unwrap()
+            .parse::<chrono::DateTime<chrono::Utc>>()
+            .unwrap()
+    };
+    let whole = time(&overview["last_check"]["at"]);
+    assert!(time(&row(&overview, "team")["last_check"]["at"]) > whole);
+    assert_eq!(time(&row(&overview, "own")["last_check"]["at"]), whole);
+}
+
+#[tokio::test]
+async fn a_page_limited_to_one_set_reads_and_approves_only_that_set() {
+    let owner = Owner::new(TokenMode::Server).await;
+    fill_with_set(&owner.computer);
+    fetch_set(&owner.computer).await;
+    owner.computer.approve_all().await;
+    let before = owner.instance.active().await.content;
+    owner
+        .computer
+        .write("workflows/build.yaml", &workflow("build", 2));
+    crate::catalogue_approval::write(
+        &owner.repository.dir,
+        "flows/review.yaml",
+        &workflow("review", 2),
+    );
+    owner.repository.commit();
+    owner
+        .computer
+        .client
+        .check(narsor_catalog_client::Prompts::Never)
+        .await
+        .unwrap();
+
+    let (both, _) = owner.ask(Method::GET, "?only=team&without=own", None).await;
+    let limited = owner.get("?only=team").await;
+
+    assert_eq!(both, StatusCode::BAD_REQUEST);
+    let proposal = &limited["proposal"];
+    let upstream = proposal["upstream"].as_array().unwrap();
+    assert!(!upstream.is_empty() && upstream.iter().all(|news| news["is_selected"] == false));
+    let only = narsor_catalog_client::Selection::only(&"team".parse().unwrap());
+    let read = owner
+        .computer
+        .client
+        .refresh(&only)
+        .await
+        .unwrap()
+        .proposal
+        .unwrap();
+    assert_eq!(proposal["id"], json!(read.id));
+    let body = json!({ "proposal": proposal["id"], "only": "team", "consents": [] });
+    assert_eq!(owner.post("/approve", body).await.0, StatusCode::ACCEPTED);
+    owner.computer.client.wait_job().await;
+    let after = owner.instance.active().await.content;
+    let build = "workflows/build.yaml";
+    assert_eq!(
+        after.files[build], before.files[build],
+        "the own item stays"
+    );
+    let review = "sets/team/workflows/review.yaml";
+    assert_ne!(after.files[review], before.files[review]);
 }
 
 #[tokio::test]

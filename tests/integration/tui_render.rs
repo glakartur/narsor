@@ -10391,7 +10391,9 @@ mod task_app_catalogue_render {
 
     use crate::catalogue_approval::{workflow, Computer, Instance, TempDir};
     use crate::tui_english_sweep::assert_english;
-    use crate::tui_state::task_app_catalogue::{app_on, choose, fill, opened, press};
+    use crate::tui_state::task_app_catalogue::{
+        app_on, choose, fill, focus_actions, opened, press,
+    };
 
     fn draw(app: &mut narsor::tui::task_app::TaskApp, width: u16, height: u16) -> String {
         let mut terminal =
@@ -10441,13 +10443,17 @@ mod task_app_catalogue_render {
         let page = draw(&mut app, 80, 24);
         for expected in [
             "Catalogue",
-            "1 Approve",
+            "Sets",
+            "Approve",
             "Check for new versions",
             "Enter",
-            "▼ more",
         ] {
             assert!(page.contains(expected), "{expected}:\n{page}");
         }
+        // A narrow window shows the details in place of the sets.
+        focus_actions(&mut app);
+        let page = draw(&mut app, 80, 24);
+        assert!(page.contains("▼ more") && !page.contains("Sets"), "{page}");
 
         assert_english("catalogue", &page);
         press(&mut app, KeyCode::Char('?'));
@@ -10534,12 +10540,12 @@ mod task_app_catalogue_render {
 
         assert!(row_text(&buffer, 0).contains("Catalogue"));
         let bar = row_text(&buffer, 29);
-        for expected in ["Esc", "menu", "Enter", "choose", "? help"] {
+        for expected in ["Esc", "menu", "Enter", "only this set", "Tab", "? help"] {
             assert!(bar.contains(expected), "{expected}: {bar}");
         }
         assert_eq!(bar.matches('?').count(), 1, "help key once: {bar}");
         let body: String = (1..29).map(|y| row_text(&buffer, y) + "\n").collect();
-        assert!(!body.contains("Enter choose"), "{body}");
+        assert!(!body.contains("Enter only this set"), "{body}");
     }
 
     /// AE3: a removed row is red, an added row is green, a context row plain,
@@ -10569,17 +10575,20 @@ mod task_app_catalogue_render {
         let (removed, added) = (find("- "), find("+ "));
         let context = removed - 1;
         let width = buffer.area.width;
+        // The details stand right of the 28 columns of the sets, inside a
+        // frame and its padding.
+        let (left, right) = (28 + 2, width - 2);
         for (y, want) in [(removed, red), (added, green)] {
             let want = want.expect("a colour");
-            let cells = backgrounds(&buffer, y, 2, width - 2);
+            let cells = backgrounds(&buffer, y, left, right);
             assert!(cells.iter().all(|bg| *bg == want), "row {y}: {cells:?}");
             let sides = [
-                backgrounds(&buffer, y, 0, 2),
-                backgrounds(&buffer, y, width - 2, width),
+                backgrounds(&buffer, y, 0, left),
+                backgrounds(&buffer, y, right, width),
             ];
             assert!(sides.iter().flatten().all(|bg| *bg != want), "row {y}");
         }
-        let plain = backgrounds(&buffer, context, 2, width - 2);
+        let plain = backgrounds(&buffer, context, left, right);
         assert!(plain
             .iter()
             .all(|bg| *bg != red.unwrap() && *bg != green.unwrap()));
@@ -10617,11 +10626,33 @@ mod task_app_catalogue_render {
         assert!(is_blank(&rows[question - 1]), "{:#?}", rows);
         assert!(is_blank(&rows[options + 1]), "{:#?}", rows);
         assert!(rows[options + 2].contains('╰') || rows[options + 2].contains('└'));
-        for row in &rows[2..options + 1] {
+        for row in &rows[question - 1..options + 2] {
             let chars: Vec<char> = inside(row).chars().collect();
             assert_eq!(chars[0], ' ', "{row}");
             assert_eq!(chars[chars.len() - 2], ' ', "{row}");
         }
+    }
+
+    #[tokio::test]
+    async fn the_sets_show_one_mark_each_and_the_focused_frame() {
+        let root = TempDir::new();
+        let instance = Instance::start(root.0.join("server")).await;
+        let computer = Computer::new(&root.0, "a", instance);
+        fill(&computer);
+        computer.approve_all().await;
+        computer.write("workflows/wf.yaml", &workflow("wf", 2));
+        let mut app = app_on(&computer, None);
+        opened(&mut app).await;
+
+        let on_sets = draw(&mut app, 100, 30);
+        press(&mut app, KeyCode::Tab);
+        let on_details = draw(&mut app, 100, 30);
+
+        assert!(on_sets.contains("> ↑ local"), "{on_sets}");
+        assert_eq!(on_sets.matches('▸').count(), 1, "{on_sets}");
+        assert!(on_sets.contains("▸ Sets"), "{on_sets}");
+        assert_eq!(on_details.matches('▸').count(), 1, "{on_details}");
+        assert!(on_details.contains("▸ Details"), "{on_details}");
     }
 
     #[tokio::test]

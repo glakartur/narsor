@@ -200,10 +200,60 @@ approval, and approves it. It does the same as
 [`narsor-cli catalog`](cli.md#catalog). The instance uses nothing of the
 folder before you approve it.
 
-The view has two parts: a text with the state and all differences
-(`PgDn` / `PgUp`, `Home` / `End`), and the entries for that state. An entry
-that changes something asks first (`y` / `n`), under the complete text that
-the question is about.
+The view has three panels:
+
+```mermaid
+flowchart LR
+    sets["Sets<br/>local, then each set"] -- "Enter" --> actions["Actions<br/>only that set"]
+    sets -- "Tab" --> details["Details<br/>configuration and state"]
+    details -- "Tab" --> actions
+    actions -- "Esc" --> sets
+    class sets,details narsor
+    class actions focal
+    classDef narsor fill:#c7d2fe,stroke:#3730a3,color:#111827
+    classDef focal fill:#fde68a,stroke:#ea580c,color:#111827
+```
+
+| Panel | Shows |
+| --- | --- |
+| *Sets* | `local` (your folder), then each set of `catalog-sets.yaml`. A set that is approved but no longer registered is listed too. Each row has one mark (table below). |
+| *Details* | The selected source alone (below). With the focus on *Actions* and an approval that runs or has a report: its step, its output and its result. |
+| *Actions* | The entries of the table below. An entry that changes something asks first (`y` / `n`), under the complete text that the question is about. |
+
+| Mark | Meaning |
+| --- | --- |
+| `conflict` | An item changed here and on another computer. |
+| `needs attention` | A consent, a secret or a registration problem waits. |
+| `new version` | A new commit or a changed item waits for an approval. |
+| `up to date` | Nothing waits. |
+
+A row shows the first mark that applies, in this order.
+
+*Details* of a set show the repository, the ref, the set file, the names of
+the credentials and of the fetch secret, and the local-file mappings. *Details*
+of `local` show the folder and the address. Both show the approved commit, the
+new commit or the changed items, the conflicts, the secrets that need a value,
+the missing consents, the problems, and the time of the last check of that
+source. They name secrets and never show a value.
+
+| Key | Where | What it does |
+| --- | --- | --- |
+| `Tab` / `Shift+Tab` | every panel | Moves the focus: *Sets*, *Details*, *Actions*. |
+| `↓` / `↑` | *Sets* | Selects a source. |
+| `Enter` | *Sets* | Limits *Actions* to the selected source and moves the focus there. |
+| `↓` / `↑`, `PgDn` / `PgUp`, `Home` / `End` | *Details* | Scrolls the text. |
+| `Esc` | *Details* | Back to *Sets*. |
+| `Esc` | *Actions* | Shows every action again; without a limit, back to *Sets*. |
+
+After `Enter` on a set, the title is `Actions · <set>` and the panel has only
+the actions of that set, in this order: its own entries, **Approve** *set*
+and **Check** *set* **for new versions**. **Approve** *set* approves only that
+source; the other sources keep their approved version. It leaves out the new
+versions of the tools of each runtime whose image stays. A runtime that gets
+a new image because of the set takes the new versions, as *Images* shows.
+Conflicts and a newer base block it as for a whole approval. **Check** *set*
+**for new versions** fetches only that set; for `local` it reads only the
+versions of the tools and the base images.
 
 | Entry | Shown when | What it does |
 | --- | --- | --- |
@@ -212,23 +262,24 @@ the question is about.
 | **Download the approved catalogue** / **Create an example** | your folder is missing or empty | Fills the folder. Change the example, then approve it. |
 | **Resolve** *item* | an item changed here and on another computer | Shows the three texts and closes the conflict. Edit your file before that. |
 | **Merge the newer version** | another computer approved a newer version | Writes its changes into your folder. Your own changes stay. |
-| **Approve** | something changed | Shows everything that changes, asks once, builds the images, and activates the version. |
+| **Approve** / **Approve** *set* | something changed | Shows everything that changes, asks once, builds the images, and activates the version. *Approve* *set* takes only that source. |
 | **Consent:** … | a catalog set or a script waits for you | Shows the repository or the complete scripts, and asks. See [Consent](cli.md#consent). |
 | `[x]` *source*, `[x]` new versions for *runtime* | always, for each source | Takes the part into the approval, or leaves it out. |
 | **Skip these versions for** *runtime* | the tools have new versions | Hides exactly these versions. |
-| **Check for new versions** | you have a folder | Fetches the catalog sets and reads the versions of the tools. |
+| **Check for new versions** / **Check** *set* **for new versions** | you have a folder | Fetches the catalog sets (or only that set) and reads the versions of the tools. |
 | **Restore the previous version** | there is a previous version | Shows the differences, and asks. Your folder does not change. |
 
 - An open question closes only when the content that it shows changes. The
   bar gives the reason.
 - One approval runs at a time, in the background. The view shows the
-  output and **Cancel the approval**, until the version is sent.
+  output and **Cancel the approval**, until the version is sent. *Details*
+  show the step and the output while *Actions* has the focus.
 - When you switch to another view, a running approval continues. The view
   shows the same state when you open it again.
 - Every difference marks removed lines with `-` on a red background and
   added lines with `+` on a green background. Lines without a change have no
   background.
-- The text lists the slots of the set components under `Local files:` (see
+- *Details* list the slots of the set components under `Local files:` (see
   [Local files of a set component](catalogue.md#local-files-of-a-set-component)).
 - When you quit during an approval, the TUI asks first. A build then stops,
   and nothing is sent.

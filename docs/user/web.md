@@ -99,7 +99,7 @@ of the browser's own token.
 
 ## The screen
 
-The interface has seven views. Each view is a page with its own address:
+The interface has six views. Each view is a page with its own address:
 
 | View | Address |
 |---|---|
@@ -108,13 +108,13 @@ The interface has seven views. Each view is a page with its own address:
 | *Automations* | `#/automations`, or `#/automations/<queue>` with a queue open |
 | *Repositories* | `#/repositories` |
 | *Catalogue* | `#/catalogue` |
-| *Catalog sets* | `#/catalog-sets` |
 | *Task egress* | `#/task-egress` |
 
 A new view is a new entry in the browser history, so the browser's back and
 forward buttons switch the views, and a reload comes back to the same place.
 Each view keeps its last selection while another one is shown. The old
-addresses `#/queues…` still work and open *Automations*; an address the
+address `#/catalog-sets` opens *Catalogue*, and `#/queues…` opens
+*Automations*; an address the
 interface does not know opens *Tasks*.
 
 - **Header:** connection state (`live`, `retrying (Ns)`, `no connection`,
@@ -123,7 +123,7 @@ interface does not know opens *Tasks*.
   (tasks with a problem) and the usage limits of the harnesses. When the
   catalogue waits for you, a label says why and opens the
   [Catalogue page](#the-catalogue-page). The view name
-  (`Tasks ▾`) is a button: it drops down a menu with the seven views, a
+  (`Tasks ▾`) is a button: it drops down a menu with the six views, a
   separator, then *Harness*, *Limit* and *Help*. There is no *Quit*: close
   the browser tab. In the menu `↓` / `↑` / `Home` / `End` move, `Enter`
   chooses, and `Esc` or a click outside closes it.
@@ -254,7 +254,19 @@ that the filter applies only to tasks on Kubernetes. See
 
 The page does what [`narsor-cli catalog`](cli.md#catalog) does: it compares
 your catalogue folder with the approved catalogue of the instance, and
-approves changes. It shows the first of these situations that applies:
+approves changes. It has the panes *Sets*, *Details* and *Actions* of the
+[TUI](tui.md#the-catalogue): the same rows and marks, the same details, and
+the same limit of *Actions* to one source with **Approve** *set* and
+**Check** *set* **for new versions**. Only the way you use them differs:
+
+| In the TUI | On the page |
+| --- | --- |
+| `↓` / `↑` in *Sets* | A click on a row selects it. |
+| `Enter` in *Sets* | `Enter` on a row, or **Only** *set*, limits *Actions* to that source. |
+| `Esc` in *Actions* | `Esc` or **All actions** shows every action again. |
+| *Details* shows an approval while *Actions* has the focus | *Details* shows the step, the output and the result of an approval that runs or has a report, until you click a row. |
+
+*Actions* shows the first of these situations that applies:
 
 | Situation | What the page offers |
 | --- | --- |
@@ -285,6 +297,7 @@ flowchart LR
 | **Agree** | Gives one consent that only a check needs. |
 | **Skip these versions** | Hides these new versions of tools and base images until others come. |
 | **Check for new versions** | Fetches the [catalog sets](catalogue.md#catalog-sets) with your own git access and looks for new versions of tools and base images. |
+| **Approve** *set*, **Check** *set* **for new versions** | Only with a limit to one source (above). |
 | **Restore the previous version…** | Shows what changes, then activates the previous version again. Offered only when there is one. |
 | **Cancel** | Stops a running approval, until the version is being sent. |
 
@@ -306,14 +319,11 @@ terminal.
 | --- | --- | --- | --- |
 | `server` | `true` (default) | complete | yes |
 | `server` | `false` | complete | no |
-| `passthrough` | any | only the active version, without a button | no |
+| `passthrough` | any | *Sets* and *Details* of the approved catalogue (each set with its repository, ref and commit), read only, without *Actions* | no |
 
-### Catalog sets
-
-The **Catalog sets** page (`#/catalog-sets`) lists the
-[catalog sets](catalogue.md#catalog-sets) of the approved catalogue: each
-with its repository, its ref and the commit that the instance uses. New
-versions come with an approval on the [Catalogue page](#the-catalogue-page).
+In the `passthrough` mode the page has no *Actions* pane. It says that an
+approval runs in `narsor-web` or the TUI on the computer that has the
+catalogue folder.
 
 ## Keyboard
 
@@ -329,7 +339,7 @@ movement is the arrows only.
 | `Space` | next task that waits for you (*Tasks*) |
 | `/` | filter (*Tasks*), search (*History*) |
 | `z` | hide finished tasks (*Tasks*) |
-| `Enter` | open the details (narrow screen, *Tasks*, *History*) |
+| `Enter` | open the details (narrow screen, *Tasks*, *History*); limit *Actions* to the set in a row (*Catalogue*) |
 | `[` / `]` | previous / next tab (*Tasks*) |
 | `Home` / `End` | start / end of the conversation (*Conversation*, *Progress*) |
 | `.` | actions of the task (*Tasks*) |
@@ -337,7 +347,7 @@ movement is the arrows only.
 | `+` / `-` | move a queued task up (it runs earlier) / down (*Tasks*) |
 | `u` | refresh now |
 | `?` | the list of shortcuts |
-| `Esc` | close a dialog or the view menu (only that) |
+| `Esc` | close a dialog or the view menu (only that); show every action again (*Catalogue*, after a limit) |
 | `Ctrl+Enter` | send a message (in a message field) |
 
 ## Differences from the TUI

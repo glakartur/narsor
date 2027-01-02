@@ -4,6 +4,31 @@ This page tells you what to do before and after an update that changes the
 protocol between the processes or the stored data. Updates that are not
 listed here need no special order.
 
+## Update to the check of one catalogue source
+
+The [*Catalogue* view of the TUI](../user/tui.md#the-catalogue) and the
+[**Catalogue** page](../user/web.md#the-catalogue-page) can check and approve
+one source alone. The client on the owner's computer keeps the last check of
+each source. Nothing is migrated.
+
+### What changes
+
+| Area | Before | After |
+| --- | --- | --- |
+| `state.json` of an instance on the owner's computer | `last_check`: the last check of everything | Also `checks`: the last check of each source, by the key `own` or `set:<prefix>`. `last_check` stays the last check of everything, and the automatic check counts from it. |
+| `narsor-web` routes below `/gateway/v1/catalog` | — | `GET` and the bodies of `POST /consents` and `POST /approve` accept `only`: one source alone. `POST /check` accepts `?source=`. An unknown query parameter of `POST /check` gets `400`. |
+
+### Update order
+
+No order is necessary. The browser page and its routes come from the same
+`narsor-web`. A `state.json` without `checks` gives each source the time of
+the last check of everything until the next check.
+
+### Rollback
+
+The previous build ignores `checks` and removes it at its next write of
+`state.json`. `last_check` stays readable.
+
 ## Update to the task egress filter
 
 Every task Pod on Kubernetes gets the [egress filter](task-egress.md): the

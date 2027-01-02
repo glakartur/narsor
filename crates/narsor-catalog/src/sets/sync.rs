@@ -80,6 +80,12 @@ impl ReadRegistrations {
         !self.problems.is_empty()
     }
 
+    /// Whether the file cannot be parsed: it says nothing about which sets
+    /// it registers.
+    pub fn is_unreadable(&self) -> bool {
+        self.entries.is_empty() && self.has_problems()
+    }
+
     /// The entries without problems.
     pub fn usable(&self) -> impl Iterator<Item = &RegisteredSet> {
         self.entries

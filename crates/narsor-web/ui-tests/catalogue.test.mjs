@@ -6,11 +6,12 @@ import assert from 'node:assert/strict';
 
 import { Api, ApiError } from '../ui/js/api.js';
 import {
-  catalogueNotice, catalogueOf, change, choose, folderNoteText, readCatalogue, withContext,
+  catalogueNotice, catalogueOf, change, choose, folderNoteText, limit, readCatalogue, select, withContext,
 } from '../ui/js/catalogue.js';
 import { Store } from '../ui/js/store.js';
-import { CatalogueView, VersionOnly } from '../ui/js/ui/catalogue.js';
-import { SetList } from '../ui/js/ui/sets.js';
+import {
+  ActionsPane, ApprovedCatalogue, CatalogueView, DetailsPane, SetsPane,
+} from '../ui/js/ui/catalogue.js';
 
 const MARKUP = '<img src=x onerror=alert(1)>';
 
@@ -117,11 +118,121 @@ test('the local files of set components are listed with their state, and unused 
   assert.equal(card({}), undefined);
 });
 
-test('the passthrough mode shows the active version and has no button', () => {
-  const status = { instance_id: 'd41fac05', history: [{ id: { number: 7, manifest_digest: 'sha256:7' }, activated_at: '2026-12-22T09:12:00Z' }] };
-  const node = VersionOnly({ status });
-  assert.match(textOf(node), /version 7 of/);
-  assert.deepEqual(buttonsOf(node), {});
+const approved = (sets) => ({
+  instance_id: 'd41fac05',
+  history: [{ id: { number: 7, manifest_digest: 'sha256:7' }, activated_at: '2026-12-22T09:12:00Z' }],
+  active: { content: { sets } },
+});
+
+test('passthrough lists the approved sets with their commits and no actions', () => {
+  const status = approved({
+    ops: { repository: 'https://git.example/ops/sets.git', commit: 'abc123' },
+    team: { repository: 'https://git.example/team/sets.git', ref: 'main', commit: 'def456' },
+  });
+  const onLocal = ApprovedCatalogue({ status, selected: 'own', onSelect: () => {} });
+  const onTeam = ApprovedCatalogue({ status, selected: 'team', onSelect: () => {} });
+  const onOps = ApprovedCatalogue({ status, selected: 'ops', onSelect: () => {} });
+
+  assert.match(textOf(onLocal), /local .* ops .* team/);
+  assert.match(textOf(onLocal), /version 7 of/);
+  assert.match(textOf(onTeam), /repository https:\/\/git\.example\/team\/sets\.git ref main commit def456/);
+  assert.match(textOf(onOps), /ref the default branch commit abc123/);
+  assert.match(textOf(onLocal), /approval runs in narsor-web or the TUI on the computer that has the catalogue folder/i);
+  for (const page of [onLocal, onTeam]) {
+    assert.deepEqual(buttonsOf(page), {});
+    assert.ok(!elementsOf(page).some((element) => element.props?.['aria-label'] === 'Actions'));
+  }
+});
+
+test('passthrough keeps a set named own apart from the local row', () => {
+  const status = approved({ own: { repository: 'https://git.example/own/sets.git', commit: 'abc123' } });
+  const page = (selected) => ApprovedCatalogue({ status, selected, onSelect: () => {} });
+  const selectedRows = (node) => elementsOf(node).filter((element) => element.props?.['aria-selected'] === true);
+
+  const onLocal = page('own');
+  const onSet = page('set:own');
+
+  assert.deepEqual(selectedRows(onLocal).map((row) => textOf(row).trim()), ['local']);
+  assert.match(textOf(onLocal), /version 7 of/);
+  assert.deepEqual(selectedRows(onSet).map((row) => textOf(row).trim()), ['own']);
+  assert.match(textOf(onSet), /commit abc123/);
+});
+
+const source = (patch = {}) => ({
+  choice: 'own', label: 'local', mark: 'up_to_date', is_registered: true, items: [], conflicts: [], secrets: [],
+  consents: [], problems: [], never_fetched: false,
+  config: { kind: 'own', folder: '/home/me/narsor', address: 'https://narsor.example.com' }, ...patch,
+});
+const teamSource = (patch = {}) => source({
+  choice: 'team', label: 'team', mark: 'needs_attention', approved_commit: 'abc123',
+  config: {
+    kind: 'set', repository: 'https://git.example/team/sets.git', git_ref: null, file: 'narsor-set.yaml',
+    credentials: ['deploy-key'], secret: 'fetch-token', local_files: [],
+  },
+  ...patch,
+});
+
+test('the sets pane lists each source with its mark', () => {
+  const sources = [source(), teamSource(), source({ choice: 'ops', label: 'ops', mark: 'conflict' })];
+  const text = textOf(SetsPane({ sources, selected: 'team', onSelect: () => {}, onLimit: () => {} }));
+  assert.match(text, /✓ local up to date .*! team needs attention .*✖ ops conflict/);
+});
+
+test('the details show the job after an action and the set after a row click', async () => {
+  const store = liveStore({ catalogue: async () => overview({ job: job(), sources: [source(), teamSource()] }) });
+  store.set({ connection: { state: 'live' } });
+  store.refresh = () => {};
+  await readCatalogue(store);
+  const details = () => textOf(DetailsPane({ catalogue: catalogueOf(store.state) }));
+
+  await change(store, async () => 'started', {});
+  const afterAction = details();
+  select(store, 'team');
+  const afterClick = details();
+
+  assert.match(afterAction, /Preparing the images/);
+  assert.match(afterAction, /Step 1/);
+  assert.match(afterClick, /https:\/\/git\.example\/team\/sets\.git/);
+  assert.doesNotMatch(afterClick, /Step 1/);
+});
+
+test('the details show secret names and no value', () => {
+  const catalogue = { overview: overview({ sources: [teamSource()] }), selected: 'team', showsOperation: false };
+  const text = textOf(DetailsPane({ catalogue }));
+  assert.match(text, /credentials deploy-key/);
+  assert.match(text, /fetch secret fetch-token/);
+  assert.match(text, /ref the default branch/);
+});
+
+test('a limit sends only the set and names it, and all actions restore the selection', async () => {
+  const asked = [];
+  const store = liveStore({
+    catalogue: async (without, only) => { asked.push([without, only]); return overview({ sources: [source(), teamSource()] }); },
+  });
+  await choose(store, 'own', false);
+
+  await limit(store, 'team');
+  const limited = catalogueOf(store.state);
+  const head = textOf(ActionsPane({ catalogue: limited, actions: {} }));
+  await limit(store, null);
+
+  assert.deepEqual(asked.at(-2), [[], 'team']);
+  assert.deepEqual(asked.at(-1), [['own'], null]);
+  assert.match(head, /Actions · team/);
+  assert.match(head, /Approve team…|Check team for new versions/);
+  assert.match(head, /All actions/);
+});
+
+test('a limited pane says that the box of a left-out set is for the approval of every source', () => {
+  const sources = [{ choice: 'team', label: 'team', is_selected: false, items: [] }];
+  const catalogue = {
+    overview: overview({ sources: [source(), teamSource()], proposal: proposal({ sources }) }),
+    shown: [], without: ['team'], limit: 'team', shownLimit: 'team', error: null, busy: false,
+  };
+
+  const text = textOf(ActionsPane({ catalogue, actions: {} }));
+
+  assert.match(text, /Left out of the approval of every source.*“Approve team” approves this source in any case/);
 });
 
 test('the question belongs to the proposal that was shown, and closes when the content changes', () => {
@@ -159,7 +270,21 @@ test('text of files, scripts, git and the server is shown as text, never as mark
       }),
     }),
     view({ conflicts: [{ item: MARKUP, files: [{ path: MARKUP, base: MARKUP, own: MARKUP, other: MARKUP }] }] }),
-    SetList({ sets: { team: { repository: MARKUP, ref: MARKUP, commit: MARKUP } } }),
+    DetailsPane({
+      catalogue: {
+        overview: overview({ job: job({ output: [MARKUP], result: { result: 'failed', message: MARKUP, problems: [], is_kept: false } }) }),
+        showsOperation: true,
+      },
+    }),
+    DetailsPane({
+      catalogue: {
+        overview: overview({
+          sources: [teamSource({ label: MARKUP, problems: [MARKUP], consents: [MARKUP], secrets: [MARKUP], conflicts: [MARKUP] })],
+        }),
+        selected: 'team',
+      },
+    }),
+    ApprovedCatalogue({ status: approved({ team: { repository: MARKUP, ref: MARKUP, commit: MARKUP } }), selected: 'team', onSelect: () => {} }),
   ];
   for (const page of pages) {
     const elements = elementsOf(page);
@@ -259,10 +384,16 @@ test('the approval sends the proposal, the selection and the consents that were 
   });
   await api.catalogue(['own', 'team']);
   await api.approve('sha256:one', ['team'], ['c1']);
+  await api.catalogue([], 'team');
+  await api.approve('sha256:two', [], ['c2'], 'team');
+  await api.checkCatalogue('team');
   await api.removeRepository('app');
   assert.deepEqual(sent, [
     ['GET', '/gateway/v1/catalog?without=own%2Cteam', undefined],
     ['POST', '/gateway/v1/catalog/approve', { proposal: 'sha256:one', without: ['team'], consents: ['c1'] }],
+    ['GET', '/gateway/v1/catalog?only=team', undefined],
+    ['POST', '/gateway/v1/catalog/approve', { proposal: 'sha256:two', only: 'team', consents: ['c2'] }],
+    ['POST', '/gateway/v1/catalog/check?source=team', {}],
     ['DELETE', '/gateway/v1/catalog/repositories/app', undefined],
   ]);
 });

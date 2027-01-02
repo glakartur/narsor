@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::choice::Choice;
 use crate::consent::Waiting;
-use crate::differences::{source_label, SourceDifferences};
+use crate::differences::{source_label, CommitChange, ItemDifference, SourceDifferences};
 use crate::job::JobView;
 use crate::secrets::SecretNeed;
 use crate::shown::Shown;
@@ -58,6 +58,105 @@ pub struct Overview {
     /// The approval that runs in this program, or the last one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub job: Option<JobView>,
+    /// Each source with its configuration and state, whatever the selection
+    /// takes: the own catalogue, the sets of `catalog-sets.yaml` in file
+    /// order, then the approved sets that are no longer registered. Empty
+    /// with a [`new address`](Self::new_address).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<SourceView>,
+}
+
+/// One source of the catalogue as the owner looks at it alone: what it is
+/// and what an approval of it would change.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SourceView {
+    pub choice: Choice,
+    pub label: Shown,
+    /// The one state that the list shows.
+    pub mark: SourceMark,
+    pub config: SourceConfig,
+    /// `false`: a set that is approved and no longer in `catalog-sets.yaml`.
+    /// An approval of it removes it.
+    pub is_registered: bool,
+    /// The commit of a set in the active version.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approved_commit: Option<Shown>,
+    /// The commit of a set, before and after, when an approval changes it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit: Option<CommitChange>,
+    /// What an approval of this source changes.
+    pub items: Vec<ItemDifference>,
+    /// The items with an open conflict.
+    pub conflicts: Vec<Shown>,
+    /// The names of the secrets that its items need a value for.
+    pub secrets: Vec<Shown>,
+    /// What waits for the owner's consent.
+    pub consents: Vec<Shown>,
+    /// The problems of its registration and of its files.
+    pub problems: Vec<Shown>,
+    /// A chosen set without a copy on this computer.
+    pub never_fetched: bool,
+    /// The last check that looked at this source.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_check: Option<LastCheckView>,
+}
+
+/// The state of a [`SourceView`], the first that applies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceMark {
+    /// An item of it has an open conflict.
+    Conflict,
+    /// A consent, a secret value, a fetch, or a problem of its registration,
+    /// its files or its last check.
+    NeedsAttention,
+    /// An approval would change it.
+    NewVersion,
+    UpToDate,
+}
+
+impl SourceMark {
+    /// The state as a person reads it.
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::Conflict => "conflict",
+            Self::NeedsAttention => "needs attention",
+            Self::NewVersion => "new version",
+            Self::UpToDate => "up to date",
+        }
+    }
+}
+
+/// What a source is. It holds names and never a value of a secret.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SourceConfig {
+    Own(OwnConfig),
+    Set(SetConfig),
+}
+
+/// The own catalogue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OwnConfig {
+    pub folder: Shown,
+    pub address: Shown,
+}
+
+/// The registration of a catalog set.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SetConfig {
+    /// The host and path that git connects to, without a user name or a
+    /// password.
+    pub repository: Shown,
+    /// `None`: the default branch.
+    pub git_ref: Option<Shown>,
+    pub file: Shown,
+    /// The task secrets that its repositories may name.
+    pub credentials: Vec<Shown>,
+    /// The fetch secret that no part of the set may use.
+    pub secret: Option<Shown>,
+    /// `<component>.<slot>: <local path>`.
+    pub local_files: Vec<Shown>,
 }
 
 /// An entry of the folder that is not a part of the catalogue.

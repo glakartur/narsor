@@ -598,8 +598,7 @@ creation.
 | --- | --- |
 | [`narsor-cli catalog status`](cli.md#catalog) | What of the sets waits for an approval, and the problems of the last check on your computer. |
 | [`narsor-cli catalog check`](cli.md#catalog) | Fetches the sets to your computer. |
-| The **Catalog sets** page of the [browser interface](web.md#catalog-sets) | The sets of the approved catalogue, each with its commit. |
-| The [**Catalogue** page](web.md#the-catalogue-page) of the browser interface | What waits for an approval, and **Check for new versions**. |
+| The [**Catalogue** page](web.md#the-catalogue-page) of the browser interface, and [*Catalogue*](tui.md#the-catalogue) in the TUI | The sets with one mark each, the state of each set, the approval of all sources or of one set, and the check for new versions of all sources or of one set. |
 
 ### Secrets and credentials
 

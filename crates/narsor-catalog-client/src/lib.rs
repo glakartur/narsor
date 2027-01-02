@@ -39,6 +39,7 @@
 //! | `lines` | the comparison of two texts line by line |
 //! | `local_files` | the owner's local files in the slots of set components, read only here |
 //! | `signals` | the signals that end a client |
+//! | `sources` | each source alone: its configuration, its state and its mark |
 //! | `state` | what this computer remembers of an instance |
 //! | `client`, `job` | the actions, the branches of a repository of a set, and the running approval |
 //! | `shown` | the only type of text that leaves this crate for a display |
@@ -66,10 +67,11 @@ mod secrets;
 mod server;
 mod shown;
 mod signals;
+mod sources;
 mod state;
 
 pub use choice::{Choice, Selection};
-pub use client::{owner_fetcher, CatalogueClient, ClientOptions, FetcherFor};
+pub use client::{owner_fetcher, CatalogueClient, CheckScope, ClientOptions, FetcherFor};
 pub use consent::{ConsentId, ConsentKind, Waiting, WaitingText};
 pub use differences::{
     Change, CommitChange, FileDifference, ItemDifference, SecretDifference, SourceDifferences,
@@ -82,8 +84,9 @@ pub use narsor_catalog::git::owner::Prompts;
 pub use note::FolderNote;
 pub use overview::{
     BaseView, Conflict, ConflictFile, ImageView, LastCheckView, LeftOut, LocalFileState,
-    LocalFileView, MergeReport, NewAddress, Overview, ProblemView, Proposal, ProposalId,
-    RestorePreview, UnsentView, UpstreamView, VersionView,
+    LocalFileView, MergeReport, NewAddress, Overview, OwnConfig, ProblemView, Proposal, ProposalId,
+    RestorePreview, SetConfig, SourceConfig, SourceMark, SourceView, UnsentView, UpstreamView,
+    VersionView,
 };
 pub use owner_folder::{NewRepository, OwnerFolder, RepositoryChange};
 pub use secrets::{LocalSecrets, SecretNeed};

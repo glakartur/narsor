@@ -21,16 +21,16 @@
 //!
 //! | route | what it does |
 //! |---|---|
-//! | `GET  ` | the [`Overview`]; `?without=own,team` leaves parts out |
+//! | `GET  ` | the [`Overview`]; `?without=own,team` leaves parts out, `?only=team` takes one source alone |
 //! | `GET  /status` | `{is_checking}`: whether this process checks now, for a page that waits |
 //! | `GET  /job` | the running approval or the last one; `null`: none |
 //! | `GET  /note` | what a new task must say about the folder; `null`: nothing |
 //! | `GET  /branches?repository=team/app` | the branches of a repository of a set |
 //! | `POST /address` | accepts the address `{known, now}` |
-//! | `POST /check` | a check now, answered when it ends |
-//! | `POST /consents` | agrees to `{without, consents}` |
+//! | `POST /check` | a check now, answered when it ends; `?source=own` or `?source=team` checks one source |
+//! | `POST /consents` | agrees to `{without or only, consents}` |
 //! | `POST /skip` | hides the new versions `{proposal, without, choice}` |
-//! | `POST /approve` | starts the approval `{proposal, without, consents}` (`202`) |
+//! | `POST /approve` | starts the approval `{proposal, without or only, consents}` (`202`) |
 //! | `POST /cancel` | stops it, until it is being sent |
 //! | `POST /unsent/send`, `/unsent/discard` | for the version `{built_at}` |
 //! | `POST /merge`, `/download`, `/example` | writes into the folder |
@@ -68,9 +68,9 @@ use chrono::{DateTime, Utc};
 use futures::future::BoxFuture;
 use narsor_api_client::api::{CatalogueWriteError, ClientError};
 use narsor_catalog_client::{
-    CatalogueClient, CatalogueServer, Choice, ConsentId, Error, ExampleReport, FolderNote, JobView,
-    LastCheckView, MergeReport, NewAddress, NewRepository, Overview, Prompts, ProposalId,
-    RepositoryChange, RestorePreview, Selection, Shown,
+    CatalogueClient, CatalogueServer, CheckScope, Choice, ConsentId, Error, ExampleReport,
+    FolderNote, JobView, LastCheckView, MergeReport, NewAddress, NewRepository, Overview, Prompts,
+    ProposalId, RepositoryChange, RestorePreview, Selection, Shown,
 };
 use narsor_protocol::controller::{
     CatalogueCommitRequest, CatalogueCommitResponse, CatalogueStatusResponse, CatalogueVersionId,
@@ -310,11 +310,35 @@ fn selection(without: &[String]) -> Result<Selection, Refusal> {
     choices.map(Selection::without).map_err(Refusal::Request)
 }
 
+/// The own catalogue or a set, which `text` names as a [`Choice`] writes
+/// itself.
+fn source(text: &str) -> Result<Choice, Refusal> {
+    match text.parse().map_err(Refusal::Request)? {
+        Choice::Upstream(_) => Err(Refusal::Request(
+            "name the own catalogue with 'own' or a catalog set with its prefix".to_string(),
+        )),
+        choice => Ok(choice),
+    }
+}
+
+/// The selection of a page: one source alone, or everything except
+/// `without`.
+fn limited(only: Option<&str>, without: &[String]) -> Result<Selection, Refusal> {
+    match only {
+        None => selection(without),
+        Some(_) if !without.is_empty() => Err(Refusal::Request(
+            "'only' and 'without' cannot be used together".to_string(),
+        )),
+        Some(only) => Ok(Selection::only(&source(only)?)),
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct OverviewQuery {
     #[serde(default)]
     without: String,
+    only: Option<String>,
 }
 
 /// [`Overview`], and whether this process checks for new versions now.
@@ -336,7 +360,8 @@ async fn overview(
         .filter(|text| !text.is_empty())
         .map(str::to_string)
         .collect();
-    let overview = service.client.refresh(&selection(&without)?).await?;
+    let selection = limited(query.only.as_deref(), &without)?;
+    let overview = service.client.refresh(&selection).await?;
     Ok(Json(OverviewView {
         overview,
         is_checking: service.is_checking(),
@@ -410,12 +435,28 @@ async fn accept_address(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn check(State(service): Service) -> Answer<LastCheckView> {
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CheckQuery {
+    /// `None`: everything.
+    source: Option<String>,
+}
+
+async fn check(
+    State(service): Service,
+    query: Result<Query<CheckQuery>, QueryRejection>,
+) -> Answer<LastCheckView> {
+    let Query(query) = query.map_err(|error| Refusal::Request(error.body_text()))?;
+    let scope = match query.source.as_deref().map(source).transpose()? {
+        None => CheckScope::All,
+        Some(Choice::Set(prefix)) => CheckScope::Set(prefix),
+        Some(_) => CheckScope::Own,
+    };
     let checks = Counted::new(&service.checks);
     let checked = service
         .act(|client| async move {
             let _checks = checks;
-            client.check(Prompts::Never).await
+            client.check_scope(scope, Prompts::Never).await
         })
         .await?;
     Ok(Json(checked))
@@ -424,7 +465,9 @@ async fn check(State(service): Service) -> Answer<LastCheckView> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Consents {
+    #[serde(default)]
     without: Vec<String>,
+    only: Option<String>,
     consents: Vec<ConsentId>,
 }
 
@@ -432,7 +475,7 @@ async fn agree(
     State(service): Service,
     Json(shown): Json<Consents>,
 ) -> Result<StatusCode, Refusal> {
-    let selection = selection(&shown.without)?;
+    let selection = limited(shown.only.as_deref(), &shown.without)?;
     service
         .act(|client| async move { client.agree(&selection, &shown.consents).await })
         .await?;
@@ -469,7 +512,9 @@ async fn skip(State(service): Service, Json(shown): Json<Skip>) -> Result<Status
 #[serde(deny_unknown_fields)]
 struct Approval {
     proposal: ProposalId,
+    #[serde(default)]
     without: Vec<String>,
+    only: Option<String>,
     consents: Vec<ConsentId>,
 }
 
@@ -477,7 +522,7 @@ async fn approve(
     State(service): Service,
     Json(shown): Json<Approval>,
 ) -> Result<StatusCode, Refusal> {
-    let selection = selection(&shown.without)?;
+    let selection = limited(shown.only.as_deref(), &shown.without)?;
     service
         .act(|client| async move {
             client
