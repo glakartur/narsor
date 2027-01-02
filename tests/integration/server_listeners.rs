@@ -156,6 +156,20 @@ async fn each_listener_serves_only_its_own_routes() {
         ),
         (public, "POST", "/controller/v1/heartbeat", true, Served),
         (public, "GET", "/controller/v1/task-egress", true, Served),
+        (
+            public,
+            "POST",
+            "/controller/v1/secret-requests/claim",
+            true,
+            Served,
+        ),
+        (
+            public,
+            "POST",
+            "/controller/v1/secret-requests/secret-1/result",
+            true,
+            Served,
+        ),
         (public, "GET", "/runner/v1/poll", true, Served),
         (
             public,
@@ -171,6 +185,13 @@ async fn each_listener_serves_only_its_own_routes() {
         (internal, "GET", "/internal/v1/ready", false, Status(200)),
         (internal, "POST", "/controller/v1/heartbeat", false, Served),
         (internal, "GET", "/controller/v1/task-egress", false, Served),
+        (
+            internal,
+            "POST",
+            "/controller/v1/secret-requests/claim",
+            false,
+            Served,
+        ),
         (internal, "GET", "/runner/v1/poll", false, Served),
         (internal, "POST", "/observer/v1/worker/claim", false, Served),
         (internal, "GET", "/control/v1/tasks", false, Status(404)),
@@ -251,6 +272,30 @@ async fn each_listener_serves_only_its_own_routes() {
             false,
             Status(404),
         ),
+        // The owner's secrets, only here.
+        (public, "GET", "/control/v1/secrets", true, Status(401)),
+        (
+            public,
+            "PUT",
+            "/control/v1/secrets/runner/gh",
+            true,
+            Status(401),
+        ),
+        (
+            public,
+            "DELETE",
+            "/control/v1/secrets/runner/gh",
+            true,
+            Status(401),
+        ),
+        (internal, "GET", "/control/v1/secrets", false, Status(404)),
+        (
+            internal,
+            "PUT",
+            "/control/v1/secrets/runner/gh",
+            false,
+            Status(404),
+        ),
         // A task Pod's egress filter reports its blocked attempts on both,
         // as the runner routes are: its own gate answers.
         (public, "POST", "/egress-filter/v1/attempts", true, Served),
@@ -300,11 +345,19 @@ async fn the_local_controller_gets_a_loopback_listener_of_its_own_with_machine_r
         // No proxy check: the controller and its runners connect directly.
         (own, "POST", "/controller/v1/heartbeat", false, Served),
         (own, "GET", "/controller/v1/task-egress", false, Served),
+        (
+            own,
+            "POST",
+            "/controller/v1/secret-requests/claim",
+            false,
+            Served,
+        ),
         (own, "GET", "/runner/v1/poll", false, Served),
         // The automation worker of a controller that runs it in Docker.
         (own, "POST", "/observer/v1/worker/claim", false, Served),
         (own, "GET", "/internal/v1/ready", false, Status(404)),
         (own, "GET", "/control/v1/tasks", false, Status(404)),
+        (own, "GET", "/control/v1/secrets", false, Status(404)),
         (own, "GET", "/control/v1/catalogue", false, Status(404)),
         (
             own,

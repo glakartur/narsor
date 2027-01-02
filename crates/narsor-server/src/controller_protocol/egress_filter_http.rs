@@ -303,6 +303,9 @@ mod tests {
             (Method::GET, ATTEMPTS_VIEW.to_string()),
             (Method::GET, "/control/v1/task-egress".to_string()),
             (Method::PUT, "/control/v1/task-egress".to_string()),
+            (Method::GET, "/control/v1/secrets".to_string()),
+            (Method::PUT, "/control/v1/secrets/runner/gh".to_string()),
+            (Method::DELETE, "/control/v1/secrets/runner/gh".to_string()),
         ];
         routes.extend(
             runner_route_list()
