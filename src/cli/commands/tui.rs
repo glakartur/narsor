@@ -9,8 +9,8 @@ use super::{CliError, Result};
 /// `narsor tui` — the full-screen interface over the control plane `target`
 /// names: a remote server, or the local daemon of the state directory
 /// (launched when none runs, as for every other command). For a remote
-/// server it first runs the claim step of `auth login`: a person who does
-/// not own the instance gets the reason, and the interface does not open.
+/// server it opens without a login too: the sign-in, and the claim step of
+/// an instance without an owner, happen in its sign-in window.
 ///
 /// The loop is async but this entry point is not, because the subcommand
 /// dispatch calls it from inside the runtime `main` already started. So the
@@ -45,11 +45,6 @@ pub fn tui(config: &Resolved, flags: &Flags, target: &crate::api::ServerTarget) 
                     crate::tui::task_app::sign_in::CredentialSource::Daemon,
                 ),
             };
-            // A remote instance without an owner takes its claim code
-            // before the full screen; a local daemon is trusted.
-            if crate::api::resolve_server(target).is_some() {
-                crate::cli::remote::claim_before_tui(&client).await?;
-            }
             let catalogue = |api: &crate::api::ApiClient| {
                 let server = std::sync::Arc::new(api.clone());
                 CatalogueClient::new(ClientOptions::of(config, target.server.as_deref(), server))

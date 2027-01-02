@@ -717,6 +717,8 @@ pub struct TaskApp {
     catalogue: Option<catalogue::Catalogue>,
     /// Where the token comes from, which decides what a refused call means.
     credential: sign_in::CredentialSource,
+    /// The sign-in window and its job.
+    sign_in: sign_in::SignIn,
 }
 
 /// What a read of the list must tell after work was sent to a task without a
@@ -798,6 +800,7 @@ impl TaskApp {
             panels: mouse::Panels::default(),
             catalogue: None,
             credential: sign_in::CredentialSource::Daemon,
+            sign_in: sign_in::SignIn::default(),
         }
     }
 
@@ -1145,6 +1148,10 @@ impl TaskApp {
         if self.view_menu.is_open() || self.help_open {
             return;
         }
+        if self.sign_in_screen().is_some() {
+            self.on_sign_in_paste(pasted);
+            return;
+        }
         if self.overlay.is_some() {
             self.on_overlay_paste(pasted);
             return;
@@ -1171,6 +1178,10 @@ impl TaskApp {
         // contract): nothing below it acts.
         if self.view_menu.is_open() {
             return self.on_view_menu_key(key);
+        }
+        // So does the sign-in window, over whatever it opened on.
+        if self.sign_in_screen().is_some() {
+            return self.on_sign_in_key(key);
         }
         // `D` works on every screen, so it is looked at before any of them
         // takes the key — except where a typed `D` is text.
@@ -1243,6 +1254,7 @@ impl TaskApp {
         match action {
             Action::Help => self.help_open = true,
             Action::Quit => self.on_quit(),
+            Action::SignIn => self.open_sign_in(),
             Action::Down | Action::Up | Action::Top | Action::Bottom => {
                 self.on_cursor(context, action)
             }
@@ -2160,8 +2172,10 @@ impl TaskApp {
         else {
             return false;
         };
+        let previous = self.connection.signed_out();
         self.connection.on_signed_out(cause);
         self.stream_ended = true;
+        self.on_signed_out(previous, cause);
         true
     }
 }

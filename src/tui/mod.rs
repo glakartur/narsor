@@ -357,6 +357,10 @@ pub async fn run(
 
             if first_read_pending {
                 first_read_pending = false;
+                // A remote server is asked who the token is: a missing
+                // login, or an identity that does not own the instance,
+                // opens the sign-in window.
+                app.start_owner_check();
                 app.start_refresh();
                 app.start_usage_if_due(Instant::now());
                 app.start_catalogue();
@@ -386,7 +390,7 @@ pub async fn run(
                 // The terminal took the last frame: what was drawn meanwhile goes
                 // with the next draw.
                 _ = written.notified() => {}
-                Some(outcome) = app.next_outcome(), if app.has_running() => app.on_outcome(outcome),
+                outcome = app.next_event() => app.on_outcome(outcome),
                 _ = tokio::time::sleep(wait) => app.advance_animation(),
                 signal = signals.next() => {
                     stopped = Some(signal);

@@ -2636,8 +2636,10 @@ async fn logout_command(target: &ServerTarget) -> Result<()> {
     Ok(())
 }
 
-/// Tries the desktop's browser; failures are ignored (the URL is printed).
-fn open_browser(url: &str) {
+/// Tries the desktop's browser; failures are ignored (the URL is printed,
+/// or shown in the sign-in window). Its output goes nowhere, so the full
+/// screen stays whole.
+pub fn open_browser(url: &str) {
     let opener = if cfg!(target_os = "macos") {
         "open"
     } else {
@@ -2976,12 +2978,37 @@ fn claim_failed(reason: &str) -> CliError {
     ))
 }
 
+/// How the server answered a claim code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClaimAnswer {
+    /// The code was right: the identity owns the instance now.
+    Accepted,
+    /// The code is wrong or spent, or the instance has an owner now.
+    Refused,
+    /// The control plane runs in trusted mode: there is no owner to claim.
+    TrustedMode,
+}
+
+/// Sends the claim `code`: the one claim call of the CLI's claim step and
+/// of the terminal interface.
+pub async fn send_claim_code(
+    api: &ApiClient,
+    code: &str,
+) -> std::result::Result<ClaimAnswer, ClientError> {
+    match api.claim(code.trim()).await {
+        Ok(_) => Ok(ClaimAnswer::Accepted),
+        Err(ClientError::Forbidden) => Ok(ClaimAnswer::Refused),
+        Err(ClientError::NotFound) => Ok(ClaimAnswer::TrustedMode),
+        Err(error) => Err(error),
+    }
+}
+
 /// Sends `code`; `false` when the server refuses it.
 async fn send_claim(api: &ApiClient, code: &str) -> Result<bool> {
-    match api.claim(code.trim()).await {
-        Ok(_) => Ok(true),
-        Err(ClientError::Forbidden) => Ok(false),
-        Err(ClientError::NotFound) => Err(CliError::failure(
+    match send_claim_code(api, code).await {
+        Ok(ClaimAnswer::Accepted) => Ok(true),
+        Ok(ClaimAnswer::Refused) => Ok(false),
+        Ok(ClaimAnswer::TrustedMode) => Err(CliError::failure(
             "This control plane runs in trusted mode: there is no owner to claim.",
         )),
         Err(error) => Err(failure("Claim failed", error)),
@@ -3057,48 +3084,6 @@ pub async fn claim_after_login(
     let api = ApiClient::remote(server, TokenSource::Login(path))
         .map_err(|error| failure("Login", error))?;
     claim_step(&api, summary, source, input, out).await
-}
-
-/// The claim step of the TUI, before the full screen: `Ok` when the
-/// identity owns the instance (after a claim, maybe), an error when the
-/// interface cannot open.
-pub(crate) async fn claim_before_tui(api: &ApiClient) -> Result<()> {
-    let who = match api.whoami().await {
-        Ok(who) => who,
-        // A bad or foreign token cannot open the interface.
-        Err(error @ (ClientError::Unauthorized | ClientError::Forbidden)) => {
-            return Err(failure("Who am I", error));
-        }
-        // Anything else (a waking instance, a network fault) is the
-        // interface's own business: it opens and shows the connection state.
-        Err(error) => {
-            tracing::warn!(error = %error, "tui: the owner check before the start failed");
-            return Ok(());
-        }
-    };
-    let summary = LoginSummary::from(who);
-    if summary.owner {
-        return Ok(());
-    }
-    let source = if super::prompt::is_available() {
-        CodeSource::Terminal
-    } else {
-        CodeSource::Absent
-    };
-    let outcome = claim_step(
-        api,
-        &summary,
-        source,
-        &mut TerminalPrompt::default(),
-        &mut std::io::stdout(),
-    )
-    .await?;
-    match outcome {
-        ClaimStepOutcome::Owner => Ok(()),
-        ClaimStepOutcome::NotOwner | ClaimStepOutcome::NotClaimed => Err(CliError::failure(
-            "The terminal interface does not open: you do not own this instance.",
-        )),
-    }
 }
 
 /// `auth login` without the process environment: signs in to `server`,
