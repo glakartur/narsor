@@ -469,8 +469,9 @@ flowchart LR
 | 2. Linked files | One row for each slot that the components of the set declare: a local path, or none. See [Local files of a set component](#local-files-of-a-set-component). |
 | 3. Secrets | The secrets of the set (the runtime secrets and the `credentials` names). Each shows `has a value` or `no value`, never the value. A value that you type in the masked field goes to the instance on the route of `narsor-cli secret set` (see [Secrets](#secrets)). It is in no file of the catalogue folder. |
 
-After a change of part 1, the rows of parts 2 and 3 are from the last read.
-Read the set file again before you save.
+After a change of part 1 (also of `credentials`), the rows of parts 2 and 3 are
+from the last read. You cannot save before a read, or after a change of part 1
+without a new read. Read the set file again first.
 
 | Rule | Meaning |
 | --- | --- |
