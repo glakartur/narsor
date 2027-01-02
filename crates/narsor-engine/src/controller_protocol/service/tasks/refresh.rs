@@ -14,6 +14,10 @@ impl ProtocolService {
     ///
     /// The control plane's guard runs once here, so a task that cannot be
     /// refreshed is refused at once, and again under the task lock.
+    ///
+    /// A task whose step failed while its runner waits is stopped at a safe
+    /// point first, with the owner's pause that keeps its slot: the refresh
+    /// then waits on the pausing task for its next start (#324).
     pub fn refresh_environment(
         &self,
         owner: &OwnerRef,
@@ -22,10 +26,17 @@ impl ProtocolService {
     ) -> ProtocolResult<RefreshEnvironmentResponse> {
         let record = self.owned_task(owner, task_id)?;
         record.check_environment_refresh(request.expected_generation)?;
+        let mut expected_generation = request.expected_generation;
+        if record.failed_step_waits() {
+            let change_key = format!("refresh-environment:{}", record.generation);
+            self.stop_before_change(&record, &change_key, expected_generation)?;
+            // The pause moved the generation the owner saw.
+            expected_generation = None;
+        }
         let task = self.control.request_environment_refresh(
             &record.task_id,
             owner.clone(),
-            request.expected_generation,
+            expected_generation,
         )?;
         let outcome = EnvironmentRefreshResult::Requested {
             generation: task.generation,

@@ -124,7 +124,7 @@ impl ControlPlane {
             // waits for: a command of a paused or queued task is carried
             // out after the next start.
             let launch_generation = record
-                .operator_command_launch()
+                .operator_command_launch(&request.command)
                 .or_else(|| {
                     record
                         .runner

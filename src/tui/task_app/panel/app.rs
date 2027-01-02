@@ -5,8 +5,8 @@ use crossterm::event::{KeyCode, KeyEvent};
 
 use crate::api::ClientError;
 use crate::controller_protocol::{
-    ConductorReadResponse, OwnerCommandRequest, SubmitCommentRequest, SubmitInputRequest,
-    SubmitOperatorCommandRequest, TaskSummary,
+    ConductorReadResponse, OwnerCommandRequest, RefreshEnvironmentRequest, SubmitCommentRequest,
+    SubmitInputRequest, SubmitOperatorCommandRequest, TaskSummary,
 };
 
 use crate::tui::chooser::Submission;
@@ -280,6 +280,7 @@ impl TaskApp {
             PanelEffect::Submit(submission) => self.submit_answer(&id, &submission),
             PanelEffect::Confirm(submission) => self.ask_to_confirm(&id, &submission),
             PanelEffect::Comment(text) => self.submit_comment_text(&id, text),
+            PanelEffect::OpenMenu(label) => self.open_menu_at(&label),
             PanelEffect::ExitChoice(label) => {
                 let request = self.send_exit_choice(&label);
                 if request != Request::None {
@@ -448,6 +449,16 @@ impl TaskApp {
                         idempotency_key: key,
                         expected_generation: Some(generation),
                         force: false,
+                    },
+                )
+                .await
+                .map(drop),
+            Submit::RefreshEnvironment => self
+                .client
+                .control_refresh_environment(
+                    &task_id,
+                    &RefreshEnvironmentRequest {
+                        expected_generation: Some(generation),
                     },
                 )
                 .await

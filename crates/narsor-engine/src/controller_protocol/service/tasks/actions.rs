@@ -123,6 +123,15 @@ fn describe(task: &TaskSummary, id: TaskActionId) -> TaskActionOffer {
             offer.irreversible = true;
             offer
         }
+        TaskActionId::ReleaseSlot if failed_step_waiting(task) => leaf(
+            "Release slot",
+            format!(
+                "The step failed, and the task waits for you. This action stops the task now, \
+                 not after the waiting time, and frees its slot. After the stop you can use {}.",
+                after_failed_step_stop(task)
+            ),
+            TaskActionSend::owner(OwnerCommand::ReleaseSlot),
+        ),
         TaskActionId::ReleaseSlot => leaf(
             "Release slot",
             "The task waits for you. This action stops it now, not after the waiting time. The \
@@ -132,6 +141,7 @@ fn describe(task: &TaskSummary, id: TaskActionId) -> TaskActionOffer {
         ),
         TaskActionId::Transition => transition_menu(task),
         TaskActionId::SelectStep => step_menu(task),
+        TaskActionId::Restart if failed_step_waiting(task) => restart_failed_step(task),
         TaskActionId::Restart if stopped_at_gate(task) => leaf(
             "Start again",
             "Resumes the stopped task and starts its gate step again from the beginning. The gate \
@@ -179,6 +189,17 @@ fn describe(task: &TaskSummary, id: TaskActionId) -> TaskActionOffer {
             "Start again",
             "Starts the interrupted task again on the same storage.".to_string(),
             TaskActionSend::owner(OwnerCommand::Start),
+        ),
+        TaskActionId::RefreshEnvironment if failed_step_waiting(task) => leaf(
+            "Refresh environment",
+            format!(
+                "First stops the task at a safe point; it keeps its slot until the wait for you \
+                 would end. Then reads the environment of the task from the current catalog: \
+                 images, profile, secrets and tools. The task gets it at its next start. The \
+                 storage stays. After the stop you can use {}.",
+                after_failed_step_stop(task)
+            ),
+            TaskActionSend::RefreshEnvironment,
         ),
         TaskActionId::RefreshEnvironment => leaf(
             "Refresh environment",
@@ -237,6 +258,14 @@ fn describe(task: &TaskSummary, id: TaskActionId) -> TaskActionOffer {
 
 /// What a stop of `task` does, naming the step it cuts.
 fn stop_description(task: &TaskSummary) -> String {
+    if failed_step_waiting(task) {
+        return format!(
+            "No step runs: the step failed. The task stops at a safe point and gives back its \
+             compute resources. It keeps its slot until the wait for you would end. After the \
+             stop you can use {}.",
+            after_failed_step_stop(task)
+        );
+    }
     let step = task
         .runner
         .as_ref()
@@ -263,6 +292,65 @@ fn stop_description(task: &TaskSummary) -> String {
          session stays. A script starts from the beginning of the step. The command goes to the \
          runner, and the result shows in the status bar."
     )
+}
+
+/// The actions the owner has once a failed step is stopped, by their labels
+/// in the offer: what the offer gives a `Stopped` task whose execution
+/// failed ([`stopped_in_script_step`], [`stopped_by_loss_or_failure`]).
+fn after_failed_step_stop(task: &TaskSummary) -> &'static str {
+    if stopped_in_script_step(task) {
+        "Start again, Change step, Refresh environment or Write to the agent"
+    } else {
+        "Change step, Refresh environment or Write to the agent"
+    }
+}
+
+/// Start again of a failed step whose runner waits: the runner runs the step
+/// again, no new workload. The restart names the failure it answers (KTD9),
+/// so a restart sent late is refused by the runner on a newer failure. An
+/// agent's step takes a note for the agent's next attempt.
+fn restart_failed_step(task: &TaskSummary) -> TaskActionOffer {
+    let agent = current_step_kind(task).is_some_and(StepKind::runs_agent);
+    let description = if agent {
+        "Runs the failed step again from the beginning, in the runner that waits. No new \
+         workload starts. The note goes to the next attempt of the agent."
+    } else {
+        "Runs the failed step again from the beginning, in the runner that waits. No new \
+         workload starts."
+    };
+    let mut offer = TaskActionOffer::described(TaskActionId::Restart, "Start again", description);
+    let note = agent.then(|| {
+        offer.fields = vec![
+            TaskActionField::new(COMMENT_FIELD, TaskActionFieldKind::Multiline)
+                .hinted("note for the next attempt of the agent, optional"),
+        ];
+        placeholder(COMMENT_FIELD)
+    });
+    let failure_key = task
+        .attention
+        .iter()
+        .find(|item| item.kind == AttentionKind::FailedStep)
+        .map(|item| item.waiting_id.clone());
+    offer.send = Some(TaskActionSend::operator(&OperatorCommand::RestartStep {
+        note,
+        failure_key,
+    }));
+    offer
+}
+
+/// The kind of the step the task is in, when the summary lists the steps.
+fn current_step_kind(task: &TaskSummary) -> Option<StepKind> {
+    let current = task
+        .runner
+        .as_ref()?
+        .execution_cursor
+        .current_state
+        .as_deref()?;
+    task.steps
+        .iter()
+        .flatten()
+        .find(|step| step.id == current)
+        .map(|step| step.kind)
 }
 
 /// The ordered `exit` of the watched gate, in words.
@@ -350,12 +438,14 @@ pub(super) fn exit_choice_reason(task: &TaskSummary) -> Option<String> {
 /// The choice of a step: a submenu of every step of the workflow, an agent's
 /// step with the field of a comment for its agent.
 fn step_menu(task: &TaskSummary) -> TaskActionOffer {
-    let mut menu = TaskActionOffer::described(
-        TaskActionId::SelectStep,
-        "Change step",
+    let description = if failed_step_waiting(task) {
+        "First stops the task at a safe point, then resumes it from the chosen step of the \
+         workflow. For an agent step you can add a comment."
+    } else {
         "Forces the task to go to any step of the workflow, also after it ended. For an agent \
-         step you can add a comment.",
-    );
+         step you can add a comment."
+    };
+    let mut menu = TaskActionOffer::described(TaskActionId::SelectStep, "Change step", description);
     menu.kind = TaskActionKind::Submenu;
     for step in task.steps.iter().flatten() {
         let mut child = TaskActionOffer::described(
@@ -388,6 +478,11 @@ fn step_menu(task: &TaskSummary) -> TaskActionOffer {
 ///
 /// [`TaskActionId::Unrecognized`] is not an action of this server.
 pub(super) fn unavailable_reason(task: &TaskSummary, id: TaskActionId) -> Option<String> {
+    if failed_step_waiting(task) {
+        if let Some(verdict) = failed_step_verdict(task, id) {
+            return verdict;
+        }
+    }
     match id {
         TaskActionId::Comment => comment_reason(task),
         TaskActionId::Answer
@@ -483,9 +578,12 @@ pub(super) fn unavailable_reason(task: &TaskSummary, id: TaskActionId) -> Option
             "the provisioning failed — Start again assembles the environment again".to_string(),
         ),
         // The command's own rule, so the offer and the send agree.
-        TaskActionId::RefreshEnvironment => {
-            environment_refresh_refusal(task.runner_state, task.state, task.holds_slot)
-        }
+        TaskActionId::RefreshEnvironment => environment_refresh_refusal(
+            task.runner_state,
+            task.state,
+            task.holds_slot,
+            failed_step_waiting(task),
+        ),
         // Any task, active or archived, can be the start of a new one. A
         // workflow gone from the catalogue is refused when the draft is read.
         TaskActionId::Clone => None,
@@ -504,9 +602,35 @@ fn move_reason(task: &TaskSummary) -> Option<String> {
     }
 }
 
+/// What the offer says of `id` for a failed step whose runner waits
+/// ([`failed_step_waiting`], #324); `None` leaves `id` to the general rule.
+/// Nothing runs, so nothing is paused or interrupted: Stop and Start again
+/// go to the runner that waits, and Change step and Refresh environment
+/// stop the task at a safe point first. A reason here names only actions
+/// the offer gives in this state.
+fn failed_step_verdict(task: &TaskSummary, id: TaskActionId) -> Option<Option<String>> {
+    let unreachable = runner_unreachable(task);
+    Some(match id {
+        TaskActionId::Restart | TaskActionId::Stop => unreachable,
+        TaskActionId::Pause | TaskActionId::Interrupt | TaskActionId::Resume => {
+            Some(unreachable.unwrap_or_else(|| {
+                "the step failed and nothing runs — stop the task or start the step again"
+                    .to_string()
+            }))
+        }
+        TaskActionId::Transition => {
+            Some("the step failed — start the step again or change the step".to_string())
+        }
+        TaskActionId::Comment => {
+            Some("the step failed — stop the task, then write to the agent".to_string())
+        }
+        _ => return None,
+    })
+}
+
 /// Why the owner cannot choose a step of the workflow now.
 fn select_step_reason(task: &TaskSummary) -> Option<String> {
-    if task.runner_state != RunnerState::Stopped {
+    if task.runner_state != RunnerState::Stopped && !failed_step_waiting(task) {
         return Some(format!(
             "{} — you can choose a step when the task is stopped or finished",
             state_phrase(task)
@@ -789,6 +913,7 @@ fn state_phrase(task: &TaskSummary) -> &'static str {
         TaskState::Paused if task.holds_slot => "the task is pausing",
         TaskState::Paused => "the task is paused",
         TaskState::Finished => "the task is finished",
+        TaskState::Error if execution_failed(task) => "the step failed",
         TaskState::Error => "the task is interrupted",
         TaskState::Archived => "the task is being archived",
         TaskState::Unrecognized => "the task is in an unknown state",
@@ -808,6 +933,23 @@ pub(super) fn runner_alive(task: &TaskSummary) -> bool {
         TaskState::HumanNeeded => task.holds_slot,
         _ => false,
     }
+}
+
+/// Whether the runner last reported a failed execution.
+fn execution_failed(task: &TaskSummary) -> bool {
+    task.runner
+        .as_ref()
+        .is_some_and(|runner| runner.execution_status == ExecutionStatusDto::Failed)
+}
+
+/// Whether the step of `task` failed and its runner only waits for the
+/// owner (#324): the runner runs, its execution failed, and nothing runs.
+/// The summary's side of [`TaskRecord::failed_step_waits`], the rule the
+/// sends follow.
+pub(super) fn failed_step_waiting(task: &TaskSummary) -> bool {
+    task.runner_state == RunnerState::Running
+        && execution_failed(task)
+        && !provisioning_failed(task)
 }
 
 /// Whether the control plane could not prepare the workspace.
@@ -1240,7 +1382,7 @@ impl ProtocolService {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use narsor_protocol::controller::{PanelFormKind, StepView};
+    use narsor_protocol::controller::{PanelFormKind, ResolvedActionSend, StepView};
     use serde_json::json;
 
     /// A summary in `runner_state`/`state`, as the server would serve it
@@ -2812,6 +2954,312 @@ terminal_states: { completed: completed, cancelled: cancelled }
                 order: vec![id("task-1"), id("task-4"), id("task-3")],
             }]
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #324: a script step failed permanently while its runner still waits
+    /// (runner `Running`, execution `Failed`, slot held, the slot-release
+    /// deadline set), as the runner reports it with its failure handoff.
+    fn failed_step_with_a_waiting_runner(
+        service: &ProtocolService,
+        record: TaskRecord,
+    ) -> TaskRecord {
+        let mut record = reported(record, "failed", "work");
+        if let Some(runner) = record.runner.as_mut() {
+            runner.snapshot.attention = serde_json::from_value(json!([{
+                "kind": "failed_step",
+                "state_id": "work",
+                "since": "2026-11-20T10:00:00Z",
+                "waiting_id": "failure-1"
+            }]))
+            .expect("attention");
+        }
+        record.running_since = Some(chrono::Utc::now());
+        record.slot_release_due_at = Some(chrono::Utc::now() + chrono::Duration::minutes(10));
+        stored(service, record)
+    }
+
+    #[test]
+    fn a_failed_step_with_a_waiting_runner_offers_its_repair_and_no_reason_names_a_refused_action()
+    {
+        let root = temp_root();
+        let (service, record) = service_and_record(&root, RunnerState::Running);
+        let record = failed_step_with_a_waiting_runner(&service, record);
+        let served = service.summarize(&record).unwrap();
+        assert_eq!(served.state, TaskState::Error);
+        assert!(served.slot_release_pending);
+
+        let offered: Vec<TaskActionId> = served
+            .actions
+            .iter()
+            .flatten()
+            .map(|offer| offer.id)
+            .collect();
+        let refused: Vec<(TaskActionId, String)> = OFFERED
+            .into_iter()
+            .filter_map(|id| unavailable_reason(&served, id).map(|reason| (id, reason)))
+            .collect();
+
+        for wanted in [
+            TaskActionId::Restart,
+            TaskActionId::Stop,
+            TaskActionId::SelectStep,
+            TaskActionId::RefreshEnvironment,
+            TaskActionId::ReleaseSlot,
+        ] {
+            assert!(
+                offered.contains(&wanted),
+                "{wanted:?} is not offered: {offered:?}"
+            );
+        }
+        // Nothing runs: Stop does what a pause would.
+        assert!(!offered.contains(&TaskActionId::Pause));
+        // Release slot says what it does and what the owner can do after it.
+        let release = offered_action(&served, TaskActionId::ReleaseSlot);
+        let said = release.description.as_deref().unwrap_or_default();
+        assert!(said.contains("The step failed"), "{said}");
+        for next in ["Start again", "Change step", "Refresh environment"] {
+            assert!(said.contains(next), "{said}");
+        }
+        // Start again answers this failure in the runner that waits (KTD9).
+        let restart = offered_action(&served, TaskActionId::Restart);
+        assert_eq!(
+            restart.send.as_ref().map(|send| send.resolve(&[])),
+            Some(Ok(ResolvedActionSend::Operator(
+                OperatorCommand::RestartStep {
+                    note: None,
+                    failure_key: Some("failure-1".to_string()),
+                }
+            )))
+        );
+        // A reason never sends the owner to an action refused in the same state.
+        let hints = [
+            ("pause it", TaskActionId::Pause),
+            ("start it again", TaskActionId::Restart),
+            ("choose a step", TaskActionId::SelectStep),
+            ("write a comment", TaskActionId::Comment),
+        ];
+        for (id, reason) in &refused {
+            for (words, action) in hints {
+                let action_refused = refused.iter().any(|(other, _)| *other == action);
+                assert!(
+                    !(reason.contains(words) && action_refused),
+                    "{id:?} says \"{reason}\", but {action:?} is refused too"
+                );
+            }
+        }
+        // One rule decides the offer of Archive and its acceptance.
+        let archive_offered = offered.contains(&TaskActionId::Archive);
+        let archive_taken = service
+            .require_owner_command_available(&record, OwnerCommand::Archive, None)
+            .is_ok();
+        assert_eq!(archive_offered, archive_taken);
+        assert!(!archive_offered, "D80: a failed step is not a final state");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The offer of `id` in `task`; panics when it is not offered.
+    fn offered_action(task: &TaskSummary, id: TaskActionId) -> TaskActionOffer {
+        task.actions
+            .iter()
+            .flatten()
+            .find(|offer| offer.id == id)
+            .cloned()
+            .unwrap_or_else(|| panic!("{id:?} is not offered"))
+    }
+
+    /// A service and a task in `root` whose step failed while its runner
+    /// waits, as stored.
+    fn failed_step_task(root: &std::path::Path) -> (ProtocolService, TaskRecord) {
+        let (service, record) = service_and_record(root, RunnerState::Running);
+        let record = failed_step_with_a_waiting_runner(&service, record);
+        (service, record)
+    }
+
+    #[test]
+    fn each_action_offered_for_a_failed_step_is_accepted_at_the_send() {
+        use narsor_protocol::controller::{
+            OwnerCommandRequest, RefreshEnvironmentRequest, SubmitOperatorCommandRequest,
+        };
+        let root = temp_root();
+        let (service, record) = failed_step_task(&root);
+        let served = service.summarize(&record).unwrap();
+        let leaves: Vec<TaskActionOffer> = served
+            .actions
+            .iter()
+            .flatten()
+            .filter(|offer| offer.surface == TaskActionSurface::Panel)
+            .flat_map(|offer| match offer.kind {
+                TaskActionKind::Submenu => offer.children.clone(),
+                _ => vec![offer.clone()],
+            })
+            .collect();
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(leaves.len() > 5, "{leaves:?}");
+
+        for leaf in leaves {
+            let label = leaf.label.clone().unwrap_or_default();
+            let root = temp_root();
+            let (service, record) = failed_step_task(&root);
+            let owner = record.owner.clone();
+            let generation = Some(record.generation);
+            let send = leaf.send.as_ref().expect("a leaf sends").resolve(&[]);
+            let accepted = match send.expect("a leaf resolves") {
+                ResolvedActionSend::Owner(command) => service
+                    .command(
+                        &owner,
+                        "task-1",
+                        OwnerCommandRequest {
+                            command,
+                            idempotency_key: "owner".to_string(),
+                            expected_generation: generation,
+                            force: false,
+                        },
+                    )
+                    .map(drop),
+                ResolvedActionSend::Operator(command) => service
+                    .submit_operator_command(
+                        &owner,
+                        "task-1",
+                        SubmitOperatorCommandRequest {
+                            command,
+                            idempotency_key: "operator".to_string(),
+                            expected_generation: generation,
+                        },
+                    )
+                    .map(drop),
+                ResolvedActionSend::RefreshEnvironment => service
+                    .refresh_environment(
+                        &owner,
+                        "task-1",
+                        RefreshEnvironmentRequest {
+                            expected_generation: generation,
+                        },
+                    )
+                    .map(drop),
+                // Sends nothing: the client reads the draft of a new task.
+                ResolvedActionSend::Clone => Ok(()),
+                ResolvedActionSend::Comment(_) => panic!("{label}: a comment is not a panel leaf"),
+            };
+            assert!(accepted.is_ok(), "{label}: {accepted:?}");
+            let after = service.control.task(&record.task_id).unwrap();
+            if leaf.id == TaskActionId::Stop {
+                assert_eq!(after.runner_state, RunnerState::PauseRequested, "{label}");
+                assert!(after.slot_hold_until.is_some(), "{label}: the slot is kept");
+            }
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    #[test]
+    fn change_step_of_a_failed_step_stops_the_task_and_runs_the_chosen_step_at_the_next_start() {
+        use narsor_protocol::controller::SubmitOperatorCommandRequest;
+        let root = temp_root();
+        let (service, record) = failed_step_task(&root);
+        let owner = record.owner.clone();
+
+        service
+            .submit_operator_command(
+                &owner,
+                "task-1",
+                SubmitOperatorCommandRequest {
+                    command: OperatorCommand::SelectStep {
+                        target: "check".to_string(),
+                        note: None,
+                    },
+                    idempotency_key: "change".to_string(),
+                    expected_generation: Some(record.generation),
+                },
+            )
+            .expect("the step choice is accepted");
+
+        // Stopping at a safe point, with the slot kept; the runner that
+        // waits does not get the step.
+        let pausing = service.control.task(&record.task_id).unwrap();
+        assert_eq!(pausing.runner_state, RunnerState::PauseRequested);
+        assert!(pausing.slot_hold_until.is_some());
+        assert!(pausing.implicit_stop_pending());
+        let chosen = pausing
+            .operator_commands
+            .iter()
+            .find(|command| command.idempotency_key == "change")
+            .expect("queued")
+            .clone();
+        assert_eq!(chosen.launch_generation, pausing.generation + 1);
+
+        // The safe point: the task resumes, and the launch it orders is the
+        // one the step waits for.
+        let mut stopped = pausing;
+        stopped.runner_state = RunnerState::Stopped;
+        let stopped = stored(&service, stopped);
+        service.resume_for_stranded_work(
+            &stopped,
+            crate::orchestration::Observation::PausedAtSafePoint,
+        );
+        let resumed = service.control.task(&record.task_id).unwrap();
+        assert!(
+            matches!(
+                resumed.runner_state,
+                RunnerState::Provisioning | RunnerState::Queued
+            ),
+            "{:?}",
+            resumed.runner_state
+        );
+        assert_eq!(resumed.generation, chosen.launch_generation);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn refresh_environment_of_a_failed_step_stops_the_task_and_the_next_start_takes_the_new_environment(
+    ) {
+        use narsor_protocol::controller::{OwnerCommandRequest, RefreshEnvironmentRequest};
+        let root = temp_root();
+        let (service, record) = failed_step_task(&root);
+        let owner = record.owner.clone();
+
+        service
+            .refresh_environment(
+                &owner,
+                "task-1",
+                RefreshEnvironmentRequest {
+                    expected_generation: Some(record.generation),
+                },
+            )
+            .expect("the refresh is accepted");
+        let pausing = service.control.task(&record.task_id).unwrap();
+        assert_eq!(pausing.runner_state, RunnerState::PauseRequested);
+        assert!(pausing.slot_hold_until.is_some());
+        assert!(pausing.environment_refresh_requested.is_some());
+
+        // The safe point keeps the task stopped; Start again relaunches it
+        // at a new generation, with the environment still to assemble.
+        let mut stopped = pausing;
+        stopped.runner_state = RunnerState::Stopped;
+        let stopped = stored(&service, stopped);
+        service.resume_for_stranded_work(
+            &stopped,
+            crate::orchestration::Observation::PausedAtSafePoint,
+        );
+        assert_eq!(
+            service.control.task(&record.task_id).unwrap().runner_state,
+            RunnerState::Stopped
+        );
+        service
+            .command(
+                &owner,
+                "task-1",
+                OwnerCommandRequest {
+                    command: OwnerCommand::Resume,
+                    idempotency_key: "start-again".to_string(),
+                    expected_generation: Some(stopped.generation),
+                    force: false,
+                },
+            )
+            .expect("the task starts again");
+        let relaunched = service.control.task(&record.task_id).unwrap();
+        assert_eq!(relaunched.generation, stopped.generation + 1);
+        assert!(relaunched.environment_refresh_requested.is_some());
+        assert!(relaunched.needs_task_image());
         let _ = std::fs::remove_dir_all(&root);
     }
 }
