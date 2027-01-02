@@ -1,7 +1,8 @@
 //! The sign-in window of the terminal interface, end to end: an application
 //! over a client of the login store without a login signs in against the
-//! in-process fake issuer ([`crate::oidc_issuer_support`]), claims an
-//! instance without an owner, and reads the tasks with the same client.
+//! in-process fake issuer ([`crate::oidc_issuer_support`]) or through the
+//! gateway ([`crate::gateway_login`]), claims an instance without an owner,
+//! and reads the tasks with the same client.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -15,6 +16,7 @@ use narsor::api::login::FlowEnvironment;
 use narsor::tui::task_app::sign_in::{remote_client, Phase};
 use narsor::tui::task_app::TaskApp;
 
+use crate::gateway_login::{browse, Platform};
 use crate::oidc_issuer_support::{follow, FakeIssuer, FakeIssuerOptions};
 
 /// A private temporary directory that deletes itself.
@@ -123,11 +125,11 @@ async fn instance(issuer: &FakeIssuer, owner: bool) -> (String, Shared) {
 /// runs in `environment` with `opener` as the browser.
 fn app(
     server: &str,
-    dir: &TempDir,
+    dir: &std::path::Path,
     environment: FlowEnvironment,
     opener: impl Fn(&str) + Send + Sync + 'static,
 ) -> TaskApp {
-    let (client, source) = remote_client(server, None, Some(&dir.0)).unwrap();
+    let (client, source) = remote_client(server, None, Some(dir)).unwrap();
     TaskApp::new(client, "instance", None)
         .with_credential(source)
         .with_sign_in_environment(environment, opener)
@@ -169,7 +171,7 @@ async fn a_device_code_sign_in_connects_without_a_restart() {
         ssh_session: true,
         display: false,
     };
-    let mut app = app(&server, &dir, remote, |_| panic!("no browser on SSH"));
+    let mut app = app(&server, &dir.0, remote, |_| panic!("no browser on SSH"));
 
     app.refresh().await;
     assert_eq!(header(&app), "not signed in: login missing");
@@ -207,7 +209,7 @@ async fn a_correct_claim_code_makes_the_tui_user_the_owner() {
         let url = url.to_string();
         tokio::spawn(async move { follow(&url).await });
     };
-    let mut app = app(&server, &dir, desktop, browser);
+    let mut app = app(&server, &dir.0, desktop, browser);
     app.refresh().await;
 
     press(&mut app, KeyCode::Enter);
@@ -225,4 +227,40 @@ async fn a_correct_claim_code_makes_the_tui_user_the_owner() {
 
     assert_eq!(ownership.lock().unwrap().claims, ["right-code"]);
     assert_eq!(header(&app), "live");
+}
+
+#[tokio::test]
+async fn a_typed_gateway_code_completes_the_sign_in() {
+    let platform = Platform::start().await;
+    let no_display = FlowEnvironment {
+        ssh_session: false,
+        display: false,
+    };
+    let mut app = app(&platform.server, &platform.dir, no_display, |_| {
+        panic!("no browser without a display")
+    });
+    app.refresh().await;
+    assert_eq!(phase(&app), Some(Phase::Offer));
+
+    press(&mut app, KeyCode::Enter);
+    pump_until(&mut app, |app| {
+        matches!(phase(app), Some(Phase::GatewayCode { .. }))
+    })
+    .await;
+    let Some(Phase::GatewayCode { url, .. }) = phase(&app) else {
+        unreachable!()
+    };
+    let shown = app.sign_in_screen().unwrap().lines(&platform.server, None);
+    assert!(shown.iter().any(|line| line.contains(&url)), "{shown:?}");
+    let page = browse(&url).await;
+    let code = &page.split("class=\"code\">").nth(1).unwrap()[..9];
+    for character in code.chars() {
+        press(&mut app, KeyCode::Char(character));
+    }
+    press(&mut app, KeyCode::Enter);
+    pump_until(&mut app, |app| app.sign_in_screen().is_none()).await;
+    app.drain_jobs().await;
+
+    assert_eq!(header(&app), "live");
+    assert!(app.mutation_allowed());
 }
