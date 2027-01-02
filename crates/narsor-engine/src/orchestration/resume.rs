@@ -92,6 +92,25 @@ pub fn stop_pause_key(stop_key: &str) -> String {
     format!("{STOP_PAUSE_KEY_PREFIX}{stop_key}")
 }
 
+/// The prefix of the idempotency keys of the pause that stops a task whose
+/// step failed before a change of its step or its environment
+/// (`implicit-stop:<key of the work>`), reserved like
+/// [`AUTO_RESUME_KEY_PREFIX`]: it tells that pause from the owner's own
+/// ([`TaskRecord::implicit_stop_pending`]).
+pub const IMPLICIT_STOP_KEY_PREFIX: &str = "implicit-stop:";
+
+/// The idempotency key of the pause that stops a task before the work with
+/// `work_key` applies.
+pub fn implicit_stop_key(work_key: &str) -> String {
+    format!("{IMPLICIT_STOP_KEY_PREFIX}{work_key}")
+}
+
+/// The prefix of the work key of an environment refresh that stops a task
+/// whose step failed (`refresh-environment:<generation>`): only the stop
+/// under this key lets the refresh through while the task pauses
+/// ([`TaskRecord::environment_refresh_refusal`]).
+pub const REFRESH_ENVIRONMENT_WORK_PREFIX: &str = "refresh-environment:";
+
 /// The prefix of the idempotency keys of the resume that work sent to a
 /// paused task causes (`work-resume:<key of the work>`), reserved like
 /// [`AUTO_RESUME_KEY_PREFIX`]: a retry of the work resumes the task once.
@@ -114,7 +133,7 @@ pub fn observer_decide_key(run_id: &str, episode: &str) -> String {
 /// The idempotency key prefixes only a policy may use, each with what it is
 /// reserved for: an owner's command, answer or operator command may not
 /// carry one.
-pub const RESERVED_KEY_PREFIXES: [(&str, &str); 7] = [
+pub const RESERVED_KEY_PREFIXES: [(&str, &str); 8] = [
     (AUTO_RESUME_KEY_PREFIX, "the resume policy"),
     (
         USAGE_RESUME_KEY_PREFIX,
@@ -127,6 +146,10 @@ pub const RESERVED_KEY_PREFIXES: [(&str, &str); 7] = [
         "the resume that work sent to a paused task causes",
     ),
     (STOP_PAUSE_KEY_PREFIX, "the pause of a stop"),
+    (
+        IMPLICIT_STOP_KEY_PREFIX,
+        "the stop before a change of a failed step",
+    ),
     (OBSERVER_KEY_PREFIX, "observers"),
 ];
 

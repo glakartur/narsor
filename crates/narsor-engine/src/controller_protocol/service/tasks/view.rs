@@ -251,12 +251,14 @@ pub(crate) fn at_workflow_terminal_state(record: &TaskRecord) -> bool {
 }
 
 /// Every step of the workflow, for the stop in which the owner may choose
-/// one: the task is stopped (a finished workflow is stopped too). The first is the
+/// one: the task is stopped (a finished workflow is stopped too), or its
+/// step failed and its runner waits (the choice stops it first, #324). The first is the
 /// initial step, the rest follow by name. `None` elsewhere, so a list of
 /// tasks does not carry it, when the sealed workflow cannot be read, and for
 /// a task this build does not run ([`runnable`]).
 pub(crate) fn workflow_steps(record: &TaskRecord) -> Option<Vec<StepView>> {
-    if record.runner_state != RunnerState::Stopped || !runnable(record) {
+    let may_choose = record.runner_state == RunnerState::Stopped || record.failed_step_waits();
+    if !may_choose || !runnable(record) {
         return None;
     }
     let definition = record.launch_spec.stored_definition().ok()?;

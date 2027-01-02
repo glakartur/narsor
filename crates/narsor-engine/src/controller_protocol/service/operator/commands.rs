@@ -56,6 +56,16 @@ impl ProtocolService {
         let is_stop = matches!(request.command, OperatorCommand::StopStep);
         let mut expected_generation = request.expected_generation;
         let mut paused_for_stop = false;
+        // A step chosen for a failed step whose runner waits: the task stops
+        // at a safe point first, keeping its slot, and the step waits for
+        // the next launch, which the safe point resumes (#324).
+        if !is_retry
+            && matches!(request.command, OperatorCommand::SelectStep { .. })
+            && record.failed_step_waits()
+        {
+            self.stop_before_change(&record, &request.idempotency_key, expected_generation)?;
+            expected_generation = None;
+        }
         if is_stop && record.runner_state == RunnerState::Running {
             self.control.command_with_capacity_from(
                 &record.task_id,
@@ -126,6 +136,32 @@ impl ProtocolService {
             command: OperatorCommandView::from(&outcome.command),
             replayed: outcome.replayed,
         })
+    }
+
+    /// The owner's pause that stops a task whose step failed before a change
+    /// of its step or its environment applies, under a key of the change's
+    /// own ([`crate::orchestration::implicit_stop_key`]): a retry pauses once.
+    /// It keeps the slot until the wait for the owner would end, as the
+    /// owner's pause does.
+    pub(crate) fn stop_before_change(
+        &self,
+        record: &TaskRecord,
+        change_key: &str,
+        expected_generation: Option<u64>,
+    ) -> ProtocolResult<()> {
+        self.control.command_with_capacity_from(
+            &record.task_id,
+            CommandRequest {
+                command: crate::orchestration::OwnerCommand::Pause,
+                idempotency_key: crate::orchestration::implicit_stop_key(change_key),
+                expected_generation,
+                actor: CommandActor::Owner,
+                force: false,
+            },
+            || self.scheduling_policy(),
+        )?;
+        self.notify(&record.task_id);
+        Ok(())
     }
 
     /// What the control plane can tell about `command` without the runner.

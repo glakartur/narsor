@@ -184,17 +184,23 @@ pub fn derive_task_state(
 /// still tries) and `Queued` without a reservation. A task whose work ended
 /// (`Finished`), or that is archived or being archived, is refused whatever
 /// its runner state. `holds_slot` is [`TaskRecord::holds_capacity`]: for a
-/// `Queued` task, whether the scheduler admitted it. The reasons are for the
-/// owner, in English like the rest of the offer.
+/// `Queued` task, whether the scheduler admitted it. `stops_first`: the
+/// refresh stops the task at a safe point first, because its step failed
+/// and its runner only waits (`Running`), or the refresh's own stop is
+/// under way (`PauseRequested`, [`TaskRecord::implicit_stop_pending_for`]);
+/// the stop before a change of the step does not let a refresh through.
+/// The reasons are for the owner, in English like the rest of the offer.
 pub fn environment_refresh_refusal(
     runner_state: RunnerState,
     task_state: TaskState,
     holds_slot: bool,
+    stops_first: bool,
 ) -> Option<String> {
     let reason = match runner_state {
         RunnerState::Archiving | RunnerState::Archived => "the task is being archived",
         _ if task_state == TaskState::Finished => "the task is finished",
         RunnerState::Stopped | RunnerState::Interrupted => return None,
+        RunnerState::Running | RunnerState::PauseRequested if stops_first => return None,
         RunnerState::Queued if !holds_slot => return None,
         RunnerState::Queued => {
             "the task was admitted and starts soon — pause it once it starts, then refresh the \
@@ -853,7 +859,50 @@ impl TaskRecord {
     /// Why the owner cannot refresh the task's environment now; see
     /// [`environment_refresh_refusal`].
     pub fn environment_refresh_refusal(&self) -> Option<String> {
-        environment_refresh_refusal(self.runner_state, self.task_state(), self.holds_capacity())
+        environment_refresh_refusal(
+            self.runner_state,
+            self.task_state(),
+            self.holds_capacity(),
+            self.failed_step_waits()
+                || self.implicit_stop_pending_for(super::resume::REFRESH_ENVIRONMENT_WORK_PREFIX),
+        )
+    }
+
+    /// Whether the step of the task failed and its runner only waits for the
+    /// owner: the runner runs (`Running`), its execution `Failed`. Nothing
+    /// runs, so a change of the step or of the environment first stops the
+    /// task at a safe point (#324). The offer reads the same from the
+    /// summary.
+    pub fn failed_step_waits(&self) -> bool {
+        self.runner_state == RunnerState::Running
+            && self
+                .runner
+                .as_ref()
+                .is_some_and(|runner| runner.snapshot.execution_status == ExecutionStatus::Failed)
+    }
+
+    /// Whether the pause the task now waits to complete is the stop a change
+    /// of its failed step or environment began with
+    /// ([`super::resume::implicit_stop_key`]): the change applies at the
+    /// next start, and a change of the step resumes the task at the safe
+    /// point.
+    pub fn implicit_stop_pending(&self) -> bool {
+        self.implicit_stop_pending_for("")
+    }
+
+    /// [`Self::implicit_stop_pending`] for the stop before the work whose
+    /// key starts with `work_prefix` only: a refresh passes its own stop,
+    /// never the stop of a step change.
+    pub fn implicit_stop_pending_for(&self, work_prefix: &str) -> bool {
+        let stop_prefix = super::resume::implicit_stop_key(work_prefix);
+        self.runner_state == RunnerState::PauseRequested
+            && !self.owner_stop
+            && self.commands.iter().rev().any(|receipt| {
+                receipt.command == OwnerCommand::Pause
+                    && receipt.generation_after == self.generation
+                    && receipt.actor == CommandActor::Owner
+                    && receipt.idempotency_key.starts_with(&stop_prefix)
+            })
     }
 
     /// Refuses an environment refresh of this task: with `StaleGeneration`
@@ -1010,13 +1059,21 @@ impl TaskRecord {
             .map(|receipt| receipt.generation_after)
     }
 
-    /// The launch generation an operator command accepted now is meant for:
-    /// the running runner's, or that of the launch it waits for — for a
-    /// `Stopped` task the one its resume will order (every resume raises
-    /// the desired generation by one). `None` when nothing can take it.
-    pub fn operator_command_launch(&self) -> Option<u64> {
+    /// The launch generation `command` accepted now is meant for: the
+    /// running runner's, or that of the launch it waits for — for a
+    /// `Stopped` task, and for the step chosen while the stop before it is
+    /// under way ([`Self::implicit_stop_pending`]), the one its resume will
+    /// order (every resume raises the desired generation by one). `None`
+    /// when nothing can take it.
+    pub fn operator_command_launch(&self, command: &OperatorCommand) -> Option<u64> {
         match self.runner_state {
             RunnerState::Stopped => Some(self.generation + 1),
+            RunnerState::PauseRequested
+                if matches!(command, OperatorCommand::SelectStep { .. })
+                    && self.implicit_stop_pending() =>
+            {
+                Some(self.generation + 1)
+            }
             _ => self.awaited_launch_generation().or_else(|| {
                 (self.runner_state == RunnerState::Running)
                     .then(|| self.runner.as_ref().map(|runner| runner.launch_generation))
@@ -1038,9 +1095,12 @@ impl TaskRecord {
     pub fn operator_command_refusal(&self, command: &OperatorCommand) -> Option<String> {
         let stop_while_pausing = matches!(command, OperatorCommand::StopStep)
             && self.runner_state == RunnerState::PauseRequested;
+        // A step chosen for a failed step waits for the stop before it.
+        let step_after_stop =
+            matches!(command, OperatorCommand::SelectStep { .. }) && self.implicit_stop_pending();
         let reason = match self.runner_state {
             RunnerState::Running | RunnerState::Stopped => None,
-            RunnerState::PauseRequested if stop_while_pausing => None,
+            RunnerState::PauseRequested if stop_while_pausing || step_after_stop => None,
             RunnerState::Queued | RunnerState::Provisioning => self
                 .awaited_launch_generation()
                 .is_none()

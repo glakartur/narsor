@@ -1,22 +1,31 @@
 //! What the panel "Waiting for you" offers for a failed step and for a proposal
 //! of the conductor.
 //!
-//! [`OperatorPanel`] is a choice: every proposal of the conductor's is a pair
-//! of entries — confirm and reject, the reasoning in the description — and the
-//! restart of the step with a note is the last one. Choosing an entry turns
-//! into an operator command: `ConfirmProposal`, `RejectProposal`,
-//! `RestartStep` (naming the failure's key, KTD9: one the task has moved on
-//! from is refused). When the conductor could not diagnose the failure (R24),
-//! the panel shows the raw error and no analysis at all. There is never a
-//! choice of a transition label here (R23).
+//! [`OperatorPanel`] is a choice. For a failed step it lists the server's
+//! offer (`TaskSummary::actions`) first: the same actions, labels and
+//! descriptions as the `.` menu, so the two never differ (#324). Start again
+//! is the offer's `RestartStep`, naming the failure's key (KTD9: one the task
+//! has moved on from is refused); *Change step* opens the `.` menu on its
+//! submenu. Action 0, the message to the agent, stays before them: it is
+//! not an entry of the `.` menu. Every proposal of the conductor's follows
+//! as a pair of entries — confirm and reject, the reasoning in the
+//! description. A server that sends no offer gets the panel's own restart
+//! with a note as the last entry. When the conductor could not diagnose the
+//! failure (R24), the panel shows the raw error and no analysis at all. There
+//! is never a choice of a transition label here (R23).
 
 use crate::conductor::{
     ConductorView, FailureOutcome, FailureReport, ProposalKind, ProposalState, ProposalView,
 };
+use crate::controller_protocol::TaskSummary;
 use crate::domain::Confidence;
 use crate::tui::chooser::{ChooserField, ChooserItem, Submission};
 use crate::tui::input_form::ContextLine;
-use narsor_protocol::controller::OperatorCommand;
+use crate::tui::task_app::actions::{offer_item, panel_offer_list};
+use narsor_protocol::controller::{
+    OperatorCommand, OwnerCommand, ResolvedActionSend, TaskActionId, TaskActionKind,
+    TaskActionOffer,
+};
 
 /// The field a restart's note is typed into.
 pub const NOTE_FIELD: &str = "Note for the next attempt";
@@ -25,11 +34,29 @@ pub const NOTE_FIELD: &str = "Note for the next attempt";
 const LIST_SUMMARY_WIDTH: usize = 40;
 
 /// What an entry of the panel does.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 enum Command {
     Confirm(String),
     Reject(String),
     Restart,
+    /// An action of the server's offer, sent as the `.` menu sends it.
+    Offer(Box<TaskActionOffer>),
+}
+
+/// What choosing an entry of the panel asks for.
+#[derive(Debug, Clone, PartialEq)]
+pub enum OperatorSend {
+    /// A command for the runner.
+    Operator(OperatorCommand),
+    /// A runner state command of the owner: release the slot.
+    Owner(OwnerCommand),
+    /// The environment of the task, read again from the catalogue.
+    RefreshEnvironment,
+    /// The new-task form, filled from this task: nothing is sent.
+    Clone,
+    /// A submenu of the offer (*Change step*), chosen in the `.` menu: the
+    /// action's label.
+    Menu(String),
 }
 
 /// A failed step or a proposal of the conductor's as the panel offers it.
@@ -44,11 +71,13 @@ pub struct OperatorPanel {
 }
 
 impl OperatorPanel {
-    /// The panel of a failed step with `failure_key` (the waiting id the
-    /// runner reports), which failed in `state_id`. `view` is what the
-    /// conductor says about it, once read; `raw_error` is what the timeline
-    /// knows of the failure, for when the conductor has nothing to say.
+    /// The panel of a failed step of `task` with `failure_key` (the waiting
+    /// id the runner reports), which failed in `state_id`. `view` is what
+    /// the conductor says about it, once read; `raw_error` is what the
+    /// timeline knows of the failure, for when the conductor has nothing to
+    /// say.
     pub fn failed_step(
+        task: &TaskSummary,
         failure_key: &str,
         state_id: Option<&str>,
         view: Option<&ConductorView>,
@@ -80,8 +109,25 @@ impl OperatorPanel {
             })
             .unwrap_or_default();
         panel.explain_failure(report, view, raw_error, proposals.first().copied());
+        let offers = panel_offer_list(task);
+        let offered = offers.is_some();
+        for offer in offers.into_iter().flatten() {
+            if offer.id == TaskActionId::Restart {
+                // Without a proposal the panel opens on the repair.
+                panel.selected = panel.items.len();
+            }
+            panel.push(offer_item(&offer), Command::Offer(Box::new(offer)));
+        }
+        // The conductor's recommendation, when it has one, is where the
+        // panel opens.
+        if !proposals.is_empty() {
+            panel.selected = panel.items.len();
+        }
         for proposal in &proposals {
             panel.push_proposal(proposal);
+        }
+        if offered {
+            return panel;
         }
         let restart = ChooserItem::new(
             "Restart the step with a note",
@@ -148,12 +194,42 @@ impl OperatorPanel {
     }
 
     /// The entry the panel opens on: the first confirmation, which is the
-    /// conductor's recommendation, or the restart.
+    /// conductor's recommendation, or Start again.
     pub fn selected(&self) -> usize {
         self.selected
     }
 
-    /// The operator command that choosing `submission` sends.
+    /// What choosing `submission` asks for; why not, when the offer's
+    /// command cannot be read (a newer server) or the entry is gone.
+    pub fn send(&self, submission: &Submission) -> Result<OperatorSend, String> {
+        let Some(Command::Offer(offer)) = self.commands.get(submission.index) else {
+            return self
+                .command(submission)
+                .map(OperatorSend::Operator)
+                .ok_or_else(|| "This action does not exist.".to_string());
+        };
+        let label = offer.label.clone().unwrap_or_default();
+        if offer.kind == TaskActionKind::Submenu {
+            return Ok(OperatorSend::Menu(label));
+        }
+        let send = offer
+            .send
+            .as_ref()
+            .ok_or_else(|| format!("{label}: this action sends nothing"))?;
+        match send.resolve(&submission.values) {
+            Ok(ResolvedActionSend::Operator(command)) => Ok(OperatorSend::Operator(command)),
+            Ok(ResolvedActionSend::Owner(command)) => Ok(OperatorSend::Owner(command)),
+            Ok(ResolvedActionSend::RefreshEnvironment) => Ok(OperatorSend::RefreshEnvironment),
+            Ok(ResolvedActionSend::Clone) => Ok(OperatorSend::Clone),
+            // A message to the agent is not an entry of the panel's list.
+            Ok(ResolvedActionSend::Comment(_)) => Err(format!("{label}: write it in the chat")),
+            Err(reason) => Err(format!("{label}: {reason}")),
+        }
+    }
+
+    /// The operator command that choosing `submission` sends, for an entry
+    /// of the panel's own (a proposal, the restart a server without an
+    /// offer gets).
     pub fn command(&self, submission: &Submission) -> Option<OperatorCommand> {
         Some(match self.commands.get(submission.index)? {
             Command::Confirm(id) => OperatorCommand::ConfirmProposal {
@@ -170,6 +246,7 @@ impl OperatorPanel {
                     .map(|(_, note)| note.clone()),
                 failure_key: self.failure_key.clone(),
             },
+            Command::Offer(_) => return None,
         })
     }
 
@@ -179,6 +256,7 @@ impl OperatorPanel {
         match self.commands.get(submission.index) {
             Some(Command::Confirm(_)) => "conductor proposal confirmed".to_string(),
             Some(Command::Reject(_)) => "conductor proposal rejected".to_string(),
+            Some(Command::Offer(offer)) => offer.label.clone().unwrap_or_default().to_lowercase(),
             Some(Command::Restart) | None => match &self.state_id {
                 Some(state) => format!("step {state} restarted"),
                 None => "step restarted".to_string(),

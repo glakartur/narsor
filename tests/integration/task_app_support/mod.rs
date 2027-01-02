@@ -60,17 +60,17 @@ pub fn task(id: &str, runner_state: &str, rank: u32) -> TaskSummary {
 /// The server offers archive only at a terminal state of the workflow (D80),
 /// which it reads from the record, or for a task that never started (#118). A
 /// summary built by hand has no workflow, so a terminal execution status
-/// stands for that state here.
+/// stands for that state here. A failed execution is not one: it failed in a
+/// step, not at a terminal state.
 pub fn offered(mut task: TaskSummary) -> TaskSummary {
     let mut actions = narsor_engine::controller_protocol::task_actions(&task);
     let has_execution = task
         .runner
         .as_ref()
         .is_some_and(|runner| runner.execution_cursor.execution_id.is_some());
-    let at_terminal_state = task
-        .runner
-        .as_ref()
-        .is_some_and(|runner| runner.execution_status.is_terminal());
+    let at_terminal_state = task.runner.as_ref().is_some_and(|runner| {
+        runner.execution_status.is_terminal() && runner.execution_status != ExecutionStatus::Failed
+    });
     // `never_started` of the server, as far as a summary shows it.
     let never_started = !has_execution
         && matches!(
