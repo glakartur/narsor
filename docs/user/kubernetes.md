@@ -80,6 +80,40 @@ How tasks find their secrets, and how to create the task Secret, is in
 automation secrets on Kubernetes are in
 [The observer worker](../operations/observer-worker.md#secrets-on-kubernetes).
 
+## Pods of a task
+
+A task has one working Pod and at most one reader Pod. They never exist at
+the same time, and the working Pod keeps its name.
+
+| Pod | Name | When it exists |
+| --- | --- | --- |
+| Working | `narsor-task-<id>` | From a start or resume until the task pauses, finishes or is lost. |
+| Reader | `narsor-task-<id>-reader` | While you read a stopped or interrupted task, until `slot_reader_idle_secs` pass without a read or the task starts work again. Label `narsor.dev/role: reader`; the annotation `narsor.dev/role-description` says the same. |
+
+```mermaid
+flowchart LR
+    w["working Pod"] -- "ends with an error" --> rec["controller stores<br/>exit code, reason, last lines"]
+    rec --> del["controller deletes<br/>the dead Pod"]
+    del --> rd["reader Pod<br/>(when you read)"]
+    rd -- "start or resume" --> w2["working Pod<br/>(same name, same PVC)"]
+    class w,w2 narsor
+    class rec,del focal
+    class rd ext
+    classDef narsor fill:#c7d2fe,stroke:#3730a3,color:#111827
+    classDef focal fill:#fde68a,stroke:#ea580c,color:#111827
+    classDef ext fill:#e5e7eb,stroke:#6b7280,color:#111827
+```
+
+The dead Pod is not kept for `kubectl logs`: read the last lines in the task
+details (see [How the runner ended](tasks.md#how-the-runner-ended)). If the
+cluster refuses to delete or create a Pod, the task shows the cause from the
+cluster and no other Pod starts.
+
+A declared secret whose key is missing from `narsor-task-secrets` makes the
+runner exit with code 3 (`secret_unavailable`). The task is not resumed
+automatically. Add the key, then resume it (see
+[A missing secret](tasks.md#a-missing-secret)).
+
 ## Task egress
 
 The egress filter in every task Pod lets a task reach only the hosts of

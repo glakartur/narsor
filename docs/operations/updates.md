@@ -75,6 +75,31 @@ the field and keeps the automatic retries.
 
 The previous build ignores the field. Stored records stay readable.
 
+## Update to the record of an ended working Pod
+
+The report of a lost workload and the loss record carry an optional
+`termination` (`exit_code`, `reason`, `message`) and an optional
+`runner_problem`. Nothing is migrated.
+
+### What changes
+
+| Area | Before | After |
+| --- | --- | --- |
+| A working Pod that ended with an error | Stayed beside the reader Pod. | The controller stores how it ended, then deletes it. A reader starts only when no working Pod exists. |
+| Runner problem `secret_unavailable` | Resumed up to 5 times. | No automatic resume. One message names the secret, the Secret, the key and the next step. |
+| Reader Pod | No role mark. | Label `narsor.dev/role` and annotation `narsor.dev/role-description`. |
+| Task details | No end of the Pod. | `narsor-cli`, the TUI and the web show the exit code, reason and last lines. |
+
+### Update order
+
+Update the server first, then the controller and the clients. An older
+server ignores the fields, and an older controller sends none: the task shows
+no end and keeps the old resume policy.
+
+### Rollback
+
+The previous build ignores the fields. Stored records stay readable.
+
 ## Update to runtime image tags by origin
 
 New runtime images get the tag `<origin>-<hash12>-<id12>`: the origin is
