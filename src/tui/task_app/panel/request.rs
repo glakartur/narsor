@@ -24,6 +24,8 @@ pub enum Submit {
     Operator(OperatorCommand),
     /// A runner state command of the owner: `start`, `archive`.
     Owner(OwnerCommand),
+    /// The environment of the task, read again from the catalogue.
+    RefreshEnvironment,
     /// Action 0, the text to the agent: the server picks what it does.
     Comment(String),
 }
@@ -68,6 +70,9 @@ pub enum PanelEffect {
     /// The operator confirmed an exit in the *Action* form: the application
     /// sends the entry of the *Choose the exit* offer with this label.
     ExitChoice(String),
+    /// The operator chose an action of the offer that is a submenu (*Change
+    /// step*): the application opens the `.` menu on it.
+    OpenMenu(String),
 }
 
 /// What a read of the panel's entries changed.

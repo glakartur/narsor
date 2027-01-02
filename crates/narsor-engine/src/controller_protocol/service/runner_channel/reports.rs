@@ -41,7 +41,7 @@ impl ProtocolService {
         if outcome.applied {
             self.notify(&record.task_id);
             self.reschedule();
-            if record.pause_requested_by_policy() {
+            if record.pause_requested_by_policy() || record.implicit_stop_pending() {
                 self.resume_for_stranded_work(&outcome.task, request.observation);
             }
         }
@@ -53,8 +53,10 @@ impl ProtocolService {
     }
 
     /// An answer accepted while the slot-release policy's pause was pending
-    /// (the owner asked for no pause; an owner's own pause or stop stands) is
-    /// stored on a task that now is `Stopped`: nothing else would resume it, so it is resumed here as `submit_input` would
+    /// (the owner asked for no pause; an owner's own pause or stop stands),
+    /// or the step chosen for a failed step while the stop before it was
+    /// pending (#324), is stored on a task that now is `Stopped`: nothing
+    /// else would resume it, so it is resumed here as `submit_input` would
     /// have, under a key of the work's own (a retry resumes once). A failure
     /// is logged only: the report is applied, and a retry of the work
     /// repairs the resume.

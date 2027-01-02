@@ -526,8 +526,17 @@ fn panel_entries(
     entries
 }
 
-/// One entry of the form, as the server described it.
-fn entry_of(offer: &TaskActionOffer, blocked: Option<&str>) -> StepEntry {
+/// The actions of the panel in `task`'s offer, in the order and with the
+/// words of the `.` menu; `None` when the server sent no described offer.
+/// The panel of a failed step lists them too (#324).
+pub(crate) fn panel_offer_list(task: &TaskSummary) -> Option<Vec<TaskActionOffer>> {
+    let (offers, content) = panel_offers(task);
+    (content != PanelContent::NoData).then_some(offers)
+}
+
+/// The entry of `offer` as the `.` menu draws it: its label, description,
+/// risk and fields.
+pub(crate) fn offer_item(offer: &TaskActionOffer) -> ChooserItem {
     let mut item = ChooserItem::new(
         offer.label.clone().unwrap_or_default(),
         offer.description.clone().unwrap_or_default(),
@@ -538,6 +547,12 @@ fn entry_of(offer: &TaskActionOffer, blocked: Option<&str>) -> StepEntry {
     for field in &offer.fields {
         item = item.with_field(field_of(field));
     }
+    item
+}
+
+/// One entry of the form, as the server described it.
+fn entry_of(offer: &TaskActionOffer, blocked: Option<&str>) -> StepEntry {
+    let mut item = offer_item(offer);
     match offer.kind {
         // The exits are not drawn here: the entry opens the answer panel.
         TaskActionKind::Submenu if offer.id == TaskActionId::Transition => {
@@ -829,6 +844,31 @@ impl TaskApp {
             task,
             blocked.as_deref(),
         ))));
+    }
+
+    /// The action panel of the selected task, open on the submenu of the
+    /// action labelled `label`: the panel of a failed step hands *Change
+    /// step* to it (#324). Nothing opens when the offer has no such action
+    /// now; the bar says so.
+    pub(super) fn open_menu_at(&mut self, label: &str) -> Request {
+        self.open_menu();
+        let Some(Overlay::Actions(panel)) = self.overlay.as_mut() else {
+            return Request::None;
+        };
+        let Some(index) = panel
+            .offers
+            .iter()
+            .position(|offer| offer.label.as_deref() == Some(label))
+        else {
+            self.overlay = None;
+            self.notify(
+                Severity::Warning,
+                format!("\"{}\": {NOT_OFFERED}", one_line(label)),
+            );
+            return Request::None;
+        };
+        let outcome = panel.form.open(index);
+        self.on_panel_outcome(outcome)
     }
 
     /// `o`: the action panel of the selected task, open on its link

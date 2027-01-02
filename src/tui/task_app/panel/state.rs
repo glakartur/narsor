@@ -7,8 +7,10 @@
 //!
 //! * a question, an approval, a problem the step must be settled with — the
 //!   form the runner reported with the task ([`InputPanel`]);
-//! * a failed step and a proposal of the conductor's — the conductor's own
-//!   state, read on demand like the other tabs ([`OperatorPanel`]);
+//! * a failed step — the server's offer of actions, as the `.` menu shows
+//!   it, then the proposals of the conductor's, and a proposal of the
+//!   conductor's — the conductor's own state, read on demand like the other
+//!   tabs ([`OperatorPanel`]);
 //! * a failed provisioning — the server's offer of actions, as the `.` menu
 //!   shows it, and a problem of the runner's — the owner command `start`
 //!   ([`OwnerPanel`]).
@@ -45,7 +47,7 @@ use crate::tui::chooser::{
     self, Chooser, ChooserAction, ChooserField, ChooserFocus, ChooserItem, ListMouse, Submission,
 };
 use crate::tui::conversation::SPEECH_PREVIEW_LINES;
-use crate::tui::failure_form::OperatorPanel;
+use crate::tui::failure_form::{OperatorPanel, OperatorSend};
 use crate::tui::input_form::{ContextLine, InputPanel, Tone};
 use crate::tui::keymap::{self, Action, Context};
 use crate::tui::scroll::one_line;
@@ -142,6 +144,22 @@ impl Model {
     /// not where the server's offer is the list.
     fn has_action_zero(&self) -> bool {
         !matches!(self, Self::Owner(panel) if panel.offered)
+    }
+
+    /// The label of the submenu of the offer at `index` of the model's
+    /// entries, which the `.` menu opens (*Change step*).
+    fn menu_at(&self, index: usize) -> Option<String> {
+        let Self::Operator(panel) = self else {
+            return None;
+        };
+        match panel.send(&Submission {
+            index,
+            label: String::new(),
+            values: Vec::new(),
+        }) {
+            Ok(OperatorSend::Menu(label)) => Some(label),
+            _ => None,
+        }
     }
 
     fn has_composer(&self) -> bool {
@@ -414,6 +432,7 @@ impl Entry {
                     })
                     .and_then(|position| position.error.as_deref());
                 Model::Operator(OperatorPanel::failed_step(
+                    task,
                     &item.waiting_id,
                     item.state_id.as_deref(),
                     conductor,
@@ -1332,6 +1351,9 @@ impl WaitingPanel {
                     .is_some_and(|item| item.irreversible);
                 // The entries of the model start after action 0, when there is one.
                 submission.index -= entry.offset();
+                if let Some(label) = entry.model.menu_at(submission.index) {
+                    return PanelEffect::OpenMenu(label);
+                }
                 if irreversible {
                     PanelEffect::Confirm(submission)
                 } else {
@@ -1500,10 +1522,11 @@ impl WaitingPanel {
         let Slot::Entry(index) = self.slot() else {
             return false;
         };
-        matches!(
-            self.entries.get(index).map(|entry| &entry.model),
-            Some(Model::Owner(panel)) if panel.send(submission) == Some(OwnerSend::Clone)
-        )
+        match self.entries.get(index).map(|entry| &entry.model) {
+            Some(Model::Owner(panel)) => panel.send(submission) == Some(OwnerSend::Clone),
+            Some(Model::Operator(panel)) => panel.send(submission) == Ok(OperatorSend::Clone),
+            _ => false,
+        }
     }
 
     /// The request for a chosen action of the waiting shown.
@@ -1529,14 +1552,20 @@ impl WaitingPanel {
                 },
                 panel.summary(submission),
             ),
-            Model::Operator(panel) => (
-                Submit::Operator(
-                    panel
-                        .command(submission)
-                        .ok_or_else(|| "This action does not exist.".to_string())?,
-                ),
-                panel.summary(submission),
-            ),
+            Model::Operator(panel) => {
+                let submit = match panel.send(submission)? {
+                    OperatorSend::Operator(command) => Submit::Operator(command),
+                    OperatorSend::Owner(command) => Submit::Owner(command),
+                    OperatorSend::RefreshEnvironment => Submit::RefreshEnvironment,
+                    // Opened by the caller before it prepares a send
+                    // ([`Self::chooses_clone`], [`PanelEffect::OpenMenu`]).
+                    OperatorSend::Clone => return Err("Clone opens the new-task form.".to_string()),
+                    OperatorSend::Menu(label) => {
+                        return Err(format!("{label}: choose it in the menu (.)"))
+                    }
+                };
+                (submit, panel.summary(submission))
+            }
             Model::Owner(panel) => match panel.send(submission) {
                 Some(OwnerSend::Command(command)) => {
                     (Submit::Owner(command), panel.summary(submission))

@@ -316,10 +316,29 @@ workload is lost. For a task that waits for a usage limit, *Pause* cancels
 the planned resume (see [A wait for a harness usage
 limit](#a-wait-for-a-harness-usage-limit)).
 
+### A failed step
+
+A step can fail for good while its runner still waits for you. The task holds
+its slot, the runner state is `Running` and the execution is `Failed`. No step
+runs. The offer for this state:
+
+| Action | What it does |
+| --- | --- |
+| *Start again* | Runs the failed step again from the beginning, in the runner that waits. No new workload starts. For an agent step, you can add a note for the next attempt. |
+| *Stop* | Stops the task at a safe point and gives back its compute resources. It keeps its slot until the wait for you would end. |
+| *Change step* | First stops the task at a safe point, then resumes it from the chosen step. For an agent step, you can add a comment. |
+| *Refresh environment* | First stops the task at a safe point. Then reads the environment from the current catalog. The next start uses it. The storage stays. |
+| *Release slot* | Stops the task now, not after the waiting time, and frees its slot. Then *Start again* (script step), *Change step*, *Refresh environment* and a message to the agent are available. |
+
+*Change step* and *Refresh environment* stop the task with the same pause as
+*Release slot*. You do not pause it first. *Clone* stays available. To write
+to the agent, stop the task first.
+
 ### Change step
 
 *Change step* (`narsor-cli task select-step`) moves a stopped task to any
-step of its workflow, also after the workflow ended.
+step of its workflow, also after the workflow ended. A task whose step failed
+while its runner waits is stopped first (see [A failed step](#a-failed-step)).
 
 - The task starts from the chosen step. The step where it stopped does not
   run first.
