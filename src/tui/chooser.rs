@@ -972,6 +972,20 @@ impl Chooser {
         true
     }
 
+    /// Empties the field `name` of entry `index`, with its complaint, as after
+    /// a value that was sent. Returns whether there is such a field.
+    pub fn clear_field_of(&mut self, index: usize, name: &str) -> bool {
+        let Some(field) = self
+            .items
+            .get_mut(index)
+            .and_then(|item| item.fields.iter_mut().find(|field| field.name == name))
+        else {
+            return false;
+        };
+        field.clear();
+        true
+    }
+
     /// Replaces the suggestions of the field `name` of entry `index`; what was
     /// typed in it stays. Returns whether there is such a field.
     pub fn set_field_suggestions(

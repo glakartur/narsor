@@ -399,6 +399,10 @@ pub enum Action {
     RereadState,
     /// Send a task again that did not get through (the new-task form).
     RetrySend,
+    /// Open the editor for a new catalog set.
+    NewSet,
+    /// Open the editor for the selected catalog set.
+    EditSet,
     /// Add a repository to the owner's folder.
     AddRepository,
     /// Remove the selected repository from the owner's folder.
@@ -454,8 +458,10 @@ pub fn section_of(action: Action) -> Section {
         }
         ActionMenu | NewTask | MoveUp | MoveDown | OpenLink | Comment | Submit | Newline
         | ClearDraft | Confirm | Accept | Compose | UndoDecision | RereadState | RetrySend
-        | AddRepository | RemoveRepository | AddEgressEntry | RemoveEgressEntry | ToggleEgress
-        | Quit | Help | DumpProblems | ToggleMouse | SignIn => Section::Actions,
+        | NewSet | EditSet | AddRepository | RemoveRepository | AddEgressEntry
+        | RemoveEgressEntry | ToggleEgress | Quit | Help | DumpProblems | ToggleMouse | SignIn => {
+            Section::Actions
+        }
     }
 }
 
@@ -645,6 +651,10 @@ const GO_TO_HISTORY: &str = "show History";
 const GO_TO_AUTOMATIONS: &str = "show Automations";
 const GO_TO_REPOSITORIES: &str = "show Repositories";
 const GO_TO_CATALOGUE: &str = "show Catalogue";
+const NEW_SET: &str = "add a catalog set: its address, its linked files and its secrets; only \
+    catalog-sets.yaml is written, and the set is not approved";
+const EDIT_SET: &str = "change the selected catalog set in the same editor; only its entry in \
+    catalog-sets.yaml is written, and the set is not approved";
 const GO_TO_EGRESS: &str = "show Egress";
 
 const MOUSE_ON_DESCRIPTION: &str =
@@ -1663,7 +1673,8 @@ pub static BINDINGS: &[Binding] = &[
 
     // The catalogue view: the sources, the details of one, and the actions.
     // `Tab` and `Shift+Tab` go round the three panels as in the other views;
-    // `N` and `E` stay free for the editor of catalog sets.
+    // `N` and `E` open the editor of catalog sets in each of them, and not
+    // while a question is open.
     bind(
         Context::CatalogueSets,
         Key::code(KeyCode::Enter),
@@ -1677,6 +1688,20 @@ pub static BINDINGS: &[Binding] = &[
         Action::ViewMenu,
         "menu",
         VIEW_MENU_FROM_LIST,
+    ),
+    bind(
+        Context::CatalogueSets,
+        Key::char('N'),
+        Action::NewSet,
+        "new set",
+        NEW_SET,
+    ),
+    bind(
+        Context::CatalogueSets,
+        Key::char('E'),
+        Action::EditSet,
+        "edit set",
+        EDIT_SET,
     ),
     bind(
         Context::CatalogueSets,
@@ -1712,6 +1737,20 @@ pub static BINDINGS: &[Binding] = &[
         Action::Back,
         "sets",
         "back to the sets",
+    ),
+    bind(
+        Context::CatalogueDetails,
+        Key::char('N'),
+        Action::NewSet,
+        "new set",
+        NEW_SET,
+    ),
+    bind(
+        Context::CatalogueDetails,
+        Key::char('E'),
+        Action::EditSet,
+        "edit set",
+        EDIT_SET,
     ),
     bind(
         Context::CatalogueDetails,
@@ -1782,6 +1821,20 @@ pub static BINDINGS: &[Binding] = &[
         Action::Back,
         "back",
         "show every action again; without a limit, back to the sets",
+    ),
+    bind(
+        Context::CatalogueActions,
+        Key::char('N'),
+        Action::NewSet,
+        "new set",
+        NEW_SET,
+    ),
+    bind(
+        Context::CatalogueActions,
+        Key::char('E'),
+        Action::EditSet,
+        "edit set",
+        EDIT_SET,
     ),
     bind(
         Context::CatalogueActions,

@@ -17,7 +17,7 @@ use narsor_protocol::controller::{
 
 use crate::catalogue_approval::{workflow, write, Computer, Instance, SetRepository, TempDir};
 
-const SET_URL: &str = "https://git.example.com/team/catalog.git";
+pub(crate) const SET_URL: &str = "https://git.example.com/team/catalog.git";
 
 const SLOTS: &str = "install: install.sh\nversion: version.sh\n\
     local_files: [{ name: agents, to: .claude/AGENTS.md }, \
@@ -25,7 +25,7 @@ const SLOTS: &str = "install: install.sh\nversion: version.sh\n\
 
 /// A computer with a folder, and the repository of the set `team`, whose
 /// component `lint` declares a required slot `agents` and an optional `notes`.
-async fn owner() -> (TempDir, Arc<Instance>, Arc<SetRepository>, Computer) {
+pub(crate) async fn owner() -> (TempDir, Arc<Instance>, Arc<SetRepository>, Computer) {
     let root = TempDir::new();
     let instance = Instance::start(root.0.join("server")).await;
     let repository = SetRepository::new(&root.0);
@@ -219,10 +219,7 @@ async fn a_new_set_asks_the_fetch_consent_once_then_lists_its_slots_and_is_saved
     };
     assert_eq!(waiting.kind, ConsentKind::FetchRepository);
     assert_eq!(repository.fetches(), 0);
-    assert_eq!(
-        a.client.agree_fetch(&team(), &waiting.id).await.is_ok(),
-        true
-    );
+    assert!(a.client.agree_fetch(&team(), &waiting.id).await.is_ok());
     let preview = read(&a, &form, true).await;
     let slots: Vec<_> = preview
         .slots

@@ -120,6 +120,7 @@ mod tui_panel;
 mod tui_problems;
 mod tui_queues;
 mod tui_render;
+mod tui_set_editor;
 mod tui_sign_in;
 mod tui_state;
 mod tui_terminal_restore;

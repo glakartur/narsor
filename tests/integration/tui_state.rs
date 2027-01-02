@@ -596,18 +596,29 @@ mod foundations {
             assert_eq!(check_consistency(keymap::BINDINGS), Ok(()));
         }
 
-        /// `N` and `E` wait for the editor of catalog sets.
+        /// `N` and `E` open the editor of catalog sets in each panel of the
+        /// view, and not under a question.
         #[test]
-        fn the_catalogue_view_keeps_n_and_e_free() {
+        fn n_and_e_open_the_set_editor_in_each_catalogue_panel() {
             for context in [
                 Context::CatalogueSets,
                 Context::CatalogueDetails,
                 Context::CatalogueActions,
             ] {
-                for letter in ['n', 'N', 'e', 'E'] {
-                    let pressed = press(KeyCode::Char(letter));
-                    assert_eq!(lookup(context, &pressed), None, "{context:?} {letter}");
-                }
+                assert_eq!(
+                    lookup(context, &press(KeyCode::Char('N'))),
+                    Some(Action::NewSet),
+                    "{context:?}"
+                );
+                assert_eq!(
+                    lookup(context, &press(KeyCode::Char('E'))),
+                    Some(Action::EditSet),
+                    "{context:?}"
+                );
+            }
+            for letter in ['N', 'E'] {
+                let pressed = press(KeyCode::Char(letter));
+                assert_eq!(lookup(Context::CatalogueConfirm, &pressed), None);
             }
         }
 
