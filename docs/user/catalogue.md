@@ -774,17 +774,7 @@ list the slots in the proposal: component, slot, target, local path and state.
 | `mapped` | The path is read. |
 | `unmapped (optional)` | An optional slot with no mapping, or with a path that does not exist. It is empty. |
 | `missing` | A required slot with no mapping, or with a path that does not exist. The approval is blocked. |
-| `problem` | The path cannot be used (for example it is not an absolute path or one below `~/`), or the target or the content has a problem. The approval is blocked. |
+| `problem` | The path cannot be used (for example it cannot be read, or it is not a regular file or a directory), or the target or the content has a problem. The approval is blocked. |
 
 > **Warning:** the files must hold no credentials. Every task that uses the
 > component can read them, and Narsor does not mask them. Use `secrets`.
-
-## Assumptions
-
-* The model of the set editor is in this page, under
-  [Catalog sets](#add-or-change-a-set-with-the-set-editor). The TUI, web and CLI
-  pages show only what you do there and link here. Not taken: a new page for the
-  editor, because the topic fits the catalogue page.
-* No section in `updates.md`: the change adds no protocol and no stored data
-  format. `catalog-sets.yaml` keeps its format.
-* No `diagram-design` picture: a Mermaid flow shows the three parts well.
