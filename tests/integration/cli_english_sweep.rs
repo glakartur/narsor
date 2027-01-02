@@ -10,10 +10,12 @@ use std::sync::Arc;
 
 use chrono::{Duration, Utc};
 use clap::Parser;
+use futures::future::BoxFuture;
 use narsor::cli::task_text;
-use narsor::cli::{egress, egress_text, Cli, Command};
+use narsor::cli::{egress, egress_text, secret, Cli, Command};
 use narsor_api_client::api::token::TokenSource;
 use narsor_api_client::api::{ApiClient, ClientError};
+use narsor_catalog_client::DeclaredSecret;
 use narsor_engine::config::file;
 use narsor_engine::config::Scope;
 use narsor_engine::controller_protocol::{
@@ -26,8 +28,8 @@ use narsor_engine::orchestration::{
 use narsor_engine::persistence::ServerStatePaths;
 use narsor_exec::catalog_sets::{FetchError, ReadRegistrations, SetFetcher, SetSync};
 use narsor_protocol::controller::{
-    CreateTaskRequest, LaunchRequest, MoveTaskRequest, MoveTaskTarget, SubmitCommentRequest,
-    TaskSummary,
+    CreateTaskRequest, LaunchRequest, MoveTaskRequest, MoveTaskTarget, SecretChangeView,
+    SecretRuntime, SecretValue, SecretsView, SubmitCommentRequest, TaskSummary,
 };
 use narsor_server::api::{start_with_services, ApiHandle, ApiServices};
 
@@ -347,6 +349,75 @@ async fn the_egress_texts_are_english() {
     assert!(
         polish.is_empty(),
         "Polish text in the egress output: {polish:#?}"
+    );
+}
+
+/// The owner's secret routes of the served control plane; the fixture has
+/// no approved catalogue, so it declares no secrets.
+struct ServedSecrets<'a>(&'a ApiClient);
+
+impl secret::SecretApi for ServedSecrets<'_> {
+    fn control_secrets(&self) -> BoxFuture<'_, Result<SecretsView, ClientError>> {
+        Box::pin(self.0.control_secrets())
+    }
+
+    fn control_set_secret<'a>(
+        &'a self,
+        runtime: SecretRuntime,
+        name: &'a str,
+        value: &'a SecretValue,
+    ) -> BoxFuture<'a, Result<SecretChangeView, ClientError>> {
+        Box::pin(self.0.control_set_secret(runtime, name, value))
+    }
+
+    fn control_remove_secret<'a>(
+        &'a self,
+        runtime: SecretRuntime,
+        name: &'a str,
+    ) -> BoxFuture<'a, Result<SecretChangeView, ClientError>> {
+        Box::pin(self.0.control_remove_secret(runtime, name))
+    }
+
+    fn declared_secrets(&self) -> BoxFuture<'_, Result<Vec<DeclaredSecret>, String>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+}
+
+/// `narsor-cli secret ARGS…` on the served control plane with `stdin`:
+/// what it prints or the message it fails with.
+async fn secret_text(client: &ApiClient, args: &[&str], stdin: &[u8]) -> String {
+    let argv = ["narsor-cli", "secret"].iter().chain(args);
+    let Command::Secret { command } = Cli::try_parse_from(argv).unwrap().command else {
+        panic!("a secret command");
+    };
+    match secret::operate(&ServedSecrets(client), command, &mut &stdin[..]).await {
+        Ok(text) => text,
+        Err(error) => error.message,
+    }
+}
+
+#[tokio::test]
+async fn the_secret_texts_are_english() {
+    let fx = Fixture::new().await;
+    let mut texts = Vec::new();
+    for (args, stdin) in [
+        (&["list"][..], &b""[..]),
+        (&["set", "gh", "--runtime", "runner"], b"value\n"),
+        (&["set", "gh", "--runtime", "automation"], b""),
+        (&["set", "not a name", "--runtime", "runner"], b"value"),
+        (&["remove", "gh", "--runtime", "runner"], b""),
+    ] {
+        texts.push(secret_text(&fx.client, args, stdin).await);
+    }
+
+    assert!(
+        texts[1].contains("was not stored"),
+        "the sweep reads a server refusal: {texts:#?}"
+    );
+    let polish: Vec<&String> = texts.iter().filter(|text| is_polish(text)).collect();
+    assert!(
+        polish.is_empty(),
+        "Polish text in the secret output: {polish:#?}"
     );
 }
 

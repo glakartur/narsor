@@ -1,6 +1,8 @@
-//! `narsor-cli secret set`: the client stores a secret where the server and
-//! the controller it starts read it, apart for the tasks (KTD10) and for the
-//! automations.
+//! `narsor-controller local secret set`: the controller stores a secret
+//! where the server and the controller it starts read it, apart for the
+//! tasks and for the automations. `narsor-cli secret set` goes through the
+//! server instead (`cli_secret`); this command stays for a computer without
+//! a running server.
 
 use std::ffi::OsString;
 use std::fs;
@@ -9,7 +11,6 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use clap::Parser as _;
-use narsor::cli::commands::secret_set_args;
 use narsor::cli::Cli;
 use narsor_controller::controller::ControllerError;
 use narsor_controller::local::container::secrets::SecretStore;
@@ -21,6 +22,7 @@ use narsor_engine::config::Scope;
 use narsor_observer_worker::worker::check_secrets_dir;
 use narsor_protocol::controller::RuntimeKind;
 use narsor_server::runtime::prepare_automation_secrets;
+use narsor_shared::config::local_controller;
 
 /// A temporary directory removed on drop.
 struct TempDir(PathBuf);
@@ -80,16 +82,17 @@ fn resolved(config: &Path, scope: Scope) -> Resolved {
     resolved
 }
 
-/// `narsor-cli secret set gitlab-token --runtime <runtime>` with `value` on
-/// stdin, as the installed controller runs it.
+/// `narsor-controller local secret set gitlab-token --runtime <runtime>`
+/// with `value` on stdin, for the daemon of the configuration `config`.
 fn set(config: &Path, runtime: RuntimeKind, value: &str) -> Result<(), ControllerError> {
     let config = resolved(config, Scope::CLI);
-    let args = secret_set_args(
-        config.state_dir(),
-        config.secrets_dir().as_deref(),
-        runtime,
-        "gitlab-token",
-    );
+    let mut args: Vec<OsString> = ["local", "secret", "set"].map(OsString::from).into();
+    args.extend(local_controller::root_args(config.state_dir(), None));
+    args.extend(["--runtime".into(), runtime.as_str().into()]);
+    if let (RuntimeKind::Automation, Some(dir)) = (runtime, config.secrets_dir()) {
+        args.extend(["--automation-secrets-dir".into(), dir.into()]);
+    }
+    args.extend(["--".into(), "gitlab-token".into()]);
     let parsed =
         Controller::try_parse_from(iter::once(OsString::from("narsor-controller")).chain(args))
             .expect("the controller accepts the arguments");
