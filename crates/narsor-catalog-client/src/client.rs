@@ -40,7 +40,7 @@ use crate::overview::{
     ProblemView, ProposalId, RestorePreview, UnsentView, VersionView,
 };
 use crate::owner_folder::{registry_refusal, OwnerFolder};
-use crate::secrets::LocalSecrets;
+use crate::secrets::{declared_secrets, DeclaredSecret, LocalSecrets};
 use crate::server::CatalogueServer;
 use crate::shown::Shown;
 use crate::state::{
@@ -272,6 +272,19 @@ impl CatalogueClient {
             Ok(folder_note(&status, base.as_ref(), &folder))
         })
         .await
+    }
+
+    /// The secrets that the active catalogue version declares, with the rules
+    /// of the approval: a runtime of the instance's controller must get them.
+    /// Empty when the instance has no approved catalogue. Like the approval,
+    /// it stages the version in the state of this client.
+    pub async fn declared_secrets(&self) -> Result<Vec<DeclaredSecret>, Error> {
+        let status = self.status().await?;
+        let Some(id) = status.active_id() else {
+            return Ok(Vec::new());
+        };
+        let active = self.active(&self.store(&status.instance_id), id).await?;
+        Ok(declared_secrets(&active.facts, status.target.as_ref()))
     }
 
     /// The branches of the repository `id` (`team/tools`), which a catalog set
