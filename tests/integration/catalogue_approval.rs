@@ -1821,6 +1821,18 @@ async fn a_problem_in_catalog_sets_yaml_marks_each_set_as_needing_attention_not_
 }
 
 #[tokio::test]
+async fn without_a_folder_an_approved_set_is_not_shown_as_removed() {
+    let root = TempDir::new();
+    let (instance, _repository, _a) = approved_sets(&root, &["set-a"]).await;
+    let b = Computer::new(&root.0, "b", instance.clone());
+
+    let overview = b.overview().await;
+
+    assert!(!overview.has_folder);
+    assert!(source(&overview, &set("set-a")).is_registered);
+}
+
+#[tokio::test]
 async fn a_left_out_source_still_shows_its_changes() {
     let root = TempDir::new();
     let (_instance, _repository, a) = approved_sets(&root, &["set-a"]).await;

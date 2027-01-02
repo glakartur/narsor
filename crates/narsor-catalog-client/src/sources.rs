@@ -161,8 +161,9 @@ fn rows(folder: Option<&Files>, active: &Files) -> Vec<Row> {
     }];
     let mut seen = BTreeSet::new();
     let mine = folder.map(registrations).unwrap_or_default();
-    // A file that cannot be read does not say that a set left it.
-    let is_unreadable = mine.is_unreadable();
+    // A missing folder or a file that cannot be read does not say that a set
+    // left it.
+    let says_nothing = folder.is_none() || mine.is_unreadable();
     for entry in mine.entries {
         let prefix = entry.set.prefix.clone();
         if set_prefix_problem(&prefix).is_some() || !seen.insert(prefix.clone()) {
@@ -184,7 +185,7 @@ fn rows(folder: Option<&Files>, active: &Files) -> Vec<Row> {
             choice: Choice::Set(prefix),
             registration: Some(entry.set),
             registration_problems: Vec::new(),
-            is_registered: is_unreadable,
+            is_registered: says_nothing,
         });
     }
     rows

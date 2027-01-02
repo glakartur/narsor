@@ -686,13 +686,22 @@ fn note_text(note: &FolderNote) -> String {
     }
 }
 
-/// The new versions and the consents that a check can bring.
-fn has_news(overview: &Overview) -> bool {
+/// The new versions and the consents that a check can bring, for the
+/// owner's `selection`. The state of each source does not depend on the
+/// selection of the read, so a limit of the Actions panel hides no news.
+fn has_news(overview: &Overview, selection: &Selection) -> bool {
     overview.proposal.as_ref().is_some_and(|proposal| {
-        let mut sources = proposal.sources.iter();
+        let mut sources = overview.sources.iter();
+        let mut upstream = proposal.upstream.iter();
         !proposal.waiting.is_empty()
-            || proposal.upstream.iter().any(|item| item.is_selected)
-            || sources.any(|source| source.choice != Choice::Own && !source.items.is_empty())
+            || upstream.any(|item| {
+                !item.changes.is_empty() && !item.is_skipped && selection.includes(&item.choice)
+            })
+            || sources.any(|source| {
+                selection.includes(&source.choice)
+                    && (!source.consents.is_empty()
+                        || source.choice != Choice::Own && !source.items.is_empty())
+            })
     })
 }
 
@@ -1066,7 +1075,7 @@ impl TaskApp {
     pub(super) fn catalogue_needs_attention(&self) -> bool {
         self.catalogue.as_ref().is_some_and(|catalogue| {
             let waits = catalogue.seen.as_ref().is_some_and(|(_, overview)| {
-                first_decision(overview).is_some() || has_news(overview)
+                first_decision(overview).is_some() || has_news(overview, &catalogue.selection)
             });
             waits || catalogue.note.is_some()
         })
@@ -1202,8 +1211,9 @@ impl TaskApp {
         };
         let overview = catalogue.seen.as_ref().map(|(_, overview)| &**overview);
         let decision = overview.and_then(first_decision).map(str::to_string);
-        let news = (with_news && overview.is_some_and(has_news))
-            .then(|| "new versions or scripts wait for you".to_string());
+        let news = (with_news
+            && overview.is_some_and(|overview| has_news(overview, &catalogue.selection)))
+        .then(|| "new versions or scripts wait for you".to_string());
         let note = catalogue.note.as_ref().map(note_text);
         let parts: Vec<String> = [decision, news, note].into_iter().flatten().collect();
         if !parts.is_empty() {
@@ -1374,11 +1384,13 @@ impl TaskApp {
     // The view
     // -----------------------------------------------------------------
 
-    /// The first show of the view: a new content, and the report of the last
-    /// action is not shown again. The view that comes back keeps its own.
+    /// The first show of the view: a new content without a limit, and the
+    /// report of the last action is not shown again. The view that comes
+    /// back keeps its own.
     pub(super) fn new_catalogue_dialog(&mut self) -> CatalogueDialog {
         if let Some(catalogue) = &mut self.catalogue {
             catalogue.report.clear();
+            catalogue.limit = None;
         }
         CatalogueDialog::new()
     }
@@ -2004,9 +2016,20 @@ pub(super) fn render(
     styles: &Styles,
 ) {
     frame.render_widget(Clear, area);
-    // The frame and its padding: two rows above and two below the content.
-    const FRAME_ROWS: u16 = 4;
-    let inner_width = area.width.saturating_sub(FRAME_ROWS + 2);
+    let block = styles.padded(styles.panel(
+        dialog.actions_title(),
+        dialog.focus == CatalogueFocus::Actions || dialog.question.is_some(),
+    ));
+    // The frame and its padding, as the block takes them from any area.
+    const PROBE_ROWS: u16 = 100;
+    let probe = block.inner(Rect {
+        x: 0,
+        y: 0,
+        width: area.width,
+        height: PROBE_ROWS,
+    });
+    let inner_width = probe.width;
+    let frame_rows = PROBE_ROWS - probe.height;
     let columns = usize::from(inner_width);
     let question: Vec<Line> = dialog
         .question
@@ -2019,9 +2042,9 @@ pub(super) fn render(
         Some(_) => u16::try_from(question.len() + 1).unwrap_or(u16::MAX),
         None => dialog.chooser.footer_height(inner_width).max(1),
     };
-    let actions_height = (content + FRAME_ROWS)
+    let actions_height = (content + frame_rows)
         .min(area.height / 2)
-        .max(FRAME_ROWS + 1);
+        .max(frame_rows + 1);
     let upper = Rect::new(area.x, area.y, area.width, area.height - actions_height);
     let actions = Rect::new(area.x, upper.y + upper.height, area.width, actions_height);
 
@@ -2043,10 +2066,6 @@ pub(super) fn render(
         render_details(frame, details, dialog, loading, styles);
     }
 
-    let block = styles.padded(styles.panel(
-        dialog.actions_title(),
-        dialog.focus == CatalogueFocus::Actions || dialog.question.is_some(),
-    ));
     let inner = block.inner(actions);
     frame.render_widget(block, actions);
     if dialog.question.is_some() {

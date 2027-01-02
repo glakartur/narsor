@@ -15559,6 +15559,48 @@ pub(crate) mod task_app_catalogue {
         assert!(all.iter().any(|label| label == "Approve"), "{all:?}");
     }
 
+    /// A limit to a source without news does not hide the news of another
+    /// source from the marker of the view menu.
+    #[tokio::test]
+    async fn the_view_menu_marks_the_news_of_a_set_while_the_actions_show_local() {
+        let root = TempDir::new();
+        let instance = Instance::start(root.0.join("server")).await;
+        let set = SetRepository::new(&root.0);
+        let url = "https://narsor.example.com";
+        let computer = Computer::at(&root.0, "a", url, instance, Some(set.clone()));
+        fill_with_set(&computer);
+        fetch_set(&computer).await;
+        computer.approve_all().await;
+        crate::catalogue_approval::write(&set.dir, "flows/review.yaml", &workflow("review", 2));
+        set.commit();
+        let prompts = narsor_catalog_client::Prompts::Never;
+        computer.client.check(prompts).await.unwrap();
+        let mut app = app_on(&computer, None);
+        opened(&mut app).await;
+
+        limit_to(&mut app, "local").await;
+        app.open_view_menu(MenuItem::View(MainView::Catalogue));
+
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+        terminal
+            .draw(|frame| {
+                let styles = narsor::tui::style::Styles::new(false);
+                let now = std::time::Instant::now();
+                narsor::tui::task_app::layout::render(frame, &mut app, &styles, now)
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        let rows: Vec<String> = buffer
+            .content()
+            .chunks(100)
+            .map(|row| row.iter().map(|cell| cell.symbol()).collect())
+            .collect();
+        let item = rows.iter().skip(1).find(|row| row.contains("Catalogue"));
+        let item = item.unwrap_or_else(|| panic!("no Catalogue item: {rows:#?}"));
+        assert!(item.contains("!"), "{rows:#?}");
+    }
+
     #[tokio::test]
     async fn a_removed_set_can_be_approved_away_but_not_checked() {
         let root = TempDir::new();

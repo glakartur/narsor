@@ -144,6 +144,20 @@ test('passthrough lists the approved sets with their commits and no actions', ()
   }
 });
 
+test('passthrough keeps a set named own apart from the local row', () => {
+  const status = approved({ own: { repository: 'https://git.example/own/sets.git', commit: 'abc123' } });
+  const page = (selected) => ApprovedCatalogue({ status, selected, onSelect: () => {} });
+  const selectedRows = (node) => elementsOf(node).filter((element) => element.props?.['aria-selected'] === true);
+
+  const onLocal = page('own');
+  const onSet = page('set:own');
+
+  assert.deepEqual(selectedRows(onLocal).map((row) => textOf(row).trim()), ['local']);
+  assert.match(textOf(onLocal), /version 7 of/);
+  assert.deepEqual(selectedRows(onSet).map((row) => textOf(row).trim()), ['own']);
+  assert.match(textOf(onSet), /commit abc123/);
+});
+
 const source = (patch = {}) => ({
   choice: 'own', label: 'local', mark: 'up_to_date', is_registered: true, items: [], conflicts: [], secrets: [],
   consents: [], problems: [], never_fetched: false,

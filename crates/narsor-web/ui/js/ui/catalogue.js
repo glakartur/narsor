@@ -238,15 +238,20 @@ function PassthroughCatalogue({ store }) {
   </main>`;
 }
 
-/** The sets of the approved catalogue with their commits, and the active version; no action. */
+/**
+ * The sets of the approved catalogue with their commits, and the active version; no action. A set
+ * has the choice text of the server: a set named `own` is `set:own`, so it is not the local row.
+ */
 export function ApprovedCatalogue({ status, selected, onSelect }) {
   const sets = status.active?.content.sets ?? {};
-  const rows = [{ choice: 'own', label: 'local' }, ...Object.keys(sets).map((prefix) => ({ choice: prefix, label: prefix }))];
-  const set = sets[selected];
+  const choiceOf = (prefix) => (prefix === 'own' ? `set:${prefix}` : prefix);
+  const rows = [{ choice: 'own', label: 'local' }, ...Object.keys(sets).map((prefix) => ({ choice: choiceOf(prefix), label: prefix }))];
+  const prefix = selected === 'own' ? null : selected.replace(/^set:/, '');
+  const set = prefix === null ? undefined : sets[prefix];
   return html`<div class="panes catalogue-panes">
     <${SetsPane} sources=${rows} selected=${selected} onSelect=${onSelect} />
     <section class="pane details-pane" aria-label="Details">
-      <div class="pane-head"><h2 class="details-title">${set ? selected : 'local'}</h2></div>
+      <div class="pane-head"><h2 class="details-title">${set ? prefix : 'local'}</h2></div>
       <div class="view-body catalogue">
         ${set
           ? html`<dl class="facts compact">

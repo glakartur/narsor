@@ -254,24 +254,17 @@ that the filter applies only to tasks on Kubernetes. See
 
 The page does what [`narsor-cli catalog`](cli.md#catalog) does: it compares
 your catalogue folder with the approved catalogue of the instance, and
-approves changes. It has three panes, as the [TUI](tui.md#the-catalogue) has:
+approves changes. It has the panes *Sets*, *Details* and *Actions* of the
+[TUI](tui.md#the-catalogue): the same rows and marks, the same details, and
+the same limit of *Actions* to one source with **Approve** *set* and
+**Check** *set* **for new versions**. Only the way you use them differs:
 
-| Pane | Shows |
+| In the TUI | On the page |
 | --- | --- |
-| *Sets* | `local` (your folder), then each set of `catalog-sets.yaml`, and each set that is approved but no longer registered. Each row has one mark: `conflict`, `needs attention`, `new version` or `up to date` (the first that applies, in this order). |
-| *Details* | The selected source: its configuration (for a set: the repository, the ref, the set file, the names of the credentials and of the fetch secret, the local-file mappings; for `local`: the folder and the address), the approved commit, the new commit or the changed items, the conflicts, the secrets that need a value, the missing consents, the problems and the last check of the source. It names secrets and never shows a value. While an approval runs or has a report, it shows the step, the output and the result until you click a row. |
-| *Actions* | The actions of the table below. |
-
-A click on a row selects it. `Enter` on a row, or **Only** *set*, limits *Actions*
-to that source: the title is `Actions · <set>` and the pane has the actions of
-that set, **Approve** *set* and **Check** *set* **for new versions**.
-**Approve** *set* approves only that source; the other sources keep their
-approved version. The new versions of the tools stay out for each runtime
-whose image stays. A runtime that gets a new image because of the set takes
-the new versions, as *Images* shows. **Check** *set*
-**for new versions** fetches only that set; for `local` it reads only the
-versions of the tools and the base images. `Esc` or **All actions** shows every
-action again.
+| `↓` / `↑` in *Sets* | A click on a row selects it. |
+| `Enter` in *Sets* | `Enter` on a row, or **Only** *set*, limits *Actions* to that source. |
+| `Esc` in *Actions* | `Esc` or **All actions** shows every action again. |
+| *Details* shows an approval while *Actions* has the focus | *Details* shows the step, the output and the result of an approval that runs or has a report, until you click a row. |
 
 *Actions* shows the first of these situations that applies:
 
