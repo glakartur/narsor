@@ -17,13 +17,15 @@ export const PREFER_WAIT = 'wait=5';
 
 /** A failed call. `kind` says what the views should do about it. */
 export class ApiError extends Error {
-  constructor({ status = 0, code = null, message = '', kind, retryAfterMs = null }) {
+  constructor({ status = 0, code = null, message = '', kind, retryAfterMs = null, fields = [] }) {
     super(message || code || (status ? `HTTP ${status}` : kind));
     this.name = 'ApiError';
     this.status = status;
     this.code = code;
     this.kind = kind;
     this.retryAfterMs = retryAfterMs;
+    /** The fields that a refusal names: `[{ field, reason }]`. */
+    this.fields = fields;
   }
 
   /** Whether the gateway is waking a sleeping instance (`503 instance_waking`). */
@@ -64,6 +66,7 @@ export function retryAfterMs(value) {
 export function errorFrom(status, text, retryAfter = null) {
   let code = null;
   let message = '';
+  let fields = [];
   const body = (text ?? '').trim();
   if (body) {
     try {
@@ -71,12 +74,15 @@ export function errorFrom(status, text, retryAfter = null) {
       if (parsed && typeof parsed === 'object') {
         code = typeof parsed.code === 'string' ? parsed.code : null;
         message = typeof parsed.message === 'string' ? parsed.message : '';
+        if (Array.isArray(parsed.fields)) {
+          fields = parsed.fields.filter((item) => typeof item?.field === 'string' && typeof item?.reason === 'string');
+        }
       }
     } catch {
       message = body.slice(0, 500);
     }
   }
-  return new ApiError({ status, code, message, kind: kindOf(status), retryAfterMs: retryAfterMs(retryAfter) });
+  return new ApiError({ status, code, message, kind: kindOf(status), retryAfterMs: retryAfterMs(retryAfter), fields });
 }
 
 /** A new idempotency key. */
@@ -318,6 +324,18 @@ export class Api {
   /** Both change only the folder; the change waits for an approval. */
   addRepository(body) { return this.change('repositories', body); }
   removeRepository(id) { return this.request('DELETE', `${CATALOGUE}/repositories/${path(id)}`); }
+
+  // The editor of a catalog set. `form` is `{ prefix, url, ref?, file, credentials, local_files }`.
+  /** The form of the set `prefix`, or of a new set when `prefix` is omitted. */
+  openSet(prefix = null) { return this.change('sets/open', prefix ? { prefix } : {}); }
+  /** The slots and secrets of the set file, or the consent that the fetch waits for. */
+  readSet(form, isNew) { return this.change('sets/read', { form, is_new: isNew }); }
+  consentSet(form, consent) { return this.change('sets/consent', { form, consent }); }
+  saveSet(form, isNew, stamp) { return this.change('sets/save', { form, is_new: isNew, stamp }); }
+  /** Sends the value of a secret to the instance. The value goes only into the body of this request. */
+  setSecret(runtime, name, value) {
+    return this.request('PUT', `${CATALOGUE}/secrets/${path(runtime)}/${path(name)}`, { body: { value }, timeoutMs: CATALOGUE_TIMEOUT_MS });
+  }
 
   /**
    * The event stream from `cursor`: an async generator of envelopes

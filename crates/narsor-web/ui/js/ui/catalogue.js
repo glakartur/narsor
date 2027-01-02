@@ -10,17 +10,22 @@
 // makes hidden characters visible in them but leaves markup as it is: every
 // one is rendered as text, never as HTML.
 //
+// The Sets pane has the buttons New set and Edit set, which open the editor of a catalog set in place of
+// the panes (`set_editor.js`). Edit set is disabled, with the reason, for `local` and for a set that
+// catalog-sets.yaml no longer has.
+//
 // In the passthrough mode the page shows the sets of the approved catalogue
 // and no action: an approval runs git and scripts, which belongs on the
 // owner's computer.
 
 import { html, useState } from '../lib.js';
 import {
-  catalogueOf, change, choose, followCheck, isOld, isRunning, jobResultText, limit, neededConsents, select,
-  withContext,
+  agreeFetch, cancelEditor, catalogueOf, change, choose, editField, editPath, editReason, editValue, followCheck, isOld,
+  isRunning, jobResultText, limit, neededConsents, openEditor, readSet, saveSet, select, sendSecret, withContext,
 } from '../catalogue.js';
 import { dateTime } from '../text.js';
 import { ReadState, useLoaded } from './read.js';
+import { SetEditor } from './set_editor.js';
 
 const SIGNS = { same: ' ', removed: '-', added: '+' };
 const CHANGE_WORDS = { added: 'new', changed: 'changed', removed: 'removed' };
@@ -102,14 +107,37 @@ export function Catalogue({ store, state }) {
     }
   };
 
+  if (catalogue.editor) {
+    return html`<main class="view-page catalogue-page" aria-label="Catalogue">
+      <div class="view-body catalogue set-editor-page"><${SetEditor} editor=${catalogue.editor} actions=${editorActions(store)} /></div>
+    </main>`;
+  }
+  const sources = overview?.sources ?? [];
+  const chosen = sources.find((source) => source.choice === catalogue.selected);
+  const sets = { onNew: () => openEditor(store), onEdit: () => openEditor(store, chosen.label), editReason: editReason(chosen) };
+
   return html`<main class="view-page catalogue-page" aria-label="Catalogue" onKeyDown=${onKeyDown}>
     <div class="panes catalogue-panes">
-      <${SetsPane} sources=${overview?.sources ?? []} selected=${catalogue.selected} onSelect=${actions.select} onLimit=${actions.limit} />
+      <${SetsPane} sources=${sources} selected=${catalogue.selected} onSelect=${actions.select} onLimit=${actions.limit} sets=${sets} />
       <${DetailsPane} catalogue=${catalogue} report=${report} />
     </div>
     <${ActionsPane} catalogue=${catalogue} actions=${actions} confirming=${confirming}
       restoring=${restoring} later=${later} />
   </main>`;
+}
+
+/** What the buttons and inputs of the set editor do. */
+export function editorActions(store) {
+  return {
+    edit: (name, value) => editField(store, name, value),
+    editPath: (component, slot, path) => editPath(store, component, slot, path),
+    editValue: (key, value) => editValue(store, key, value),
+    read: () => readSet(store),
+    agree: () => agreeFetch(store),
+    sendSecret: (secret) => sendSecret(store, secret),
+    save: () => saveSet(store),
+    cancel: () => cancelEditor(store),
+  };
 }
 
 /** The source that the Actions pane is limited to, as the last read shows it; `null`: none. */
@@ -120,9 +148,10 @@ function limitedSource({ overview, limit: only }) {
 
 /**
  * The sources, each with its mark. A click selects a row; `Enter` on a row limits the Actions pane
- * to it. Without `onLimit` (the passthrough mode) and without a mark a row has neither.
+ * to it. Without `onLimit` (the passthrough mode) and without a mark a row has neither. `sets`
+ * (`{ onNew, onEdit, editReason }`) adds the buttons of the set editor; the passthrough mode has none.
  */
-export function SetsPane({ sources, selected, onSelect, onLimit = null }) {
+export function SetsPane({ sources, selected, onSelect, onLimit = null, sets = null }) {
   const onKeyDown = (choice) => (event) => {
     if (event.key !== 'Enter') return;
     event.preventDefault();
@@ -130,7 +159,14 @@ export function SetsPane({ sources, selected, onSelect, onLimit = null }) {
     if (onLimit) onLimit(choice);
   };
   return html`<section class="pane list-pane" aria-label="Sets">
-    <div class="pane-head"><h2 class="details-title">Sets</h2></div>
+    <div class="pane-head">
+      <h2 class="details-title">Sets</h2>
+      ${sets && html`<div class="buttons">
+        <button class="small" onClick=${sets.onNew}>New set</button>
+        <button class="small" disabled=${Boolean(sets.editReason)} title=${sets.editReason ?? ''} onClick=${sets.onEdit}>Edit set</button>
+      </div>`}
+    </div>
+    ${sets?.editReason && html`<p class="muted small-text set-reason">Edit set: ${sets.editReason}</p>`}
     <ul class="task-list" role="listbox" aria-label="Sources">
       ${sources.map((source) => {
         const mark = MARKS[source.mark];
@@ -516,7 +552,7 @@ function Proposal({ catalogue, locked, confirming, actions, limited = null }) {
 }
 
 /** Everything that a consent covers. */
-function Consent({ waiting, children }) {
+export function Consent({ waiting, children }) {
   return html`<section class="card" aria-label=${`Consent ${waiting.item}`}>
     <strong class="role-attention">Your consent: ${waiting.item} (${waiting.source})</strong>
     <p class="small-text">${waiting.kind === 'fetch_repository'
