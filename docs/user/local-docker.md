@@ -376,7 +376,12 @@ computer of the local controller. Each runtime has **its own values**:
 ```console
 $ narsor-cli secret set gitlab-token --runtime runner < token.txt
 $ printf '%s' "$TOKEN" | narsor-cli secret set gitlab-token --runtime automation
+$ narsor-cli secret list
 ```
+
+The command goes to the server that the client uses, and the server writes
+the store (`runner`: through the controller). It writes no file on the
+computer of the client. See [`secret`](cli.md#secret).
 
 A name that both runtimes use needs two values. Use two different tokens,
 each with only the rights that its runtime needs.

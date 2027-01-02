@@ -81,6 +81,7 @@ refuses a release in the instance namespace.
 | `server.trustedProxies` | required, non-empty list | `server.tls.trusted_proxies` |
 | `server.ownerSubject` | `""` | `server.owner_subject` when set; the chart refuses it together with `owner.value` |
 | `server.publicPort`, `server.internalPort` | `8080`, `8081` | binds, container ports, Service |
+| `controller.secretWrite` | `true` | the right of the controller to patch, by name, the task Secret and `narsor-observer-secrets`; `false` turns it off (see [The right to write secrets](#the-right-to-write-secrets)) |
 | `server.resources`, `controller.resources` | requests `50m/128Mi`, limit `1Gi`; requests `50m/64Mi`, limit `256Mi` | containers |
 | `server.secretsInit.resources` | requests `50m/64Mi`, limits `250m/128Mi` | the init container `observer-secrets` of the server; an absent value gets its default. Keep the values at or below those of the server, so that they add nothing to the quota use |
 | `server.extraContainers`, `server.extraVolumes` | `[]` | appended to the server Pod |
@@ -274,6 +275,47 @@ so a missing key does not keep the Pod from starting: the runner checks
 every declared secret before any work and reports the missing one, and the
 task stops with a problem that names it. The controller has no right to
 read the Secret. See [Secrets](../user/catalogue.md#secrets).
+
+### The right to write secrets
+
+The owner stores a value with `narsor-cli secret set` (see
+[`secret`](../user/cli.md#secret)). The controller writes the key of a
+Kubernetes instance:
+
+```mermaid
+flowchart LR
+    cli["narsor-cli secret set"] --> server["server<br/>(owner only)"]
+    server --> ctl["controller"]
+    ctl -- "merge patch of one key" --> task["task Secret<br/>(task_secret)"]
+    ctl -- "merge patch of one key" --> obs["narsor-observer-secrets"]
+    class cli,server,ctl narsor
+    class task,obs focal
+    classDef narsor fill:#c7d2fe,stroke:#3730a3,color:#111827
+    classDef focal fill:#fde68a,stroke:#ea580c,color:#111827
+```
+
+| Item | Value |
+| --- | --- |
+| Role of the controller | `patch` on `secrets`, with `resourceNames` set to `backend.taskSecret` and `narsor-observer-secrets`. `create` on `secrets` stays. No `get`, `list`, `watch`, `update` or `delete`. |
+| Default | On. `controller.secretWrite: false` turns it off. |
+| Plain manifests | Delete the block from `# BEGIN narsor-secret-write` to `# END narsor-secret-write` in `deploy/kubernetes/controller-rbac.yaml`. If `task_secret` names another Secret, change `narsor-task-secrets` in the block. |
+| Permission off | `secret set` and `secret remove` exit with an error and store nothing. They print the `kubectl` command with the namespace, the Secret name and the key, without the value. |
+
+The controller sends only merge patches that set or remove one key, or an
+empty patch to learn the key names. It keeps only key names from the
+answers. Check the Role with `kubectl auth can-i`:
+
+```bash
+kubectl -n narsor-u-alice auth can-i get secrets --as system:serviceaccount:narsor-u-alice:narsor-controller   # no
+kubectl -n narsor-u-alice auth can-i list secrets --as system:serviceaccount:narsor-u-alice:narsor-controller  # no
+```
+
+RBAC has no write-only right: the answer to a patch holds the whole Secret.
+So the controller and the platform administrator can see the values. A task
+Pod sees only the keys that its definition declares, and other namespaces
+see nothing. Narsor does not encrypt the values: turn on
+[encryption at rest](https://kubernetes.io/docs/tasks/administer-cluster/encrypt-data/)
+for Secrets in the cluster.
 
 ## Pod resources
 

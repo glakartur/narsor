@@ -834,22 +834,39 @@ then close the conflict:
 $ narsor-cli catalog resolve workflow/build
 ```
 
-### `secret set <NAME> --runtime <RUNTIME>`
+### `secret`
 
-Stores the value of a secret for one runtime. `--runtime` is required:
+Stores, removes and lists the secrets of the tasks and of the automations.
+Every subcommand goes to the server that the client uses (`--server`, else
+`client.server`, else the local daemon). Only the owner may use it. The
+command writes no file on your computer. `secret` alone is `secret list`.
+`--runtime` is required for `set` and `remove`:
 
 | `--runtime` | Who gets the value |
 | --- | --- |
 | `runner` | The tasks: component and profile secrets, and the `git_credential` of repositories. For a `git_credential`, the value is a token, a user name and password, or an SSH key (see [Git secrets](catalogue.md#git-secrets)). |
 | `automation` | The automation scripts. |
 
-The value is read from standard input (a trailing newline is dropped), never
-from the command line. Works only next to the local daemon. The directories
-are in [Tokens](local-docker.md#tokens).
+| Command | What it does |
+| --- | --- |
+| `secret set <NAME> --runtime <RUNTIME>` | Stores the value, and replaces an earlier one. The value comes from standard input (a trailing newline is dropped), never from the command line. |
+| `secret remove <NAME> --runtime <RUNTIME>` | Removes the value. A name with no value is no error. |
+| `secret list [--json]` | Shows each secret that the active catalogue declares (`NAME`, `RUNTIME`, `VALUE` as `yes`, `no` or `unknown`, `STORE`, `USED BY`), and the stored names that it does not declare. Never a value. |
 
 ```console
 $ narsor-cli secret set gitlab-token --runtime automation < token.txt
+$ narsor-cli secret list
 ```
+
+A task or an automation run gets a new value when it starts next; one that
+runs now keeps the value it started with. Where the server keeps the value
+depends on its backend: see
+[Secrets](catalogue.md#secrets).
+
+| Problem | What you see |
+| --- | --- |
+| The server restarted, or no controller takes the request in 30 seconds | An error, and nothing is stored (or `secret list` tells whether it was). Run the command again. |
+| The cluster refuses the write on Kubernetes | An error that prints the `kubectl` command that stores the key by hand, without the value. See [Secrets on Kubernetes](kubernetes.md#secrets-on-kubernetes). |
 
 ### `ssh-host-key forget <HOST>`
 

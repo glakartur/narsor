@@ -252,7 +252,11 @@ stays possible:
 ### The controller makes only Secrets of the type `Opaque`
 
 Recommended, not checked by `doctor`. The controller creates a Secret with the
-credential of each launch, and its Role has no other right on Secrets.
+credential of each launch. Its Role has also `patch` on the task Secret and on
+`narsor-observer-secrets`, by name (see
+[The right to write secrets](instance-chart.md#the-right-to-write-secrets)),
+and no other right on Secrets. A patch arrives as `UPDATE`, so the rule
+covers it.
 Kubernetes writes a token of the named service account into a Secret of the
 type `kubernetes.io/service-account-token`. Without a rule, a compromised
 controller can create such a Secret for any service account of the namespace,

@@ -59,7 +59,8 @@ With the role `admin` in your namespace you own:
   secret that `runtime-runner` or a profile declares, one key per secret
   name; you create it, the chart does not), the Claude Code profile, and
   `narsor-observer-secrets` (every secret that `runtime-automation` or an
-  `automation.yaml` declares). `narsor-cli secret set` does not write these;
+  `automation.yaml` declares). You write their keys with
+  `narsor-cli secret set` (see [Secrets on Kubernetes](#secrets-on-kubernetes));
 - images, `imagePullSecret`s, restarts and logs (see [The log of the automation worker](#the-log-of-the-automation-worker)).
 
 The administrator keeps the namespace, its quotas and admission rules, the
@@ -69,7 +70,9 @@ bundle (the runner of the task Pods): you never set it.
 Edit `backend.yaml` with `kubectl`, then restart its reader:
 `kubectl rollout restart deploy/narsor-controller`. A new key of the task
 Secret is used at the next start of a task. A changed key of
-`narsor-observer-secrets` reaches the automation scripts without a restart. An
+`narsor-observer-secrets` reaches the automation scripts when the kubelet has
+updated the mounted files. A worker that the server runs itself sees a new
+value after a restart of the server. An
 upgrade of the instance never replaces or deletes `narsor-controller-config`
 (see [User-owned objects](../operations/instance-chart.md#user-owned-objects)).
 
@@ -111,8 +114,43 @@ cluster and no other Pod starts.
 
 A declared secret whose key is missing from `narsor-task-secrets` makes the
 runner exit with code 3 (`secret_unavailable`). The task is not resumed
-automatically. Add the key, then resume it (see
+automatically. Add the key with `narsor-cli secret set <name> --runtime runner`,
+then resume it (see
 [A missing secret](tasks.md#a-missing-secret)).
+
+## Secrets on Kubernetes
+
+You store the values with the CLI. The command goes through the server, so
+your computer needs no `kubectl` and no file:
+
+```console
+$ narsor-cli secret set github-token --runtime runner < token.txt
+$ narsor-cli secret set gitlab-token --runtime automation < token.txt
+$ narsor-cli secret remove github-token --runtime runner
+```
+
+| `--runtime` | The key is in the Secret |
+| --- | --- |
+| `runner` | the task Secret (`task_secret`, default `narsor-task-secrets`) |
+| `automation` | `narsor-observer-secrets` |
+
+The controller creates a Secret that is missing. It patches one key and reads
+no value: its Role has `patch` on these two Secrets by name, and no `get`,
+`list`, `watch` or `update`. A running Pod keeps the value it started with;
+a task gets the new value at its next start (or after *Refresh environment*
+and a start).
+
+If the platform administrator turned the permission off (see
+[The instance chart](../operations/instance-chart.md#the-right-to-write-secrets)),
+or the cluster refuses the write, the command stores nothing and prints the
+`kubectl` command that stores the key by hand, without the value. A server
+or controller that restarted during the command has lost the value: run the
+command again.
+
+The platform administrator and the controller can see the values, as can
+anyone with the right to read Secrets in your namespace. A task Pod sees
+only the keys that its definition declares. Narsor does not encrypt the
+values; encryption at rest is a setting of the cluster.
 
 ## Task egress
 

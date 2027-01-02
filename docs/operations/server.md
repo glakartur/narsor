@@ -382,8 +382,10 @@ It keeps its task storages in `<work root>/narsor-controller-local/`
 holds the lease.
 
 **Secrets.** The controller takes the values of the task secrets from its
-own token store (`narsor-controller local secret set <name> --runtime
-runner`, value from standard input). A task that needs a secret the store
+own token store. The owner writes it with `narsor-cli secret set <name>
+--runtime runner`, through the server. You can also run
+`narsor-controller local secret set <name> --runtime runner` (value from
+standard input) on the computer of the controller. A task that needs a secret the store
 does not hold stops at start.
 
 **Configuration.** Started by hand, the controller reads the `global` and

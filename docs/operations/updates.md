@@ -4,6 +4,37 @@ This page tells you what to do before and after an update that changes the
 protocol between the processes or the stored data. Updates that are not
 listed here need no special order.
 
+## Update to secrets through the server
+
+`narsor-cli secret set`, `remove` and `list` go to the server that the client
+uses. The CLI writes no file and runs no `narsor-controller`. The values stay
+where they were, so existing values stay valid.
+
+### What changes
+
+| Area | Before | After |
+| --- | --- | --- |
+| `narsor-cli secret set` | Wrote the local token store of the computer of the client. | Calls the server. Only the owner may use it. |
+| New commands | — | `secret remove`, `secret list [--json]`; `secret` alone lists. |
+| Protocol | — | Owner routes `PUT`, `DELETE /control/v1/secrets/{runtime}/{name}` and `GET /control/v1/secrets`; the controller claims requests with `POST /controller/v1/secret-requests/claim`. An older controller takes no request: the command waits 30 s and fails. |
+| Controller Role | `create` on `secrets`. | Also `patch` on the task Secret and `narsor-observer-secrets`, by name. Chart value `controller.secretWrite` (default `true`). |
+| Admission rules | Secrets created by the controller are `Opaque`. | The same rule covers its patches (`UPDATE`). Rules that refuse `UPDATE` on Secrets need an exception for the controller. |
+
+### Update order
+
+1. Update the server, then the controller and the chart (the Role).
+   With plain manifests, apply `deploy/kubernetes/controller-rbac.yaml`.
+2. Check the admission rules of your site (see the
+   [example](cluster-contract.md#example-validatingadmissionpolicies); the
+   `rancher-kyverno` profile has the change in `manifests/`).
+3. Tell the owners to use `narsor-cli secret set`.
+
+### Rollback
+
+The previous CLI writes the local token store again. The previous controller
+ignores the requests. The extra Role right does no harm; set
+`controller.secretWrite: false` to remove it.
+
 ## Update to the check of one catalogue source
 
 The [*Catalogue* view of the TUI](../user/tui.md#the-catalogue) and the
