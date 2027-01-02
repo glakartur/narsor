@@ -22,9 +22,9 @@ use narsor_catalog_client::images::{
     Built, CancelToken, EngineError, ImageEngine, RuntimeWork, Upstream, Work,
 };
 use narsor_catalog_client::{
-    BaseView, CatalogueClient, CatalogueServer, Choice, ClientOptions, ConsentId, ConsentKind,
-    Error, ItemDifference, JobResult, NewAddress, Overview, Prompts, Proposal, ProposalId,
-    Selection,
+    BaseView, CatalogueClient, CatalogueServer, CheckScope, Choice, ClientOptions, ConsentId,
+    ConsentKind, Error, ItemDifference, JobResult, NewAddress, Overview, Prompts, Proposal,
+    ProposalId, Selection, SourceConfig, SourceMark, SourceView,
 };
 use narsor_docker::task_image::{published_record, BuiltTaskImage};
 use narsor_engine::catalogue::{CatalogueHandle, CatalogueSnapshot};
@@ -314,6 +314,8 @@ impl ImageEngine for Engine {
 pub(crate) struct SetRepository {
     pub dir: PathBuf,
     fetches: Mutex<usize>,
+    /// The prefix of each set that was fetched, in order.
+    fetched_sets: Mutex<Vec<String>>,
 }
 
 impl SetRepository {
@@ -336,6 +338,7 @@ impl SetRepository {
         let repository = Arc::new(Self {
             dir,
             fetches: Mutex::new(0),
+            fetched_sets: Mutex::default(),
         });
         repository.commit();
         repository
@@ -353,6 +356,11 @@ impl SetRepository {
 
     pub fn fetches(&self) -> usize {
         *self.fetches.lock().unwrap()
+    }
+
+    /// The prefix of each set that was fetched, in order.
+    pub fn fetched_sets(&self) -> Vec<String> {
+        self.fetched_sets.lock().unwrap().clone()
     }
 }
 
@@ -383,6 +391,10 @@ impl SetFetcher for LocalFetcher {
         assert_eq!(url, SET_URL);
         let repository = self.repository.as_ref().expect("no fetch is expected");
         *repository.fetches.lock().unwrap() += 1;
+        // The fetch folder is `<prefix>-<time>`.
+        let folder = target.file_name().unwrap().to_string_lossy();
+        let prefix = folder.rsplit_once('-').unwrap().0.to_string();
+        repository.fetched_sets.lock().unwrap().push(prefix);
         let local = repository.dir.to_str().unwrap();
         self.git.fetch(local, git_ref, target)
     }
@@ -1544,5 +1556,333 @@ async fn an_older_fetched_copy_does_not_refuse_a_slot_of_a_newer_approved_commit
         [("agents", Some("~/.claude/AGENTS.md"), "mapped")],
         "{:?}",
         proposal.problems
+    );
+}
+
+// ---------------------------------------------------------------------
+// One source at a time: its check, its state and its approval
+// ---------------------------------------------------------------------
+
+/// `catalog-sets.yaml` with one registration of the test repository for
+/// each prefix, in this order.
+fn registrations_of(prefixes: &[&str]) -> String {
+    let mut text = "sets:\n".to_string();
+    for prefix in prefixes {
+        text.push_str(&format!(
+            "  {prefix}:\n    url: {SET_URL}\n    file: narsor-set.yaml\n"
+        ));
+    }
+    text
+}
+
+/// A computer whose folder registers `prefixes`, with an own workflow and
+/// the runtime of tasks with an own component.
+fn computer_with_sets(
+    root: &TempDir,
+    instance: Arc<Instance>,
+    prefixes: &[&str],
+) -> (Arc<SetRepository>, Computer) {
+    let repository = SetRepository::new(&root.0);
+    let a = Computer::at(&root.0, "a", "x", instance, Some(repository.clone()));
+    a.write("workflows/build.yaml", &workflow("build", 1));
+    a.write("catalog-sets.yaml", &registrations_of(prefixes));
+    // The first set's component is in the runtime, so its scripts need a
+    // consent.
+    a.write(
+        "runtime/runtime-runner.yaml",
+        &format!(
+            "base: debian:trixie-slim\ncomponents: [tool, {}/lint]\n",
+            prefixes[0]
+        ),
+    );
+    a.write(
+        "runtime/components/tool/component.yaml",
+        "install: install.sh\nversion: version.sh\n",
+    );
+    a.write("runtime/components/tool/install.sh", "install tool\n");
+    a.write("runtime/components/tool/version.sh", "echo 1\n");
+    (repository, a)
+}
+
+/// [`computer_with_sets`] whose sets are fetched and approved.
+async fn approved_sets(
+    root: &TempDir,
+    prefixes: &[&str],
+) -> (Arc<Instance>, Arc<SetRepository>, Computer) {
+    let instance = Instance::start(root.0.join("server")).await;
+    let (repository, a) = computer_with_sets(root, instance.clone(), prefixes);
+    fetch_set(&a).await;
+    a.approve_all().await;
+    (instance, repository, a)
+}
+
+fn source<'a>(overview: &'a Overview, choice: &Choice) -> &'a SourceView {
+    let sources = overview.sources.iter();
+    sources
+        .clone()
+        .find(|source| source.choice == *choice)
+        .unwrap_or_else(|| {
+            panic!(
+                "no row {choice}: {:?}",
+                sources.map(|s| &s.choice).collect::<Vec<_>>()
+            )
+        })
+}
+
+fn set(prefix: &str) -> Choice {
+    Choice::Set(prefix.to_string())
+}
+
+fn checked_at(overview: &Overview, choice: &Choice) -> chrono::DateTime<chrono::Utc> {
+    let check = source(overview, choice).last_check.as_ref();
+    check.expect("a last check").at
+}
+
+#[tokio::test]
+async fn a_check_of_one_set_fetches_only_that_set_and_moves_only_its_time() {
+    let root = TempDir::new();
+    let (_instance, repository, a) = approved_sets(&root, &["set-a", "set-b"]).await;
+    let before = a.overview().await;
+    let (fetched, checks) = (repository.fetched_sets().len(), a.checks());
+
+    let checked = a
+        .client
+        .check_scope(CheckScope::Set("set-b".to_string()), Prompts::Never)
+        .await
+        .unwrap();
+
+    assert_eq!(checked.problems, []);
+    assert_eq!(repository.fetched_sets()[fetched..], ["set-b"]);
+    assert_eq!(a.checks(), checks, "no version of a tool is read");
+    let after = a.overview().await;
+    assert!(checked_at(&after, &set("set-b")) > checked_at(&before, &set("set-b")));
+    assert_eq!(
+        checked_at(&after, &set("set-a")),
+        checked_at(&before, &set("set-a"))
+    );
+    assert_eq!(
+        checked_at(&after, &Choice::Own),
+        checked_at(&before, &Choice::Own)
+    );
+    assert_eq!(after.last_check, before.last_check, "the whole check stays");
+}
+
+#[tokio::test]
+async fn a_check_of_the_own_catalogue_reads_tool_versions_and_fetches_no_set() {
+    let root = TempDir::new();
+    let (_instance, repository, a) = approved_sets(&root, &["set-a", "set-b"]).await;
+    let before = a.overview().await;
+    let (fetches, checks) = (repository.fetches(), a.checks());
+
+    a.client
+        .check_scope(CheckScope::Own, Prompts::Never)
+        .await
+        .unwrap();
+
+    assert_eq!(repository.fetches(), fetches);
+    assert_eq!(a.checks(), checks + 1);
+    let after = a.overview().await;
+    assert!(checked_at(&after, &Choice::Own) > checked_at(&before, &Choice::Own));
+    for prefix in ["set-a", "set-b"] {
+        assert_eq!(
+            checked_at(&after, &set(prefix)),
+            checked_at(&before, &set(prefix))
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_whole_check_records_every_source_and_keeps_the_old_record() {
+    let root = TempDir::new();
+    let instance = Instance::start(root.0.join("server")).await;
+    let (_repository, a) = computer_with_sets(&root, instance, &["set-a", "set-b"]);
+    // Another ref is another consent, which the owner does not give.
+    let text = format!("{}    ref: other\n", registrations_of(&["set-a", "set-b"]));
+    a.write("catalog-sets.yaml", &text);
+    let proposal = a.proposal(&Selection::default()).await;
+    let set_a: Vec<ConsentId> = proposal
+        .waiting
+        .iter()
+        .filter(|waiting| waiting.item.as_str() == "set-a")
+        .map(|waiting| waiting.id.clone())
+        .collect();
+    a.client.agree(&Selection::default(), &set_a).await.unwrap();
+
+    a.client.check(Prompts::Never).await.unwrap();
+
+    let overview = a.overview().await;
+    let waits = "the catalog set 'set-b' was not fetched: its registration waits for your consent";
+    let whole = overview.last_check.as_ref().unwrap();
+    assert_eq!(
+        whole
+            .problems
+            .iter()
+            .map(|p| p.as_str())
+            .collect::<Vec<_>>(),
+        [waits]
+    );
+    let problems = |choice: &Choice| {
+        let check = source(&overview, choice).last_check.clone().unwrap();
+        assert_eq!(check.at, whole.at);
+        check
+            .problems
+            .iter()
+            .map(|p| p.to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(problems(&set("set-b")), [waits]);
+    assert_eq!(problems(&set("set-a")), Vec::<String>::new());
+    assert_eq!(problems(&Choice::Own), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_check_of_an_unregistered_set_is_refused() {
+    let root = TempDir::new();
+    let (_instance, repository, a) = approved_sets(&root, &["set-a"]).await;
+    let fetches = repository.fetches();
+
+    let refusal = refused(
+        a.client
+            .check_scope(CheckScope::Set("gone".to_string()), Prompts::Never)
+            .await,
+    );
+
+    assert!(refusal.contains("'gone'"), "{refusal}");
+    assert_eq!(repository.fetches(), fetches);
+}
+
+#[tokio::test]
+async fn a_set_with_a_new_commit_and_a_missing_consent_needs_attention() {
+    let root = TempDir::new();
+    let (_instance, repository, a) = approved_sets(&root, &["set-a"]).await;
+    // A new script of the set's component waits for the owner's consent.
+    write(&repository.dir, "components/lint/version.sh", "echo 2\n");
+    repository.commit();
+
+    a.client.check(Prompts::Never).await.unwrap();
+
+    let overview = a.overview().await;
+    let row = source(&overview, &set("set-a"));
+    assert!(row.commit.is_some(), "a new commit");
+    assert!(!row.consents.is_empty(), "a missing consent");
+    assert_eq!(row.mark, SourceMark::NeedsAttention);
+    assert_eq!(source(&overview, &Choice::Own).mark, SourceMark::UpToDate);
+}
+
+#[tokio::test]
+async fn the_sets_panel_lists_local_then_the_file_order_then_removed_sets() {
+    let root = TempDir::new();
+    let (_instance, _repository, a) = approved_sets(&root, &["set-a", "set-c"]).await;
+    a.write("catalog-sets.yaml", &registrations_of(&["set-b", "set-a"]));
+
+    let overview = a.overview().await;
+
+    let rows: Vec<String> = overview
+        .sources
+        .iter()
+        .map(|row| row.choice.to_string())
+        .collect();
+    assert_eq!(rows, ["own", "set-b", "set-a", "set-c"]);
+    let removed = source(&overview, &set("set-c"));
+    assert!(!removed.is_registered);
+    assert_eq!(removed.mark, SourceMark::NewVersion);
+    assert_eq!(
+        source(&overview, &set("set-b")).mark,
+        SourceMark::NeedsAttention,
+        "never fetched"
+    );
+}
+
+#[tokio::test]
+async fn a_left_out_source_still_shows_its_changes() {
+    let root = TempDir::new();
+    let (_instance, _repository, a) = approved_sets(&root, &["set-a"]).await;
+    a.write("workflows/build.yaml", &workflow("build", 2));
+
+    let overview = a.client.refresh(&without(Choice::Own)).await.unwrap();
+
+    let own = source(&overview, &Choice::Own);
+    let items: Vec<&str> = own.items.iter().map(|item| item.item.as_str()).collect();
+    assert_eq!(items, ["workflow/build"]);
+    assert_eq!(own.mark, SourceMark::NewVersion);
+}
+
+#[tokio::test]
+async fn the_details_of_a_set_name_its_credentials_and_never_a_value() {
+    let root = TempDir::new();
+    let instance = Instance::start(root.0.join("server")).await;
+    let a = Computer::new(&root.0, "a", instance);
+    a.write("workflows/build.yaml", &workflow("build", 1));
+    a.write(
+        "catalog-sets.yaml",
+        "sets:\n  team:\n    url: https://bot:hunter2@git.example.com/team/catalog.git\n    \
+         ref: main\n    file: narsor-set.yaml\n    secret: fetch-token\n    \
+         credentials: [deploy-key]\n",
+    );
+
+    let overview = a.overview().await;
+
+    let SourceConfig::Set(config) = &source(&overview, &team()).config else {
+        panic!("the configuration of a set");
+    };
+    assert_eq!(
+        config.repository.as_str(),
+        "https://git.example.com/team/catalog.git"
+    );
+    assert_eq!(config.git_ref.as_ref().map(|r| r.as_str()), Some("main"));
+    assert_eq!(
+        config.secret.as_ref().map(|s| s.as_str()),
+        Some("fetch-token")
+    );
+    assert_eq!(config.credentials[0].as_str(), "deploy-key");
+    let json = serde_json::to_string(&overview.sources).unwrap();
+    assert!(!json.contains("hunter2"), "{json}");
+}
+
+#[tokio::test]
+async fn a_conflict_marks_only_the_own_catalogue() {
+    let root = TempDir::new();
+    let instance = Instance::start(root.0.join("server")).await;
+    let a = Computer::new(&root.0, "a", instance.clone());
+    let b = Computer::new(&root.0, "b", instance.clone());
+    a.write("workflows/both.yaml", &workflow("both", 1));
+    a.approve_all().await;
+    b.client.download().await.unwrap();
+    a.write("workflows/both.yaml", &workflow("both", 2));
+    a.approve_all().await;
+    b.write("workflows/both.yaml", &workflow("both", 3));
+    b.client.merge().await.unwrap();
+
+    let overview = b.overview().await;
+
+    let own = source(&overview, &Choice::Own);
+    assert_eq!(own.mark, SourceMark::Conflict);
+    assert_eq!(own.conflicts[0].as_str(), "workflow/both");
+}
+
+#[tokio::test]
+async fn approving_one_source_keeps_the_others_as_approved() {
+    let root = TempDir::new();
+    let (instance, repository, a) = approved_sets(&root, &["set-a"]).await;
+    let before = instance.active().await.content;
+    a.write("workflows/build.yaml", &workflow("build", 2));
+    write(&repository.dir, "flows/review.yaml", &workflow("review", 2));
+    repository.commit();
+    a.client.check(Prompts::Never).await.unwrap();
+
+    let result = a.approve(&Selection::only(&set("set-a"))).await;
+
+    assert!(matches!(result, JobResult::Approved { .. }), "{result:?}");
+    let after = instance.active().await.content;
+    let build = "workflows/build.yaml";
+    assert_eq!(
+        after.files[build], before.files[build],
+        "the own item stays"
+    );
+    let review = "sets/set-a/workflows/review.yaml";
+    assert_ne!(
+        after.files.get(review),
+        before.files.get(review),
+        "the set's change is in"
     );
 }

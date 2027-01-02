@@ -91,7 +91,11 @@ pub(crate) struct InstanceState {
     /// The content hashes the owner agreed to run or to fetch on this
     /// computer ([`crate::consent`]).
     pub consents: BTreeSet<String>,
+    /// The last check of everything. The automatic check is due from it.
     pub last_check: Option<LastCheckState>,
+    /// The last check of each source, also one of that source alone, by
+    /// [`source_key`]. A client of an older version did not write it.
+    pub checks: BTreeMap<String, LastCheckState>,
     /// The registration that each copy in `fetched/` was made for.
     pub fetched: BTreeMap<String, RegisteredSet>,
     /// What the last check found upstream.
@@ -106,6 +110,49 @@ pub(crate) struct InstanceState {
 pub(crate) struct LastCheckState {
     pub at: DateTime<Utc>,
     pub problems: Vec<String>,
+}
+
+/// The key of the own catalogue in [`InstanceState::checks`].
+pub(crate) const OWN_CHECK: &str = "own";
+
+/// The key of a source in [`InstanceState::checks`]: `own` or
+/// `set:<prefix>`, so that a set cannot take the key of the own catalogue.
+pub(crate) fn source_key(prefix: Option<&str>) -> String {
+    match prefix {
+        None => OWN_CHECK.to_string(),
+        Some(prefix) => format!("set:{prefix}"),
+    }
+}
+
+/// How a check names a problem of the set `prefix`.
+pub(crate) fn set_problem_start(prefix: &str) -> String {
+    format!("the catalog set '{prefix}'")
+}
+
+impl InstanceState {
+    /// The last check of the own catalogue (`None`) or of the set `prefix`.
+    /// Without its own record, a state file of an older client gives the
+    /// time of the last whole check and the problems that name the source.
+    pub fn source_check(&self, prefix: Option<&str>) -> Option<LastCheckState> {
+        if let Some(found) = self.checks.get(&source_key(prefix)) {
+            return Some(found.clone());
+        }
+        let last = self.last_check.as_ref()?;
+        let names_a_set = |problem: &String| problem.starts_with("the catalog set '");
+        let problems = last
+            .problems
+            .iter()
+            .filter(|problem| match prefix {
+                Some(prefix) => problem.starts_with(&set_problem_start(prefix)),
+                None => !names_a_set(problem),
+            })
+            .cloned()
+            .collect();
+        Some(LastCheckState {
+            at: last.at,
+            problems,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -369,6 +416,33 @@ mod tests {
         let again = serde_json::to_value(&state).unwrap();
         assert_eq!(again["upstream"]["runner"], upstream);
         assert_eq!(again["skipped"], serde_json::json!({ "automation": "k" }));
+    }
+
+    /// A state file with only the last whole check gives each source its time
+    /// and only the problems that name it.
+    #[test]
+    fn a_state_file_with_one_last_check_gives_each_source_its_own_problems() {
+        let written = serde_json::json!({
+            "last_check": {
+                "at": "2026-12-18T08:00:00Z",
+                "problems": [
+                    "the catalog set 'set-a': the fetch failed",
+                    "the catalog set 'set-ab' was not fetched: its registration waits",
+                    "no new versions could be read: no engine",
+                ],
+            },
+        });
+
+        let state: InstanceState = serde_json::from_value(written).unwrap();
+
+        let set_a = state.source_check(Some("set-a")).unwrap();
+        assert_eq!(set_a.at.to_rfc3339(), "2026-12-18T08:00:00+00:00");
+        assert_eq!(
+            set_a.problems,
+            ["the catalog set 'set-a': the fetch failed"]
+        );
+        let own = state.source_check(None).unwrap();
+        assert_eq!(own.problems, ["no new versions could be read: no engine"]);
     }
 
     #[test]
