@@ -266,7 +266,9 @@ A click on a row selects it. `Enter` on a row, or **Only** *set*, limits *Action
 to that source: the title is `Actions · <set>` and the pane has the actions of
 that set, **Approve** *set* and **Check** *set* **for new versions**.
 **Approve** *set* approves only that source; the other sources keep their
-approved version, and the new versions of the tools stay out. **Check** *set*
+approved version. The new versions of the tools stay out for each runtime
+whose image stays. A runtime that gets a new image because of the set takes
+the new versions, as *Images* shows. **Check** *set*
 **for new versions** fetches only that set; for `local` it reads only the
 versions of the tools and the base images. `Esc` or **All actions** shows every
 action again.

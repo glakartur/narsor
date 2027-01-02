@@ -209,6 +209,18 @@ test('a limit sends only the set and names it, and all actions restore the selec
   assert.match(head, /All actions/);
 });
 
+test('a limited pane says that the box of a left-out set is for the approval of every source', () => {
+  const sources = [{ choice: 'team', label: 'team', is_selected: false, items: [] }];
+  const catalogue = {
+    overview: overview({ sources: [source(), teamSource()], proposal: proposal({ sources }) }),
+    shown: [], without: ['team'], limit: 'team', shownLimit: 'team', error: null, busy: false,
+  };
+
+  const text = textOf(ActionsPane({ catalogue, actions: {} }));
+
+  assert.match(text, /Left out of the approval of every source.*“Approve team” approves this source in any case/);
+});
+
 test('the question belongs to the proposal that was shown, and closes when the content changes', () => {
   const waiting = [{ id: 'c1', kind: 'run_scripts', source: 'team', item: 'component/team/lint', blocks_approval: true, texts: [{ name: 'install.sh', text: 'install lint\n' }] }];
   const asked = view({ proposal: proposal({ waiting }) }, { confirming: 'sha256:one' });

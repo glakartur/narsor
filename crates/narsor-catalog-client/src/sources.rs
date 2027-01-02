@@ -48,6 +48,10 @@ pub(crate) fn source_views(
     last_check: impl Fn(Option<&str>) -> Option<LastCheckView>,
 ) -> Vec<SourceView> {
     let active = situation.active_files();
+    // With a problem in catalog-sets.yaml the draft has no set, so it shows
+    // nothing about the state of one.
+    let sets_unknown = (situation.folder.as_ref())
+        .is_some_and(|folder| registrations(&folder.files).has_problems());
     rows(
         situation.folder.as_ref().map(|folder| &folder.files),
         &active,
@@ -58,6 +62,7 @@ pub(crate) fn source_views(
             Choice::Set(prefix) => Some(prefix.as_str()),
             _ => None,
         };
+        let all = all.filter(|_| prefix.is_none() || !sets_unknown);
         let source = match prefix {
             Some(prefix) => CatalogSource::Set(prefix.to_string()),
             None => CatalogSource::Own,
@@ -103,6 +108,11 @@ pub(crate) fn source_views(
             .iter()
             .map(|problem| Shown::line(format!("catalog-sets.yaml: {problem}")))
             .collect();
+        if prefix.is_some() && sets_unknown && problems.is_empty() {
+            problems.push(Shown::line(
+                "catalog-sets.yaml has problems: correct them to see the state of this set",
+            ));
+        }
         problems.extend(
             proposal
                 .into_iter()
@@ -151,6 +161,8 @@ fn rows(folder: Option<&Files>, active: &Files) -> Vec<Row> {
     }];
     let mut seen = BTreeSet::new();
     let mine = folder.map(registrations).unwrap_or_default();
+    // A file that cannot be read does not say that a set left it.
+    let is_unreadable = mine.is_unreadable();
     for entry in mine.entries {
         let prefix = entry.set.prefix.clone();
         if set_prefix_problem(&prefix).is_some() || !seen.insert(prefix.clone()) {
@@ -172,7 +184,7 @@ fn rows(folder: Option<&Files>, active: &Files) -> Vec<Row> {
             choice: Choice::Set(prefix),
             registration: Some(entry.set),
             registration_problems: Vec::new(),
-            is_registered: false,
+            is_registered: is_unreadable,
         });
     }
     rows

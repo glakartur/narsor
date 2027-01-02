@@ -482,7 +482,7 @@ function Proposal({ catalogue, locked, confirming, actions, limited = null }) {
       </div>`;
   };
   return html`
-    <${Sources} sources=${sources} without=${without} locked=${locked} onChoose=${actions.choose} />
+    <${Sources} sources=${sources} without=${without} locked=${locked} onChoose=${actions.choose} approve=${limited && approve} />
     ${upstream.map((view) => html`<section key=${view.choice} class="card" aria-label=${`New versions for ${view.choice}`}>
       <label><input type="checkbox" checked=${!without.includes(view.choice) && !view.is_skipped} disabled=${locked || view.is_skipped || view.changes.length === 0}
         onChange=${(event) => actions.choose(view.choice, event.currentTarget.checked)} /> <strong>New versions for ${view.choice}</strong>${view.is_skipped ? ' (skipped)' : ''}</label>
@@ -522,12 +522,19 @@ function Consent({ waiting, children }) {
   </section>`;
 }
 
-/** The differences by source. With `onChoose` each source can be left out. */
-function Sources({ sources, without = [], locked = false, onChoose = null }) {
+/**
+ * The differences by source. With `onChoose` each source can be left out. With `approve`, the
+ * label of the approval of one source, the box is the choice for the approval of every source.
+ */
+function Sources({ sources, without = [], locked = false, onChoose = null, approve = null }) {
+  const scope = (taken) => (taken
+    ? `A part of the approval of every source. “${approve}” approves this source in any case.`
+    : `Left out of the approval of every source: its approved version stays there. “${approve}” approves this source in any case.`);
   return html`${sources.map((source) => html`<section key=${source.choice} class="card" aria-label=${source.label}>
     ${onChoose
       ? html`<label><input type="checkbox" checked=${!without.includes(source.choice)} disabled=${locked}
-          onChange=${(event) => onChoose(source.choice, event.currentTarget.checked)} /> <strong>${source.label}</strong></label>`
+          onChange=${(event) => onChoose(source.choice, event.currentTarget.checked)} /> <strong>${source.label}</strong></label>
+        ${approve && html`<p class="muted small-text">${scope(!without.includes(source.choice))}</p>`}`
       : html`<strong>${source.label}</strong>`}
     ${source.commit && html`<span class="mono small-text">commit ${source.commit.before ?? 'none'} → ${source.commit.after ?? 'none'}</span>`}
     ${source.items.length === 0 && html`<p class="muted small-text">no change</p>`}

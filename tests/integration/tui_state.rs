@@ -15158,6 +15158,63 @@ pub(crate) mod task_app_catalogue {
         assert!(question(&app).is_some());
     }
 
+    /// R8: without a limit, the Actions panel has the entries of the view
+    /// before the panels, in the same order.
+    #[tokio::test]
+    async fn every_action_of_the_old_view_is_in_the_actions_panel() {
+        let root = TempDir::new();
+        let instance = Instance::start(root.0.join("server")).await;
+        // A conflict of the own folder with a newer active version.
+        let a = Computer::new(&root.0, "a", instance.clone());
+        fill(&a);
+        a.approve_all().await;
+        let b = Computer::new(&root.0, "b", instance);
+        b.client.download().await.unwrap();
+        a.write("workflows/wf.yaml", &workflow("wf", 2));
+        a.approve_all().await;
+        b.write("workflows/wf.yaml", &workflow("wf", 3));
+        b.client.merge().await.unwrap();
+        // A new commit of a set, fetched, next to a change of the folder.
+        let (_instance, _set, c) = own_and_set_changed(&root).await;
+        let empty = Computer::new(&root.0, "d", Instance::start(root.0.join("d")).await);
+        let cases: [(&str, &Computer, &[&str]); 3] = [
+            (
+                "conflict",
+                &b,
+                &[
+                    "Resolve workflow/wf",
+                    "Approve",
+                    "[x] own folder",
+                    "Check for new versions",
+                    "Restore the previous version",
+                ],
+            ),
+            (
+                "set",
+                &c,
+                &[
+                    "Approve",
+                    "[x] own folder",
+                    "[x] set 'team'",
+                    "[x] new versions for runtime-runner",
+                    "Skip these versions for runtime-runner",
+                    "Check for new versions",
+                    "Restore the previous version",
+                ],
+            ),
+            ("no folder", &empty, &["Create an example"]),
+        ];
+
+        for (case, computer, expected) in cases {
+            let mut app = app_on(computer, None);
+            opened(&mut app).await;
+
+            let dialog = app.catalogue_dialog().unwrap();
+            assert_eq!(dialog.focus(), CatalogueFocus::Sets, "{case}");
+            assert_eq!(labels(&app), *expected, "{case}");
+        }
+    }
+
     /// AE11, and the edits of repositories that need the folder (R18).
     #[tokio::test]
     async fn an_example_makes_the_folder_and_then_repositories_can_be_edited() {
@@ -15473,6 +15530,38 @@ pub(crate) mod task_app_catalogue {
         let check = find("Check team for new versions");
         assert!(check.unavailable.is_some(), "{check:?}");
         assert_eq!(find("Approve team").unavailable, None);
+    }
+
+    /// R10: an open conflict of the own folder stops the approval of one set
+    /// too.
+    #[tokio::test]
+    async fn a_limited_approval_keeps_the_blockers_of_its_selection() {
+        let root = TempDir::new();
+        let (instance, set, a) = own_and_set_changed(&root).await;
+        let b = Computer::at(
+            &root.0,
+            "b",
+            "https://narsor.example.com",
+            instance,
+            Some(set),
+        );
+        b.client.download().await.unwrap();
+        fetch_set(&b).await;
+        b.write("workflows/build.yaml", &workflow("build", 3));
+        b.approve_all().await;
+        a.client.merge().await.unwrap();
+        let mut app = app_on(&a, None);
+        opened(&mut app).await;
+
+        limit_to(&mut app, "team").await;
+
+        let items = app.catalogue_dialog().unwrap().chooser().items();
+        let approve = items.iter().find(|it| it.label == "Approve team");
+        let reason = approve.and_then(|it| it.unavailable.as_deref());
+        assert!(
+            reason.is_some_and(|it| it.contains("resolve each conflict first")),
+            "{approve:?}"
+        );
     }
 
     #[tokio::test]

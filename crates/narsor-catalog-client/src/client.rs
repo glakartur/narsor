@@ -621,6 +621,8 @@ impl CatalogueClient {
                     .map(|(_, problem)| problem.clone())
                     .collect(),
             };
+            let folder = situation.folder.as_ref().map(|folder| &folder.files);
+            let registered = folder.map(registered_prefixes).unwrap_or_default();
             let (view, records) = match &scope {
                 CheckScope::All => {
                     let whole = LastCheckState {
@@ -631,9 +633,8 @@ impl CatalogueClient {
                             .collect(),
                     };
                     let mut records = vec![(source_key(None), of(None))];
-                    let folder = situation.folder.as_ref().map(|folder| &folder.files);
-                    for prefix in folder.map(registered_prefixes).unwrap_or_default() {
-                        records.push((source_key(Some(&prefix)), of(Some(&prefix))));
+                    for prefix in &registered {
+                        records.push((source_key(Some(prefix)), of(Some(prefix))));
                     }
                     (whole, records)
                 }
@@ -649,6 +650,17 @@ impl CatalogueClient {
                     state.last_check = Some(view);
                     // The sets that are no longer registered go.
                     state.checks.clear();
+                } else if state.checks.is_empty() {
+                    // A state file of an older client: the other sources
+                    // keep the last whole check as their own record.
+                    let sources = std::iter::once(None)
+                        .chain(registered.iter().map(|prefix| Some(prefix.as_str())));
+                    let kept: Vec<_> = sources
+                        .filter_map(|prefix| {
+                            Some((source_key(prefix), state.source_check(prefix)?))
+                        })
+                        .collect();
+                    state.checks.extend(kept);
                 }
                 state.checks.extend(records);
                 state.upstream.extend(found);
@@ -1060,6 +1072,12 @@ fn registered_set(situation: &Situation, prefix: &str) -> Result<String, Error> 
     let entry = read.entries.iter().find(|entry| entry.set.prefix == prefix);
     let start = set_problem_start(prefix);
     match entry {
+        None if read.is_unreadable() => Err(Error::Refused(
+            read.problems
+                .iter()
+                .map(|problem| Shown::line(format!("catalog-sets.yaml: {problem}")))
+                .collect(),
+        )),
         None => Err(Error::refused(format!(
             "{start} is not in catalog-sets.yaml, so it cannot be checked"
         ))),

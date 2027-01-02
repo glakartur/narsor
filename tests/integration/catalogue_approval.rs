@@ -1794,6 +1794,33 @@ async fn the_sets_panel_lists_local_then_the_file_order_then_removed_sets() {
 }
 
 #[tokio::test]
+async fn a_problem_in_catalog_sets_yaml_marks_each_set_as_needing_attention_not_removed() {
+    let bad_entry = format!(
+        "{}  set-b:\n    url: {SET_URL}\n    file: ../outside.yaml\n",
+        registrations_of(&["set-a"])
+    );
+    for (case, text) in [
+        ("a parse error", "sets: [\n".to_string()),
+        ("a bad entry", bad_entry),
+    ] {
+        let root = TempDir::new();
+        let (_instance, _repository, a) = approved_sets(&root, &["set-a"]).await;
+        a.write("catalog-sets.yaml", &text);
+
+        let overview = a.overview().await;
+
+        let row = source(&overview, &set("set-a"));
+        assert!(row.is_registered, "{case}");
+        assert_eq!(row.mark, SourceMark::NeedsAttention, "{case}");
+        assert!(row.items.is_empty(), "{case}: {:?}", row.items);
+        assert!(
+            row.problems[0].as_str().starts_with("catalog-sets.yaml"),
+            "{case}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_left_out_source_still_shows_its_changes() {
     let root = TempDir::new();
     let (_instance, _repository, a) = approved_sets(&root, &["set-a"]).await;

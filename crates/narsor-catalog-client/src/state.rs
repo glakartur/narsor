@@ -131,11 +131,15 @@ pub(crate) fn set_problem_start(prefix: &str) -> String {
 
 impl InstanceState {
     /// The last check of the own catalogue (`None`) or of the set `prefix`.
-    /// Without its own record, a state file of an older client gives the
-    /// time of the last whole check and the problems that name the source.
+    /// A state file of an older client has no record of a source: it gives
+    /// the time of the last whole check and the problems that name the
+    /// source. With records, a source without one was never checked.
     pub fn source_check(&self, prefix: Option<&str>) -> Option<LastCheckState> {
         if let Some(found) = self.checks.get(&source_key(prefix)) {
             return Some(found.clone());
+        }
+        if !self.checks.is_empty() {
+            return None;
         }
         let last = self.last_check.as_ref()?;
         let names_a_set = |problem: &String| problem.starts_with("the catalog set '");
@@ -443,6 +447,22 @@ mod tests {
         );
         let own = state.source_check(None).unwrap();
         assert_eq!(own.problems, ["no new versions could be read: no engine"]);
+    }
+
+    /// A set that was registered after the last whole check has no time of a
+    /// check that never looked at it.
+    #[test]
+    fn a_source_without_a_record_next_to_others_was_never_checked() {
+        let at = "2026-12-18T08:00:00Z";
+        let written = serde_json::json!({
+            "last_check": { "at": at, "problems": [] },
+            "checks": { "own": { "at": at, "problems": [] } },
+        });
+
+        let state: InstanceState = serde_json::from_value(written).unwrap();
+
+        assert!(state.source_check(None).is_some());
+        assert!(state.source_check(Some("set-b")).is_none());
     }
 
     #[test]

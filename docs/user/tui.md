@@ -252,9 +252,11 @@ After `Enter` on a set, the title is `Actions · <set>` and the panel has only
 the actions of that set, in this order: its own entries, **Approve** *set*
 and **Check** *set* **for new versions**. **Approve** *set* approves only that
 source; the other sources keep their approved version. It leaves out the new
-versions of the tools. Conflicts and a newer base block it as for a whole
-approval. **Check** *set* **for new versions** fetches only that set; for
-`local` it reads only the versions of the tools and the base images.
+versions of the tools of each runtime whose image stays. A runtime that gets
+a new image because of the set takes the new versions, as *Images* shows.
+Conflicts and a newer base block it as for a whole approval. **Check** *set*
+**for new versions** fetches only that set; for `local` it reads only the
+versions of the tools and the base images.
 
 | Entry | Shown when | What it does |
 | --- | --- | --- |
