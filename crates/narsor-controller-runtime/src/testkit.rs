@@ -316,6 +316,13 @@ impl<B: ExecutionBackend> Probed<B> {
 }
 
 impl<B: ExecutionBackend> ExecutionBackend for Probed<B> {
+    fn secret(
+        &self,
+        op: narsor_protocol::controller::SecretOp,
+    ) -> impl std::future::Future<Output = narsor_protocol::controller::SecretOutcome> + Send {
+        self.inner.secret(op)
+    }
+
     async fn assemble_environment(
         &self,
         task_id: &TaskId,
@@ -618,6 +625,22 @@ impl<L: ControllerLink> ControllerLink for SeverableLink<L> {
     ) -> Result<narsor_protocol::controller::ControllerTaskEgress, ClientError> {
         self.check()?;
         self.inner.task_egress().await
+    }
+
+    async fn claim_secret_requests(
+        &self,
+    ) -> Result<narsor_protocol::controller::ClaimSecretRequestsResponse, ClientError> {
+        self.check()?;
+        self.inner.claim_secret_requests().await
+    }
+
+    async fn send_secret_result(
+        &self,
+        id: &str,
+        outcome: &narsor_protocol::controller::SecretOutcome,
+    ) -> Result<(), ClientError> {
+        self.check()?;
+        self.inner.send_secret_result(id, outcome).await
     }
 
     async fn component_file(&self, sha256: &str) -> Result<Vec<u8>, ClientError> {

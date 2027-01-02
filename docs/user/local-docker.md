@@ -376,7 +376,12 @@ computer of the local controller. Each runtime has **its own values**:
 ```console
 $ narsor-cli secret set gitlab-token --runtime runner < token.txt
 $ printf '%s' "$TOKEN" | narsor-cli secret set gitlab-token --runtime automation
+$ narsor-cli secret list
 ```
+
+The command goes to the server that the client uses, and the server writes
+the store (`runner`: through the controller). It writes no file on the
+computer of the client. See [`secret`](cli.md#secret).
 
 A name that both runtimes use needs two values. Use two different tokens,
 each with only the rights that its runtime needs.
@@ -384,8 +389,8 @@ each with only the rights that its runtime needs.
 The value comes from standard input, never from the command line. The
 directories have the mode `0700` and the files `0600` (`server.state` is the
 state root, see [the on-disk layout](configuration.md#the-on-disk-layout)).
-A directory that belongs to another user is refused: run the command as that
-user.
+A directory that belongs to another user is refused. It must belong to the
+user that runs the server (`automation`) or the local controller (`runner`).
 
 At each start the controller copies the tokens a task needs into the task's
 workload directory and mounts them read-only. The runner delivers each one as

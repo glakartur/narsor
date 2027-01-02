@@ -171,7 +171,8 @@ pub async fn run_daemon(config: &Resolved, settings: ServerSettings) -> Result<(
     let mut service = ProtocolService::with_config(control_plane, launch.clone(), protocol)
         .with_max_concurrent_tasks(config.max_concurrent_tasks())
         .with_task_egress_required(task_egress_required)
-        .with_automation_worker(ObserverPlan::policy(observer.as_ref()));
+        .with_automation_worker(ObserverPlan::policy(observer.as_ref()))
+        .with_automation_secrets(automation_secrets.clone());
     // The tasks an `always` queue creates belong to the installation owner
     // (A4): the trusted mode's local owner, or the network owner claimed or
     // configured, read at each use.

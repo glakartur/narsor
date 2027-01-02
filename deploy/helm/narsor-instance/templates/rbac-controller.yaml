@@ -26,6 +26,16 @@ rules:
   - apiGroups: [""]
     resources: ["secrets"]
     verbs: ["create"]
+  {{- if .Values.controller.secretWrite }}
+  # One key of the task Secret or of narsor-observer-secrets, with a JSON
+  # merge patch, by name only: no get, list, watch, update or delete right
+  # on them. The answer to a patch holds the whole Secret, so the
+  # controller can see the values.
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: [{{ .Values.backend.taskSecret | quote }}, "narsor-observer-secrets"]
+    verbs: ["patch"]
+  {{- end }}
   # The files of the components in the catalogue. RBAC cannot limit these
   # rights to a name prefix or a label: the controller itself touches only
   # ConfigMaps named narsor-component-* that carry its labels, and the

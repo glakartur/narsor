@@ -44,6 +44,7 @@ mod prompt;
 pub mod queue;
 pub mod queue_text;
 pub mod remote;
+pub mod secret;
 pub mod sign_in_text;
 pub mod task_registry;
 pub mod task_text;
@@ -53,7 +54,6 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand};
 
 use crate::config::{Flags, Resolved, SettingKey};
-use narsor_protocol::controller::RuntimeKind;
 
 /// The command did what it was asked.
 pub const EXIT_SUCCESS: i32 = 0;
@@ -347,12 +347,12 @@ pub enum Command {
     /// Manages controller identities through the control plane.
     Controller(ControllerCli),
 
-    /// Stores secrets on this computer for the tasks and for the automations
-    /// of the local server.
+    /// Stores, removes and lists the secrets of the tasks and of the
+    /// automations, through the server. Without a subcommand it lists.
     Secret {
-        /// What to do with the secret.
+        /// What to do with the secrets.
         #[command(subcommand)]
-        command: SecretCommand,
+        command: Option<secret::SecretCommand>,
     },
 
     /// Forgets an SSH host key the local controller recorded for the
@@ -376,9 +376,6 @@ pub enum Command {
     },
 }
 
-/// The values of `--runtime`, as the help and a usage error name them.
-const RUNTIMES: &str = "runner|automation";
-
 /// What `ssh-host-key` can do.
 #[derive(Debug, Subcommand)]
 pub enum SshHostKeyCommand {
@@ -388,31 +385,6 @@ pub enum SshHostKeyCommand {
         /// The host: `host`, or `[host]:port` for another port than 22.
         #[arg(value_name = "HOST")]
         host: String,
-    },
-}
-
-/// What `secret` can do.
-#[derive(Debug, Subcommand)]
-pub enum SecretCommand {
-    /// Stores a secret for the tasks or for the automations of the local
-    /// server, replacing an earlier value. The two values of one name are
-    /// separate.
-    ///
-    /// The value is read from stdin, never from the command line; one
-    /// trailing newline is dropped. Give it from a file or a pipe:
-    ///
-    ///   narsor-cli secret set gitlab-token --runtime runner < token.txt
-    ///
-    ///   pass show gitlab | narsor-cli secret set gitlab-token --runtime automation
-    Set {
-        /// The secret's name, as a component, a profile, a repository or an
-        /// automation names it.
-        #[arg(value_name = "NAME")]
-        name: String,
-        /// Who gets the value: `runner` (tasks) or `automation` (automation
-        /// scripts).
-        #[arg(long, value_name = RUNTIMES)]
-        runtime: RuntimeKind,
     },
 }
 
@@ -719,9 +691,9 @@ pub async fn run(cli: Cli, config: Resolved) -> i32 {
                 "narsor-cli controller needs an operator subcommand (enroll-code, list, revoke)",
             )),
         },
-        Command::Secret {
-            command: SecretCommand::Set { name, runtime },
-        } => commands::secret_set(&state, config.secrets_dir().as_deref(), runtime, &name),
+        Command::Secret { command } => {
+            secret::secret(command, &target, &config, &state, &flags).await
+        }
         Command::SshHostKey {
             state_root,
             command: SshHostKeyCommand::Forget { host },

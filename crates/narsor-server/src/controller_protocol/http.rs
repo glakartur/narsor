@@ -247,6 +247,11 @@ where
             "/control/v1/task-egress/attempts",
             get(get_task_egress_attempts),
         )
+        .route("/control/v1/secrets", get(super::secrets_http::get_secrets))
+        .route(
+            "/control/v1/secrets/{runtime}/{name}",
+            put(super::secrets_http::put_secret).delete(super::secrets_http::delete_secret),
+        )
         .route("/control/v1/usage", get(get_usage))
         .route("/control/v1/executions", get(list_executions))
         .route("/control/v1/executions/{execution_id}", get(get_execution))
@@ -314,6 +319,9 @@ const SLOW_OWNER_REQUEST: Duration = Duration::from_millis(400);
 /// The live event stream stays open by design; its length is no fault.
 const STREAM_ROUTE: &str = "/control/v1/events/stream";
 
+/// A secret request waits for the controller by design.
+const SECRET_ROUTES: &str = "/control/v1/secrets";
+
 /// Where the time of a slow owner request went.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SlowOwnerRequest {
@@ -357,7 +365,9 @@ async fn warn_on_slow_owner_request(request: Request, next: Next) -> Response {
         .extensions()
         .get::<axum::extract::MatchedPath>()
         .map(|matched| matched.as_str().to_string());
-    let Some(kind) = template.filter(|template| template != STREAM_ROUTE) else {
+    let Some(kind) = template
+        .filter(|template| template != STREAM_ROUTE && !template.starts_with(SECRET_ROUTES))
+    else {
         return next.run(request).await;
     };
     let io = RequestIo::default();
@@ -458,6 +468,14 @@ where
         .route(
             "/controller/v1/task-egress",
             get(get_controller_task_egress),
+        )
+        .route(
+            "/controller/v1/secret-requests/claim",
+            post(super::secrets_http::post_claim_secret_requests),
+        )
+        .route(
+            "/controller/v1/secret-requests/{id}/result",
+            post(super::secrets_http::post_secret_result),
         )
         .route("/controller/v1/key", post(post_rotate_key))
         .route("/controller/v1/lease", post(post_acquire_lease))

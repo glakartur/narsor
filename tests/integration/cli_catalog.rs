@@ -16,9 +16,10 @@ use narsor_catalog_client::{
     owner_fetcher, BaseView, CatalogueClient, CatalogueServer, ClientOptions, Error, FolderNote,
     LocalSecrets, NewRepository, OwnerFolder, Selection,
 };
+use narsor_protocol::controller::{ImageCapability, ImageUser};
 
 use crate::catalogue_approval::{
-    add_claude_home, fetch_set, fill_with_set, map_local_files, workflow, write, Computer,
+    add_claude_home, docker, fetch_set, fill_with_set, map_local_files, workflow, write, Computer,
     Instance, SetRepository, TempDir, Write,
 };
 use crate::cli_english_sweep::is_polish;
@@ -300,6 +301,47 @@ async fn a_secret_without_a_value_is_named_with_the_place_to_store_it() {
     // The values of a server elsewhere cannot be seen: each new name is told.
     let elsewhere = run(&client(None), "diff", &[]).await;
     elsewhere.shows(&["gitlab-token for runner", "known for runner", "cannot see"]);
+
+    // The command reaches the server from any computer, on every backend.
+    let kubernetes = ImageCapability::Registry {
+        user: ImageUser {
+            uid: 1000,
+            gid: 1000,
+        },
+    };
+    let targets = [
+        ("local", docker(), true, &["gitlab-token"][..]),
+        ("remote", docker(), false, &["gitlab-token", "known"][..]),
+        (
+            "kubernetes",
+            kubernetes,
+            true,
+            &["gitlab-token", "known"][..],
+        ),
+    ];
+    for (backend, target, is_here, expected) in targets {
+        instance.set_target(Some(target));
+        let local_secrets = is_here.then(|| LocalSecrets::of(&state_root, None));
+        let overview = client(local_secrets)
+            .refresh(&Selection::default())
+            .await
+            .unwrap();
+        let needs = overview.proposal.unwrap().secrets;
+        let names: Vec<&str> = needs.iter().map(|need| need.name.as_str()).collect();
+        assert_eq!(names, expected, "{backend}");
+        for need in &needs {
+            let store = need.store.as_str();
+            let command = format!(
+                "narsor-cli secret set {} --runtime {} < file",
+                need.name.as_str(),
+                need.runtime
+            );
+            assert!(store.contains(&command), "{backend}: {store}");
+            for wrong in ["kubectl", "add the key", "on the computer of the server"] {
+                assert!(!store.contains(wrong), "{backend}: {store}");
+            }
+        }
+    }
 }
 
 /// The options of a computer that needs no engine and no git.

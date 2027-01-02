@@ -21,14 +21,20 @@ impl fmt::Display for InvalidIdentifier {
 
 impl std::error::Error for InvalidIdentifier {}
 
-fn validate_identifier(kind: &'static str, value: &str) -> Result<(), InvalidIdentifier> {
-    let valid = !value.is_empty()
-        && value.len() <= MAX_IDENTIFIER_LEN
-        && !value.starts_with('.')
-        && value
+/// Whether `name` is usable as a secret, tool or skill reference: the same
+/// conservative character set identifiers use. A name that passes can never
+/// leave the directory it names a file in.
+pub fn is_reference_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_IDENTIFIER_LEN
+        && !name.starts_with('.')
+        && name
             .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'));
-    if valid {
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+}
+
+fn validate_identifier(kind: &'static str, value: &str) -> Result<(), InvalidIdentifier> {
+    if is_reference_name(value) {
         Ok(())
     } else {
         Err(InvalidIdentifier {

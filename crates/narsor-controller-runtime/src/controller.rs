@@ -139,13 +139,13 @@ use crate::environment::{published_image, requested_profile};
 use crate::launch_specs::{verify_launch_spec, LaunchSpecs};
 use narsor_model::domain::{ResolvedEnvironment, TaskLaunchSpec};
 use narsor_protocol::controller::{
-    AckResponse, ActiveRuntime, ActiveRuntimeQuery, CatalogueVersionId, CommandAck,
-    CommandsResponse, ControllerTaskEgress, DesiredAction, DesiredCommand, EnvironmentReport,
-    EnvironmentReportResponse, HeartbeatRequest, HeartbeatResponse, ImageCapability, LeaseView,
-    Observation, ObservedSummary, ObserverWorkerCredentialRequest,
-    ObserverWorkerCredentialResponse, RemainingResource, ReportRequest, ReportResponse,
-    ResourceIdentity, ResourcePart, RunnerCredentialRequest, RunnerCredentialResponse, RunnerState,
-    RuntimeKind,
+    AckResponse, ActiveRuntime, ActiveRuntimeQuery, CatalogueVersionId,
+    ClaimSecretRequestsResponse, CommandAck, CommandsResponse, ControllerTaskEgress, DesiredAction,
+    DesiredCommand, EnvironmentReport, EnvironmentReportResponse, HeartbeatRequest,
+    HeartbeatResponse, ImageCapability, LeaseView, Observation, ObservedSummary,
+    ObserverWorkerCredentialRequest, ObserverWorkerCredentialResponse, RemainingResource,
+    ReportRequest, ReportResponse, ResourceIdentity, ResourcePart, RunnerCredentialRequest,
+    RunnerCredentialResponse, RunnerState, RuntimeKind, SecretOutcome,
 };
 use narsor_protocol::identifier::TaskId;
 use narsor_protocol::launch::unrunnable_launch_spec_version;
@@ -199,6 +199,18 @@ pub trait ControllerLink: Send + Sync + 'static {
     /// allowlist of the instance and its revision.
     fn task_egress(&self)
         -> impl Future<Output = Result<ControllerTaskEgress, ClientError>> + Send;
+    /// `POST /controller/v1/secret-requests/claim`: the owner's secret
+    /// requests that wait, with their values. Only the lease holder may.
+    fn claim_secret_requests(
+        &self,
+    ) -> impl Future<Output = Result<ClaimSecretRequestsResponse, ClientError>> + Send;
+    /// `POST /controller/v1/secret-requests/{id}/result`: what the backend
+    /// did with one claimed request. It carries no value.
+    fn send_secret_result(
+        &self,
+        id: &str,
+        outcome: &SecretOutcome,
+    ) -> impl Future<Output = Result<(), ClientError>> + Send;
     /// `GET /controller/v1/component-files/{sha256}`: one component file or
     /// `start` script, not checked against its hash. Refused with
     /// `component_file_gone` when no kept version has it.
@@ -556,6 +568,9 @@ pub struct Controller<B, L> {
     /// The desired state as last read (KTD2), every task of which is
     /// reconciled at every step.
     desired: DesiredCache,
+    /// The last commands response applied said that the owner's secret
+    /// requests wait: the next step claims and does them.
+    secret_requests_waiting: bool,
     /// The report the last heartbeat sent: a different one is sent at
     /// once, without waiting for the heartbeat interval.
     last_report: Option<HeartbeatRequest>,
@@ -656,6 +671,7 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
             copies_kept: None,
             images_collected: None,
             task_egress_written: None,
+            secret_requests_waiting: false,
         }
     }
 
@@ -818,6 +834,9 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
                 )));
             }
             self.apply(response);
+        }
+        if std::mem::take(&mut self.secret_requests_waiting) {
+            self.serve_secret_requests().await?;
         }
 
         let commands: Vec<DesiredCommand> = self.desired.commands.values().cloned().collect();
@@ -1018,10 +1037,40 @@ impl<B: ExecutionBackend, L: ControllerLink> Controller<B, L> {
         Ok(())
     }
 
+    /// Claims the owner's secret requests that wait and has the backend do
+    /// each, in order, sending each outcome before the next. A request whose
+    /// outcome cannot be sent is dropped: its owner gets a timeout and runs
+    /// the command again. A value goes to the backend only; no log line
+    /// carries it.
+    async fn serve_secret_requests(&mut self) -> Result<(), Interrupt> {
+        let requests = match self.call(self.link.claim_secret_requests()).await? {
+            Ok(claimed) => claimed.requests,
+            Err(reason) => {
+                tracing::warn!(%reason, "controller: the secret requests cannot be claimed");
+                return Ok(());
+            }
+        };
+        for request in requests {
+            let outcome = self.backend.secret(request.op).await;
+            if let Err(reason) = self
+                .call(self.link.send_secret_result(&request.id, &outcome))
+                .await?
+            {
+                tracing::warn!(
+                    request = %request.id,
+                    %reason,
+                    "controller: the outcome of a secret request cannot be sent"
+                );
+            }
+        }
+        Ok(())
+    }
+
     /// Applies a read of the desired state to the cache. Tasks that left it
     /// (archived, or no longer admitted) take what this controller
     /// remembered about them along.
     fn apply(&mut self, response: CommandsResponse) {
+        self.secret_requests_waiting = response.secret_requests;
         if !self.desired.apply(response) {
             return;
         }
@@ -2529,7 +2578,8 @@ mod tests {
     use narsor_protocol::controller::{
         AutomationWorkerComponent, AutomationWorkerReport, ComponentStartManifest,
         EgressReporterGrant, ImageCapability, InstanceId, KeptImages, PublishedTaskImage,
-        ReportResponse, RunnerProgress, RuntimeKey, TaskImageReference, WantedAutomationWorker,
+        ReportResponse, RunnerProgress, RuntimeKey, SecretListing, SecretOp, SecretRequest,
+        SecretRuntime, SecretValue, TaskImageReference, WantedAutomationWorker,
     };
     use std::collections::{BTreeSet, VecDeque};
     use std::sync::{Arc, Mutex};
@@ -2636,6 +2686,8 @@ mod tests {
         failing_task_egress_writes: u32,
         /// The filter credential of each workload and reader launch.
         launched_reporters: Vec<Option<String>>,
+        /// Each secret operation done, in order.
+        secret_ops: Vec<SecretOp>,
     }
 
     impl StubBackend {
@@ -2674,6 +2726,7 @@ mod tests {
                     kept_task_egress: Vec::new(),
                     failing_task_egress_writes: 0,
                     launched_reporters: Vec::new(),
+                    secret_ops: Vec::new(),
                 })),
                 specs: LaunchSpecs::default(),
             }
@@ -2708,6 +2761,22 @@ mod tests {
             let names = active.iter().map(|copy| copy.manifest().component.clone());
             self.state().kept_copies.push(names.collect());
             Ok(())
+        }
+        async fn secret(&self, op: SecretOp) -> SecretOutcome {
+            let outcome = match &op {
+                SecretOp::Set { name, .. } => SecretOutcome::Stored {
+                    store: format!("stub {name}"),
+                },
+                SecretOp::Remove { name, .. } => SecretOutcome::Removed {
+                    store: format!("stub {name}"),
+                },
+                SecretOp::List => SecretOutcome::Listed {
+                    runner: SecretListing::default(),
+                    automation: None,
+                },
+            };
+            self.state().secret_ops.push(op);
+            outcome
         }
         async fn keep_task_egress(
             &self,
@@ -2993,6 +3062,13 @@ mod tests {
         task_egress: Arc<Mutex<Option<ControllerTaskEgress>>>,
         /// How many times the allowlist was read.
         task_egress_reads: Arc<Mutex<usize>>,
+        /// The owner's secret requests that wait; a commands response says
+        /// so while there are any, and a claim takes them all.
+        secret_requests: Arc<Mutex<Vec<SecretRequest>>>,
+        /// How many times the secret requests were claimed.
+        secret_claims: Arc<Mutex<usize>>,
+        /// The outcome of each secret request sent, by request id.
+        secret_results: Arc<Mutex<Vec<(String, SecretOutcome)>>>,
     }
 
     impl StubLink {
@@ -3090,6 +3166,23 @@ mod tests {
                 .and_then(|task| self.task_answers.lock().unwrap().get(task).cloned());
             Ok(of_task.unwrap_or_else(|| self.active.lock().unwrap().clone()))
         }
+        async fn claim_secret_requests(&self) -> Result<ClaimSecretRequestsResponse, ClientError> {
+            *self.secret_claims.lock().unwrap() += 1;
+            Ok(ClaimSecretRequestsResponse {
+                requests: std::mem::take(&mut *self.secret_requests.lock().unwrap()),
+            })
+        }
+        async fn send_secret_result(
+            &self,
+            id: &str,
+            outcome: &SecretOutcome,
+        ) -> Result<(), ClientError> {
+            self.secret_results
+                .lock()
+                .unwrap()
+                .push((id.to_string(), outcome.clone()));
+            Ok(())
+        }
         async fn task_egress(&self) -> Result<ControllerTaskEgress, ClientError> {
             *self.task_egress_reads.lock().unwrap() += 1;
             Ok(self.task_egress.lock().unwrap().clone().unwrap_or_default())
@@ -3141,6 +3234,7 @@ mod tests {
                 cursor: delivered.0,
                 full,
                 commands,
+                secret_requests: !self.secret_requests.lock().unwrap().is_empty(),
             })
         }
         async fn acknowledge(&self, acks: Vec<CommandAck>) -> Result<AckResponse, ClientError> {
@@ -3388,6 +3482,9 @@ mod tests {
                 worker_definition: Arc::default(),
                 task_egress: Arc::default(),
                 task_egress_reads: Arc::default(),
+                secret_requests: Arc::default(),
+                secret_claims: Arc::default(),
+                secret_results: Arc::default(),
             };
             let mut config = ControllerConfig::new("http://cp.test");
             config.reader_restart_interval = Duration::from_secs(60);
@@ -4668,6 +4765,70 @@ mod tests {
         assert_eq!(kept(&rig), ["r1", "r2"]);
         let url = rig.backend.state().kept_task_egress[1].1.clone();
         assert_eq!(url, "http://cp.test");
+    }
+
+    #[tokio::test]
+    async fn a_flagged_commands_response_makes_the_controller_claim_and_answer_each_request() {
+        let mut rig = Rig::new(desired(RunnerState::Stopped, DesiredAction::Hold, false));
+        let set = SecretOp::Set {
+            runtime: SecretRuntime::Runner,
+            name: "gh".into(),
+            value: SecretValue::new("MARKER-1f2e"),
+        };
+        *rig.link.secret_requests.lock().unwrap() = vec![
+            SecretRequest {
+                id: "secret-1".into(),
+                op: set.clone(),
+            },
+            SecretRequest {
+                id: "secret-2".into(),
+                op: SecretOp::List,
+            },
+        ];
+
+        rig.controller.step().await;
+
+        assert_eq!(rig.backend.state().secret_ops, vec![set, SecretOp::List]);
+        let results = rig.link.secret_results.lock().unwrap().clone();
+        assert_eq!(
+            results,
+            vec![
+                (
+                    "secret-1".to_string(),
+                    SecretOutcome::Stored {
+                        store: "stub gh".into()
+                    }
+                ),
+                (
+                    "secret-2".to_string(),
+                    SecretOutcome::Listed {
+                        runner: SecretListing::default(),
+                        automation: None
+                    }
+                ),
+            ]
+        );
+        rig.controller.step().await;
+        assert_eq!(
+            *rig.link.secret_claims.lock().unwrap(),
+            1,
+            "no flag, no claim"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_controller_in_standby_does_not_claim_secret_requests() {
+        let mut rig = Rig::new(desired(RunnerState::Stopped, DesiredAction::Hold, false));
+        *rig.link.held_elsewhere.lock().unwrap() = true;
+        *rig.link.secret_requests.lock().unwrap() = vec![SecretRequest {
+            id: "secret-1".into(),
+            op: SecretOp::List,
+        }];
+
+        rig.controller.step().await;
+
+        assert_eq!(*rig.link.secret_claims.lock().unwrap(), 0);
+        assert!(rig.backend.state().secret_ops.is_empty());
     }
 
     /// R6, R7: a change of whether the backend's Docker answers is sent at

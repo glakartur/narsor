@@ -552,11 +552,20 @@ which also saves the URL (see [Connect to a server](../user/connecting.md)).
 - **A wrong owner value** cannot be changed: run `instance remove` and
   `instance add` (see [`owner`](../operations/narsor-admin.md#owner)).
 
+The owner stores secret values with `narsor-cli secret set`. The controller
+writes them with `patch` on the task Secret and on `narsor-observer-secrets`
+(by name; no `get` or `list` right, but the answer to a patch holds the
+values, so the controller can see them). To turn this off, set
+`controller.secretWrite: false` (see
+[The right to write secrets](../operations/instance-chart.md#the-right-to-write-secrets)).
+Narsor does not encrypt Secrets: turn on encryption at rest (etcd) in the
+cluster.
+
 The user configures the instance as
 [Your instance on Kubernetes](../user/kubernetes.md) describes (including
 `kubectl` access to their namespace). The chart does not create the task
-Secret `narsor-task-secrets`: the user creates it with the secrets their
-tasks need (see [Secrets](../user/catalogue.md#secrets)).
+Secret `narsor-task-secrets`: the user stores the secrets their
+tasks need with `narsor-cli secret set` (see [Secrets](../user/catalogue.md#secrets)).
 
 The task egress filter is on, and its list is empty: tasks reach no
 external host until the user adds entries (see

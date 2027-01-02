@@ -2134,6 +2134,7 @@ dependencies = [
  "narsor-exec",
  "narsor-model",
  "narsor-protocol",
+ "narsor-shared",
  "narsor-store",
  "reqwest",
  "serde",

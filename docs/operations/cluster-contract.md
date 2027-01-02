@@ -252,7 +252,11 @@ stays possible:
 ### The controller makes only Secrets of the type `Opaque`
 
 Recommended, not checked by `doctor`. The controller creates a Secret with the
-credential of each launch, and its Role has no other right on Secrets.
+credential of each launch. Its Role has also `patch` on the task Secret and on
+`narsor-observer-secrets`, by name (see
+[The right to write secrets](instance-chart.md#the-right-to-write-secrets)),
+and no other right on Secrets. A patch arrives as `UPDATE`, so the rule
+covers it.
 Kubernetes writes a token of the named service account into a Secret of the
 type `kubernetes.io/service-account-token`. Without a rule, a compromised
 controller can create such a Secret for any service account of the namespace,
@@ -720,8 +724,10 @@ spec:
       matchLabels:
         narsor.dev/policy: enforce
 ---
-# The controller creates only the credentials of a launch. Another type of
-# Secret would give it the token of any service account of the namespace.
+# The controller creates only the credentials of a launch, and patches one
+# key of the task Secret or of narsor-observer-secrets (a patch arrives as
+# UPDATE, with the patched Secret as the object). Another type of Secret
+# would give it the token of any service account of the namespace.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -741,7 +747,7 @@ spec:
         'system:serviceaccount:' + request.namespace + ':narsor-controller'
   validations:
     - expression: "has(object.type) && object.type == 'Opaque'"
-      message: "the controller creates only Secrets of the type Opaque"
+      message: "the controller creates and patches only Secrets of the type Opaque"
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

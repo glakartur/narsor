@@ -252,8 +252,8 @@ message: the secret name, the Secret and key that hold it, and the next step.
 
 | Backend | Where the value lives | What to do |
 |---|---|---|
-| Kubernetes | The key with the name of the secret in the Secret `narsor-task-secrets` (or the Secret that the declaration names). | Set the key, then resume the task. See [Secrets](catalogue.md#secrets) and [Your instance on Kubernetes](kubernetes.md#pods-of-a-task). |
-| Local | The local secret store. | Run `narsor-cli secret set <name> --runtime runner`, then resume the task. |
+| Kubernetes | The key with the name of the secret in the Secret `narsor-task-secrets` (or the Secret that the declaration names). | Run `narsor-cli secret set <name> --runtime runner`, then resume the task. See [Secrets](catalogue.md#secrets) and [Your instance on Kubernetes](kubernetes.md#pods-of-a-task). |
+| Local | The token store of the local controller. | Run `narsor-cli secret set <name> --runtime runner`, then resume the task. |
 
 ## Failed provisioning
 

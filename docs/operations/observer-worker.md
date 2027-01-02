@@ -188,8 +188,9 @@ $ narsor-cli secret set jira-token --runtime automation < token.txt
 
 The directory is `server.observer.secrets_dir`, else
 `{state}/narsor-automation-secrets`. It must be accessible to the server's
-user only (`0700`): the worker refuses to start otherwise. Run the command as
-that user, or write the files yourself. In this example the server runs as
+user only (`0700`): the worker refuses to start otherwise. The server writes the
+files, so the command works from any computer of the owner. You can also
+write the files yourself. In this example the server runs as
 the user `narsor` with `secrets_dir: /etc/narsor/observer-secrets`:
 
 ```bash
@@ -210,7 +211,11 @@ secret.
 ### Secrets on Kubernetes
 
 Keep the values in one Secret, `narsor-observer-secrets`, whose keys are the
-secret names. It is optional:
+secret names. It is optional. The owner stores a key with
+`narsor-cli secret set <name> --runtime automation`; the controller creates
+the Secret when it is missing (see
+[The right to write secrets](instance-chart.md#the-right-to-write-secrets)).
+You can also create it by hand:
 
 ```bash
 kubectl create secret generic narsor-observer-secrets \
@@ -220,7 +225,9 @@ kubectl create secret generic narsor-observer-secrets \
 Only the worker's Pod and the server's Pod mount it. The worker copies the
 files to a private directory in memory, and copies changed ones again before
 it asks for the next run. A change of the Secret reaches the scripts when
-the kubelet has updated the mounted files. No restart is necessary.
+the kubelet has updated the mounted files. No restart is necessary. The server Pod copies the Secret only when it
+starts: a worker that the server runs itself sees a new value after a restart
+of the server.
 
 A server Pod that runs the worker itself must not use the Secret volume as
 `server.observer.secrets_dir`: the volume is open to all users of the Pod, and

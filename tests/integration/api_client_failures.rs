@@ -270,3 +270,81 @@ async fn the_archived_list_outwaits_a_busy_server_and_the_active_list_does_not()
         Err(ClientError::Unavailable(_))
     ));
 }
+
+/// The server holds a secret request up to 30 s while the controller works,
+/// and explains a refusal or a timeout in its own body: the client waits
+/// for that answer and keeps the text.
+#[tokio::test]
+async fn secret_calls_wait_longer_than_the_server_and_keep_its_explanation() {
+    use axum::http::StatusCode;
+    use narsor_protocol::controller::{SecretRuntime, SecretValue};
+    let app = axum::Router::new()
+        .route(
+            "/control/v1/secrets/runner/slow",
+            axum::routing::put(|| async {
+                tokio::time::sleep(Duration::from_millis(1200)).await;
+                axum::Json(serde_json::json!({
+                    "runtime": "runner", "name": "slow", "store": "Secret ns/s"
+                }))
+            }),
+        )
+        .route(
+            "/control/v1/secrets/runner/refused",
+            axum::routing::put(|| async {
+                (
+                    StatusCode::CONFLICT,
+                    axum::Json(serde_json::json!({
+                        "code": "secret_refused",
+                        "message": "the controller has no right; nothing changed",
+                        "reason": "permission",
+                        "kubectl": "kubectl -n ns patch secret s"
+                    })),
+                )
+            }),
+        )
+        .route(
+            "/control/v1/secrets/runner/late",
+            axum::routing::delete(|| async {
+                (
+                    StatusCode::GATEWAY_TIMEOUT,
+                    axum::Json(serde_json::json!({
+                        "code": "secret_request_timed_out",
+                        "message": "no controller took the request"
+                    })),
+                )
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let client = ApiClient::new(address, "token");
+    let value = SecretValue::new("v".to_string());
+
+    let stored = client
+        .control_set_secret(SecretRuntime::Runner, "slow", &value)
+        .await
+        .expect("the slow answer is waited for");
+    assert_eq!(stored.store, "Secret ns/s");
+
+    let refused = client
+        .control_set_secret(SecretRuntime::Runner, "refused", &value)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&refused, ClientError::Refused { code, message }
+            if code == "secret_refused" && message.contains("kubectl -n ns patch secret s")),
+        "{refused:?}"
+    );
+
+    let late = client
+        .control_remove_secret(SecretRuntime::Runner, "late")
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&late, ClientError::Refused { code, message }
+            if code == "secret_request_timed_out" && message == "no controller took the request"),
+        "{late:?}"
+    );
+}

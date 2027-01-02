@@ -22,7 +22,9 @@ impl ProtocolService {
     /// state differs from what the response at `since` delivered — or one
     /// left the desired state, which is answered with a `Forget` — and
     /// empty after `query.wait_secs`. A reader lease running out changes a
-    /// task's desired state with no mutation: the wait ends then, too.
+    /// task's desired state with no mutation: the wait ends then, too. So
+    /// does an owner's secret request that this controller was not told of
+    /// yet; every response says whether such requests wait.
     ///
     /// Each read runs on the blocking pool: it reschedules and scans every
     /// task, and so can wait for a task's lock. The wait between reads
@@ -35,7 +37,7 @@ impl ProtocolService {
         let wait = self.long_poll(query.wait_secs);
         let since = query.since;
         let found = self
-            .wait_for_or_until(wait, None, || {
+            .wait_for_or_until(wait, None, Some(self.secret_requests.wakes()), || {
                 let identity = identity.clone();
                 self.run_blocking(move |service| service.read_commands(&identity, since, true))
             })
@@ -67,6 +69,7 @@ impl ProtocolService {
     ) -> ProtocolResult<Checked<CommandsResponse>> {
         let desired = self.desired_state(identity)?;
         let controller = &identity.controller_id;
+        let secrets = self.secret_requests_pending(controller);
         let Some(delivered) = self
             .deliveries
             .delivered(controller, since, desired.lease_epoch)
@@ -74,15 +77,20 @@ impl ProtocolService {
             let cursor = self
                 .deliveries
                 .record(controller, desired.lease_epoch, &desired.commands);
+            self.secret_requests_announced(controller, secrets);
             return Ok(Checked::Found(CommandsResponse {
                 lease_epoch: desired.lease_epoch,
                 cursor,
                 full: true,
                 commands: desired.commands,
+                secret_requests: secrets.waiting,
             }));
         };
         let changed = changes(&delivered, &desired.commands);
-        if changed.is_empty() && wait_for_change {
+        // A secret request the controller was not told of yet answers at
+        // once; one it was told of only rides along, so a controller that
+        // ignores the flag (an older one) still waits as usual.
+        if changed.is_empty() && wait_for_change && !secrets.new {
             let recheck_at = desired.next_reader_expiry.map(|until| {
                 let left = (until - self.control.now())
                     .to_std()
@@ -95,11 +103,13 @@ impl ProtocolService {
         let cursor = self
             .deliveries
             .record(controller, desired.lease_epoch, &desired.commands);
+        self.secret_requests_announced(controller, secrets);
         Ok(Checked::Found(CommandsResponse {
             lease_epoch: desired.lease_epoch,
             cursor,
             full: false,
             commands: changed,
+            secret_requests: secrets.waiting,
         }))
     }
 

@@ -200,14 +200,17 @@ impl MountedSecrets {
     }
 }
 
-/// `error` with where the controller takes the secret from, when its key
-/// names one key of a Kubernetes Secret (`secret-name/key`): the operator
-/// adds that key.
+/// `error` with how the owner stores the value, when its key names one key
+/// of the task Secret (`secret-name/key`): the CLI stores that key through
+/// the server.
 fn in_secret(error: RunnerError, key: Option<&str>) -> RunnerError {
     match (error, key.and_then(|key| key.split_once('/'))) {
-        (RunnerError::Secret { name, detail }, Some((secret, key))) => RunnerError::Secret {
+        (RunnerError::Secret { name, detail }, Some((_, key))) => RunnerError::Secret {
             name,
-            detail: format!("{detail}: add the key '{key}' to the Secret '{secret}'"),
+            detail: format!(
+                "{detail}: store it with `narsor-cli secret set {key} --runtime runner`, then \
+                 start the task again"
+            ),
         },
         (error, _) => error,
     }
@@ -353,6 +356,28 @@ mod tests {
             error.to_string().contains("gitlab-token"),
             "the refusal names gitlab-token"
         );
+    }
+
+    #[test]
+    fn a_key_missing_from_the_task_secret_names_the_cli_command() {
+        let (_dir, secrets) = mounted(&[]);
+        let mut environment = ResolvedEnvironment::harness_only("claude-code");
+        environment.secrets = vec![reference(
+            "gitlab-token",
+            SecretDelivery::Env("GITLAB_TOKEN".into()),
+        )];
+
+        let error = secrets.materialize(&environment, None).unwrap_err();
+
+        let shown = error.to_string();
+        assert!(
+            shown.ends_with(
+                "store it with `narsor-cli secret set gitlab-token --runtime runner`, then start \
+                 the task again"
+            ),
+            "{shown}"
+        );
+        assert!(!shown.contains("add the key"), "{shown}");
     }
 
     #[test]

@@ -63,8 +63,7 @@ section belongs to one program:
 **Section ownership.** A program reads `global` and its own sections, and
 nothing else, with named exceptions: the clients (`narsor-cli`, `narsor`,
 `narsor-web`) read the `client` section, `server.state` (to find the local
-daemon in `state/run/`) and `server.observer.secrets_dir` (an approval looks for missing secrets, and
-`secret set --runtime automation` writes them), and `narsor-cli` reads the
+daemon in `state/run/`) and `server.observer.secrets_dir` (an approval looks for missing secrets), and `narsor-cli` reads the
 whole `tui` section. A program checks only what it reads, so an
 error in the `web` section does not stop the server or a runner, and an error
 in `global` stops every program. Each setting has exactly one place in the
@@ -194,7 +193,7 @@ its new one; the program still starts on the values it found.
 | `server.observer.enabled` | `NARSOR_SERVER__OBSERVER__ENABLED` (`false` or `true`) | `false` |
 | `server.observer.placement` | `NARSOR_SERVER__OBSERVER__PLACEMENT` (`server` or `task_image`) | empty: the controller runs the worker if it can, else the server (see [Where the worker runs](../operations/observer-worker.md#where-the-worker-runs)) |
 | `server.observer.server_url` | `NARSOR_SERVER__OBSERVER__SERVER_URL` | empty (the server's own address) |
-| `server.observer.secrets_dir` | `NARSOR_SERVER__OBSERVER__SECRETS_DIR` | empty: `narsor-automation-secrets/` in `server.state`. The values of the automations' secrets; `narsor-cli secret set <name> --runtime automation` writes there. |
+| `server.observer.secrets_dir` | `NARSOR_SERVER__OBSERVER__SECRETS_DIR` | empty: `narsor-automation-secrets/` in `server.state`. The values of the automations' secrets; The server writes there when the owner runs `narsor-cli secret set <name> --runtime automation`. |
 | `server.observer.script_user` | `NARSOR_SERVER__OBSERVER__SCRIPT_USER` | empty |
 | `server.observer.insecure_same_user` | `NARSOR_SERVER__OBSERVER__INSECURE_SAME_USER` (`false` or `true`) | `false` |
 | `server.task_egress.required` | `NARSOR_SERVER__TASK_EGRESS__REQUIRED` (`false` or `true`) | `false`. `true` makes the [egress filter](../operations/task-egress.md) of Kubernetes task Pods required: the user cannot turn it off. On Kubernetes the chart sets it (`taskEgress.required`). |
@@ -584,7 +583,6 @@ other program finds its own directory:
 
 - `narsor-server` starts the local controller with `--state-root` and
   `--work-root`;
-- `narsor-cli secret set` runs `narsor-controller` with `--state-root`;
 - `narsor-server` gives its local controller the automations' secrets
   directory with `--automation-secrets-dir`;
 - the controller gives each runner the paths of one task only (workload

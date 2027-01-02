@@ -35,7 +35,7 @@
 //! | `images` | when an image is needed, and the container engine that makes it |
 //! | `owner_folder`, `example` | the edits of the folder that a client offers, and the example |
 //! | `note` | whether the folder has changes without an approval |
-//! | `secrets` | which secrets need a value, and where it is stored |
+//! | `secrets` | which secrets the catalogue declares, which need a value, and where it is stored |
 //! | `lines` | the comparison of two texts line by line |
 //! | `local_files` | the owner's local files in the slots of set components, read only here |
 //! | `signals` | the signals that end a client |
@@ -89,7 +89,7 @@ pub use overview::{
     VersionView,
 };
 pub use owner_folder::{NewRepository, OwnerFolder, RepositoryChange};
-pub use secrets::{LocalSecrets, SecretNeed};
+pub use secrets::{DeclaredSecret, LocalSecrets, SecretNeed};
 pub use server::CatalogueServer;
 pub use shown::Shown;
 pub use signals::{StopSignal, StopSignals};

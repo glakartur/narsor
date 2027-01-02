@@ -19,9 +19,9 @@
 //! the definition or open execution storage themselves.
 
 mod config;
+mod controller_program;
 mod daemon_access;
 mod open_matters;
-mod secret;
 mod ssh_host_key;
 mod task_control;
 mod task_read;
@@ -29,7 +29,7 @@ mod tui;
 mod workflow;
 
 pub use config::*;
-pub use secret::*;
+pub use controller_program::*;
 pub use ssh_host_key::*;
 pub use task_control::*;
 pub use task_read::*;

@@ -572,7 +572,7 @@ fn glab() -> serde_json::Value {
 }
 
 /// Covers AE4: whatever the worker lacks, the run waits without a failure
-/// and starts once the worker has it.
+/// and starts once the worker has it. The controller is a Kubernetes one.
 #[test]
 fn a_run_waits_for_what_the_worker_lacks_and_starts_once_it_has_it() {
     let missing = ObserverClaimRequest {
@@ -593,7 +593,7 @@ fn a_run_waits_for_what_the_worker_lacks_and_starts_once_it_has_it() {
         (
             "a missing value",
             Some(missing),
-            vec!["'gitlab-token'", "'narsor-observer-secrets'"],
+            vec!["narsor-cli secret set gitlab-token --runtime automation"],
             700,
         ),
         ("HOME", Some(broken), vec!["~/.config"], 1700),
@@ -633,6 +633,11 @@ fn a_run_waits_for_what_the_worker_lacks_and_starts_once_it_has_it() {
         for expected in expected {
             assert!(shown.contains(expected), "{case}: {shown}");
         }
+        // The controller runs on Kubernetes, and the owner still uses the CLI.
+        assert!(
+            !shown.contains("narsor-observer-secrets"),
+            "{case}: {shown}"
+        );
         assert!(
             !shown.contains('\u{1b}') && shown.len() < longest,
             "{case}: {shown}"

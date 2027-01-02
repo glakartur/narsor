@@ -189,13 +189,20 @@ receives it:
   and every later git command of the task in that repository; see
   [Git access](#git-access)).
 
-The value never is in the catalogue. The controller that runs the task
-finds it by its name:
+The value never is in the catalogue. You store it with
+`narsor-cli secret set <name> --runtime runner` (see
+[`secret`](cli.md#secret)). The command goes through the server, so it works
+the same with a remote server. The controller that runs the task finds the
+value by its name:
 
 | Controller | Where the values are |
 | --- | --- |
 | local | its **token store**, written with `narsor-cli secret set <name> --runtime runner` (see [Tokens](local-docker.md#tokens)). The Docker work mode mounts the values a task needs into the container; the process mode copies them into the runner's private workload folder, which goes with the workload. A secret that is not in the token store stops the launch with a message that names `narsor-cli secret set <name> --runtime runner`. |
-| Kubernetes | one Secret of the task namespace, `task_secret` of `backend.yaml` (default `narsor-task-secrets`): each key is a secret name. |
+| Kubernetes | one Secret of the task namespace, `task_secret` of `backend.yaml` (default `narsor-task-secrets`): each key is a secret name. `secret set` writes one key of it. |
+
+The values of the automations (`--runtime automation`) are in the Secret
+`narsor-observer-secrets` on Kubernetes, and in `server.observer.secrets_dir`
+otherwise.
 
 Rules:
 
@@ -206,10 +213,12 @@ Rules:
   the task's private `$HOME` (`file: relative/path`), exactly one. Two
   secrets cannot have the same delivery target.
 * A missing value stops the task at its start with a problem that names the
-  secret. On a local controller the message gives the
-  `narsor-cli secret set <name> --runtime runner` command to run.
-* On Kubernetes the chart does not create the task Secret. Create it with
-  one key for each secret name that `runtime-runner` or a profile declares:
+  secret. On every backend the message gives the
+  `narsor-cli secret set <name> --runtime <runtime>` command to run.
+* On Kubernetes the chart does not create the task Secret. The first
+  `narsor-cli secret set` creates it when it is missing. You can also create
+  it with one key for each secret name that `runtime-runner` or a profile
+  declares:
 
   ```bash
   kubectl -n narsor-u-alice create secret generic narsor-task-secrets \
@@ -219,10 +228,13 @@ Rules:
   Each task Pod mounts only the keys its environment declares, read-only
   and as optional items. The runner checks every declared secret before any
   work and reports the missing one. Add a key later with
-  `kubectl -n narsor-u-alice edit secret narsor-task-secrets` (or delete and
-  create it again); the next start of the task uses it.
-* The Kubernetes controller can *create* only its per-incarnation launch
-  Secrets and can neither read nor list Secrets. Which secret names a task
+  `narsor-cli secret set` (or with
+  `kubectl -n narsor-u-alice edit secret narsor-task-secrets`); the next start
+  of the task uses it.
+* The Kubernetes controller can *create* Secrets (its per-incarnation launch
+  Secrets) and *patch* one key of the task Secret and of
+  `narsor-observer-secrets`. It has no right to get, list, watch or update a
+  Secret (see [Secrets on Kubernetes](kubernetes.md#secrets-on-kubernetes)). Which secret names a task
   uses comes only from the owner's catalogue; Narsor has no allowlist of
   Secrets. A cluster that must restrict which Secrets task Pods mount does
   so with its own admission policy.

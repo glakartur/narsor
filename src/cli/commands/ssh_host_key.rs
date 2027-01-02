@@ -11,7 +11,7 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::process::Command;
 
-use super::secret::{controller_program, CONTROLLER_BINARY};
+use super::controller_program::{controller_program, CONTROLLER_BINARY};
 use super::{CliError, Result};
 
 /// The `narsor-controller` arguments that forget the keys of `host` in the

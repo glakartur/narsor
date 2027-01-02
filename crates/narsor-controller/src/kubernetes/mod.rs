@@ -97,6 +97,7 @@ pub mod component_copies;
 pub mod manifest;
 pub mod names;
 pub mod objects;
+pub mod secrets;
 pub mod task_egress;
 mod watch;
 
@@ -122,7 +123,7 @@ use narsor_controller_runtime::component_start::ComponentCopy;
 use narsor_model::domain::task_egress::TaskEgressAllowlistFile;
 use narsor_model::domain::TaskId;
 use narsor_protocol::controller::{
-    ControllerTaskEgress, RemainingResource, ResourcePart, RuntimeKey,
+    ControllerTaskEgress, RemainingResource, ResourcePart, RuntimeKey, SecretOutcome,
 };
 
 /// The Kubernetes adapter. Cloning shares the HTTP client and the Pod
@@ -554,6 +555,12 @@ impl KubernetesBackend {
 }
 
 impl ExecutionBackend for KubernetesBackend {
+    /// One key of the task Secret or of `narsor-observer-secrets`, with a
+    /// JSON merge patch ([`secrets`]).
+    async fn secret(&self, op: narsor_protocol::controller::SecretOp) -> SecretOutcome {
+        secrets::run(&self.client, &self.config.task_secret, op).await
+    }
+
     async fn assemble_environment(
         &self,
         _task_id: &TaskId,

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use narsor_catalog::layout::ItemKind;
 use narsor_model::domain::is_reference_name;
-use narsor_protocol::controller::{ImageCapability, RuntimeKey, RuntimeKind};
+use narsor_protocol::controller::{ImageCapability, RuntimeKey, RuntimeKind, SecretRuntime};
 use narsor_shared::automation_secrets::AutomationSecretsDir;
 use narsor_shared::task_secrets::task_secrets_dir;
 use serde::Serialize;
@@ -73,23 +73,16 @@ pub(crate) fn needs(
     let on_kubernetes = matches!(target, Some(ImageCapability::Registry { .. }));
     let local = local.filter(|_| !on_kubernetes);
     let mut found: BTreeMap<(RuntimeKind, &String), BTreeSet<&ItemRef>> = BTreeMap::new();
-    for (item, secrets) in &after.secrets {
-        let Some(runtime) = reader_of(item, target) else {
-            continue;
+    for (runtime, item, name) in declared(after, target) {
+        let is_needed = match local {
+            Some(local) => !local.has(runtime, name),
+            None => !before
+                .secrets
+                .get(item)
+                .is_some_and(|secrets| secrets.contains_key(name)),
         };
-        // The validation names a secret with an impossible name. Here it would
-        // become a part of a command.
-        for name in secrets.keys().filter(|name| is_reference_name(name)) {
-            let is_needed = match local {
-                Some(local) => !local.has(runtime, name),
-                None => !before
-                    .secrets
-                    .get(item)
-                    .is_some_and(|secrets| secrets.contains_key(name)),
-            };
-            if is_needed {
-                found.entry((runtime, name)).or_default().insert(item);
-            }
+        if is_needed {
+            found.entry((runtime, name)).or_default().insert(item);
         }
     }
     found
@@ -105,9 +98,60 @@ pub(crate) fn needs(
                 .into_iter()
                 .collect(),
             is_missing: local.is_some(),
-            store: Shown::line(store(name, runtime, on_kubernetes, local.is_some())),
+            store: Shown::line(store(name, runtime)),
         })
         .collect()
+}
+
+/// A secret that the catalogue declares, whether it has a value or not.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DeclaredSecret {
+    pub name: Shown,
+    /// Who gets the value. The two values of one name are separate.
+    pub runtime: SecretRuntime,
+    /// The items that name it.
+    pub items: Vec<Shown>,
+}
+
+/// The secrets that `facts` declare and that a runtime of `target` gets, by
+/// runtime and name.
+pub(crate) fn declared_secrets(
+    facts: &Facts,
+    target: Option<&ImageCapability>,
+) -> Vec<DeclaredSecret> {
+    let mut found: BTreeMap<(SecretRuntime, &String), BTreeSet<&String>> = BTreeMap::new();
+    for (runtime, item, name) in declared(facts, target) {
+        let runtime = match runtime {
+            RuntimeKind::Runner => SecretRuntime::Runner,
+            RuntimeKind::Automation => SecretRuntime::Automation,
+        };
+        found.entry((runtime, name)).or_default().insert(&item.key);
+    }
+    found
+        .into_iter()
+        .map(|((runtime, name), items)| DeclaredSecret {
+            name: Shown::line(name),
+            runtime,
+            items: items.into_iter().map(Shown::line).collect(),
+        })
+        .collect()
+}
+
+/// Each secret name of `facts` with the item that names it and whose value
+/// it is.
+fn declared<'a>(
+    facts: &'a Facts,
+    target: Option<&'a ImageCapability>,
+) -> impl Iterator<Item = (RuntimeKind, &'a ItemRef, &'a String)> {
+    facts.secrets.iter().flat_map(move |(item, secrets)| {
+        let runtime = reader_of(item, target);
+        // The validation names a secret with an impossible name. Here it would
+        // become a part of a command.
+        secrets
+            .keys()
+            .filter(|name| is_reference_name(name))
+            .filter_map(move |name| Some((runtime?, item, name)))
+    })
 }
 
 /// Whose value `item` gets. A component is named by its runtimes, which are
@@ -128,22 +172,83 @@ fn reader_of(item: &ItemRef, target: Option<&ImageCapability>) -> Option<Runtime
     (target != Some(&ImageCapability::None)).then_some(reader)
 }
 
-fn store(name: &str, runtime: RuntimeKind, on_kubernetes: bool, is_local: bool) -> String {
-    match (on_kubernetes, runtime) {
-        (true, RuntimeKind::Runner) => format!(
-            "add the key '{name}' to the task Secret of the namespace (task_secret of \
-             backend.yaml, narsor-task-secrets by default)"
-        ),
-        (true, RuntimeKind::Automation) => {
-            format!("add the key '{name}' to the Secret 'narsor-observer-secrets'")
-        }
-        (false, _) => {
-            let place = if is_local {
-                ""
-            } else {
-                ", on the computer of the server"
+/// How the owner stores the value of `name`: the command reaches the
+/// server of the client on every backend.
+fn store(name: &str, runtime: RuntimeKind) -> String {
+    format!("`narsor-cli secret set {name} --runtime {runtime} < file`")
+}
+
+#[cfg(test)]
+mod tests {
+    use narsor_catalog::layout::CatalogSource;
+    use narsor_protocol::controller::ImageUser;
+
+    use super::*;
+
+    fn facts(declared: &[(&str, &[&str])]) -> Facts {
+        let mut facts = Facts::default();
+        for (item, names) in declared {
+            let secrets = names
+                .iter()
+                .map(|name| (name.to_string(), "env".to_string()))
+                .collect();
+            let item = ItemRef {
+                source: CatalogSource::Own,
+                key: item.to_string(),
             };
-            format!("`narsor-cli secret set {name} --runtime {runtime} < file`{place}")
+            facts.secrets.insert(item, secrets);
         }
+        facts
+    }
+
+    fn entries(found: &[DeclaredSecret]) -> Vec<(&str, SecretRuntime, Vec<&str>)> {
+        found
+            .iter()
+            .map(|secret| {
+                let items = secret.items.iter().map(Shown::as_str).collect();
+                (secret.name.as_str(), secret.runtime, items)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn declared_secrets_follow_the_approval_rules() {
+        let facts = facts(&[
+            ("runtime/runtime-runner", &["GH_TOKEN", "bad name"]),
+            ("automation/nightly", &["SLACK_HOOK"]),
+            ("repository/app", &["DEPLOY_KEY"]),
+        ]);
+        let docker = ImageCapability::Docker {
+            daemon_id: "daemon".into(),
+            user: ImageUser {
+                uid: 1000,
+                gid: 1000,
+            },
+        };
+
+        assert_eq!(
+            entries(&declared_secrets(&facts, Some(&docker))),
+            [
+                ("DEPLOY_KEY", SecretRuntime::Runner, vec!["repository/app"]),
+                (
+                    "GH_TOKEN",
+                    SecretRuntime::Runner,
+                    vec!["runtime/runtime-runner"]
+                ),
+                (
+                    "SLACK_HOOK",
+                    SecretRuntime::Automation,
+                    vec!["automation/nightly"]
+                ),
+            ]
+        );
+        assert_eq!(
+            entries(&declared_secrets(&facts, Some(&ImageCapability::None))),
+            [(
+                "SLACK_HOOK",
+                SecretRuntime::Automation,
+                vec!["automation/nightly"]
+            )]
+        );
     }
 }

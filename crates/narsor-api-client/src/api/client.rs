@@ -71,7 +71,8 @@ use narsor_protocol::api::{
 use narsor_protocol::controller::{
     CloneDraft, ControlEventEnvelope, ConversationResponse as RemoteConversationResponse,
     EgressAttemptsView, MoveTaskRequest, OwnerCommandResponse, RefreshEnvironmentRequest,
-    RefreshEnvironmentResponse, SubmitCommentRequest, SubmitCommentResponse, SubmitInputResponse,
+    RefreshEnvironmentResponse, SecretChangeView, SecretRuntime, SecretValue, SecretsView,
+    SetSecretRequest, SubmitCommentRequest, SubmitCommentResponse, SubmitInputResponse,
     SubmitOperatorCommandResponse, TaskEvent, TaskListResponse, TaskSummary, TimelineResponse,
 };
 
@@ -132,6 +133,11 @@ const BRANCH_LISTING_TIMEOUT: Duration = Duration::from_secs(25);
 /// it up to 25 s while no run is due (a long-poll), so the client waits
 /// longer than that.
 const OBSERVER_CLAIM_TIMEOUT: Duration = Duration::from_secs(40);
+
+/// How long a call on the owner's secrets may take: the server waits up to
+/// 30 s for the controller that keeps the store, so the client waits longer
+/// and gets the server's own explanation when that wait ends.
+const SECRET_REQUEST_CALL_TIMEOUT: Duration = Duration::from_secs(40);
 
 /// How long one material upload or blob download may take: tens of
 /// megabytes over a real network, far beyond a control request's bound.
@@ -805,6 +811,79 @@ impl ApiClient {
     ) -> Result<TaskEgressView, ClientError> {
         let url = format!("{}/control/v1/task-egress", self.base_url);
         self.put_json(&url, request).await
+    }
+
+    /// The names of the secrets that the stores of the instance hold, never
+    /// their values.
+    pub async fn control_secrets(&self) -> Result<SecretsView, ClientError> {
+        let url = format!("{}/control/v1/secrets", self.base_url);
+        self.call(
+            "GET",
+            &url,
+            |http, token| {
+                http.get(&url)
+                    .bearer_auth(token)
+                    .timeout(SECRET_REQUEST_CALL_TIMEOUT)
+            },
+            secret_answer,
+        )
+        .await
+    }
+
+    /// Stores `value` as the secret `name` of `runtime`, replacing an
+    /// earlier value. The value travels only in the body.
+    pub async fn control_set_secret(
+        &self,
+        runtime: SecretRuntime,
+        name: &str,
+        value: &SecretValue,
+    ) -> Result<SecretChangeView, ClientError> {
+        let url = self.secret_url(runtime, name)?;
+        let body = SetSecretRequest {
+            value: value.clone(),
+        };
+        self.call(
+            "PUT",
+            &url,
+            |http, token| {
+                http.put(&url)
+                    .bearer_auth(token)
+                    .json(&body)
+                    .timeout(SECRET_REQUEST_CALL_TIMEOUT)
+            },
+            secret_answer,
+        )
+        .await
+    }
+
+    /// Removes the secret `name` of `runtime`; a name with no value is no
+    /// error.
+    pub async fn control_remove_secret(
+        &self,
+        runtime: SecretRuntime,
+        name: &str,
+    ) -> Result<SecretChangeView, ClientError> {
+        let url = self.secret_url(runtime, name)?;
+        self.call(
+            "DELETE",
+            &url,
+            |http, token| {
+                http.delete(&url)
+                    .bearer_auth(token)
+                    .timeout(SECRET_REQUEST_CALL_TIMEOUT)
+            },
+            secret_answer,
+        )
+        .await
+    }
+
+    fn secret_url(&self, runtime: SecretRuntime, name: &str) -> Result<String, ClientError> {
+        let name = plain_segment("secret", name)?;
+        Ok(format!(
+            "{}/control/v1/secrets/{}/{name}",
+            self.base_url,
+            runtime.as_str()
+        ))
     }
 
     /// The blocked attempts that the server keeps, of the instance or of
@@ -1603,6 +1682,45 @@ impl ApiClient {
             http.delete(url).bearer_auth(token)
         })
         .await
+    }
+}
+
+/// The answer of a call on the owner's secrets. The server explains a
+/// refusal (`409`, with the `kubectl` command that stores the key by hand),
+/// a failure of the store (`502`) and the end of its wait (`504`) in its
+/// body; those texts reach the caller as a [`ClientError::Refused`].
+async fn secret_answer<T: DeserializeOwned>(response: reqwest::Response) -> Result<T, ClientError> {
+    let status = response.status();
+    if !matches!(
+        status,
+        StatusCode::CONFLICT | StatusCode::BAD_GATEWAY | StatusCode::GATEWAY_TIMEOUT
+    ) {
+        return handle_json_response(response).await;
+    }
+    #[derive(serde::Deserialize)]
+    struct Explained {
+        code: String,
+        message: String,
+        #[serde(default)]
+        kubectl: Option<String>,
+    }
+    match response.json::<Explained>().await {
+        Ok(Explained {
+            code,
+            message,
+            kubectl,
+        }) => Err(ClientError::Refused {
+            code,
+            message: match kubectl {
+                Some(kubectl) => format!(
+                    "{message}\nSomeone with the right to change the Secret can store the key \
+                     by hand:\n{kubectl}"
+                ),
+                None => message,
+            },
+        }),
+        Err(_) if status == StatusCode::CONFLICT => Err(ClientError::Conflict),
+        Err(_) => Err(ClientError::Server(format!("unexpected status {status}"))),
     }
 }
 

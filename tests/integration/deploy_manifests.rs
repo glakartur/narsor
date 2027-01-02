@@ -54,6 +54,12 @@ fn the_controller_manifest_names_the_runner_variable_exactly_and_never_a_prefix(
 fn yaml_documents(path: &std::path::Path) -> Vec<serde_json::Value> {
     let text =
         std::fs::read_to_string(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    yaml_documents_of(&text, &path.display().to_string())
+}
+
+/// The documents of `text` as [`yaml_documents`] reads them; `label` names
+/// the source in a parse error.
+fn yaml_documents_of(text: &str, label: &str) -> Vec<serde_json::Value> {
     let plain: String = text
         .lines()
         .filter(|line| !line.trim_start().starts_with("{{"))
@@ -75,10 +81,54 @@ fn yaml_documents(path: &std::path::Path) -> Vec<serde_json::Value> {
     serde_yaml::Deserializer::from_str(&plain)
         .map(|document| {
             let value: serde_yaml::Value = serde::Deserialize::deserialize(document)
-                .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+                .unwrap_or_else(|error| panic!("{label}: {error}"));
             serde_json::to_value(value).unwrap()
         })
         .collect()
+}
+
+const PLAIN_RBAC: &str = "deploy/kubernetes/controller-rbac.yaml";
+const CHART_RBAC: &str = "deploy/helm/narsor-instance/templates/rbac-controller.yaml";
+
+/// The rules of the Role `narsor-controller` among `documents`.
+fn controller_rules(documents: &[serde_json::Value], label: &str) -> Vec<serde_json::Value> {
+    let role = documents
+        .iter()
+        .find(|document| {
+            document["kind"] == "Role" && document["metadata"]["name"] == "narsor-controller"
+        })
+        .unwrap_or_else(|| panic!("{label}: no Role narsor-controller"));
+    role["rules"].as_array().unwrap().clone()
+}
+
+/// The rules of `rules` that name `secrets`.
+fn secret_rules(rules: &[serde_json::Value]) -> Vec<serde_json::Value> {
+    rules
+        .iter()
+        .filter(|rule| {
+            rule["resources"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|resource| resource == "secrets")
+        })
+        .cloned()
+        .collect()
+}
+
+/// The two `secrets` rules of the controller: `create` for the launch
+/// Secrets, and `patch` of the store Secrets `task_secret` and
+/// `narsor-observer-secrets` by name.
+fn create_and_patch_rules(task_secret: &str) -> Vec<serde_json::Value> {
+    vec![
+        serde_json::json!({"apiGroups": [""], "resources": ["secrets"], "verbs": ["create"]}),
+        serde_json::json!({
+            "apiGroups": [""],
+            "resources": ["secrets"],
+            "resourceNames": [task_secret, "narsor-observer-secrets"],
+            "verbs": ["patch"],
+        }),
+    ]
 }
 
 /// The controller has the same rights from the chart and from the plain
@@ -88,18 +138,18 @@ fn yaml_documents(path: &std::path::Path) -> Vec<serde_json::Value> {
 #[test]
 fn the_controller_may_update_only_the_allowlist_config_map() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let [plain, chart] = [
-        "deploy/kubernetes/controller-rbac.yaml",
-        "deploy/helm/narsor-instance/templates/rbac-controller.yaml",
-    ]
-    .map(|file| {
-        let documents = yaml_documents(&root.join(file));
-        let role = documents
-            .iter()
-            .find(|document| document["kind"] == "Role")
-            .unwrap_or_else(|| panic!("{file}: no Role"));
-        role["rules"].as_array().unwrap().clone()
-    });
+    let [plain, mut chart] = [PLAIN_RBAC, CHART_RBAC]
+        .map(|file| controller_rules(&yaml_documents(&root.join(file)), file));
+    // The chart names the task Secret with a value; its default is the
+    // name in the plain manifest.
+    for name in chart
+        .iter_mut()
+        .filter_map(|rule| rule.get_mut("resourceNames")?.as_array_mut())
+        .flatten()
+        .filter(|name| *name == "x")
+    {
+        *name = "narsor-task-secrets".into();
+    }
     assert_eq!(plain, chart);
     let config_maps: Vec<&serde_json::Value> = plain
         .iter()
@@ -145,35 +195,41 @@ fn the_documented_admission_policies_are_the_tested_ones() {
     assert_eq!(example, &fixture[fixture.find(start).unwrap()..]);
 }
 
-/// The controller never reads or updates a Secret — the harness profile
-/// Secret included, which the user edits with `narsor-cli harness-profile
-/// edit` — and no manifest keeps the removed in-Pod edit session.
+/// The controller never reads, lists, watches, updates or deletes a
+/// Secret — the harness profile Secret included, which the user edits with
+/// `narsor-cli harness-profile edit`. It creates the launch Secrets and
+/// patches one key of the task Secret or of `narsor-observer-secrets`, by
+/// name only. No manifest keeps the removed in-Pod edit session.
 #[test]
-fn the_controller_can_neither_read_nor_update_a_secret() {
+fn the_controller_may_only_create_secrets_and_patch_the_two_by_name() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let roles = [
-        "deploy/kubernetes/controller-rbac.yaml",
-        "deploy/helm/narsor-instance/templates/rbac-controller.yaml",
-    ];
-    for file in roles {
-        let documents = yaml_documents(&root.join(file));
-        let role = documents
-            .iter()
-            .find(|document| {
-                document["kind"] == "Role" && document["metadata"]["name"] == "narsor-controller"
-            })
-            .unwrap_or_else(|| panic!("{file}: no Role narsor-controller"));
-        for rule in role["rules"].as_array().unwrap() {
-            let resources = rule["resources"].as_array().unwrap();
-            if resources.iter().any(|resource| resource == "secrets") {
-                assert_eq!(
-                    rule["verbs"],
-                    serde_json::json!(["create"]),
-                    "{file}: {rule}"
-                );
-            }
-        }
-    }
+    let plain = controller_rules(&yaml_documents(&root.join(PLAIN_RBAC)), PLAIN_RBAC);
+    assert_eq!(
+        secret_rules(&plain),
+        create_and_patch_rules("narsor-task-secrets"),
+        "{PLAIN_RBAC}"
+    );
+    // The chart's task Secret entry is a Helm action, read as `x`.
+    let chart = controller_rules(&yaml_documents(&root.join(CHART_RBAC)), CHART_RBAC);
+    assert_eq!(
+        secret_rules(&chart),
+        create_and_patch_rules("x"),
+        "{CHART_RBAC}"
+    );
+    let template = std::fs::read_to_string(root.join(CHART_RBAC)).unwrap();
+    assert!(
+        template.contains(
+            r#"resourceNames: [{{ .Values.backend.taskSecret | quote }}, "narsor-observer-secrets"]"#
+        ),
+        "{template}"
+    );
+    // The right is on by default, for the default task Secret.
+    let values: serde_json::Value = serde_yaml::from_str(
+        &std::fs::read_to_string(root.join("deploy/helm/narsor-instance/values.yaml")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(values["controller"]["secretWrite"], true);
+    assert_eq!(values["backend"]["taskSecret"], "narsor-task-secrets");
     for file in [
         "deploy/kubernetes/controller.yaml",
         "deploy/helm/narsor-instance/templates/controller.yaml",
@@ -183,6 +239,70 @@ fn the_controller_can_neither_read_nor_update_a_secret() {
             assert!(!text.contains(removed), "{file} still names {removed}");
         }
     }
+}
+
+/// `controller.secretWrite: false` takes the patch right away, and the
+/// patch follows `backend.taskSecret`.
+#[test]
+fn the_secret_patch_rule_goes_with_secret_write_off() {
+    let rules_with = |over: serde_json::Value| {
+        let mut values = chart_values("1.4.0");
+        merge(&mut values, &over);
+        helm_template(&values).map(|rendered| {
+            let documents = rendered_documents(&rendered.expect("the chart renders"));
+            secret_rules(&controller_rules(&documents, "the rendered chart"))
+        })
+    };
+    let Some(off) = rules_with(serde_json::json!({"controller": {"secretWrite": false}})) else {
+        eprintln!("skipping: `helm` is not on PATH");
+        return;
+    };
+    assert_eq!(off, create_and_patch_rules("")[..1], "only the create rule");
+    let renamed =
+        rules_with(serde_json::json!({"backend": {"taskSecret": "team-secrets"}})).unwrap();
+    assert_eq!(renamed, create_and_patch_rules("team-secrets"));
+}
+
+/// The platform administrator turns the patch right off in the plain
+/// manifest by deleting the marked block: the block holds the patch rule
+/// and nothing else.
+#[test]
+fn the_plain_manifest_marks_the_secret_write_block() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let text = std::fs::read_to_string(root.join(PLAIN_RBAC)).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    let marker = |name: &str| {
+        let found: Vec<usize> = (0..lines.len())
+            .filter(|&index| lines[index].trim() == name)
+            .collect();
+        assert_eq!(found.len(), 1, "{name} in {PLAIN_RBAC}");
+        found[0]
+    };
+    let (begin, end) = (
+        marker("# BEGIN narsor-secret-write"),
+        marker("# END narsor-secret-write"),
+    );
+    assert!(begin < end);
+    let without: String = lines[..begin]
+        .iter()
+        .chain(&lines[end + 1..])
+        .map(|line| format!("{line}\n"))
+        .collect();
+
+    let all = controller_rules(&yaml_documents_of(&text, PLAIN_RBAC), PLAIN_RBAC);
+    let rest = controller_rules(
+        &yaml_documents_of(&without, "without the block"),
+        PLAIN_RBAC,
+    );
+    let patch = &create_and_patch_rules("narsor-task-secrets")[1];
+    let expected: Vec<serde_json::Value> =
+        all.iter().filter(|rule| *rule != patch).cloned().collect();
+    assert_eq!(
+        all.len(),
+        expected.len() + 1,
+        "the patch rule is in the manifest"
+    );
+    assert_eq!(rest, expected);
 }
 
 /// Every `.yaml`/`.yml` file under `dir`, recursively, sorted.
