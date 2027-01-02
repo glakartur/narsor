@@ -5948,7 +5948,9 @@ mod task_app_waiting {
         AttentionKind, OperatorCommand, OwnerCommand, RunnerState, TaskEventKind,
     };
     use narsor_protocol::controller::ConductorView;
-    use narsor_protocol::controller::{ConductorReadResponse, ExecutionEventsSource};
+    use narsor_protocol::controller::{
+        ConductorReadResponse, ExecutionEventsSource, StepKind, StepView,
+    };
 
     use super::task_app_support::{
         event, listing, position, task, timeline, titled, waiting_on, with_controller,
@@ -6576,12 +6578,7 @@ mod task_app_waiting {
 
     #[test]
     fn a_paste_into_the_note_of_a_failed_step_is_sent_only_by_enter() {
-        let failed = waiting_on(
-            running("a", 1),
-            AttentionKind::FailedStep,
-            "fk1",
-            Some("test"),
-        );
+        let failed = failed_step("a");
         let mut app = opened(failed);
         read_conductor(&mut app, conductor(true));
         ch(&mut app, '4');
@@ -7202,14 +7199,70 @@ mod task_app_waiting {
 
     // -- the panel ------------------------------------------------------------
 
+    /// A task whose agent step `test` failed while its runner waits, with
+    /// the steps of its workflow, as the server offers it (#324).
+    fn failed_step(id: &str) -> narsor_engine::controller_protocol::TaskSummary {
+        let mut task = with_runner(
+            with_controller(task(id, "running", 1)),
+            ExecutionStatus::Failed,
+            "test",
+        );
+        task.steps = Some(
+            [("implement", StepKind::Agent), ("test", StepKind::Agent)]
+                .into_iter()
+                .map(|(step, kind)| StepView {
+                    id: step.to_string(),
+                    label: step.to_string(),
+                    kind,
+                })
+                .collect(),
+        );
+        waiting_on(task, AttentionKind::FailedStep, "fk1", Some("test"))
+    }
+
+    /// #324: the panel of a failed step lists the `.` menu's actions with
+    /// the same words, and Change step opens the menu on its steps.
+    #[test]
+    fn a_failed_step_panel_lists_the_actions_of_the_menu_with_its_words() {
+        use narsor::tui::task_app::actions::Overlay;
+        let mut app = opened(failed_step("a"));
+        let panel: Vec<(String, String)> = chooser_of(&app)
+            .items()
+            .iter()
+            .skip(1)
+            .map(|item| (item.label.clone(), item.description.clone()))
+            .collect();
+
+        press(&mut app, KeyCode::Tab);
+        ch(&mut app, '.');
+        let menu = app.overlay().and_then(Overlay::actions).expect("the menu");
+        let listed: Vec<(String, String)> = menu
+            .form()
+            .chooser()
+            .items()
+            .iter()
+            .map(|item| (item.label.clone(), item.description.clone()))
+            .collect();
+        assert_eq!(panel, listed);
+        for wanted in ["Stop", "Change step", "Start again", "Refresh environment"] {
+            assert!(
+                menu.labels().iter().any(|label| label == wanted),
+                "{listed:?}"
+            );
+        }
+
+        // Change step is a submenu: the panel hands it to the menu.
+        let mut app = opened(failed_step("a"));
+        ch(&mut app, '3');
+        assert_eq!(selected_label(&app), "Change step");
+        assert_eq!(press(&mut app, KeyCode::Enter), Request::None);
+        let menu = app.overlay().and_then(Overlay::actions).expect("the menu");
+        assert_eq!(menu.labels(), ["implement", "test"]);
+    }
+
     #[test]
     fn a_failed_step_confirms_the_conductors_proposal() {
-        let failed = waiting_on(
-            running("a", 1),
-            AttentionKind::FailedStep,
-            "fk1",
-            Some("test"),
-        );
+        let failed = failed_step("a");
         let mut app = opened(failed);
         read_conductor(&mut app, conductor(true));
         let labels: Vec<String> = chooser_of(&app)
@@ -7217,13 +7270,25 @@ mod task_app_waiting {
             .iter()
             .map(|item| item.label.clone())
             .collect();
-        assert!(labels[1].starts_with("Confirm: Uruchom krok"), "{labels:?}");
-        assert!(labels[2].starts_with("Reject: Uruchom krok"));
-        assert_eq!(labels[3], "Restart the step with a note");
-        assert!(chooser_of(&app).items()[1].recommended, "◆ the conductor's");
+        // Action 0, the server's offer, then the conductor's proposal.
+        assert_eq!(
+            labels[..6],
+            [
+                "Write to the agent",
+                "Stop",
+                "Change step",
+                "Start again",
+                "Refresh environment",
+                "Clone"
+            ],
+            "{labels:?}"
+        );
+        assert!(labels[6].starts_with("Confirm: Uruchom krok"), "{labels:?}");
+        assert!(labels[7].starts_with("Reject: Uruchom krok"));
+        assert!(chooser_of(&app).items()[6].recommended, "◆ the conductor's");
         assert_eq!(
             chooser_of(&app).selected(),
-            1,
+            6,
             "the recommendation is selected"
         );
 
@@ -7240,12 +7305,7 @@ mod task_app_waiting {
 
     #[test]
     fn an_optional_waiting_action_note_opens_with_enter() {
-        let failed = waiting_on(
-            running("a", 1),
-            AttentionKind::FailedStep,
-            "fk1",
-            Some("test"),
-        );
+        let failed = failed_step("a");
         let mut app = opened(failed);
         read_conductor(&mut app, conductor(true));
         ch(&mut app, '4');
@@ -7266,15 +7326,10 @@ mod task_app_waiting {
 
     #[test]
     fn a_failed_step_rejects_or_restarts_with_a_note_naming_its_failure() {
-        let failed = waiting_on(
-            running("a", 1),
-            AttentionKind::FailedStep,
-            "fk1",
-            Some("test"),
-        );
+        let failed = failed_step("a");
         let mut app = opened(failed);
         read_conductor(&mut app, conductor(true));
-        ch(&mut app, '3');
+        ch(&mut app, '8');
         assert_eq!(
             sent(press(&mut app, KeyCode::Enter)).submit,
             Submit::Operator(OperatorCommand::RejectProposal {
@@ -7296,12 +7351,7 @@ mod task_app_waiting {
 
     #[test]
     fn a_failed_step_without_a_conductor_shows_the_raw_error_and_restarts() {
-        let failed = waiting_on(
-            running("a", 1),
-            AttentionKind::FailedStep,
-            "fk1",
-            Some("test"),
-        );
+        let failed = failed_step("a");
         let mut app = opened(failed);
         let mut failing = position("test", PositionStatus::Failed);
         failing.error = Some("cargo test: exit 101".to_string());
@@ -7326,8 +7376,8 @@ mod task_app_waiting {
         // The raw error comes from the timeline once the entry is built again.
         assert_eq!(
             chooser_of(&app).items().len(),
-            2,
-            "action 0 and the restart"
+            6,
+            "action 0 and the server's offer"
         );
         let request = sent(enter_until_answer(&mut app));
         assert_eq!(
