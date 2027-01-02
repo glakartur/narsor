@@ -30,6 +30,7 @@
 //! which is also the code clap itself returns for a malformed command line.
 
 pub mod catalog;
+pub mod catalog_set;
 pub mod catalog_text;
 pub mod client_server;
 pub mod commands;

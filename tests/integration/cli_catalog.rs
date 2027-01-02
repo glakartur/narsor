@@ -9,7 +9,9 @@ use std::sync::{Arc, Mutex};
 
 use clap::Parser;
 use futures::future::BoxFuture;
-use narsor::cli::catalog::{operate, Terminal};
+use narsor::api::ClientError;
+use narsor::cli::catalog::{operate, operate_with, Terminal};
+use narsor::cli::secret::SecretApi;
 use narsor::cli::{catalog_text, Cli, Command, EXIT_PROPOSAL, EXIT_USAGE};
 use narsor_catalog_client::images::{EngineSettings, LocalEngine};
 use narsor_catalog_client::{
@@ -530,4 +532,319 @@ async fn a_repository_changes_only_the_folder_and_the_next_task_says_so() {
     let overview = a.client.refresh(&Selection::default()).await.unwrap();
     assert_eq!(overview.base, BaseView::Current { number: 1 });
     assert_eq!(a.client.folder_note().await.unwrap(), None);
+}
+
+// ---------------------------------------------------------------------
+// `catalog set add | edit | show`
+// ---------------------------------------------------------------------
+
+const SET_URL: &str = "https://git.example.com/team/catalog.git";
+
+/// A terminal with no header test: it gives the `answers` to the questions.
+struct Plain {
+    is_interactive: bool,
+    answers: Mutex<VecDeque<&'static str>>,
+    screen: Mutex<String>,
+}
+
+impl Terminal for Plain {
+    fn is_interactive(&self) -> bool {
+        self.is_interactive
+    }
+
+    fn show(&self, text: &str) {
+        self.screen.lock().unwrap().push_str(text);
+    }
+
+    fn ask(&self, question: &str) -> BoxFuture<'_, io::Result<String>> {
+        self.show(question);
+        let answer = self.answers.lock().unwrap().pop_front().expect("an answer");
+        Box::pin(async move { Ok(answer.to_string()) })
+    }
+}
+
+/// The owner's secret routes as a fake that stores `runner/gitlab-token`.
+struct Stores;
+
+impl SecretApi for Stores {
+    fn control_secrets(
+        &self,
+    ) -> BoxFuture<'_, Result<narsor_protocol::controller::SecretsView, ClientError>> {
+        use narsor_protocol::controller::{
+            SecretBackend, SecretRuntime, SecretStoreView, SecretsView, StoredSecretName,
+        };
+        let view = SecretsView {
+            backend: SecretBackend::Local,
+            stores: SecretRuntime::ALL
+                .map(|runtime| SecretStoreView {
+                    runtime,
+                    store: "a store".into(),
+                    problem: None,
+                })
+                .to_vec(),
+            stored: vec![StoredSecretName {
+                runtime: SecretRuntime::Runner,
+                name: "gitlab-token".into(),
+            }],
+        };
+        Box::pin(async move { Ok(view) })
+    }
+
+    fn control_set_secret<'a>(
+        &'a self,
+        _: narsor_protocol::controller::SecretRuntime,
+        _: &'a str,
+        _: &'a narsor_protocol::controller::SecretValue,
+    ) -> BoxFuture<'a, Result<narsor_protocol::controller::SecretChangeView, ClientError>> {
+        panic!("catalog set writes no secret");
+    }
+
+    fn control_remove_secret<'a>(
+        &'a self,
+        _: narsor_protocol::controller::SecretRuntime,
+        _: &'a str,
+    ) -> BoxFuture<'a, Result<narsor_protocol::controller::SecretChangeView, ClientError>> {
+        panic!("catalog set removes no secret");
+    }
+
+    fn declared_secrets(
+        &self,
+    ) -> BoxFuture<'_, Result<Vec<narsor_catalog_client::DeclaredSecret>, String>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+}
+
+async fn run_set(
+    client: &CatalogueClient,
+    is_interactive: bool,
+    line: &str,
+    answers: &[&'static str],
+) -> Done {
+    let argv = ["narsor-cli", "catalog", "set"].into_iter();
+    let cli = Cli::try_parse_from(argv.chain(line.split(' '))).unwrap();
+    let Command::Catalog { command } = cli.command else {
+        panic!("not a catalog command");
+    };
+    let owner = Plain {
+        is_interactive,
+        answers: Mutex::new(answers.iter().copied().collect()),
+        screen: Mutex::default(),
+    };
+    let result = operate_with(client, Some(&Stores), command, &owner).await;
+    let screen = owner.screen.into_inner().unwrap();
+    let (exit_code, message) = match result {
+        Ok(()) => (0, String::new()),
+        Err(error) => (error.exit_code, error.message),
+    };
+    assert!(!is_polish(&screen) && !is_polish(&message), "{screen}");
+    Done {
+        screen,
+        exit_code,
+        message,
+    }
+}
+
+/// A computer with a folder and the repository of `team`, whose component
+/// `lint` has a required slot `agents` and an optional slot `notes`.
+async fn set_owner() -> (TempDir, Computer) {
+    let root = TempDir::new();
+    let instance = Instance::start(root.0.join("server")).await;
+    let repository = SetRepository::new(&root.0);
+    write(
+        &repository.dir,
+        "components/lint/component.yaml",
+        "install: install.sh\nversion: version.sh\n\
+         local_files: [{ name: agents, to: .claude/AGENTS.md }, \
+         { name: notes, to: .claude/NOTES.md, optional: true }]\n",
+    );
+    repository.commit();
+    let a = Computer::at(&root.0, "a", "x", instance, Some(repository));
+    a.write("workflows/build.yaml", &workflow("build", 1));
+    (root, a)
+}
+
+fn sets_file(a: &Computer) -> String {
+    fs::read_to_string(a.folder.join("catalog-sets.yaml")).unwrap_or_default()
+}
+
+#[tokio::test]
+async fn a_set_that_the_rules_refuse_exits_with_an_error_names_the_field_and_writes_nothing() {
+    let (_root, a) = set_owner().await;
+    a.write("catalog-sets.yaml", "# mine\nsets: {}\n");
+
+    for (line, field) in [
+        (
+            "add local --url https://git.example.com/t.git --file narsor-set.yaml",
+            "prefix",
+        ),
+        (
+            "add other --url https://user:token@host/r.git --file narsor-set.yaml",
+            "url",
+        ),
+        (
+            "add other --url ftp://host/r.git --file narsor-set.yaml",
+            "url",
+        ),
+        (
+            "add Bad/Prefix --url https://git.example.com/t.git --file x.yaml",
+            "prefix",
+        ),
+    ] {
+        let done = run_set(&a.client, false, line, &[]).await;
+
+        assert_ne!(done.exit_code, 0, "{line}");
+        assert!(done.message.starts_with(field), "{line}: {}", done.message);
+        assert!(!done.message.contains("token@"), "{}", done.message);
+        assert_eq!(sets_file(&a), "# mine\nsets: {}\n", "{line}");
+    }
+}
+
+#[tokio::test]
+async fn a_set_is_added_after_the_fetch_consent_with_its_slot_and_is_not_approved() {
+    let (_root, a) = set_owner().await;
+    let agents = a.home.join("AGENTS.md");
+    write(&a.home, "AGENTS.md", "be kind\n");
+    let line = format!(
+        "add team --url {SET_URL} --file narsor-set.yaml --credential other-token \
+         --local-file lint.agents={}",
+        agents.display()
+    );
+
+    let done = run_set(&a.client, true, &line, &["y"]).await;
+
+    assert_eq!(done.exit_code, 0, "{}{}", done.screen, done.message);
+    done.shows(&[
+        "May git fetch",
+        "Added the set 'team'.",
+        "not approved yet",
+        "No value yet: other-token",
+    ]);
+    let file = sets_file(&a);
+    assert!(file.contains("team:"), "{file}");
+    assert!(
+        file.contains(&format!("agents: {}", agents.display())),
+        "{file}"
+    );
+    assert!(file.contains("- other-token"), "{file}");
+}
+
+#[tokio::test]
+async fn an_edit_changes_what_is_given_and_keeps_every_other_line() {
+    let (_root, a) = set_owner().await;
+    let old = format!(
+        "# our sets\nsets:\n  # the team\n  team:\n    url: {SET_URL}\n    ref: main\n    file: \
+         narsor-set.yaml\n\n  other:\n    url: https://git.example.com/o.git\n    file: f.yaml\n"
+    );
+    a.write("catalog-sets.yaml", &old);
+
+    let first = run_set(
+        &a.client,
+        false,
+        "edit team --no-ref --credential gitlab-token",
+        &[],
+    )
+    .await;
+
+    assert_eq!(first.exit_code, 0, "{}{}", first.screen, first.message);
+    let added = sets_file(&a);
+    assert!(!added.contains("ref: main"), "{added}");
+    assert!(added.contains("- gitlab-token"), "{added}");
+    assert!(
+        added.starts_with("# our sets\nsets:\n  # the team\n  team:\n"),
+        "{added}"
+    );
+    assert!(
+        added.ends_with("\n  other:\n    url: https://git.example.com/o.git\n    file: f.yaml\n")
+    );
+
+    let second = run_set(
+        &a.client,
+        false,
+        "edit team --no-credential gitlab-token",
+        &[],
+    )
+    .await;
+
+    assert_eq!(second.exit_code, 0, "{}{}", second.screen, second.message);
+    assert!(!sets_file(&a).contains("gitlab-token"), "{}", sets_file(&a));
+    let unknown = run_set(&a.client, false, "edit team --no-credential nothing", &[]).await;
+    assert_ne!(unknown.exit_code, 0);
+    assert!(
+        unknown.message.starts_with("credentials"),
+        "{}",
+        unknown.message
+    );
+}
+
+#[tokio::test]
+async fn without_a_terminal_and_a_consent_the_set_is_saved_and_the_slots_are_not_read() {
+    let (_root, a) = set_owner().await;
+
+    let done = run_set(
+        &a.client,
+        false,
+        &format!("add team --url {SET_URL} --file narsor-set.yaml"),
+        &[],
+    )
+    .await;
+
+    assert_eq!(done.exit_code, 0, "{}{}", done.screen, done.message);
+    done.shows(&["The slots were not read", "waits for your consent"]);
+    assert!(sets_file(&a).contains("team:"), "{}", sets_file(&a));
+}
+
+#[tokio::test]
+async fn show_lists_the_slots_and_the_state_of_each_secret_and_never_a_value() {
+    let (_root, a) = set_owner().await;
+    write(&a.home, "AGENTS.md", "be kind\n");
+    let add = format!(
+        "add team --url {SET_URL} --file narsor-set.yaml --credential gitlab-token \
+         --credential other-token --local-file lint.agents={}",
+        a.home.join("AGENTS.md").display()
+    );
+    let added = run_set(&a.client, true, &add, &["y"]).await;
+    assert_eq!(added.exit_code, 0, "{}{}", added.screen, added.message);
+
+    let done = run_set(&a.client, false, "show team --json", &[]).await;
+
+    assert_eq!(done.exit_code, 0, "{}{}", done.screen, done.message);
+    let json: serde_json::Value = serde_json::from_str(&done.screen).unwrap();
+    assert_eq!(json["prefix"], "team");
+    assert_eq!(json["read"]["state"], "read");
+    let slots: Vec<(&str, &str, &str)> = json["slots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|slot| {
+            (
+                slot["component"].as_str().unwrap(),
+                slot["slot"].as_str().unwrap(),
+                slot["state"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        slots,
+        [
+            ("lint", "agents", "mapped"),
+            ("lint", "notes", "unmapped_optional")
+        ]
+    );
+    let secrets: Vec<(&str, bool)> = json["secrets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|secret| {
+            (
+                secret["name"].as_str().unwrap(),
+                secret["has_value"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(secrets, [("gitlab-token", true), ("other-token", false)]);
+    let text = run_set(&a.client, false, "show team", &[]).await;
+    text.shows(&[
+        "gitlab-token (runner): has a value",
+        "other-token (runner): no value",
+    ]);
 }

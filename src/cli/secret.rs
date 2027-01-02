@@ -143,9 +143,15 @@ pub trait SecretApi: Send + Sync {
 }
 
 /// The instance that `narsor-cli` talks to.
-struct Instance {
+pub(super) struct Instance {
     api: ApiClient,
     catalogue: CatalogueClient,
+}
+
+impl Instance {
+    pub(super) fn new(api: ApiClient, catalogue: CatalogueClient) -> Self {
+        Self { api, catalogue }
+    }
 }
 
 impl SecretApi for Instance {
