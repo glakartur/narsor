@@ -55,6 +55,11 @@ pub enum LoginError {
     TimedOut,
     /// A local file or socket failed.
     Io(String),
+    /// There is no stored login in `path`: nobody signed in yet.
+    Missing {
+        /// The file of the login store that does not exist.
+        path: std::path::PathBuf,
+    },
     /// The stored login of `server` can no longer be refreshed.
     NeedsLogin {
         /// The server the login was for.
@@ -80,6 +85,12 @@ impl fmt::Display for LoginError {
             ),
             LoginError::TimedOut => f.write_str("The login was not finished in time."),
             LoginError::Io(detail) => write!(f, "The login failed locally: {detail}."),
+            LoginError::Missing { path } => write!(
+                f,
+                "The login configuration is not usable: there is no login in {}; run \
+                 `narsor-cli auth login`.",
+                path.display()
+            ),
             LoginError::NeedsLogin { server } => write!(
                 f,
                 "The login for {server} has expired or was revoked; run `narsor-cli auth login`."

@@ -11,6 +11,12 @@ pub enum ClientError {
     Unauthorized,
     Forbidden,
     Credential(String),
+    /// The login store has no login for the server (`missing`), or its
+    /// login has expired or was revoked: only a new sign-in gives a token.
+    LoginNeeded {
+        missing: bool,
+        detail: String,
+    },
     NotFound,
     Conflict,
     Refused {
@@ -41,7 +47,9 @@ impl std::fmt::Display for ClientError {
                 f,
                 "API refused the request: not the owner of this installation, or not reached through its trusted proxy"
             ),
-            Self::Credential(detail) => write!(f, "no usable API token: {detail}"),
+            Self::Credential(detail) | Self::LoginNeeded { detail, .. } => {
+                write!(f, "no usable API token: {detail}")
+            }
             Self::NotFound => write!(f, "API: not found"),
             Self::Conflict => write!(f, "API: conflict (409)"),
             Self::Refused { code, message } => write!(f, "API refused the request ({code}): {message}"),

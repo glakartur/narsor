@@ -8,11 +8,8 @@ narsor                                    # the local server (started when none 
 narsor --server https://control.example   # a remote server
 ```
 
-For a remote server, see [Connect to a server](connecting.md). Before the
-full screen opens, the TUI asks for the claim code of an instance without
-an owner, as `auth login` does. When you do not own the instance, it prints
-the reason and does not open (see
-[Sign in and claim](connecting.md#sign-in-and-claim)).
+For a remote server, see [Connect to a server](connecting.md). Without a
+login, the TUI opens and shows the [sign-in window](#sign-in).
 
 ## The screen
 
@@ -254,6 +251,76 @@ the data is grey with its age (`data from 40s ago`), and actions that change
 state are blocked. Your drafts stay. The TUI also reads all data every
 `tui.refresh_interval` (10 s by default; see
 [Configuration](configuration.md#configuration)).
+
+When the server does not accept your login, the header names the cause
+instead of `no connection`:
+
+| Header | Cause | What to do |
+| --- | --- | --- |
+| `not signed in: login missing` | There is no stored login for the server. | Sign in in the window that opens. |
+| `not signed in: login expired or revoked` | The refresh of the login failed. | Sign in in the window that opens. |
+| `not signed in: token rejected` | The server rejects the token of the stored login. | Press `L` to sign in again. |
+| `not signed in: token rejected (NARSOR_TOKEN)` | The server rejects the token that the source gives. The source is `NARSOR_TOKEN`, `--token-file/NARSOR_TOKEN_FILE` or `--token-command/NARSOR_TOKEN_COMMAND`. | Change the token at that source and start `narsor` again. The TUI offers no sign-in. |
+| `no owner yet: claim code needed` | You are signed in, and the instance has no owner. | Enter the claim code. |
+| `not the owner of this instance` | You are signed in, and someone else owns the instance. | Sign in again as the owner, or quit. |
+
+Actions that change state are blocked while the header says `not signed in`.
+
+## Sign in
+
+```mermaid
+flowchart LR
+    open["login missing, expired<br/>or revoked"] --> win["sign-in window<br/>Enter"]
+    win --> flow{"flow"}
+    flow -- "browser" --> b["address as text;<br/>the opener is called"]
+    flow -- "SSH, no display,<br/>device endpoint" --> d["device address<br/>and code"]
+    flow -- "gateway login" --> g["address and<br/>code field"]
+    b --> own{"the instance"}
+    d --> own
+    g --> own
+    own -- "yours" --> live(["● live"])
+    own -- "no owner" --> claim["claim code field"] --> live
+    own -- "someone else's" --> no["you do not own<br/>this instance"]
+    class win,b,d,g,claim narsor
+    class live focal
+    class open,no ext
+    classDef narsor fill:#c7d2fe,stroke:#3730a3,color:#111827
+    classDef focal fill:#fde68a,stroke:#ea580c,color:#111827
+    classDef ext fill:#e5e7eb,stroke:#6b7280,color:#111827
+```
+
+The window opens by itself once when the login is missing, expired or
+revoked. The view, the forms and your drafts stay under it. The window does
+the flows of [`narsor-cli auth login`](cli.md#auth-login-and-auth-logout)
+with the login configuration that the server publishes. The TUI chooses the
+flow with the rules of the CLI: the device code on an SSH session without a
+display, the browser otherwise.
+
+| Flow | The window shows | Keys |
+| --- | --- | --- |
+| Browser | `Open this address in a browser to sign in:` and the address. The TUI also asks the browser opener (`xdg-open` or `open`) to open it. | `d` uses a device code, when the identity provider offers it. |
+| Device code | The device address and the code. | `Esc` closes. |
+| Gateway login | The address and the field `Code from the page:`. | Type the code, then `Enter`. `d` switches to a device code, when offered. |
+| Claim | `Claim code:` (hidden). Shown when the instance has no owner. | `Enter` claims. `Esc` skips. |
+| You do not own it | `You do not own this instance.` and the reason. | `Enter` signs in again, `q` quits. |
+
+| Key | Action |
+| --- | --- |
+| `Enter` | Start the sign-in, try again after an error, or send the code. |
+| `Esc` | Close the window. The header stays `not signed in`, and the bar offers `L`. |
+| `L` | Open the window again. |
+| `q` | Quit (when no field takes text). |
+
+The sign-in stops after 300 seconds. A timeout or an error shows its cause;
+`Enter` tries again. After the sign-in the TUI connects without a restart,
+and the blocked actions work.
+
+A server that publishes no login configuration shows
+`<server> publishes no login configuration. Run narsor-cli auth login --issuer <issuer> --client-id <client> …`.
+Run that command in a terminal (see [`auth login`](cli.md#auth-login-and-auth-logout)),
+then press `Enter` to check again. The TUI takes no login options. For the
+claim and the owner rules, see
+[Sign in and claim](connecting.md#sign-in-and-claim).
 
 ## Mouse
 

@@ -62,6 +62,7 @@ use narsor_protocol::identifier::TaskId;
 use super::catalog::note_unapproved_changes;
 use super::commands::{conversation_entry_lines, permission_decision, CliError, Result};
 use super::control_text::usage_lines;
+use super::sign_in_text::SignInNotice;
 use super::task_registry::{
     add_repository, capabilities, list_repositories, remove_repository, show_repository, validate,
     workflows, RepoCommand, APPROVAL_NEEDED,
@@ -2598,7 +2599,8 @@ async fn login_command(
     // One reader of stdin for the whole command: the gateway's typed code
     // and the claim code come through the same prompt.
     let mut prompt = TerminalPrompt::default();
-    let summary = login_with_prompt(&server, options, &dir, &open, &mut prompt).await?;
+    let summary =
+        login_with_prompt(&server, options, &dir, &open, &print_notice, &mut prompt).await?;
     let subject = without_unsafe_chars(summary.subject.as_deref().unwrap_or("an unknown subject"));
     let issuer = without_unsafe_chars(summary.issuer.as_deref().unwrap_or("an unknown issuer"));
     println!("Signed in as {subject} at {issuer}.");
@@ -2634,8 +2636,10 @@ async fn logout_command(target: &ServerTarget) -> Result<()> {
     Ok(())
 }
 
-/// Tries the desktop's browser; failures are ignored (the URL is printed).
-fn open_browser(url: &str) {
+/// Tries the desktop's browser; failures are ignored (the URL is printed,
+/// or shown in the sign-in window). Its output goes nowhere, so the full
+/// screen stays whole.
+pub fn open_browser(url: &str) {
     let opener = if cfg!(target_os = "macos") {
         "open"
     } else {
@@ -2655,7 +2659,7 @@ fn login_client(
     server: &str,
     published: Option<OidcClientConfig>,
     options: &LoginOptions,
-) -> Result<OidcClientConfig> {
+) -> std::result::Result<OidcClientConfig, SignInError> {
     let (issuer, client_id, mut scopes, mut extra, mut redirect_uri) = match published {
         Some(config) => (
             Some(config.issuer),
@@ -2670,11 +2674,9 @@ fn login_client(
         options.issuer.clone().or(issuer),
         options.client_id.clone().or(client_id),
     ) else {
-        return Err(CliError::usage(format!(
-            "{server} publishes no login configuration: pass --issuer and --client-id (and \
-             --scope or --extra-param as your identity provider needs), or ask the \
-             administrator to set server.oidc.client_id"
-        )));
+        return Err(SignInError::NotPublished {
+            server: server.to_string(),
+        });
     };
     if !options.scopes.is_empty() {
         scopes = options
@@ -2712,14 +2714,49 @@ pub async fn login(
     login_dir: &Path,
     open: &(dyn Fn(&str) + Send + Sync),
 ) -> Result<LoginSummary> {
-    login_with_prompt(
+    Ok(login_with_prompt(
         server,
         options,
         login_dir,
         open,
+        &print_notice,
         &mut TerminalPrompt::default(),
     )
-    .await
+    .await?)
+}
+
+/// What `auth login` does with a notice of the sign-in: it prints it on
+/// stderr.
+fn print_notice(notice: SignInNotice) {
+    eprintln!("{}", super::sign_in_text::terminal_text(&notice));
+}
+
+/// Why [`login_with_prompt`] did not sign in.
+#[derive(Debug)]
+pub enum SignInError {
+    /// The server publishes no login configuration and none was given.
+    NotPublished { server: String },
+    /// Any other failure, as the CLI reports it.
+    Failed(CliError),
+}
+
+impl From<CliError> for SignInError {
+    fn from(error: CliError) -> Self {
+        Self::Failed(error)
+    }
+}
+
+impl From<SignInError> for CliError {
+    fn from(error: SignInError) -> Self {
+        match error {
+            SignInError::NotPublished { server } => CliError::usage(format!(
+                "{server} publishes no login configuration: pass --issuer and --client-id (and \
+                 --scope or --extra-param as your identity provider needs), or ask the \
+                 administrator to set server.oidc.client_id"
+            )),
+            SignInError::Failed(error) => error,
+        }
+    }
 }
 
 /// The one reader of stdin of a command: the gateway's typed code, the
@@ -2941,12 +2978,37 @@ fn claim_failed(reason: &str) -> CliError {
     ))
 }
 
+/// How the server answered a claim code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClaimAnswer {
+    /// The code was right: the identity owns the instance now.
+    Accepted,
+    /// The code is wrong or spent, or the instance has an owner now.
+    Refused,
+    /// The control plane runs in trusted mode: there is no owner to claim.
+    TrustedMode,
+}
+
+/// Sends the claim `code`: the one claim call of the CLI's claim step and
+/// of the terminal interface.
+pub async fn send_claim_code(
+    api: &ApiClient,
+    code: &str,
+) -> std::result::Result<ClaimAnswer, ClientError> {
+    match api.claim(code.trim()).await {
+        Ok(_) => Ok(ClaimAnswer::Accepted),
+        Err(ClientError::Forbidden) => Ok(ClaimAnswer::Refused),
+        Err(ClientError::NotFound) => Ok(ClaimAnswer::TrustedMode),
+        Err(error) => Err(error),
+    }
+}
+
 /// Sends `code`; `false` when the server refuses it.
 async fn send_claim(api: &ApiClient, code: &str) -> Result<bool> {
-    match api.claim(code.trim()).await {
-        Ok(_) => Ok(true),
-        Err(ClientError::Forbidden) => Ok(false),
-        Err(ClientError::NotFound) => Err(CliError::failure(
+    match send_claim_code(api, code).await {
+        Ok(ClaimAnswer::Accepted) => Ok(true),
+        Ok(ClaimAnswer::Refused) => Ok(false),
+        Ok(ClaimAnswer::TrustedMode) => Err(CliError::failure(
             "This control plane runs in trusted mode: there is no owner to claim.",
         )),
         Err(error) => Err(failure("Claim failed", error)),
@@ -3024,59 +3086,20 @@ pub async fn claim_after_login(
     claim_step(&api, summary, source, input, out).await
 }
 
-/// The claim step of the TUI, before the full screen: `Ok` when the
-/// identity owns the instance (after a claim, maybe), an error when the
-/// interface cannot open.
-pub(crate) async fn claim_before_tui(api: &ApiClient) -> Result<()> {
-    let who = match api.whoami().await {
-        Ok(who) => who,
-        // A bad or foreign token cannot open the interface.
-        Err(error @ (ClientError::Unauthorized | ClientError::Forbidden)) => {
-            return Err(failure("Who am I", error));
-        }
-        // Anything else (a waking instance, a network fault) is the
-        // interface's own business: it opens and shows the connection state.
-        Err(error) => {
-            tracing::warn!(error = %error, "tui: the owner check before the start failed");
-            return Ok(());
-        }
-    };
-    let summary = LoginSummary::from(who);
-    if summary.owner {
-        return Ok(());
-    }
-    let source = if super::prompt::is_available() {
-        CodeSource::Terminal
-    } else {
-        CodeSource::Absent
-    };
-    let outcome = claim_step(
-        api,
-        &summary,
-        source,
-        &mut TerminalPrompt::default(),
-        &mut std::io::stdout(),
-    )
-    .await?;
-    match outcome {
-        ClaimStepOutcome::Owner => Ok(()),
-        ClaimStepOutcome::NotOwner | ClaimStepOutcome::NotClaimed => Err(CliError::failure(
-            "The terminal interface does not open: you do not own this instance.",
-        )),
-    }
-}
-
 /// `auth login` without the process environment: signs in to `server`,
 /// stores the login in `login_dir`, and checks that the server accepts the
-/// token. `open` gets the sign-in URL (it is also printed on stderr);
-/// `prompt` is asked for the code when no browser can bring it.
+/// token. What the person must do goes to `notify` (the CLI prints it, the
+/// terminal interface draws it); `open` gets the sign-in URL; `prompt` is
+/// asked for the code when no browser can bring it. Nothing is written to
+/// the terminal here.
 pub async fn login_with_prompt(
     server: &str,
     options: LoginOptions,
     login_dir: &Path,
     open: &(dyn Fn(&str) + Send + Sync),
+    notify: &(dyn Fn(SignInNotice) + Send + Sync),
     prompt: &mut dyn login::CodePrompt,
-) -> Result<LoginSummary> {
+) -> std::result::Result<LoginSummary, SignInError> {
     let fail = |error: login::LoginError| CliError::failure(error.to_string());
     let published = login::fetch_client_config(server).await.map_err(fail)?;
     // An issuer or a client of the user's own means the public client login.
@@ -3087,11 +3110,11 @@ pub async fn login_with_prompt(
         .and_then(|config| Some((config.clone(), config.gateway_login.clone()?)));
     let stored = match gateway {
         Some((config, gateway)) => {
-            gateway_sign_in(server, &options, config, &gateway, open, prompt).await?
+            gateway_sign_in(server, &options, config, &gateway, open, notify, prompt).await?
         }
         None => {
             let client = login_client(server, published, &options)?;
-            public_client_sign_in(server, &options, client, open).await?
+            public_client_sign_in(server, &options, client, open, notify).await?
         }
     };
     let path = login::login_path(login_dir, server).map_err(fail)?;
@@ -3104,8 +3127,9 @@ pub async fn login_with_prompt(
             "Signed in, but {server} rejects the token: check that the access token's \
              audience is server.oidc.audience (scopes or extra parameters of the login \
              configuration)."
-        ))),
-        Err(error) => Err(failure("Signed in, but who am I", error)),
+        ))
+        .into()),
+        Err(error) => Err(failure("Signed in, but who am I", error).into()),
     }
 }
 
@@ -3116,6 +3140,7 @@ async fn gateway_sign_in(
     config: OidcClientConfig,
     gateway: &GatewayLogin,
     open: &(dyn Fn(&str) + Send + Sync),
+    notify: &(dyn Fn(SignInNotice) + Send + Sync),
     prompt: &mut dyn login::CodePrompt,
 ) -> Result<login::StoredLogin> {
     let fail = |error: login::LoginError| CliError::failure(error.to_string());
@@ -3134,10 +3159,9 @@ async fn gateway_sign_in(
         .map_err(|error| CliError::usage(format!("--redirect-uri: {error}")))?;
     let delivery = login::CodeDelivery::choose(options.device, redirect_uri, &options.environment);
     let show = |url: &str| {
-        eprintln!(
-            "Open this URL to sign in:\n{url}\nIf the browser is on another computer, start again \
-             with --device."
-        );
+        notify(SignInNotice::Gateway {
+            url: url.to_string(),
+        });
         open(url);
     };
     let tokens = login::gateway_login(gateway, &delivery, &show, prompt)
@@ -3162,6 +3186,7 @@ async fn public_client_sign_in(
     options: &LoginOptions,
     client: OidcClientConfig,
     open: &(dyn Fn(&str) + Send + Sync),
+    notify: &(dyn Fn(SignInNotice) + Send + Sync),
 ) -> Result<login::StoredLogin> {
     let fail = |error: login::LoginError| CliError::failure(error.to_string());
     let metadata = login::discover(&client.issuer).await.map_err(fail)?;
@@ -3169,32 +3194,24 @@ async fn public_client_sign_in(
         match login::choose_flow(options.device, &metadata, &options.environment).map_err(fail)? {
             login::LoginFlow::AuthorizationCode => {
                 let remote = options.environment.ssh_session && !options.environment.display;
+                let device_offered = metadata.device_authorization_endpoint.is_some();
                 let show = |url: &str| {
-                    eprintln!("Open this URL to sign in:\n{url}");
-                    if remote {
-                        eprintln!(
-                            "You are on SSH without a display and the identity provider offers \
-                             no device code: the browser must reach the redirect on this host. \
-                             Set a fixed port with --redirect-uri \
-                             http://127.0.0.1:8400/callback (also registered at the provider) \
-                             and forward it with ssh -L 8400:127.0.0.1:8400, or open the URL in \
-                             a browser on this host."
-                        );
-                    }
+                    notify(SignInNotice::Browser {
+                        url: url.to_string(),
+                        device_offered,
+                        remote,
+                    });
                     open(url);
                 };
                 login::authorization_code_login(&metadata, &client, &show, LOGIN_TIMEOUT).await
             }
             login::LoginFlow::DeviceCode => {
-                let show = |prompt: &login::DevicePrompt| match &prompt.verification_uri_complete {
-                    Some(complete) => eprintln!(
-                        "Open {complete} to sign in, or open {} and enter the code {}.",
-                        prompt.verification_uri, prompt.user_code
-                    ),
-                    None => eprintln!(
-                        "Open {} and enter the code {} to sign in.",
-                        prompt.verification_uri, prompt.user_code
-                    ),
+                let show = |prompt: &login::DevicePrompt| {
+                    notify(SignInNotice::Device {
+                        uri: prompt.verification_uri.clone(),
+                        complete: prompt.verification_uri_complete.clone(),
+                        code: prompt.user_code.clone(),
+                    })
                 };
                 login::device_login(&metadata, &client, &show, LOGIN_TIMEOUT).await
             }

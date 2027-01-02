@@ -14,7 +14,7 @@ use reqwest::Url;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
-use tokio::task::JoinHandle;
+use tokio::task::JoinSet;
 
 use super::{printable, LoginError};
 
@@ -92,35 +92,33 @@ impl Loopback {
     }
 
     /// Waits for the callback and returns its code. Requests to other paths
-    /// get `404` and do not end the wait.
+    /// get `404` and do not end the wait. The listeners close when the wait
+    /// ends, and also when the wait is dropped first (a timeout, or a login
+    /// job that was aborted).
     pub(super) async fn wait_for_code(self, expected_state: &str) -> Result<String, LoginError> {
         let (sender, mut outcomes) = mpsc::channel::<Result<String, LoginError>>(4);
-        let accepting: Vec<JoinHandle<()>> = self
-            .listeners
-            .into_iter()
-            .map(|listener| {
-                let sender = sender.clone();
-                let path = self.path.clone();
-                let state = expected_state.to_string();
-                tokio::spawn(async move {
-                    while let Ok((stream, _)) = listener.accept().await {
-                        let sender = sender.clone();
-                        let path = path.clone();
-                        let state = state.clone();
-                        tokio::spawn(async move {
-                            if let Some(outcome) = serve(stream, &path, &state).await {
-                                let _ = sender.send(outcome).await;
-                            }
-                        });
-                    }
-                })
-            })
-            .collect();
+        // Dropping the set aborts the accept loops, which own the listeners.
+        let mut accepting = JoinSet::new();
+        for listener in self.listeners {
+            let sender = sender.clone();
+            let path = self.path.clone();
+            let state = expected_state.to_string();
+            accepting.spawn(async move {
+                while let Ok((stream, _)) = listener.accept().await {
+                    let sender = sender.clone();
+                    let path = path.clone();
+                    let state = state.clone();
+                    tokio::spawn(async move {
+                        if let Some(outcome) = serve(stream, &path, &state).await {
+                            let _ = sender.send(outcome).await;
+                        }
+                    });
+                }
+            });
+        }
         drop(sender);
         let outcome = outcomes.recv().await;
-        for task in accepting {
-            task.abort();
-        }
+        drop(accepting);
         outcome.unwrap_or_else(|| Err(LoginError::Io("the login callback listener stopped".into())))
     }
 }
@@ -219,4 +217,33 @@ async fn respond(stream: &mut TcpStream, status: &str, text: &str) {
     );
     let _ = stream.write_all(response.as_bytes()).await;
     let _ = stream.shutdown().await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn an_aborted_wait_frees_the_callback_port() {
+        let loopback = Loopback::bind("http://127.0.0.1:0/callback").await.unwrap();
+        let port = Url::parse(&loopback.redirect_uri).unwrap().port().unwrap();
+        let waiting = tokio::spawn(async move { loopback.wait_for_code("state").await });
+        tokio::task::yield_now().await;
+
+        waiting.abort();
+        assert!(waiting.await.unwrap_err().is_cancelled());
+
+        // The accept loop ends at its next poll, not at once.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while TcpListener::bind((Ipv4Addr::LOCALHOST, port))
+            .await
+            .is_err()
+        {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "port {port} is still held after the login was aborted"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
 }

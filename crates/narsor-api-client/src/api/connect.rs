@@ -52,6 +52,15 @@ pub fn resolve_server(target: &ServerTarget) -> Option<String> {
     target.server.clone()
 }
 
+/// What a client says when it has no token for the remote `server`.
+pub fn no_token_message(server: &str) -> String {
+    format!(
+        "no token for {server}: run `narsor-cli auth login`, or set NARSOR_TOKEN, \
+         NARSOR_TOKEN_FILE (--token-file) or NARSOR_TOKEN_COMMAND (--token-command) to an OIDC \
+         access token for the control plane's audience"
+    )
+}
+
 /// A client for `target`: the remote control plane when it names one,
 /// else the local daemon of `state`, launched when none runs.
 ///
@@ -69,13 +78,7 @@ pub async fn connect(
                 login_dir.as_deref(),
                 &server,
             )
-            .ok_or_else(|| {
-                format!(
-                    "no token for {server}: run `narsor-cli auth login`, or set NARSOR_TOKEN, \
-                     NARSOR_TOKEN_FILE (--token-file) or NARSOR_TOKEN_COMMAND (--token-command) \
-                     to an OIDC access token for the control plane's audience"
-                )
-            })?;
+            .ok_or_else(|| no_token_message(&server))?;
             ApiClient::remote(&server, token).map_err(|error| error.to_string())
         }
         None => ensure_daemon_running(state_root, flags)

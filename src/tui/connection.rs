@@ -10,7 +10,11 @@
 //! * `◌ Waking the instance… (5s)` — the gateway wakes a sleeping
 //!   instance; the next attempt comes with the countdown;
 //! * `✖ no connection` — no attempt is scheduled (the stream ended for good
-//!   or was never up).
+//!   or was never up);
+//! * `✖ not signed in: login missing` (or `login expired or revoked`,
+//!   `token rejected`), `✖ not the owner of this instance`, `✖ no owner yet:
+//!   claim code needed` — the server answers, but not to this identity
+//!   ([`SignInCause`]); the sign-in window is the way out.
 //!
 //! While not live the data is grey and carries its age (`data from 40s ago`),
 //! and anything that would change state is refused with a reason
@@ -27,6 +31,78 @@ use ratatui::text::Span;
 
 use super::style::{Role, Styles};
 use crate::cli::task_text::short_age;
+
+/// A token source that the person set and that the interface cannot
+/// replace by a sign-in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FixedSource {
+    /// `NARSOR_TOKEN`.
+    Env,
+    /// `--token-file` or `NARSOR_TOKEN_FILE`.
+    File,
+    /// `--token-command` or `NARSOR_TOKEN_COMMAND`.
+    Command,
+}
+
+impl FixedSource {
+    /// How the person set it.
+    pub fn label(self) -> &'static str {
+        match self {
+            FixedSource::Env => "NARSOR_TOKEN",
+            FixedSource::File => "--token-file/NARSOR_TOKEN_FILE",
+            FixedSource::Command => "--token-command/NARSOR_TOKEN_COMMAND",
+        }
+    }
+}
+
+/// Where a token the server rejected came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenOrigin {
+    /// The login store of `narsor-cli auth login` (or of the sign-in window).
+    StoredLogin,
+    /// A source the person set.
+    Fixed(FixedSource),
+}
+
+/// Why the interface has no identity the server accepts as its owner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignInCause {
+    /// Nobody signed in to this server yet.
+    LoginMissing,
+    /// The stored login has expired or was revoked. The provider answers
+    /// the same for both, so they are one cause.
+    LoginExpired,
+    /// The server refused the token.
+    TokenRejected(TokenOrigin),
+    /// Signed in, but another identity owns the instance.
+    NotOwner,
+    /// Signed in, and the instance has no owner yet.
+    Unclaimed,
+}
+
+impl SignInCause {
+    /// The words of the header, without the icon.
+    pub fn text(self) -> String {
+        match self {
+            SignInCause::LoginMissing => "not signed in: login missing".to_string(),
+            SignInCause::LoginExpired => "not signed in: login expired or revoked".to_string(),
+            SignInCause::TokenRejected(TokenOrigin::StoredLogin) => {
+                "not signed in: token rejected".to_string()
+            }
+            SignInCause::TokenRejected(TokenOrigin::Fixed(source)) => {
+                format!("not signed in: token rejected ({})", source.label())
+            }
+            SignInCause::NotOwner => "not the owner of this instance".to_string(),
+            SignInCause::Unclaimed => "no owner yet: claim code needed".to_string(),
+        }
+    }
+
+    /// Whether a sign-in in the interface can help: a source the person set
+    /// is theirs to change.
+    pub fn offers_sign_in(self) -> bool {
+        !matches!(self, SignInCause::TokenRejected(TokenOrigin::Fixed(_)))
+    }
+}
 
 /// Where the connection stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,6 +124,9 @@ pub enum LinkState {
         /// When the next attempt is made.
         next_attempt: Instant,
     },
+    /// The server answers, but not to this identity; no attempt helps
+    /// until the cause goes.
+    SignedOut(SignInCause),
 }
 
 /// The connection indicator: an icon, a text and the role they are drawn in.
@@ -141,6 +220,24 @@ impl Connection {
         };
     }
 
+    /// The server refused the identity for `cause`.
+    pub fn on_signed_out(&mut self, cause: SignInCause) {
+        self.state = LinkState::SignedOut(cause);
+    }
+
+    /// A sign-in ended well: the next read says whether the server answers.
+    pub fn on_signed_in(&mut self) {
+        self.state = LinkState::Connecting;
+    }
+
+    /// Why the identity is refused, while it is.
+    pub fn signed_out(&self) -> Option<SignInCause> {
+        match self.state {
+            LinkState::SignedOut(cause) => Some(cause),
+            _ => None,
+        }
+    }
+
     /// How old the data is. `None` when nothing ever arrived.
     pub fn data_age(&self, now: Instant) -> Option<Duration> {
         self.last_data
@@ -198,6 +295,11 @@ impl Connection {
                 text: "no connection".to_string(),
                 role: Role::Problem,
             },
+            LinkState::SignedOut(cause) => StatusText {
+                icon: "✖",
+                text: cause.text(),
+                role: Role::Problem,
+            },
         }
     }
 
@@ -207,11 +309,16 @@ impl Connection {
         if self.is_live() {
             return Ok(());
         }
+        if let LinkState::SignedOut(cause) = self.state {
+            return Err(MutationBlocked {
+                reason: format!("{}: an action that changes state is blocked", cause.text()),
+            });
+        }
         let state = match self.state {
             LinkState::Connecting => "connecting to the backend",
             LinkState::Retrying { .. } => "retrying the connection",
             LinkState::Waking { .. } => "waking the instance",
-            LinkState::Disconnected | LinkState::Live => "no connection",
+            LinkState::Disconnected | LinkState::Live | LinkState::SignedOut(_) => "no connection",
         };
         let reason = match self.age_label(now) {
             Some(age) => format!("{state} ({age}): an action that changes state is blocked"),
@@ -231,6 +338,51 @@ fn seconds_left(at: Instant, now: Instant) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signed_out_names_its_cause_and_blocks_mutations() {
+        let rejected = |source| SignInCause::TokenRejected(TokenOrigin::Fixed(source));
+        let cases = [
+            (SignInCause::LoginMissing, "not signed in: login missing"),
+            (
+                SignInCause::LoginExpired,
+                "not signed in: login expired or revoked",
+            ),
+            (
+                SignInCause::TokenRejected(TokenOrigin::StoredLogin),
+                "not signed in: token rejected",
+            ),
+            (
+                rejected(FixedSource::Env),
+                "not signed in: token rejected (NARSOR_TOKEN)",
+            ),
+            (
+                rejected(FixedSource::File),
+                "not signed in: token rejected (--token-file/NARSOR_TOKEN_FILE)",
+            ),
+            (
+                rejected(FixedSource::Command),
+                "not signed in: token rejected (--token-command/NARSOR_TOKEN_COMMAND)",
+            ),
+            (SignInCause::NotOwner, "not the owner of this instance"),
+            (SignInCause::Unclaimed, "no owner yet: claim code needed"),
+        ];
+        let now = Instant::now();
+        for (cause, text) in cases {
+            let mut connection = Connection::new("alice");
+            connection.on_data(now);
+
+            connection.on_signed_out(cause);
+
+            let status = connection.status(now);
+            assert_eq!((status.icon, status.text.as_str()), ("✖", text));
+            assert_eq!(status.role, Role::Problem);
+            assert_eq!(
+                connection.mutation_gate(now).unwrap_err().reason,
+                format!("{text}: an action that changes state is blocked")
+            );
+        }
+    }
 
     #[test]
     fn waking_shows_its_own_status_and_countdown() {

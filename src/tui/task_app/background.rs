@@ -296,6 +296,20 @@ impl Background {
     fn finished(&mut self, id: u64) {
         self.running.retain(|_, (running, _)| *running != id);
     }
+
+    /// The outcome of the next job that ends; `None` when none runs.
+    async fn next(&mut self) -> Option<Outcome> {
+        loop {
+            match self.jobs.join_next().await? {
+                Ok((id, outcome)) => {
+                    self.finished(id);
+                    return Some(outcome);
+                }
+                Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
+                Err(_) => {}
+            }
+        }
+    }
 }
 
 impl TaskApp {
@@ -325,15 +339,19 @@ impl TaskApp {
     /// nothing. `None` when no job is left, at once — so the loop asks only
     /// while [`Self::has_running`].
     pub async fn next_outcome(&mut self) -> Option<Outcome> {
-        loop {
-            match self.background.jobs.join_next().await? {
-                Ok((id, outcome)) => {
-                    self.background.finished(id);
-                    return Some(outcome);
-                }
-                Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
-                Err(_) => {}
-            }
+        self.background.next().await
+    }
+
+    /// What the loop waits for: the outcome of a job, or what the sign-in
+    /// sends while it runs (a notice, a question, its end). Never resolves
+    /// while neither comes.
+    pub async fn next_event(&mut self) -> Outcome {
+        let jobs = self.has_running();
+        let background = &mut self.background;
+        let sign_in = self.sign_in.incoming();
+        tokio::select! {
+            Some(outcome) = background.next(), if jobs => outcome,
+            Some(outcome) = sign_in.recv() => outcome,
         }
     }
 

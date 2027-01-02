@@ -404,6 +404,8 @@ pub enum Action {
     /// Write the problem log of the last half hour to a temporary file.
     DumpProblems,
     ToggleMouse,
+    /// Open the sign-in window.
+    SignIn,
 }
 
 /// The part of help's "here" a key is listed under. The keys of
@@ -445,7 +447,7 @@ pub fn section_of(action: Action) -> Section {
         ActionMenu | NewTask | MoveUp | MoveDown | OpenLink | Comment | Submit | Newline
         | ClearDraft | Confirm | Accept | Compose | UndoDecision | RereadState | RetrySend
         | AddRepository | RemoveRepository | AddEgressEntry | RemoveEgressEntry | ToggleEgress
-        | Quit | Help | DumpProblems | ToggleMouse => Section::Actions,
+        | Quit | Help | DumpProblems | ToggleMouse | SignIn => Section::Actions,
     }
 }
 
@@ -719,6 +721,13 @@ pub static BINDINGS: &[Binding] = &[
         Action::ToggleMouse,
         "",
         MOUSE_ON_DESCRIPTION,
+    ),
+    bind(
+        Context::Global,
+        Key::char('L'),
+        Action::SignIn,
+        "",
+        "sign in to the server again (a remote server with a login of its own)",
     ),
 
     // The task list.
@@ -2427,6 +2436,7 @@ pub fn everywhere_label(action: Action, mouse_captured: bool) -> Option<&'static
         Action::DumpProblems => "dump logs",
         Action::ToggleMouse if mouse_captured => "mouse off",
         Action::ToggleMouse => "mouse on",
+        Action::SignIn => "sign in",
         _ => return None,
     })
 }

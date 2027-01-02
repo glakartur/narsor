@@ -790,7 +790,6 @@ mod foundations {
                 press(KeyCode::Char('A')),
                 press(KeyCode::Char('O')),
                 press(KeyCode::Char('C')),
-                press(KeyCode::Char('L')),
                 press(KeyCode::Char('M')),
                 press(KeyCode::Char('P')),
                 ctrl(KeyCode::Up),
@@ -807,6 +806,9 @@ mod foundations {
                 (press(KeyCode::Char('-')), Action::MoveDown),
                 (press(KeyCode::F(5)), Action::ToggleMouse),
                 (press(KeyCode::Char('f')), Action::FollowTask),
+                // A removed key with a new meaning: the sign-in window, which
+                // opens only where a sign-in can help.
+                (press(KeyCode::Char('L')), Action::SignIn),
             ] {
                 assert_eq!(lookup(Context::List, &event), Some(action), "{event:?}");
             }
@@ -953,6 +955,7 @@ mod foundations {
                     ("Alt+6", "Egress"),
                     ("D", "dump logs"),
                     ("F5", "mouse off"),
+                    ("L", "sign in"),
                 ]
             );
             let off = keymap::help_content(Context::List, None, false, false);
@@ -1085,7 +1088,7 @@ mod foundations {
             let menu = keymap::help_content(Context::ViewMenu, None, false, true);
             assert!(row_of(&menu, "q").is_some() && row_of(&menu, "Alt+1").is_some());
             let opening = keymap::help_content(Context::Global, None, false, true);
-            assert!(opening.here.is_empty() && opening.everywhere.len() == 11);
+            assert!(opening.here.is_empty() && opening.everywhere.len() == 12);
 
             let axis = keymap::help_content(
                 Stack::layered(Context::Axis, Context::Details),
