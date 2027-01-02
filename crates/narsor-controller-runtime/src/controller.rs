@@ -3086,6 +3086,7 @@ mod tests {
                 cursor: delivered.0,
                 full,
                 commands,
+                secret_requests: false,
             })
         }
         async fn acknowledge(&self, acks: Vec<CommandAck>) -> Result<AckResponse, ClientError> {

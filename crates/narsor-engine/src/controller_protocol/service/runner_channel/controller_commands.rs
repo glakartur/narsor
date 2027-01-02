@@ -79,6 +79,7 @@ impl ProtocolService {
                 cursor,
                 full: true,
                 commands: desired.commands,
+                secret_requests: false,
             }));
         };
         let changed = changes(&delivered, &desired.commands);
@@ -100,6 +101,7 @@ impl ProtocolService {
             cursor,
             full: false,
             commands: changed,
+            secret_requests: false,
         }))
     }
 

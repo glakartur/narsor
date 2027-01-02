@@ -1006,6 +1006,7 @@ fn a_command_carries_the_launch_digest_and_no_launch_spec() {
             runner: None,
             reader_needed: false,
         }],
+        secret_requests: false,
     };
 
     let value = serde_json::to_value(&response).unwrap();
@@ -1062,4 +1063,51 @@ fn a_provisioning_cause_is_optional_and_an_unknown_one_reads_as_unknown() {
     );
     let older = serde_json::to_value(summary(serde_json::Value::Null)).unwrap();
     assert!(older.get("cause").is_none(), "{older}");
+}
+
+#[test]
+fn a_secret_value_never_shows_in_debug_output() {
+    let value = super::SecretValue::new("MARKER-1f2e");
+    let request = super::SecretRequest {
+        id: "secret-1".into(),
+        op: super::SecretOp::Set {
+            runtime: super::SecretRuntime::Runner,
+            name: "gh".into(),
+            value: value.clone(),
+        },
+    };
+    let body = super::SetSecretRequest { value };
+
+    for printed in [format!("{request:?}"), format!("{body:?}")] {
+        assert!(printed.contains("<redacted>"), "{printed}");
+        assert!(!printed.contains("MARKER-1f2e"), "{printed}");
+    }
+    // The wire still carries it, as a plain string.
+    let wire = serde_json::to_value(&request).unwrap();
+    assert_eq!(
+        wire,
+        json!({"id": "secret-1", "op": "set", "runtime": "runner", "name": "gh", "value": "MARKER-1f2e"})
+    );
+    assert_eq!(
+        serde_json::from_value::<super::SecretRequest>(wire).unwrap(),
+        request
+    );
+}
+
+#[test]
+fn a_commands_response_without_the_secret_flag_reads_as_no_requests() {
+    let old = json!({"lease_epoch": 1, "cursor": 2, "full": true, "commands": []});
+
+    let response: super::CommandsResponse = serde_json::from_value(old.clone()).unwrap();
+
+    assert!(!response.secret_requests);
+    assert_eq!(serde_json::to_value(&response).unwrap(), old);
+    let flagged = super::CommandsResponse {
+        secret_requests: true,
+        ..response
+    };
+    assert_eq!(
+        serde_json::to_value(&flagged).unwrap()["secret_requests"],
+        true
+    );
 }

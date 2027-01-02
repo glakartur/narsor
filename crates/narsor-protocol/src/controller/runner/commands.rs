@@ -158,4 +158,10 @@ pub struct CommandsResponse {
     /// holds only the tasks that changed (and a `Forget` for each that left).
     pub full: bool,
     pub commands: Vec<DesiredCommand>,
+    /// Secret requests of the owner wait for the controller that holds the
+    /// lease: it claims them with `POST /controller/v1/secret-requests/claim`.
+    /// Absent from an older control plane, which has none; an older
+    /// controller ignores it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub secret_requests: bool,
 }
