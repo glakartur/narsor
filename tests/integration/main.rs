@@ -93,6 +93,7 @@ mod queue_hooks;
 mod refresh_environment;
 mod registry;
 mod schema_loading;
+mod secret_leak;
 mod secret_store;
 mod server_config;
 mod server_listeners;

@@ -1,0 +1,284 @@
+//! A secret value leaves no trace outside its store: it is set, listed and
+//! removed through `narsor-cli`, the owner API of a served control plane and
+//! a real controller on the in-memory cluster, once with success and once
+//! with a refusal of the Kubernetes API. Then the value is in no log line,
+//! output, error, response body or file of the server or the controller.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use base64::Engine as _;
+use clap::Parser as _;
+use futures::future::BoxFuture;
+use narsor::cli::{secret, Cli, Command};
+use narsor_api_client::api::token::TokenSource;
+use narsor_api_client::api::{ApiClient, ClientError};
+use narsor_catalog_client::DeclaredSecret;
+use narsor_controller::kubernetes::manifest::KubernetesBackendConfig;
+use narsor_controller_runtime::{Controller, ControllerConfig};
+use narsor_engine::auth::{ControllerCredential, ControllerKey};
+use narsor_engine::controller_protocol::{
+    ControllerClient, CreateEnrollmentRequest, ProtocolService,
+};
+use narsor_engine::orchestration::ControlPlane;
+use narsor_engine::persistence::ServerStatePaths;
+use narsor_protocol::controller::{SecretChangeView, SecretRuntime, SecretValue, SecretsView};
+use narsor_server::api::{start_with_services, ApiServices};
+use tokio::sync::oneshot;
+
+use crate::kubernetes_support::{MockCluster, DELETE_CLASS};
+
+const MARKER: &str = "MARKER-7c1d-secret";
+
+/// Everything the `tracing` subscriber writes.
+#[derive(Clone, Default)]
+struct LogBuffer(Arc<Mutex<Vec<u8>>>);
+
+impl io::Write for LogBuffer {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl LogBuffer {
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+    }
+}
+
+/// The owner's secret routes of the served control plane; no catalogue is
+/// approved, so it declares no secrets.
+struct Served<'a>(&'a ApiClient);
+
+impl secret::SecretApi for Served<'_> {
+    fn control_secrets(&self) -> BoxFuture<'_, Result<SecretsView, ClientError>> {
+        Box::pin(self.0.control_secrets())
+    }
+
+    fn control_set_secret<'a>(
+        &'a self,
+        runtime: SecretRuntime,
+        name: &'a str,
+        value: &'a SecretValue,
+    ) -> BoxFuture<'a, Result<SecretChangeView, ClientError>> {
+        Box::pin(self.0.control_set_secret(runtime, name, value))
+    }
+
+    fn control_remove_secret<'a>(
+        &'a self,
+        runtime: SecretRuntime,
+        name: &'a str,
+    ) -> BoxFuture<'a, Result<SecretChangeView, ClientError>> {
+        Box::pin(self.0.control_remove_secret(runtime, name))
+    }
+
+    fn declared_secrets(&self) -> BoxFuture<'_, Result<Vec<DeclaredSecret>, String>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+}
+
+/// `narsor-cli secret ARGS…` with `stdin`: what it prints or the message it
+/// fails with.
+async fn cli(client: &ApiClient, args: &[&str], stdin: &str) -> String {
+    let argv = ["narsor-cli", "secret"].iter().chain(args);
+    let Command::Secret { command } = Cli::try_parse_from(argv).unwrap().command else {
+        panic!("a secret command");
+    };
+    match secret::operate(&Served(client), command, &mut stdin.as_bytes()).await {
+        Ok(text) => text,
+        Err(error) => error.message,
+    }
+}
+
+/// The body of one owner request sent by hand, as the server answered it.
+async fn owner_call(
+    method: reqwest::Method,
+    url: &str,
+    token: &str,
+    body: Option<String>,
+) -> String {
+    let mut request = reqwest::Client::new()
+        .request(method, url)
+        .bearer_auth(token)
+        .timeout(Duration::from_secs(40));
+    if let Some(body) = body {
+        request = request
+            .header("content-type", "application/json")
+            .body(body);
+    }
+    let response = request.send().await.expect("the server answers");
+    format!("{} {}", response.status(), response.text().await.unwrap())
+}
+
+/// The paths of the files below `dir` whose bytes hold `needle`.
+fn files_holding(dir: &Path, needle: &[u8]) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let Ok(entries) = fs::read_dir(dir) else {
+        return found;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_dir() {
+            found.extend(files_holding(&path, needle));
+        } else if kind.is_file() {
+            let bytes = fs::read(&path).unwrap_or_default();
+            if bytes.windows(needle.len()).any(|window| window == needle) {
+                found.push(path);
+            }
+        }
+    }
+    found
+}
+
+fn enroll(service: &ProtocolService) -> String {
+    let code = service
+        .create_enrollment(CreateEnrollmentRequest::default())
+        .expect("enrollment code");
+    let key = ControllerKey::generate();
+    let enrolled = service
+        .enroll(narsor_engine::auth::pop::signed_enrollment_request(
+            &code.enrollment_code,
+            &key,
+        ))
+        .expect("enroll");
+    ControllerCredential::new(enrolled.controller_id, key).expose()
+}
+
+/// Covers AE6.
+#[tokio::test]
+async fn a_secret_value_is_in_no_log_record_file_or_error() {
+    let logs = LogBuffer::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer({
+            let logs = logs.clone();
+            move || logs.clone()
+        })
+        .with_ansi(false)
+        .with_max_level(tracing::Level::TRACE)
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let root = std::env::temp_dir().join(format!("narsor-secret-leak-{}", uuid::Uuid::new_v4()));
+    let state = root.join("state");
+    let scratch = root.join("cluster");
+    fs::create_dir_all(&state).unwrap();
+    let service = Arc::new(ProtocolService::new(
+        ControlPlane::new(ServerStatePaths::new(&state)),
+        crate::environment_support::seeded_resolver(&state),
+    ));
+    let server = start_with_services(ApiServices {
+        control: Some(Arc::clone(&service)),
+        ..ApiServices::default()
+    })
+    .await
+    .expect("start the server");
+    let url = format!("http://{}", server.addr());
+    let token = server.token().to_string();
+    let client = ApiClient::remote(&url, TokenSource::Static(token.clone())).unwrap();
+
+    let cluster = MockCluster::start(&scratch, scratch.join("never-run"), false);
+    let mut config = ControllerConfig::new(&url);
+    config.poll_wait = Duration::from_secs(1);
+    config.heartbeat_interval = Duration::from_secs(1);
+    let controller = Controller::new(
+        cluster.backend(KubernetesBackendConfig::new(DELETE_CLASS)),
+        ControllerClient::new(&url, enroll(&service)),
+        config,
+    );
+    let (stop, stopped) = oneshot::channel::<()>();
+    let running = tokio::spawn(controller.run(async {
+        let _ = stopped.await;
+    }));
+    // The server knows the store once the controller reported its backend.
+    let mut ready = false;
+    for _ in 0..100 {
+        if client.control_secrets().await.is_ok() {
+            ready = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(ready, "the controller reports its backend: {}", logs.text());
+
+    let set_url = format!("{url}/control/v1/secrets/runner/gitlab-token");
+    let body = serde_json::json!({ "value": MARKER }).to_string();
+    let mut texts = vec![
+        cli(
+            &client,
+            &["set", "gitlab-token", "--runtime", "runner"],
+            &format!("{MARKER}\n"),
+        )
+        .await,
+        cli(&client, &["list"], "").await,
+        cli(&client, &["list", "--json"], "").await,
+        owner_call(reqwest::Method::PUT, &set_url, &token, Some(body.clone())).await,
+        owner_call(
+            reqwest::Method::GET,
+            &format!("{url}/control/v1/secrets"),
+            &token,
+            None,
+        )
+        .await,
+    ];
+    let stored = cluster.secret("narsor-task-secrets").expect("the store");
+    texts.push(
+        cli(
+            &client,
+            &["remove", "gitlab-token", "--runtime", "runner"],
+            "",
+        )
+        .await,
+    );
+    assert!(texts[0].contains("Stored secret"), "{texts:#?}");
+    assert!(texts[1].contains("gitlab-token"), "{texts:#?}");
+
+    cluster.refuse_secret_patch();
+    texts.push(
+        cli(
+            &client,
+            &["set", "gitlab-token", "--runtime", "runner"],
+            MARKER,
+        )
+        .await,
+    );
+    texts.push(owner_call(reqwest::Method::PUT, &set_url, &token, Some(body)).await);
+    assert!(texts[6].contains("kubectl"), "{texts:#?}");
+    assert!(texts[7].starts_with("409"), "{texts:#?}");
+
+    let _ = stop.send(());
+    let _ = running.await;
+    cluster.shutdown();
+
+    let encoded = base64::engine::general_purpose::STANDARD.encode(MARKER);
+    assert_eq!(
+        stored["data"]["gitlab-token"], encoded,
+        "the store got the value"
+    );
+    let log = logs.text();
+    for needle in [MARKER, encoded.as_str()] {
+        assert!(!log.contains(needle), "the value is in the log:\n{log}");
+        for text in &texts {
+            assert!(!text.contains(needle), "the value is in an answer: {text}");
+        }
+        for request in cluster.requests() {
+            assert!(!request.path.contains(needle), "{request:?}");
+        }
+        assert_eq!(
+            files_holding(&root, needle.as_bytes()),
+            Vec::<PathBuf>::new(),
+            "the value is in a file"
+        );
+    }
+    drop(server);
+    let _ = fs::remove_dir_all(&root);
+}
