@@ -409,6 +409,26 @@ mod chooser_render {
     }
 
     #[test]
+    fn a_secret_field_draws_a_bullet_for_each_character_and_never_the_value() {
+        let mut chooser = Chooser::new(vec![
+            ChooserItem::new("give", "Give a value.").with_field(ChooserField::secret("value"))
+        ]);
+        chooser.on_key(keymap::Key::code(crossterm::event::KeyCode::Tab).to_event());
+        for character in "xqz".chars() {
+            chooser
+                .on_key(keymap::Key::code(crossterm::event::KeyCode::Char(character)).to_event());
+        }
+        chooser.paste("jkw");
+
+        let buffer = draw_chooser(60, 12, &mut chooser, &Styles::new(false));
+
+        let row = rows(&buffer)[row_of(&buffer, "••••••")].trim().to_string();
+        assert_eq!(row, "> ••••••");
+        // The cursor is a cell after the last bullet, not a character.
+        assert!(cursor_follows(&buffer, "••••••"), "{}", screen(&buffer));
+    }
+
+    #[test]
     fn the_cursor_shows_in_the_focused_field() {
         let mut chooser = review_chooser();
         chooser.on_key(keymap::Key::code(crossterm::event::KeyCode::Tab).to_event());
