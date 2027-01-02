@@ -28,8 +28,9 @@ rules:
     verbs: ["create"]
   {{- if .Values.controller.secretWrite }}
   # One key of the task Secret or of narsor-observer-secrets, with a JSON
-  # merge patch, by name only: no right to read, list, watch, update or
-  # delete them.
+  # merge patch, by name only: no get, list, watch, update or delete right
+  # on them. The answer to a patch holds the whole Secret, so the
+  # controller can see the values.
   - apiGroups: [""]
     resources: ["secrets"]
     resourceNames: [{{ .Values.backend.taskSecret | quote }}, "narsor-observer-secrets"]

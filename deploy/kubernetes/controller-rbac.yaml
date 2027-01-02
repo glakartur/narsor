@@ -8,8 +8,9 @@
 #   plane), owned by its Pod so the garbage collector deletes it; and patch,
 #   by name only, of the task Secret and narsor-observer-secrets, where
 #   `narsor-cli secret set` and `remove` write or delete one key with a JSON
-#   merge patch. It can never get, list, watch, update or delete a Secret,
-#   so it cannot read a value back. Creating Pods is still a
+#   merge patch. It has no get, list, watch, update or delete right on a
+#   Secret, but the answer to a patch holds the whole Secret, so the
+#   controller can see the values of these two. Creating Pods is still a
 #   secret-injection capability — the cluster's admission policy is what
 #   limits which Secrets a Pod may mount;
 # * no right at all to the optional Claude profile Secret: the kubelet
@@ -48,7 +49,9 @@ rules:
     verbs: ["create"]
   # BEGIN narsor-secret-write
   # One key of the task Secret or of narsor-observer-secrets, with a JSON
-  # merge patch: no right to read, list, watch, update or delete them.
+  # merge patch: no get, list, watch, update or delete right on them. The
+  # answer to a patch holds the whole Secret, so the controller can see
+  # the values.
   # Delete this block, marker lines included, to turn the right off; the
   # cluster then refuses `narsor-cli secret set` and `remove`. When
   # task_secret in the controller's backend.yaml names another Secret,

@@ -554,8 +554,9 @@ which also saves the URL (see [Connect to a server](../user/connecting.md)).
 
 The owner stores secret values with `narsor-cli secret set`. The controller
 writes them with `patch` on the task Secret and on `narsor-observer-secrets`
-(by name; no read right). To turn this off, set `controller.secretWrite:
-false` (see
+(by name; no `get` or `list` right, but the answer to a patch holds the
+values, so the controller can see them). To turn this off, set
+`controller.secretWrite: false` (see
 [The right to write secrets](../operations/instance-chart.md#the-right-to-write-secrets)).
 Narsor does not encrypt Secrets: turn on encryption at rest (etcd) in the
 cluster.

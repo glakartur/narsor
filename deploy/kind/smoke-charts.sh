@@ -396,8 +396,8 @@ EOF
     ok "default: a Pod outside the Narsor namespaces is admitted"
 }
 
-# 8b. The controller may patch the two store Secrets by name and can
-# never read a Secret back.
+# 8b. The controller may patch the two store Secrets by name and has no
+# get, list or watch right on Secrets.
 check_controller_secret_rights() {
     local ns=narsor-u-alice verb name answer
     step "Secret rights of the controller in $ns"

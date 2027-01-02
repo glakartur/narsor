@@ -65,8 +65,9 @@ controller:
     limits: {memory: 256Mi}
   # The right to patch, by name only, the task Secret (backend.taskSecret)
   # and narsor-observer-secrets, where `narsor-cli secret set` and `remove`
-  # write or delete one key. The controller never gets a right to read,
-  # list, watch, update or delete them. false takes the right away, and
+  # write or delete one key. The controller gets no get, list, watch,
+  # update or delete right on them, but the answer to a patch holds the
+  # whole Secret, so it can see the values. false takes the right away, and
   # the cluster then refuses these commands.
   secretWrite: true
 
