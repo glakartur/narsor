@@ -34,6 +34,7 @@
 //! | `merge` | the three-way comparison with another computer's version |
 //! | `images` | when an image is needed, and the container engine that makes it |
 //! | `owner_folder`, `example` | the edits of the folder that a client offers, and the example |
+//! | `registrations_text` | changes one entry of `catalog-sets.yaml` as text and keeps the rest |
 //! | `note` | whether the folder has changes without an approval |
 //! | `secrets` | which secrets the catalogue declares, which need a value, and where it is stored |
 //! | `lines` | the comparison of two texts line by line |
@@ -63,6 +64,7 @@ mod merge;
 mod note;
 mod overview;
 mod owner_folder;
+mod registrations_text;
 mod secrets;
 mod server;
 mod shown;
