@@ -435,7 +435,10 @@ impl ProtocolService {
         let service = Arc::clone(self);
         // Outside a measured request there is nothing to add to.
         let request_io = REQUEST_IO.try_with(RequestIo::clone).ok();
+        // The work logs to the caller's subscriber, also a scoped one.
+        let dispatch = tracing::dispatcher::get_default(Clone::clone);
         tokio::task::spawn_blocking(move || {
+            let _logs = tracing::dispatcher::set_default(&dispatch);
             let (result, io) = read_stats::measure(|| work(&service));
             // Added here, on the blocking thread: a request whose client
             // left still counts the work it started.

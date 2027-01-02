@@ -255,6 +255,19 @@ async fn a_secret_value_is_in_no_log_record_file_or_error() {
     assert!(texts[6].contains("kubectl"), "{texts:#?}");
     assert!(texts[7].starts_with("409"), "{texts:#?}");
 
+    // The capture reaches the blocking threads where the server holds the
+    // value (the claim of a request), so the checks below can fail.
+    service
+        .run_blocking(|_| {
+            tracing::info!("secret-leak probe on a blocking thread");
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert!(logs
+        .text()
+        .contains("secret-leak probe on a blocking thread"));
+
     let _ = stop.send(());
     let _ = running.await;
     cluster.shutdown();

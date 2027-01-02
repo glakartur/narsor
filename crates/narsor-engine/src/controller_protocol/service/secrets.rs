@@ -353,23 +353,36 @@ impl ProtocolService {
 
     /// The names that the stores hold, never a value. A store whose names
     /// cannot be read is named with its problem; the other store's names
-    /// still come.
+    /// still come. When the controller sends no list, the call fails only
+    /// on Kubernetes, where the controller holds both stores.
     pub async fn list_secrets(self: &Arc<Self>) -> Result<SecretsView, SecretRequestError> {
         let backend = self.secret_backend_blocking().await?;
-        let (runner, automation) = match self.ask_controller(SecretOp::List).await? {
-            SecretOutcome::Listed { runner, automation } => (runner, automation),
-            SecretOutcome::Refused { reason, .. } => {
-                let problem = Some(reason.explanation().to_string());
-                let unknown = SecretListing {
+        let automation_route = SecretRoute::of(backend, SecretRuntime::Automation);
+        let (runner, automation) = match self.ask_controller(SecretOp::List).await {
+            Ok(SecretOutcome::Listed { runner, automation }) => (runner, automation),
+            Ok(outcome) => return Err(unexpected(outcome)),
+            // The server still lists its own automations directory.
+            Err(error) if automation_route == SecretRoute::ServerDirectory => {
+                let problem = match error {
+                    SecretRequestError::Refused { reason, .. } => reason.explanation().to_string(),
+                    SecretRequestError::Failed { message } => message,
+                    SecretRequestError::TimedOut { .. } => {
+                        "the controller sent no list in time: it may be stopped, starting, or \
+                         older than the server"
+                            .to_string()
+                    }
+                    SecretRequestError::Protocol(error) => return Err(error.into()),
+                };
+                let runner = SecretListing {
                     store: String::new(),
                     names: Vec::new(),
-                    problem,
+                    problem: Some(problem),
                 };
-                (unknown.clone(), Some(unknown))
+                (runner, None)
             }
-            outcome => return Err(unexpected(outcome)),
+            Err(error) => return Err(error),
         };
-        let automation = match SecretRoute::of(backend, SecretRuntime::Automation) {
+        let automation = match automation_route {
             SecretRoute::ServerDirectory => {
                 let files = self.automation_files()?;
                 let store = directory_label(&files);

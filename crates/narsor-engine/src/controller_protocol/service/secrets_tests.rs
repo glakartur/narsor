@@ -327,6 +327,59 @@ async fn an_automation_secret_on_a_local_backend_is_written_by_the_server() {
 }
 
 #[tokio::test]
+async fn a_local_list_still_names_the_automations_when_the_controller_part_fails() {
+    // (controller answer, or None when it sends none in time; text of the problem)
+    let cases = [
+        (
+            Some(SecretOutcome::Failed {
+                message: "the token store could not be read".into(),
+            }),
+            "the token store could not be read",
+        ),
+        (None, "no list in time"),
+    ];
+    for (answer, problem) in cases {
+        let fx = Fx::with_timeout(StdDuration::from_millis(500));
+        let holder = fx.holder(docker());
+        fx.set(SecretRuntime::Automation, "tok", "value")
+            .await
+            .unwrap()
+            .unwrap();
+
+        let listing = {
+            let service = Arc::clone(&fx.service);
+            tokio::spawn(async move { service.list_secrets().await })
+        };
+        if let Some(answer) = answer {
+            let claimed = fx.claim(&holder).await;
+            fx.service
+                .finish_secret_request(&holder, &claimed[0].id, answer)
+                .unwrap();
+        }
+        let view = listing.await.unwrap().unwrap();
+
+        let names: Vec<_> = view
+            .stored
+            .iter()
+            .map(|stored| (stored.runtime, stored.name.as_str()))
+            .collect();
+        assert_eq!(names, vec![(SecretRuntime::Automation, "tok")]);
+        let runner = view
+            .stores
+            .iter()
+            .find(|store| store.runtime == SecretRuntime::Runner)
+            .unwrap();
+        assert!(
+            runner
+                .problem
+                .as_deref()
+                .is_some_and(|text| text.contains(problem)),
+            "{runner:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_request_queued_before_a_controller_holds_the_lease_completes_when_one_claims_it() {
     let fx = Fx::new();
     let controller = fx.controller(kubernetes());
