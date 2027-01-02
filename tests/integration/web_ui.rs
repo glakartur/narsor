@@ -357,21 +357,26 @@ async fn the_queue_reads_go_through_and_the_observer_management_routes_are_gone(
 }
 
 #[tokio::test]
-async fn the_catalog_sets_page_is_served_and_the_old_routes_are_unknown() {
+async fn the_catalog_sets_address_leads_to_the_catalogue() {
     let root = TempRoot::new();
     let server = server(&root).await;
     let base = format!("http://{}", web(&server, TokenMode::Server).await);
 
+    // The sets are a pane of the catalogue: the page of its own is gone and
+    // its old address opens the catalogue.
     let app = served(&base, "/ui/js/ui/app.js").await;
-    assert!(app.contains("from './sets.js'"), "app.js imports the page");
+    assert!(!app.contains("sets.js"), "app.js has no page of sets");
     let store = served(&base, "/ui/js/store.js").await;
     assert!(
-        store.contains("#/catalog-sets"),
-        "store.js knows its address"
+        store.contains("case 'catalog-sets': return { page: 'catalogue' };"),
+        "store.js sends the old address to the catalogue"
     );
-    // The page reads the approved sets, and nothing in it updates one.
-    let sets = served(&base, "/ui/js/ui/sets.js").await;
-    assert!(sets.contains("approvedCatalogue") && !sets.contains("Update now"));
+    let page = http()
+        .get(format!("{base}/ui/js/ui/sets.js"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(page.status(), StatusCode::NOT_FOUND);
 
     // The gateway passes the read to the server, which has no such route any
     // more. It does not pass the update.

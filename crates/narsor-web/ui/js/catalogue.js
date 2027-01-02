@@ -3,11 +3,16 @@
 // overview. The approval itself runs in narsor-web, so a page that opens
 // later sees the same job.
 //
-// `catalogue` is `{ off, overview, shown, without, error, busy }`: `without`
-// are the choices the owner left out, `shown` those the overview was read
-// with. While they differ, the differences on the page are not the ones an
-// approval would take. `off`: this narsor-web has no approval (its
-// passthrough mode).
+// `catalogue` is `{ off, overview, shown, without, limit, shownLimit,
+// selected, showsOperation, error, busy }`: `without` are the choices the
+// owner left out, `shown` those the overview was read with. `limit` is the
+// source that the Actions pane is limited to: the read takes it alone, and
+// `without` stays for later. `shownLimit` is the limit of the read. While
+// they differ, the differences on the page are not the ones an approval
+// would take. `selected` is the row of the Sets pane. `showsOperation`: the
+// owner used an action since the last click on a row, so the Details pane
+// shows the running approval or the report. `off`: this narsor-web has no
+// approval (its passthrough mode).
 
 /** How often the overview is read, and what is asked faster: whether a check still runs, and the running job. */
 export const CATALOGUE_POLL_MS = 60_000;
@@ -15,7 +20,10 @@ export const CHECK_POLL_MS = 3000;
 export const JOB_POLL_MS = 1000;
 
 const TIMER = 'catalogue';
-const NOTHING = { off: false, overview: null, shown: [], without: [], error: null, busy: false };
+const NOTHING = {
+  off: false, overview: null, shown: [], without: [], limit: null, shownLimit: null, selected: 'own',
+  showsOperation: false, error: null, busy: false,
+};
 
 export const catalogueOf = (state) => state.catalogue ?? NOTHING;
 
@@ -28,14 +36,14 @@ const reads = new WeakMap();
 
 /** Reads the overview and schedules the next read; a `404` turns the approval off for the tab. */
 export async function readCatalogue(store) {
-  const { off, without } = catalogueOf(store.state);
+  const { off, without, limit } = catalogueOf(store.state);
   if (store.stopped || off) return;
   const read = (reads.get(store) ?? 0) + 1;
   reads.set(store, read);
   try {
-    const overview = await store.api.catalogue(without);
+    const overview = await store.api.catalogue(limit ? [] : without, limit);
     if (reads.get(store) !== read) return;
-    patch(store, { overview, shown: without, error: null });
+    patch(store, { overview, shown: without, shownLimit: limit, error: null });
     if (isRunning(overview.job)) {
       store.schedule(TIMER, JOB_POLL_MS, () => followJob(store));
       return;
@@ -101,13 +109,27 @@ export function choose(store, choice, isTaken) {
   return readCatalogue(store);
 }
 
+/** Selects the row `choice` of the Sets pane: the Details pane shows that source. */
+export function select(store, choice) {
+  patch(store, { selected: choice, showsOperation: false });
+}
+
+/** Limits the Actions pane to the source `choice`, or with `null` shows every action again. */
+export function limit(store, choice) {
+  patch(store, { limit: choice, showsOperation: true });
+  return readCatalogue(store);
+}
+
+/** Whether the differences on the page are those of another selection than the present one. */
+export const isOld = ({ shown, without, shownLimit, limit: present }) => shown !== without || (shownLimit ?? null) !== (present ?? null);
+
 /** Runs one action at a time and reads the state again. `undefined`: it was refused, and the notice says why. */
 export async function change(store, run, texts) {
   if (catalogueOf(store.state).busy) {
     store.notify('warning', 'another catalogue action is still running: try again when it ends');
     return undefined;
   }
-  patch(store, { busy: true });
+  patch(store, { busy: true, showsOperation: true });
   try {
     return await store.mutate(run, texts);
   } catch {

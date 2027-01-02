@@ -1,23 +1,38 @@
-// The catalogue page: what the folder of the owner changes in the approved
-// catalogue, and the actions of the approval, in the order in which
-// `narsor-cli catalog approve` asks: a new address, a version that was not
-// sent, an empty folder, conflicts, a merge, and then one approval.
+// The catalogue page: three panes, as in the TUI.
+//
+// | pane | what it shows |
+// | --- | --- |
+// | Sets | `local`, then each catalog set, each with one mark |
+// | Details | the selected source; after an action, the running approval or its report, until a row is clicked |
+// | Actions | the actions of the approval, in the order in which `narsor-cli catalog approve` asks: a new address, a version that was not sent, an empty folder, conflicts, a merge, and then one approval. Limited to one source, only that source's actions with its own approval and check |
 //
 // Names, scripts and messages come from files, git and scripts. narsor-web
 // makes hidden characters visible in them but leaves markup as it is: every
 // one is rendered as text, never as HTML.
 //
-// In the passthrough mode the page shows only the active version.
+// In the passthrough mode the page shows the sets of the approved catalogue
+// and no action: an approval runs git and scripts, which belongs on the
+// owner's computer.
 
 import { html, useState } from '../lib.js';
 import {
-  catalogueOf, change, choose, followCheck, isRunning, jobResultText, neededConsents, withContext,
+  catalogueOf, change, choose, followCheck, isOld, isRunning, jobResultText, limit, neededConsents, select,
+  withContext,
 } from '../catalogue.js';
 import { dateTime } from '../text.js';
 import { ReadState, useLoaded } from './read.js';
 
 const SIGNS = { same: ' ', removed: '-', added: '+' };
 const CHANGE_WORDS = { added: 'new', changed: 'changed', removed: 'removed' };
+const CHECK = 'Check for new versions';
+
+/** The mark of a source: its glyph, its colour role and its text. */
+const MARKS = {
+  conflict: { glyph: '✖', role: 'problem', text: 'conflict' },
+  needs_attention: { glyph: '!', role: 'attention', text: 'needs attention' },
+  new_version: { glyph: '↑', role: 'live', text: 'new version' },
+  up_to_date: { glyph: '✓', role: 'done', text: 'up to date' },
+};
 
 export function Catalogue({ store, state }) {
   const catalogue = catalogueOf(state);
@@ -28,7 +43,10 @@ export function Catalogue({ store, state }) {
   // The version not sent that the owner decides on later.
   const [later, setLater] = useState(null);
 
-  const { overview, shown } = catalogue;
+  if (catalogue.off) return html`<${PassthroughCatalogue} store=${store} />`;
+
+  const { overview, shown, limit: only } = catalogue;
+  const limited = limitedSource(catalogue);
   const run = (action, success, failure) => change(store, action, { success, failure });
   const reported = async (title, action, failure) => {
     const done = await run(action, title, failure);
@@ -36,17 +54,18 @@ export function Catalogue({ store, state }) {
   };
   const actions = {
     acceptAddress: () => run((api) => api.acceptAddress(overview.new_address), 'new address accepted', 'address not accepted'),
-    check: () => {
+    check: (source = null) => {
       followCheck(store);
-      return run((api) => api.checkCatalogue(), 'checked for new versions', 'not checked');
+      const what = source ? `checked ${limited?.label ?? source} for new versions` : 'checked for new versions';
+      return run((api) => api.checkCatalogue(source), what, 'not checked');
     },
     choose: (choice, isTaken) => choose(store, choice, isTaken),
-    agree: (waiting) => run((api) => api.agree(shown, [waiting.id]), 'consent recorded', 'consent not recorded'),
+    agree: (waiting) => run((api) => api.agree(shown, [waiting.id], only), 'consent recorded', 'consent not recorded'),
     skip: (view) => run((api) => api.skipUpstream(overview.proposal.id, shown, view.choice), 'these versions are skipped', 'versions not skipped'),
     ask: setConfirming,
     approve: async () => {
       const consents = neededConsents(overview.proposal).map((waiting) => waiting.id);
-      await run((api) => api.approve(confirming, shown, consents), 'approval started', 'approval not started');
+      await run((api) => api.approve(confirming, shown, consents, only), 'approval started', 'approval not started');
       setConfirming(null);
     },
     cancel: () => store.mutate((api) => api.cancelApproval(), {
@@ -69,24 +88,177 @@ export function Catalogue({ store, state }) {
       await run((api) => api.restoreVersion(restoring.expected), (id) => `Version ${id.number} is active.`, 'not restored');
       setRestoring(null);
     },
+    select: (choice) => select(store, choice),
+    limit: (choice) => {
+      setConfirming(null);
+      return limit(store, choice);
+    },
+  };
+  // `Esc` shows every action again, as in the TUI.
+  const onKeyDown = (event) => {
+    if (event.key === 'Escape' && only) {
+      event.preventDefault();
+      actions.limit(null);
+    }
   };
 
-  return html`<main class="view-page" aria-label="Catalogue">
-    <section class="pane view-pane">
-      <div class="pane-head"><h2 class="details-title">Catalogue</h2></div>
-      <div class="view-body catalogue">
-        ${catalogue.off
-          ? html`<${ActiveVersion} store=${store} />`
-          : html`<${CatalogueView} catalogue=${catalogue} actions=${actions} confirming=${confirming}
-              restoring=${restoring} report=${report} later=${later} />`}
-      </div>
-    </section>
+  return html`<main class="view-page catalogue-page" aria-label="Catalogue" onKeyDown=${onKeyDown}>
+    <div class="panes catalogue-panes">
+      <${SetsPane} sources=${overview?.sources ?? []} selected=${catalogue.selected} onSelect=${actions.select} onLimit=${actions.limit} />
+      <${DetailsPane} catalogue=${catalogue} report=${report} />
+    </div>
+    <${ActionsPane} catalogue=${catalogue} actions=${actions} confirming=${confirming}
+      restoring=${restoring} later=${later} />
   </main>`;
 }
 
-function ActiveVersion({ store }) {
+/** The source that the Actions pane is limited to, as the last read shows it; `null`: none. */
+function limitedSource({ overview, limit: only }) {
+  if (!only) return null;
+  return overview?.sources?.find((source) => source.choice === only) ?? { choice: only, label: only, is_registered: true };
+}
+
+/**
+ * The sources, each with its mark. A click selects a row; `Enter` on a row limits the Actions pane
+ * to it. Without `onLimit` (the passthrough mode) and without a mark a row has neither.
+ */
+export function SetsPane({ sources, selected, onSelect, onLimit = null }) {
+  const onKeyDown = (choice) => (event) => {
+    if (event.key !== 'Enter') return;
+    event.preventDefault();
+    onSelect(choice);
+    if (onLimit) onLimit(choice);
+  };
+  return html`<section class="pane list-pane" aria-label="Sets">
+    <div class="pane-head"><h2 class="details-title">Sets</h2></div>
+    <ul class="task-list" role="listbox" aria-label="Sources">
+      ${sources.map((source) => {
+        const mark = MARKS[source.mark];
+        const isSelected = source.choice === selected;
+        return html`<li key=${source.choice} role="option" tabIndex="0" aria-selected=${isSelected}
+            class=${`task-row source-row${isSelected ? ' selected' : ''}`}
+            onClick=${() => onSelect(source.choice)} onKeyDown=${onKeyDown(source.choice)}>
+          <span class=${`state-icon${mark ? ` role-${mark.role}` : ''}`} aria-hidden="true">${mark?.glyph ?? ''}</span>
+          <span class="task-text">
+            <span class="task-title mono">${source.label}</span>
+            ${mark && html`<span class="task-meta muted">${mark.text}</span>`}
+          </span>
+        </li>`;
+      })}
+    </ul>
+  </section>`;
+}
+
+/** The selected source; after an action, the running approval or the report of the last one. */
+export function DetailsPane({ catalogue, report = null }) {
+  const { overview, error, selected, showsOperation } = catalogue;
+  const job = overview?.job;
+  const showsJob = Boolean(showsOperation && (job || report));
+  const sources = overview?.sources ?? [];
+  const source = sources.find((found) => found.choice === selected) ?? sources[0];
+  const body = () => {
+    if (showsJob) return html`<${Job} job=${job} /><${Report} report=${report} />`;
+    if (source) return html`<${SourceDetails} source=${source} />`;
+    if (error) return html`<p class="role-problem">${error}</p>`;
+    return html`<p class="muted">${overview ? 'nothing to show before the new address is accepted' : 'loading…'}</p>`;
+  };
+  return html`<section class="pane details-pane" aria-label="Details">
+    <div class="pane-head"><h2 class="details-title">${showsJob ? 'Approval' : source?.label ?? 'Details'}</h2></div>
+    <div class="view-body catalogue">${body()}</div>
+  </section>`;
+}
+
+/** One source alone: its configuration, then its state. It names secrets and never holds a value. */
+function SourceDetails({ source }) {
+  const { config } = source;
+  const names = (list) => (list.length ? list.join(', ') : 'none');
+  const facts = config.kind === 'set'
+    ? html`<dt>repository</dt><dd class="mono">${config.repository}</dd>
+      <dt>ref</dt><dd class="mono">${config.git_ref ?? 'the default branch'}</dd>
+      <dt>set file</dt><dd class="mono">${config.file}</dd>
+      <dt>credentials</dt><dd class="mono">${names(config.credentials)}</dd>
+      <dt>fetch secret</dt><dd class="mono">${config.secret ?? 'none'}</dd>
+      ${config.local_files.map((mapping) => html`<dt key=${`dt ${mapping}`}>local file</dt><dd key=${mapping} class="mono">${mapping}</dd>`)}`
+    : html`<dt>folder</dt><dd class="mono">${config.folder}</dd><dt>address</dt><dd>${config.address}</dd>`;
+  const check = source.last_check;
+  const lists = [
+    ['Conflicts', source.conflicts, 'role-problem'],
+    ['Waits for your consent', source.consents, 'role-attention'],
+    ['Secrets that need a value', source.secrets, ''],
+    ['Problems', source.problems, 'role-problem'],
+  ];
+  const changes = { choice: source.choice, label: 'Changes of an approval', commit: source.commit, items: source.items };
+  return html`<section class="card" aria-label=${`Source ${source.label}`}>
+      <strong>${source.label} <span class=${`role-${MARKS[source.mark]?.role ?? 'done'}`}>${MARKS[source.mark]?.text ?? ''}</span></strong>
+      <dl class="facts compact">
+        ${facts}
+        ${source.approved_commit && html`<dt>approved commit</dt><dd class="mono">${source.approved_commit}</dd>`}
+        <dt>last check</dt><dd>${check ? dateTime(check.at) : 'never checked for new versions'}</dd>
+      </dl>
+      ${!source.is_registered && html`<p class="role-attention small-text">This set is no longer in catalog-sets.yaml: an approval of it removes it.</p>`}
+      ${source.never_fetched && html`<p class="role-attention small-text">Never fetched: check it for new versions first.</p>`}
+    </section>
+    ${lists.filter(([, list]) => list.length > 0).map(([title, list, role]) => html`<section key=${title} class="card" aria-label=${title}>
+      <strong>${title}</strong>
+      <ul class="entry-observers">${list.map((entry) => html`<li key=${entry} class=${`pre-line ${role}`}>${entry}</li>`)}</ul>
+    </section>`)}
+    ${check?.problems.length > 0 && html`<section class="card" aria-label="Problems of the last check">
+      <ul class="entry-observers">${check.problems.map((problem) => html`<li key=${problem} class="role-attention pre-line">${problem}</li>`)}</ul>
+    </section>`}
+    <${Sources} sources=${[changes]} />`;
+}
+
+/** The actions of the approval, with the head that limits them to one source or shows them all. */
+export function ActionsPane({ catalogue, actions, confirming = null, restoring = null, later = null }) {
+  const limited = limitedSource(catalogue);
+  const selected = catalogue.overview?.sources?.find((source) => source.choice === catalogue.selected);
+  return html`<section class="pane actions-pane" aria-label="Actions">
+    <div class="pane-head">
+      <h2 class="details-title">${limited ? `Actions · ${limited.label}` : 'Actions'}</h2>
+      <div class="buttons">
+        ${limited
+          ? html`<button class="small" onClick=${() => actions.limit(null)}>All actions</button>`
+          : selected && html`<button class="small" onClick=${() => actions.limit(selected.choice)}>Only ${selected.label}</button>`}
+      </div>
+    </div>
+    <div class="view-body catalogue">
+      <${CatalogueView} catalogue=${catalogue} actions=${actions} confirming=${confirming}
+        restoring=${restoring} later=${later} limited=${limited} />
+    </div>
+  </section>`;
+}
+
+/** The passthrough mode: the approved catalogue, read only. */
+function PassthroughCatalogue({ store }) {
   const [read] = useLoaded(() => store.api.approvedCatalogue(), 'once');
-  return html`<${ReadState} read=${read} />${read.data && html`<${VersionOnly} status=${read.data} />`}`;
+  const [selected, setSelected] = useState('own');
+  return html`<main class="view-page catalogue-page" aria-label="Catalogue">
+    <${ReadState} read=${read} />
+    ${read.data && html`<${ApprovedCatalogue} status=${read.data} selected=${selected} onSelect=${setSelected} />`}
+  </main>`;
+}
+
+/** The sets of the approved catalogue with their commits, and the active version; no action. */
+export function ApprovedCatalogue({ status, selected, onSelect }) {
+  const sets = status.active?.content.sets ?? {};
+  const rows = [{ choice: 'own', label: 'local' }, ...Object.keys(sets).map((prefix) => ({ choice: prefix, label: prefix }))];
+  const set = sets[selected];
+  return html`<div class="panes catalogue-panes">
+    <${SetsPane} sources=${rows} selected=${selected} onSelect=${onSelect} />
+    <section class="pane details-pane" aria-label="Details">
+      <div class="pane-head"><h2 class="details-title">${set ? selected : 'local'}</h2></div>
+      <div class="view-body catalogue">
+        ${set
+          ? html`<dl class="facts compact">
+              <dt>repository</dt><dd class="mono">${set.repository}</dd>
+              <dt>ref</dt><dd class="mono">${set.ref ?? 'the default branch'}</dd>
+              <dt>commit</dt><dd class="mono">${set.commit}</dd>
+            </dl>`
+          : html`<${VersionOnly} status=${status} />`}
+        <p class="muted small-text">An approval runs in narsor-web or the TUI on the computer that has the catalogue folder.</p>
+      </div>
+    </section>
+  </div>`;
 }
 
 /** The active version alone, without any action. */
@@ -97,16 +269,21 @@ export function VersionOnly({ status }) {
       <dt>active</dt><dd>${active
         ? `version ${active.id.number} of ${dateTime(active.activated_at)} (${active.id.manifest_digest})`
         : 'no approved catalogue yet'}</dd>
-    </dl>
-    <p class="muted small-text">Approve changes on the computer that has the catalogue folder, with narsor-cli, narsor or a narsor-web of its own.</p>`;
+    </dl>`;
 }
 
-/** The whole page from the state; `actions` are its buttons. */
-export function CatalogueView({ catalogue, actions, confirming = null, restoring = null, report = null, later = null }) {
+/**
+ * The actions from the state; `actions` are its buttons. With `limited` only the actions of that
+ * source, and its own approval and check.
+ */
+export function CatalogueView({
+  catalogue, actions, confirming = null, restoring = null, later = null, limited = null,
+}) {
   const { overview, error, busy } = catalogue;
   if (!overview) return error ? html`<p class="role-problem">${error}</p>` : html`<p class="muted">loading…</p>`;
   const running = isRunning(overview.job);
   const locked = busy || running || overview.is_checking;
+  const isOwn = !limited || limited.choice === 'own';
   const step = () => {
     if (running) return null;
     if (overview.new_address) return html`<${NewAddress} address=${overview.new_address} locked=${locked} actions=${actions} />`;
@@ -116,24 +293,26 @@ export function CatalogueView({ catalogue, actions, confirming = null, restoring
     if (restoring) return html`<${Restore} preview=${restoring} locked=${locked} actions=${actions} />`;
     if (overview.lacks_catalogue) return html`<${NoCatalogue} overview=${overview} locked=${locked} actions=${actions} />`;
     return html`
-      ${overview.conflicts.length > 0 && html`<${Conflicts} conflicts=${overview.conflicts} locked=${locked} actions=${actions} />`}
-      ${overview.conflicts.length === 0 && overview.base.state === 'newer' && html`<section class="card" aria-label="Merge">
+      ${isOwn && overview.conflicts.length > 0 && html`<${Conflicts} conflicts=${overview.conflicts} locked=${locked} actions=${actions} />`}
+      ${isOwn && overview.conflicts.length === 0 && overview.base.state === 'newer' && html`<section class="card" aria-label="Merge">
         <strong>Another computer approved a newer version</strong>
         <p class="small-text">A merge writes the items that only the other computer changed into your folder. Your own changes stay, and an item that both changed becomes a conflict.</p>
         <div class="buttons"><button class="primary" disabled=${locked} onClick=${actions.merge}>Merge</button></div>
       </section>`}
-      ${overview.proposal && html`<${Proposal} catalogue=${catalogue} locked=${locked} confirming=${confirming} actions=${actions} />`}`;
+      ${overview.proposal && html`<${Proposal} catalogue=${catalogue} locked=${locked} confirming=${confirming} actions=${actions} limited=${limited} />`}`;
   };
   return html`
     ${error && html`<p class="role-problem" role="alert">${error}</p>`}
-    <${Facts} overview=${overview} locked=${locked} actions=${actions} />
-    <${Job} job=${overview.job} onCancel=${actions.cancel} />
-    <${Report} report=${report} />
+    <${Facts} overview=${overview} locked=${locked} actions=${actions} limited=${limited} />
+    ${running && html`<section class="card" aria-label="Approval">
+      <p role="status">The approval runs: the details show its steps and its output.</p>
+      ${overview.job.can_cancel && html`<div class="buttons"><button onClick=${actions.cancel}>Cancel</button></div>`}
+    </section>`}
     ${step()}`;
 }
 
 /** The instance, the folder and its base: they stand above everything the owner confirms. */
-function Facts({ overview, locked, actions }) {
+function Facts({ overview, locked, actions, limited = null }) {
   const { active, base, last_check: check, new_address: moved } = overview;
   const bases = {
     none: 'none: this folder was not approved or downloaded here',
@@ -142,7 +321,17 @@ function Facts({ overview, locked, actions }) {
     other_history: `version ${base.number}, which the server does not know: it has an older or another history`,
   };
   const problems = check?.problems ?? [];
-  const canDownload = !moved && active && base.state === 'none' && !overview.lacks_catalogue;
+  const isOwn = !limited || limited.choice === 'own';
+  const canDownload = isOwn && !moved && active && base.state === 'none' && !overview.lacks_catalogue;
+  const checkButton = () => {
+    if (!limited) {
+      return html`<button disabled=${locked} onClick=${() => actions.check()}>${overview.is_checking ? 'Checking…' : CHECK}</button>`;
+    }
+    const label = `Check ${limited.label} for new versions`;
+    const reason = limited.is_registered ? '' : 'the set is no longer in catalog-sets.yaml';
+    return html`<button disabled=${locked || !limited.is_registered} title=${reason}
+      onClick=${() => actions.check(limited.choice)}>${overview.is_checking ? 'Checking…' : label}</button>`;
+  };
   return html`<section class="card" aria-label="Instance and folder">
     <dl class="facts compact">
       <dt>instance</dt><dd class="mono">${overview.instance}</dd>
@@ -157,15 +346,15 @@ function Facts({ overview, locked, actions }) {
       </ul>
       <p class="muted small-text">narsor-web cannot ask for a password, a passphrase or a new host key. When git needs one, run <code>narsor-cli catalog check</code> in a terminal.</p>`}
     ${!moved && html`<div class="buttons">
-      <button disabled=${locked} onClick=${actions.check}>${overview.is_checking ? 'Checking…' : 'Check for new versions'}</button>
+      ${checkButton()}
       ${canDownload && html`<button disabled=${locked} onClick=${actions.download}>Download the approved catalogue</button>`}
-      ${overview.can_restore && html`<button disabled=${locked} onClick=${actions.preview}>Restore the previous version…</button>`}
+      ${!limited && overview.can_restore && html`<button disabled=${locked} onClick=${actions.preview}>Restore the previous version…</button>`}
     </div>`}
   </section>`;
 }
 
-/** The running approval, or how the last one of this narsor-web ended. */
-export function Job({ job, onCancel }) {
+/** The running approval, or how the last one of this narsor-web ended. Its cancellation is an action. */
+export function Job({ job }) {
   if (!job) return null;
   const { result } = job;
   const steps = { images: 'Preparing the images…', sending: 'Sending the version. It cannot be cancelled any more.' };
@@ -177,8 +366,7 @@ export function Job({ job, onCancel }) {
       <${Problems} problems=${result.problems} />
       <p class="small-text">The previous version stays active.${result.is_kept ? ' The finished version is kept: you can send it again.' : ''}</p>`}
     ${job.output.length > 0 && html`<pre class="script-text" aria-label="Output">${job.output.join('\n')}</pre>`}
-    ${!result && html`<p class="muted small-text">It goes on when you close this page.</p>
-      ${job.can_cancel && html`<div class="buttons"><button onClick=${onCancel}>Cancel</button></div>`}`}
+    ${!result && html`<p class="muted small-text">It goes on when you close this page.</p>`}
   </section>`;
 }
 
@@ -263,15 +451,19 @@ function Restore({ preview, locked, actions }) {
 }
 
 /** Everything one approval does, and its one question at the end. */
-function Proposal({ catalogue, locked, confirming, actions }) {
-  const { overview, shown, without } = catalogue;
+function Proposal({ catalogue, locked, confirming, actions, limited = null }) {
+  const { overview, without } = catalogue;
   const { proposal } = overview;
   const needed = neededConsents(proposal);
-  const others = proposal.waiting.filter((waiting) => !waiting.blocks_approval);
-  const upstream = proposal.upstream.filter((view) => view.changes.length + view.unread.length > 0);
+  // Limited to one source: only its own differences and consents, and no new versions of a runtime.
+  const label = proposal.sources.find((source) => source.choice === limited?.choice)?.label;
+  const sources = limited ? proposal.sources.filter((source) => source.choice === limited.choice) : proposal.sources;
+  const others = proposal.waiting.filter((waiting) => !waiting.blocks_approval && (!limited || waiting.source === label));
+  const upstream = limited ? [] : proposal.upstream.filter((view) => view.changes.length + view.unread.length > 0);
   // The differences on the page are those of an older selection.
-  const isOld = shown !== without;
+  const old = isOld(catalogue);
   const asks = confirming === proposal.id;
+  const approve = limited ? `Approve ${limited.label}` : 'Approve';
   const question = () => {
     if (proposal.is_up_to_date) return html`<p class="muted">There is nothing to approve.</p>`;
     if (proposal.blockers.length > 0) {
@@ -280,16 +472,17 @@ function Proposal({ catalogue, locked, confirming, actions }) {
     }
     if (!asks) {
       return html`${confirming && html`<p class="role-attention" role="alert">The content changed. Look at the new differences before you approve.</p>`}
-        <div class="buttons"><button class="primary" disabled=${locked || isOld} onClick=${() => actions.ask(proposal.id)}>Approve…</button></div>`;
+        <div class="buttons"><button class="primary" disabled=${locked || old} onClick=${() => actions.ask(proposal.id)}>${approve}…</button></div>`;
     }
-    return html`<p role="alert">Approve these changes for this instance (${overview.address})?${needed.length > 0 ? ' You also agree to run the scripts that are shown under “Your consent”.' : ''}</p>
+    const scope = limited ? ` The other sources keep their approved version.` : '';
+    return html`<p role="alert">Approve these changes for this instance (${overview.address})?${scope}${needed.length > 0 ? ' You also agree to run the scripts that are shown under “Your consent”.' : ''}</p>
       <div class="buttons">
-        <button class="primary" disabled=${locked || isOld} onClick=${actions.approve}>Approve</button>
+        <button class="primary" disabled=${locked || old} onClick=${actions.approve}>${approve}</button>
         <button onClick=${() => actions.ask(null)}>Back</button>
       </div>`;
   };
   return html`
-    <${Sources} sources=${proposal.sources} without=${without} locked=${locked} onChoose=${actions.choose} />
+    <${Sources} sources=${sources} without=${without} locked=${locked} onChoose=${actions.choose} />
     ${upstream.map((view) => html`<section key=${view.choice} class="card" aria-label=${`New versions for ${view.choice}`}>
       <label><input type="checkbox" checked=${!without.includes(view.choice) && !view.is_skipped} disabled=${locked || view.is_skipped || view.changes.length === 0}
         onChange=${(event) => actions.choose(view.choice, event.currentTarget.checked)} /> <strong>New versions for ${view.choice}</strong>${view.is_skipped ? ' (skipped)' : ''}</label>
@@ -298,7 +491,7 @@ function Proposal({ catalogue, locked, confirming, actions }) {
         ${view.unread.map((line) => html`<li key=${line} class="role-attention">not read: ${line}</li>`)}
       </ul>
       ${view.changes.length > 0 && !view.is_skipped && html`<div class="buttons">
-        <button class="small" disabled=${locked || isOld} aria-label=${`Skip these versions for ${view.choice}`} onClick=${() => actions.skip(view)}>Skip these versions</button></div>`}
+        <button class="small" disabled=${locked || old} aria-label=${`Skip these versions for ${view.choice}`} onClick=${() => actions.skip(view)}>Skip these versions</button></div>`}
     </section>`)}
     ${proposal.images.length > 0 && html`<section class="card" aria-label="Images"><strong>Images</strong>
       <ul class="entry-observers">${proposal.images.map((image) => html`<li key=${image.runtime}>${image.name}: ${image.build ? `a new image: ${image.build}` : 'the approved image stays'}</li>`)}</ul></section>`}
@@ -307,7 +500,7 @@ function Proposal({ catalogue, locked, confirming, actions }) {
     <${Lines} title="Components that no runtime names, without an effect" lines=${proposal.unused_components} />
     <${Lines} title="Not a part of the catalogue" lines=${overview.left_out.map((entry) => `${entry.path}: ${entry.reason}`)} />
     ${others.map((waiting) => html`<${Consent} key=${waiting.id} waiting=${waiting}>
-      <div class="buttons"><button disabled=${locked || isOld} aria-label=${`Agree: ${waiting.item}`} onClick=${() => actions.agree(waiting)}>Agree</button></div>
+      <div class="buttons"><button disabled=${locked || old} aria-label=${`Agree: ${waiting.item}`} onClick=${() => actions.agree(waiting)}>Agree</button></div>
     </${Consent}>`)}
     ${needed.map((waiting) => html`<${Consent} key=${waiting.id} waiting=${waiting}>
       <p class="muted small-text">The approval below gives this consent.</p>

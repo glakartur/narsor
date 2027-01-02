@@ -114,6 +114,9 @@ const path = encodeURIComponent;
 /** The routes of a local narsor-web for the approval of the catalogue. */
 const CATALOGUE = '/gateway/v1/catalog';
 
+/** What an approval takes, as narsor-web reads it: one source alone, or everything except `without`. */
+const selected = (without, only) => (only ? { only } : { without });
+
 export class Api {
   /**
    * @param {string} base  the address the API is under, ending in `/`
@@ -274,9 +277,13 @@ export class Api {
   // The approval of the catalogue, answered by a local narsor-web itself
   // (`404` in the passthrough mode). A request names what the page showed,
   // so narsor-web refuses it when something else is there by now.
-  /** The state, with what an approval would do that leaves out the choices `without`. */
-  catalogue(without = []) {
-    return this.get(CATALOGUE, { without: without.length ? without.join(',') : undefined }, { timeoutMs: CATALOGUE_TIMEOUT_MS });
+  /**
+   * The state, with what an approval would do that leaves out the choices `without`, or that takes
+   * the source `only` alone.
+   */
+  catalogue(without = [], only = null) {
+    const query = { without: without.length ? without.join(',') : undefined, only: only ?? undefined };
+    return this.get(CATALOGUE, query, { timeoutMs: CATALOGUE_TIMEOUT_MS });
   }
   /** Only whether a check runs. */
   catalogueStatus() { return this.get(`${CATALOGUE}/status`); }
@@ -290,10 +297,15 @@ export class Api {
     return this.post(`${CATALOGUE}/${action}`, body, { timeoutMs });
   }
   acceptAddress({ known, now }) { return this.change('address', { known, now }); }
-  checkCatalogue() { return this.change('check', {}, CATALOGUE_CHECK_TIMEOUT_MS); }
-  agree(without, consents) { return this.change('consents', { without, consents }); }
+  /** A check of everything, or of the source `source` alone (`own` or the prefix of a set). */
+  checkCatalogue(source = null) {
+    return this.post(`${CATALOGUE}/check`, {}, { timeoutMs: CATALOGUE_CHECK_TIMEOUT_MS, query: { source: source ?? undefined } });
+  }
+  agree(without, consents, only = null) { return this.change('consents', { ...selected(without, only), consents }); }
   skipUpstream(proposal, without, choice) { return this.change('skip', { proposal, without, choice }); }
-  approve(proposal, without, consents) { return this.change('approve', { proposal, without, consents }); }
+  approve(proposal, without, consents, only = null) {
+    return this.change('approve', { proposal, ...selected(without, only), consents });
+  }
   cancelApproval() { return this.change('cancel'); }
   sendUnsent(builtAt) { return this.change('unsent/send', { built_at: builtAt }); }
   discardUnsent(builtAt) { return this.change('unsent/discard', { built_at: builtAt }); }
