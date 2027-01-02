@@ -79,8 +79,9 @@ impl OwnerFolder {
         if has_login(&repository.remote) {
             return Err(Error::refused(
                 "the remote has a password or a token, and an approval sends every file of the \
-                 folder: write the address without a login, store it with `narsor-cli secret set` and name that \
-                 secret as git_credential in the file of the repository",
+                 folder: write the address without a login, store it with `narsor-cli secret set \
+                 <NAME> --runtime runner` and name that secret as git_credential in the file of \
+                 the repository",
             ));
         }
         let entry = RepositoryEntry::described(

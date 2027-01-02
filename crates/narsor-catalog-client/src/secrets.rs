@@ -89,7 +89,7 @@ pub(crate) fn needs(
             runtime,
             items: items.into_iter().map(Shown::line).collect(),
             is_missing: local.is_some(),
-            store: Shown::line(store(name, runtime, on_kubernetes, local.is_some())),
+            store: Shown::line(store(name, runtime)),
         })
         .collect()
 }
@@ -163,24 +163,10 @@ fn reader_of(item: &ItemRef, target: Option<&ImageCapability>) -> Option<Runtime
     (target != Some(&ImageCapability::None)).then_some(reader)
 }
 
-fn store(name: &str, runtime: RuntimeKind, on_kubernetes: bool, is_local: bool) -> String {
-    match (on_kubernetes, runtime) {
-        (true, RuntimeKind::Runner) => format!(
-            "add the key '{name}' to the task Secret of the namespace (task_secret of \
-             backend.yaml, narsor-task-secrets by default)"
-        ),
-        (true, RuntimeKind::Automation) => {
-            format!("add the key '{name}' to the Secret 'narsor-observer-secrets'")
-        }
-        (false, _) => {
-            let place = if is_local {
-                ""
-            } else {
-                ", on the computer of the server"
-            };
-            format!("`narsor-cli secret set {name} --runtime {runtime} < file`{place}")
-        }
-    }
+/// How the owner stores the value of `name`: the command reaches the
+/// server of the client on every backend.
+fn store(name: &str, runtime: RuntimeKind) -> String {
+    format!("`narsor-cli secret set {name} --runtime {runtime} < file`")
 }
 
 #[cfg(test)]

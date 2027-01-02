@@ -46,8 +46,8 @@ use std::sync::{MutexGuard, PoisonError};
 
 use chrono::{DateTime, Duration, Utc};
 use narsor_protocol::controller::{
-    AutomationWorkerComponent, AutomationWorkerReport, ImageCapability, ObserverClaimRequest,
-    RuntimeKey, RuntimeKind, TaskImageRecord, WantedAutomationWorker,
+    AutomationWorkerComponent, AutomationWorkerReport, ObserverClaimRequest, RuntimeKey,
+    RuntimeKind, TaskImageRecord, WantedAutomationWorker,
 };
 use narsor_protocol::display::without_unsafe_chars;
 
@@ -74,9 +74,6 @@ fn worker_too_old(key: &RuntimeKey) -> String {
          {key}: automation scripts wait. Update the controller to the version of the server"
     )
 }
-
-/// The Kubernetes Secret with the values of the automations' secrets.
-const KUBERNETES_SECRET: &str = "narsor-observer-secrets";
 
 /// Most missing secrets named to the owner.
 const MAX_MISSING_SECRETS: usize = 20;
@@ -569,11 +566,11 @@ impl ProtocolService {
             WorkerSite::Off => None,
             WorkerSite::Server => self.automation_worker.server_problem.clone(),
             WorkerSite::Nowhere => Some(NO_CAPABLE_CONTROLLER.to_string()),
-            WorkerSite::Controller(controller) => {
+            WorkerSite::Controller(_) => {
                 let Some(published) = catalogue.image(key) else {
                     return Some(runtime_missing(key));
                 };
-                hold_of_worker(key, &published.record, claim?.body.as_ref(), controller)
+                hold_of_worker(key, &published.record, claim?.body.as_ref())
             }
         }
     }
@@ -590,31 +587,24 @@ fn worker_report<'a>(
     }
 }
 
-/// Why the worker of `key` of `controller`, running `record`, can run no
-/// script now, from the `body` of its claim.
+/// Why the worker of `key`, running `record`, can run no script now, from
+/// the `body` of its claim. The next step is the same on every backend.
 fn hold_of_worker(
     key: &RuntimeKey,
     record: &TaskImageRecord,
     body: Option<&ObserverClaimRequest>,
-    controller: &ControllerRecord,
 ) -> Option<String> {
     let Some(body) = body else {
         return (!AutomationWorkerComponent::of_record(record).is_empty())
             .then(|| worker_too_old(key));
     };
-    let kubernetes = matches!(
-        controller.image_capability,
-        Some(ImageCapability::Registry { .. })
-    );
     let shown = body.missing_secrets.iter().take(MAX_MISSING_SECRETS);
     let mut reasons: Vec<String> = shown
         .map(|name| {
-            let step = if kubernetes {
-                format!("add the key '{name}' to the Secret '{KUBERNETES_SECRET}'")
-            } else {
-                format!("store it with `narsor-cli secret set {name} --runtime automation`")
-            };
-            format!("the secret '{name}' of {key} has no value: {step}")
+            format!(
+                "the secret '{name}' of {key} has no value: store it with \
+                 `narsor-cli secret set {name} --runtime automation`"
+            )
         })
         .collect();
     let more = body.missing_secrets.len().saturating_sub(reasons.len());
