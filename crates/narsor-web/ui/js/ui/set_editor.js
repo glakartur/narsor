@@ -82,7 +82,7 @@ export function SetEditor({ editor, actions }) {
         aria-busy=${pending === 'save' ? 'true' : undefined} onClick=${actions.save}>Save</button>
       <button onClick=${actions.cancel}>Cancel</button>
     </div>
-    ${stale && html`<p class="role-attention small-text" role="status">${reason} The address, the ref or the set file changed after the last read.</p>`}
+    ${stale && html`<p class="role-attention small-text" role="status">${reason} The address, the ref, the set file or the credentials changed after the last read.</p>`}
   </section>`;
 }
 

@@ -149,8 +149,8 @@ export async function change(store, run, texts) {
 // - `fields` are the typed texts `prefix`, `url`, `ref`, `file` and `credentials` (names with spaces or
 //   commas between them); `localFiles` are the typed slot paths, `{ component: { slot: path } }`.
 // - `read` is the last answer of the read, `{ name, slots, secrets }`; `waiting` is the consent that the
-//   fetch waits for. `stale`: the prefix, the address, the ref or the file changed after the read, so its
-//   slots and secrets are not those of the form.
+//   fetch waits for. `stale`: the prefix, the address, the ref, the file or the credentials changed after
+//   the read (also while it ran), so its slots and secrets are not those of the form.
 // - `pending` names the one request that is in flight (`read`, `save` or `secret:<runtime>/<name>`); while
 //   it runs, no other request of the editor is sent.
 // - `problems` are the reasons of the last refusal by field; `error` is any other failure.
@@ -159,6 +159,8 @@ export async function change(store, run, texts) {
 // `session` tells an answer for a closed editor from one for the present editor: the first is dropped.
 
 const REPOSITORY_FIELDS = ['prefix', 'url', 'ref', 'file'];
+/** What a read depends on: a change of one of them makes its answer stale, as in the TUI. */
+const READ_FIELDS = [...REPOSITORY_FIELDS, 'credentials'];
 let sessions = 0;
 
 export const editorOf = (store) => catalogueOf(store.state).editor;
@@ -200,9 +202,13 @@ export function formOf(editor) {
   };
 }
 
+/** The values of `form` that its read depends on. */
+const readKey = (form) => JSON.stringify(READ_FIELDS.map((name) => form[name] ?? null));
+
 /** Why the editor cannot save now, or `null`. */
 export function saveReason(editor) {
   if (editor.loading) return 'The editor is opening.';
+  if (!editor.read) return 'Read the set file first.';
   if (editor.stale) return 'Read the set file again.';
   return null;
 }
@@ -239,13 +245,12 @@ export function cancelEditor(store) {
 export function editField(store, name, value) {
   const editor = editorOf(store);
   if (!editor || editor.loading || editor.fields[name] === value) return;
-  const changed = REPOSITORY_FIELDS.includes(name);
   const { [name]: _, ...problems } = editor.problems;
   patchEditor(store, editor.session, {
     fields: { ...editor.fields, [name]: value },
     problems,
-    ...(changed && editor.read ? { stale: true } : {}),
-    ...(changed && editor.waiting ? { waiting: null } : {}),
+    ...(READ_FIELDS.includes(name) && editor.read ? { stale: true } : {}),
+    ...(REPOSITORY_FIELDS.includes(name) && editor.waiting ? { waiting: null } : {}),
   });
 }
 
@@ -306,12 +311,18 @@ function settleFailure(store, session, error) {
   patchEditor(store, session, refusal(error));
 }
 
-/** Reads the set file at the ref. It asks for the consent first when the fetch needs one. */
+/**
+ * Reads the set file at the ref. It asks for the consent first when the fetch needs one. An answer for
+ * values that the owner changed while the read ran is stale: it is not that of the present form.
+ */
 async function readRequest(store, editor, session) {
+  const sent = formOf(editor);
   try {
-    const answer = await store.api.readSet(formOf(editor), editor.isNew);
-    if (answer.waiting) patchEditor(store, session, { waiting: answer.waiting, read: null, stale: false });
-    else patchEditor(store, session, { read: answer, waiting: null, stale: false, secretProblems: {} });
+    const answer = await store.api.readSet(sent, editor.isNew);
+    const present = editorOf(store);
+    const moved = present?.session === session && readKey(formOf(present)) !== readKey(sent);
+    if (answer.waiting) patchEditor(store, session, moved ? { waiting: null } : { waiting: answer.waiting, read: null, stale: false });
+    else patchEditor(store, session, { read: answer, waiting: null, stale: moved, secretProblems: {} });
   } catch (error) {
     settleFailure(store, session, error);
   }
@@ -364,14 +375,17 @@ export function sendSecret(store, secret) {
   });
 }
 
-/** Saves the entry. Then the set is selected and the Actions pane is limited to it: Check and Approve. */
+/**
+ * Saves the entry. Then the set is selected and the Actions pane is limited to it: Check and Approve. The
+ * file is written also when the owner closed the editor while the save ran, so a saved set is told and
+ * read with or without the editor.
+ */
 export function saveSet(store) {
   return exclusive(store, 'save', async (editor, session) => {
     if (saveReason(editor)) return;
     try {
       const { prefix, warnings = [] } = await store.api.saveSet(formOf(editor), editor.isNew, editor.stamp);
-      if (editorOf(store)?.session !== session) return;
-      patch(store, { editor: null });
+      if (editorOf(store)?.session === session) patch(store, { editor: null });
       const choice = choiceOfSet(prefix);
       const reading = limit(store, choice);
       select(store, choice);

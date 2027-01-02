@@ -16,7 +16,7 @@ use futures::future::BoxFuture;
 use narsor::cli::{secret, Cli, Command};
 use narsor_api_client::api::token::TokenSource;
 use narsor_api_client::api::{ApiClient, ClientError};
-use narsor_catalog_client::DeclaredSecret;
+use narsor_catalog_client::{DeclaredSecret, Prompts, SetForm, SetRead};
 use narsor_controller::kubernetes::manifest::KubernetesBackendConfig;
 use narsor_controller_runtime::{Controller, ControllerConfig};
 use narsor_engine::auth::{ControllerCredential, ControllerKey};
@@ -32,8 +32,9 @@ use narsor_web::gateway::{Gateway, Upstream};
 use narsor_web::settings::TokenMode;
 use tokio::sync::oneshot;
 
-use crate::catalogue_approval::{Computer, Instance};
+use crate::catalogue_approval::{workflow, Computer, Instance, SetRepository};
 use crate::kubernetes_support::{MockCluster, DELETE_CLASS};
+use crate::set_editor::SET_URL;
 
 const MARKER: &str = "MARKER-7c1d-secret";
 
@@ -351,9 +352,11 @@ fn assert_no_trace(
     }
 }
 
-/// Covers the set editor: its masked field sends the value through the
-/// gateway of `narsor-web`, and the value stays out of the catalogue folder,
-/// `catalog-sets.yaml`, the client state, the log and every answer.
+/// Covers the set editor: a set is read and saved in a folder of the owner,
+/// its masked field sends the value through the gateway of `narsor-web`, and
+/// the value stays out of the catalogue folder, `catalog-sets.yaml`, the
+/// client state, the log and every answer. The set shows `has_value` after
+/// the save, and the entry holds the name of the credential only.
 #[tokio::test]
 async fn a_value_from_the_set_editor_is_in_no_file_of_the_catalogue_or_log() {
     let (logs, _guard) = capture_logs();
@@ -390,6 +393,57 @@ async fn a_value_from_the_set_editor_is_in_no_file_of_the_catalogue_or_log() {
     let route = format!("http://{address}/gateway/v1/catalog/secrets/runner/gitlab-token");
     let body = serde_json::json!({ "value": MARKER }).to_string();
 
+    // The owner's folder of the set editor: its own catalogue server reads the
+    // set, and the secrets come from the served control plane above.
+    let repository = SetRepository::new(&stack.root);
+    let editor = Computer::at(
+        &stack.root,
+        "editor",
+        "https://narsor.example.com",
+        Instance::start(stack.root.join("editor-server")).await,
+        Some(repository),
+    );
+    editor.write("workflows/build.yaml", &workflow("build", 1));
+    let form = SetForm {
+        prefix: "team".to_string(),
+        url: SET_URL.to_string(),
+        git_ref: None,
+        file: "narsor-set.yaml".to_string(),
+        credentials: vec!["gitlab-token".to_string()],
+        local_files: Default::default(),
+    };
+    let opened = editor.client.open_set(None).await.unwrap();
+    let mut read = editor
+        .client
+        .read_set(&form, true, Prompts::Never)
+        .await
+        .unwrap();
+    if let SetRead::Waiting(waiting) = &read {
+        editor.client.agree_fetch(&form, &waiting.id).await.unwrap();
+        read = editor
+            .client
+            .read_set(&form, true, Prompts::Never)
+            .await
+            .unwrap();
+    }
+    let SetRead::Read(preview) = read else {
+        panic!("the consent was given");
+    };
+    let has_value = |view: &SecretsView| {
+        preview
+            .clone()
+            .with_state(view)
+            .secrets
+            .into_iter()
+            .find(|secret| secret.name.as_str() == "gitlab-token")
+            .map(|secret| secret.has_value)
+    };
+    assert_eq!(
+        has_value(&stack.client.control_secrets().await.unwrap()),
+        Some(Some(false)),
+        "the set lists the credential without a value"
+    );
+
     let mut texts =
         vec![owner_call(reqwest::Method::PUT, &route, session, Some(body.clone())).await];
     assert!(texts[0].starts_with("200"), "{texts:#?}");
@@ -401,6 +455,22 @@ async fn a_value_from_the_set_editor_is_in_no_file_of_the_catalogue_or_log() {
     assert!(
         format!("{view:?}").contains("gitlab-token"),
         "the value is stored: {view:?}"
+    );
+
+    editor
+        .client
+        .save_set(&form, true, &opened.stamp)
+        .await
+        .unwrap();
+    let entry = fs::read_to_string(editor.folder.join("catalog-sets.yaml")).unwrap();
+    assert!(
+        entry.contains("team:") && entry.contains("gitlab-token"),
+        "{entry}"
+    );
+    assert_eq!(
+        has_value(&view),
+        Some(Some(true)),
+        "the saved set shows the value as stored"
     );
 
     stack.cluster.refuse_secret_patch();

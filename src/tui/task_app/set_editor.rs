@@ -792,18 +792,22 @@ impl TaskApp {
         self.tell_busy(started);
     }
 
+    /// The answer of a save. The file is written also when the owner closed
+    /// the editor while the save ran, so a saved set is told and read again
+    /// with or without the editor.
     fn on_set_saved(&mut self, seq: u64, saved: Result<narsor_catalog_client::SavedSet, Error>) {
-        let Some(editor) = self.editor_of(seq) else {
-            return;
-        };
         let saved = match saved {
             Ok(saved) => saved,
             Err(error) => {
-                let said = editor.refuse(&error);
-                self.notify(Severity::Error, format!("set editor: {}", one_line(&said)));
+                // A refusal wrote nothing: it is for the editor that asked.
+                if let Some(editor) = self.editor_of(seq) {
+                    let said = editor.refuse(&error);
+                    self.notify(Severity::Error, format!("set editor: {}", one_line(&said)));
+                }
                 return;
             }
         };
+        let is_open = self.editor_of(seq).is_some();
         let prefix = saved.prefix.to_string();
         let mut report = format!(
             "Saved the set {prefix} in catalog-sets.yaml. It is not approved: use Check and \
@@ -813,7 +817,9 @@ impl TaskApp {
             report.push_str(&format!("\nWarning: {warning}"));
         }
         if let Some(dialog) = self.catalogue_dialog_mut() {
-            dialog.editor = None;
+            if is_open {
+                dialog.editor = None;
+            }
             dialog.move_focus(super::catalogue::CatalogueFocus::Actions);
         }
         self.limit_actions(Some(Choice::Set(prefix.clone())));
@@ -910,7 +916,9 @@ pub(super) fn render(
         title.push_str(&format!(" {loading}"));
     }
     title.push(' ');
-    let inner = styles.render_panel(frame, area, title, true);
+    let block = styles.padded(styles.panel(title, true));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
     let width = usize::from(inner.width).max(1);
 
     if let Some(ask) = &editor.ask {

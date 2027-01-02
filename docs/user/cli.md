@@ -859,6 +859,21 @@ narsor-cli catalog set show team --json
 | `catalog set edit <PREFIX> [--url <URL>] [--file <PATH>] [--ref <REF>] [--no-ref] [--credential <NAME>]… [--no-credential <NAME>]… [--local-file <COMPONENT.SLOT=PATH>]… [--no-local-file <COMPONENT.SLOT>]…` | Changes a set. What you do not give stays. The prefix cannot change. |
 | `catalog set show <PREFIX> [--json]` | Shows the entry, the slots with their paths and states, and the secrets with `has a value`, `no value` or `value not known`. Never a value. |
 
+`catalog set show --json` writes one JSON object. It has no value of a secret.
+A read that waits for the consent or failed is not an error: the command
+exits with `0`, and `read.state` tells it.
+
+| Key | Content |
+| --- | --- |
+| `prefix`, `url`, `ref`, `file` | The entry. `ref` is `null` when the entry has none. |
+| `credentials` | The names of the credentials of the entry. |
+| `read.state` | `read`, `waits_for_consent` or `failed`. |
+| `read.problem` | The reason when `read.state` is `failed`, else `null`. |
+| `slots[]` | One object for each slot that the set declares: `component`, `slot`, `target`, `optional` (`true` or `false`), `path` (or `null`) and `state`. Empty when the set file was not read. |
+| `slots[].state` | `mapped`, `unmapped_optional`, `missing` or `problem`. The [state table](catalogue.md#local-files-of-a-set-component) explains them. |
+| `secrets[]` | One object for each secret that the set needs: `name`, `runtime` (`runner` or `automation`), `items` (the names of what uses it) and `has_value`. Empty when the set file was not read. |
+| `secrets[].has_value` | `true`, `false`, or `null` when the server does not tell. |
+
 ### `secret`
 
 Stores, removes and lists the secrets of the tasks and of the automations.

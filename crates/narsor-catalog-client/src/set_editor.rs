@@ -34,6 +34,7 @@ use crate::facts::Facts;
 use crate::files::{read_tree, set_dir, FileEntry};
 use crate::folder::{self, Change, REGISTRATIONS};
 use crate::local_files::{component_files_of, locate};
+use crate::overview::LocalFileState;
 use crate::registrations_text::with_entry;
 use crate::secrets::declared_secrets_of;
 use crate::shown::Shown;
@@ -156,6 +157,8 @@ pub struct SlotView {
     pub path: Option<Shown>,
     /// Why the path cannot be used now, with the name of the slot.
     pub problem: Option<Shown>,
+    /// What the approval makes of the slot with this path.
+    pub state: LocalFileState,
 }
 
 /// One secret that the set needs.
@@ -657,6 +660,18 @@ fn slot_view(slot: &Slot, set: &RegisteredSet, home: Option<&Path>) -> SlotView 
         optional: slot.optional,
         path: path.map(Shown::line),
         problem: slot_problem(slot, path.map(String::as_str), home).map(Shown::line),
+        state: slot_state(slot, path.map(String::as_str), home),
+    }
+}
+
+/// The state of a slot as the approval names it: a path that does not exist
+/// is the same as no path.
+fn slot_state(slot: &Slot, path: Option<&str>, home: Option<&Path>) -> LocalFileState {
+    match path.map(|path| locate(path, home)) {
+        Some(Ok(Some(_))) => LocalFileState::Mapped,
+        Some(Err(_)) => LocalFileState::Problem,
+        None | Some(Ok(None)) if slot.optional => LocalFileState::UnmappedOptional,
+        None | Some(Ok(None)) => LocalFileState::Missing,
     }
 }
 

@@ -308,6 +308,32 @@ async fn a_file_changed_on_the_disk_refuses_the_save_and_esc_closes_without_writ
 }
 
 #[tokio::test]
+async fn esc_while_the_save_runs_still_tells_the_saved_set_and_offers_its_actions() {
+    let (_root, _instance, _repository, a) = owner().await;
+    write_home(&a, "agents.md", "be kind\n");
+    let mut app = app_on(&a, None);
+    opened(&mut app).await;
+    new_set_form(&mut app).await;
+    app.drain_jobs().await;
+    press(&mut app, KeyCode::Char('y'));
+    app.drain_jobs().await;
+    highlight(&mut app, "slot lint.agents");
+    enter(&mut app);
+    fill_field(&mut app, "~/agents.md");
+
+    highlight(&mut app, "Save the set");
+    enter(&mut app);
+    press(&mut app, KeyCode::Esc);
+    app.drain_jobs().await;
+
+    assert!(sets_file(&a).contains("  team:\n"), "{}", sets_file(&a));
+    let dialog = app.catalogue_dialog().unwrap();
+    assert!(dialog.editor().is_none());
+    assert_eq!(dialog.actions_title(), " Actions · team ");
+    assert!(said(&app).contains("team is saved"), "{}", said(&app));
+}
+
+#[tokio::test]
 async fn a_secret_row_shows_its_state_and_draws_a_typed_value_as_dots_only() {
     let (_root, _instance, _repository, a) = owner().await;
     // A credential of the set is a secret of the runner.

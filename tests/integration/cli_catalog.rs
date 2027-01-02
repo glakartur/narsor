@@ -797,10 +797,12 @@ async fn without_a_terminal_and_a_consent_the_set_is_saved_and_the_slots_are_not
 async fn show_lists_the_slots_and_the_state_of_each_secret_and_never_a_value() {
     let (_root, a) = set_owner().await;
     write(&a.home, "AGENTS.md", "be kind\n");
+    // An optional slot whose path is not there is empty, as for the approval.
     let add = format!(
         "add team --url {SET_URL} --file narsor-set.yaml --credential gitlab-token \
-         --credential other-token --local-file lint.agents={}",
-        a.home.join("AGENTS.md").display()
+         --credential other-token --local-file lint.agents={} --local-file lint.notes={}",
+        a.home.join("AGENTS.md").display(),
+        a.home.join("no-notes.md").display()
     );
     let added = run_set(&a.client, true, &add, &["y"]).await;
     assert_eq!(added.exit_code, 0, "{}{}", added.screen, added.message);

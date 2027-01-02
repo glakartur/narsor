@@ -250,6 +250,59 @@ test('a changed ref disables save until the next read, and the typed paths stay'
   assert.equal(saves.length, 1);
 });
 
+test('save needs a read of the present values: none yet, changed credentials, or an edit while the read ran', async () => {
+  let answer;
+  const saves = [];
+  const store = liveStore({
+    openSet,
+    readSet: () => new Promise((done) => { answer = done; }),
+    saveSet: async (sent) => { saves.push(sent); return { prefix: 'team', warnings: [] }; },
+  });
+  await openEditor(store, 'team');
+
+  assert.equal(buttonsOf(page(store)).Save.disabled, true);
+  assert.equal(buttonsOf(page(store)).Save.title, 'Read the set file first.');
+  const reading = readSet(store);
+  editField(store, 'ref', 'v2');
+  answer(READ);
+  await reading;
+  assert.equal(buttonsOf(page(store)).Save.title, 'Read the set file again.', 'the answer is for the old ref');
+
+  const again = readSet(store);
+  answer(READ);
+  await again;
+  assert.equal(buttonsOf(page(store)).Save.disabled, false);
+  editField(store, 'credentials', 'gitlab-token');
+  assert.equal(buttonsOf(page(store)).Save.disabled, true);
+  await saveSet(store);
+  assert.equal(saves.length, 0);
+});
+
+test('a save that ends after cancel still tells the saved set, selects it and reads it', async () => {
+  let answer;
+  const asked = [];
+  const store = liveStore({
+    openSet,
+    readSet: async () => READ,
+    saveSet: () => new Promise((done) => { answer = done; }),
+    catalogue: async (without, only) => { asked.push(only); return {}; },
+  });
+  await openEditor(store, 'team');
+  await readSet(store);
+
+  const saving = saveSet(store);
+  cancelEditor(store);
+  answer({ prefix: 'team', warnings: [] });
+  await saving;
+
+  const { editor, selected, limit } = catalogueOf(store.state);
+  assert.equal(editor, null);
+  assert.equal(selected, 'team');
+  assert.equal(limit, 'team');
+  assert.ok(asked.includes('team'));
+  assert.match(store.state.notification.text, /set team saved/);
+});
+
 test('the fetch waits for the consent, and the set file is read when the owner agrees', async () => {
   const waiting = {
     id: 'fetch:team', kind: 'fetch_repository', source: 'team', item: 'https://git.example/team/sets.git', blocks_approval: false,

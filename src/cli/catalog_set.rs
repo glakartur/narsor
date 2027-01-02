@@ -22,7 +22,8 @@ use std::io::{self};
 
 use clap::{Args, Subcommand};
 use narsor_catalog_client::{
-    CatalogueClient, Error, OpenedSet, Prompts, SetForm, SetPreview, SetRead, Waiting,
+    CatalogueClient, Error, LocalFileState, OpenedSet, Prompts, SetForm, SetPreview, SetRead,
+    Waiting,
 };
 use narsor_protocol::controller::SecretRuntime;
 use serde::Serialize;
@@ -465,8 +466,9 @@ struct SlotRow {
     target: String,
     optional: bool,
     path: Option<String>,
-    /// `mapped`, `unmapped_optional` or `missing`.
-    state: &'static str,
+    /// `mapped`, `unmapped_optional`, `missing` or `problem`, as the
+    /// approval names it.
+    state: LocalFileState,
 }
 
 #[derive(Debug, Serialize)]
@@ -502,11 +504,7 @@ impl ShowView {
                     slot: slot.slot.to_string(),
                     target: slot.target.to_string(),
                     optional: slot.optional,
-                    state: match (&slot.path, &slot.problem, slot.optional) {
-                        (Some(_), None, _) => "mapped",
-                        (None, _, true) => "unmapped_optional",
-                        _ => "missing",
-                    },
+                    state: slot.state,
                     path: slot.path.map(|path| path.to_string()),
                 })
                 .collect(),
@@ -558,7 +556,7 @@ impl ShowView {
                     slot.component,
                     slot.slot,
                     slot.target,
-                    slot.state.replace('_', " ")
+                    slot.state.text()
                 );
             }
         }

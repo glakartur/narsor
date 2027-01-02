@@ -771,9 +771,9 @@ list the slots in the proposal: component, slot, target, local path and state.
 | State | Meaning |
 | --- | --- |
 | `mapped` | The path is read. |
-| `unmapped (optional)` | An optional slot with no mapping or path. |
-| `missing` | A required slot with no mapping or path. The approval is blocked. |
-| `problem` | The slot, the target or the content has a problem. The approval is blocked. |
+| `unmapped (optional)` | An optional slot with no mapping, or with a path that does not exist. It is empty. |
+| `missing` | A required slot with no mapping, or with a path that does not exist. The approval is blocked. |
+| `problem` | The path cannot be used (for example it is not an absolute path or one below `~/`), or the target or the content has a problem. The approval is blocked. |
 
 > **Warning:** the files must hold no credentials. Every task that uses the
 > component can read them, and Narsor does not mask them. Use `secrets`.

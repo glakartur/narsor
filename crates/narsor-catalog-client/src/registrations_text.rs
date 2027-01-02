@@ -206,10 +206,17 @@ fn append(lines: &[&str], set: &RegisteredSet, newline: &str) -> Option<String> 
     };
     let rendered = render(set, block.indent, block.step, newline);
     if block.is_empty {
-        // `sets:` or `sets: {}` becomes the block with the first entry.
+        // `sets:` or `sets: {}` becomes the block with the first entry. The
+        // line stays as it is without its `{}`, so a comment after it stays.
         out.extend(lines[..block.start].iter().copied());
+        let rest = &lines[block.start]["sets:".len()..];
         out.push_str("sets:");
-        out.push_str(newline);
+        out.push_str(
+            rest.trim_start_matches(' ')
+                .strip_prefix("{}")
+                .unwrap_or(rest),
+        );
+        end_line(&mut out, newline);
         out.extend(rendered.iter().map(String::as_str));
         out.extend(lines[block.start + 1..].iter().copied());
     } else if block.end == lines.len() {
@@ -333,6 +340,9 @@ sets:
             assert_eq!(parsed[0].prefix, "team");
             if old.starts_with("# only") {
                 assert!(new.starts_with(old), "{new}");
+            }
+            if old.contains("# none") {
+                assert!(new.starts_with("sets:  # none\n"), "{new}");
             }
         }
     }
