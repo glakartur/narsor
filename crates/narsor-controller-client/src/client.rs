@@ -16,7 +16,10 @@ use serde::Serialize;
 use super::pop::{rotation_message, ControllerCredential, ControllerKey};
 use super::wire::*;
 use narsor_protocol::api::{MaterialUploadResponse, MaterialView, BUNDLE_CONTENT_TYPE};
-use narsor_protocol::controller::{ActiveRuntime, ActiveRuntimeQuery, ControllerTaskEgress};
+use narsor_protocol::controller::{
+    ActiveRuntime, ActiveRuntimeQuery, ClaimSecretRequestsResponse, ControllerTaskEgress,
+    SecretOutcome,
+};
 use narsor_shared::api_error::{handle_json_response, ClientError};
 
 /// Bound of a plain request; a long-poll adds its own wait on top.
@@ -422,6 +425,33 @@ impl ControllerClient {
     pub async fn task_egress(&self) -> Result<ControllerTaskEgress, ClientError> {
         self.transport
             .get("/controller/v1/task-egress", &(), Duration::ZERO)
+            .await
+    }
+
+    /// `POST /controller/v1/secret-requests/claim`: the owner's secret
+    /// requests that wait, each handed out once. Their values are in the
+    /// answer; the caller never logs it.
+    pub async fn claim_secret_requests(&self) -> Result<ClaimSecretRequestsResponse, ClientError> {
+        self.transport
+            .post(
+                "/controller/v1/secret-requests/claim",
+                &serde_json::json!({}),
+            )
+            .await
+    }
+
+    /// `POST /controller/v1/secret-requests/{id}/result`: what the
+    /// controller did with request `id`.
+    pub async fn send_secret_result(
+        &self,
+        id: &str,
+        outcome: &SecretOutcome,
+    ) -> Result<(), ClientError> {
+        self.transport
+            .post_no_content(
+                &format!("/controller/v1/secret-requests/{id}/result"),
+                outcome,
+            )
             .await
     }
 

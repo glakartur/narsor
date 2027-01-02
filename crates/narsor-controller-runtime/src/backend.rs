@@ -16,7 +16,8 @@ pub use narsor_protocol::controller::ProvisioningFailureCause;
 use narsor_protocol::controller::{
     is_automation_secret_env, ActiveRuntime, AutomationWorkerReport, CatalogueVersionId,
     ComponentStartManifest, ControllerTaskEgress, HeartbeatRequest, ImageCapability, InstanceId,
-    KeptImages, RemainingResource, ResourcePart, RuntimeKey, WantedAutomationWorker,
+    KeptImages, RemainingResource, ResourcePart, RuntimeKey, SecretOp, SecretOutcome,
+    WantedAutomationWorker,
 };
 use narsor_protocol::display::without_unsafe_chars;
 use narsor_protocol::identifier::TaskId;
@@ -734,6 +735,20 @@ pub trait ExecutionBackend: Send + Sync + 'static {
         _control_plane_url: &str,
     ) -> impl Future<Output = BackendResult<()>> + Send {
         async { Ok(()) }
+    }
+
+    /// Does one secret operation of the owner on the backend's store and
+    /// says what happened. The value of a set is used for the write only:
+    /// it is never logged, kept or part of the outcome.
+    ///
+    /// By default `Failed`, for a backend that keeps no secrets.
+    fn secret(&self, op: SecretOp) -> impl Future<Output = SecretOutcome> + Send {
+        drop(op);
+        async {
+            SecretOutcome::Failed {
+                message: "this controller cannot store secrets".into(),
+            }
+        }
     }
 
     /// The images that finished but unsent versions of this computer need,

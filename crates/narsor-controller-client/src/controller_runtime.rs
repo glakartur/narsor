@@ -6,11 +6,11 @@ use narsor_controller_runtime::{
     load_or_enroll_with, ControllerLink, EnrollmentClient, EnrollmentError,
 };
 use narsor_protocol::controller::{
-    AckResponse, ActiveRuntime, ActiveRuntimeQuery, CommandAck, CommandsResponse,
-    ControllerTaskEgress, EnvironmentReport, EnvironmentReportResponse, HeartbeatRequest,
-    HeartbeatResponse, LeaseView, ObserverWorkerCredentialRequest,
+    AckResponse, ActiveRuntime, ActiveRuntimeQuery, ClaimSecretRequestsResponse, CommandAck,
+    CommandsResponse, ControllerTaskEgress, EnvironmentReport, EnvironmentReportResponse,
+    HeartbeatRequest, HeartbeatResponse, LeaseView, ObserverWorkerCredentialRequest,
     ObserverWorkerCredentialResponse, ReportRequest, ReportResponse, RunnerCredentialRequest,
-    RunnerCredentialResponse,
+    RunnerCredentialResponse, SecretOutcome,
 };
 use narsor_shared::api_error::ClientError;
 
@@ -38,6 +38,16 @@ impl ControllerLink for ControllerClient {
     }
     async fn task_egress(&self) -> Result<ControllerTaskEgress, ClientError> {
         ControllerClient::task_egress(self).await
+    }
+    async fn claim_secret_requests(&self) -> Result<ClaimSecretRequestsResponse, ClientError> {
+        ControllerClient::claim_secret_requests(self).await
+    }
+    async fn send_secret_result(
+        &self,
+        id: &str,
+        outcome: &SecretOutcome,
+    ) -> Result<(), ClientError> {
+        ControllerClient::send_secret_result(self, id, outcome).await
     }
     async fn component_file(&self, sha256: &str) -> Result<Vec<u8>, ClientError> {
         ControllerClient::component_file(self, sha256)
