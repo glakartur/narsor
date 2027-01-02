@@ -192,8 +192,10 @@ pub struct LocalArgs {
     pub automation_secrets_dir: Option<PathBuf>,
 }
 
-/// The hidden helper commands of `narsor-controller local`, which
-/// `narsor-cli` runs for the operator.
+/// The hidden helper commands of `narsor-controller local`. `narsor-cli`
+/// runs `docker` and `ssh-host-key`; `secret` is run by the platform
+/// administrator on the computer of the controller (`narsor-cli secret`
+/// goes through the server).
 #[derive(Debug, Clone, clap::Subcommand)]
 pub enum LocalCommand {
     /// Stores a secret for the tasks or for the automations.
