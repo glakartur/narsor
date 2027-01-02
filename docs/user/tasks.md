@@ -331,8 +331,8 @@ runs. The offer for this state:
 | *Release slot* | Stops the task now, not after the waiting time, and frees its slot. Then *Start again* (script step), *Change step*, *Refresh environment* and a message to the agent are available. |
 
 *Change step* and *Refresh environment* stop the task with the same pause as
-*Release slot*. You do not pause it first. *Clone* and a comment stay
-available.
+*Release slot*. You do not pause it first. *Clone* stays available. To write
+to the agent, stop the task first.
 
 ### Change step
 
