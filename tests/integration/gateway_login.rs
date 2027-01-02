@@ -214,10 +214,11 @@ async fn a_login_without_a_local_browser_takes_the_typed_code() {
         options,
         &platform.dir,
         &|_| panic!("no browser is opened here"),
+        &|_| {},
         &mut Person,
     )
     .await
-    .unwrap_or_else(|error| panic!("{}", error.message));
+    .unwrap_or_else(|error| panic!("{error:?}"));
 
     assert_eq!(summary.subject.as_deref(), Some("alice"));
     assert!(platform.stored().exists());

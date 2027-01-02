@@ -37,9 +37,9 @@ pub(super) fn client_error(execution_id: &str, error: ClientError) -> CliError {
         ClientError::Unauthorized => {
             CliError::failure("The narsor daemon rejected the request: bad token".to_string())
         }
-        error @ (ClientError::Forbidden | ClientError::Credential(_)) => {
-            CliError::failure(error.to_string())
-        }
+        error @ (ClientError::Forbidden
+        | ClientError::Credential(_)
+        | ClientError::LoginNeeded { .. }) => CliError::failure(error.to_string()),
         ClientError::Unavailable(detail) => {
             CliError::failure(format!("Could not reach the narsor daemon: {detail}"))
         }

@@ -44,6 +44,7 @@ mod prompt;
 pub mod queue;
 pub mod queue_text;
 pub mod remote;
+pub mod sign_in_text;
 pub mod task_registry;
 pub mod task_text;
 
