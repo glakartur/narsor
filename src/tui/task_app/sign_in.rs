@@ -1250,6 +1250,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn l_opens_the_window_outside_the_tasks_view() {
+        let mut app = live_app(login());
+        app.open_history(TaskListResponse {
+            tasks: Vec::new(),
+            cursor: "c1".into(),
+        });
+        app.on_read_failure(
+            &ClientError::LoginNeeded {
+                missing: false,
+                detail: "expired".into(),
+            },
+            Instant::now(),
+        );
+        press(&mut app, KeyCode::Esc);
+        assert!(app.sign_in_offered());
+
+        press(&mut app, KeyCode::Char('L'));
+
+        assert_eq!(phase(&app), Some(Phase::Offer));
+    }
+
+    #[tokio::test]
     async fn a_failed_login_shows_the_cause_and_retries() {
         for (error, expected) in [
             (

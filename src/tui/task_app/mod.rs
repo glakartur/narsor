@@ -1197,6 +1197,11 @@ impl TaskApp {
             self.toggle_mouse();
             return Request::None;
         }
+        // `L` too: the bar offers it on every view while signed out.
+        if keymap::lookup(Context::Global, &key) == Some(Action::SignIn) && !self.accepts_text() {
+            self.open_sign_in();
+            return Request::None;
+        }
         if matches!(self.view, View::Tasks) && self.focus == Focus::List && self.list.is_filtering()
         {
             self.on_filter_key(key);
@@ -1254,7 +1259,6 @@ impl TaskApp {
         match action {
             Action::Help => self.help_open = true,
             Action::Quit => self.on_quit(),
-            Action::SignIn => self.open_sign_in(),
             Action::Down | Action::Up | Action::Top | Action::Bottom => {
                 self.on_cursor(context, action)
             }
