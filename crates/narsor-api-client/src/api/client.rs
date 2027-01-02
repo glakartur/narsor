@@ -197,7 +197,7 @@ pub fn error_kind(error: &ClientError) -> &'static str {
         ClientError::Unavailable(_) => "unavailable",
         ClientError::Unauthorized => "unauthorized",
         ClientError::Forbidden => "forbidden",
-        ClientError::Credential(_) => "credential",
+        ClientError::Credential(_) | ClientError::LoginNeeded { .. } => "credential",
         ClientError::NotFound => "not_found",
         ClientError::Conflict => "conflict",
         ClientError::Refused { .. } => "refused",

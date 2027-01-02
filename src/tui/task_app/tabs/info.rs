@@ -343,6 +343,23 @@ pub fn lines(task: &TaskSummary, styles: &Styles, stale: bool) -> Vec<Line<'stat
         }
         None => sheet.row("observation", "nothing yet", Role::Done),
     }
+    // How the removed working runner ended (#325).
+    if let Some(termination) =
+        narsor_protocol::display::loss_termination(task.runner_state, &task.resume)
+    {
+        sheet.row(
+            "ended",
+            narsor_protocol::display::termination_summary(termination),
+            Role::Problem,
+        );
+        for (index, line) in narsor_protocol::display::termination_lines(termination)
+            .into_iter()
+            .enumerate()
+        {
+            let label = if index == 0 { "last lines" } else { "" };
+            sheet.row(label, line, Role::Done);
+        }
+    }
 
     sheet.heading("Runner");
     match &task.runner {

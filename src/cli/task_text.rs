@@ -33,7 +33,8 @@ use narsor_protocol::controller::{
     ResourcePart, TaskOutcomeKind, TaskOutcomeView, TerminalStatusView,
 };
 use narsor_protocol::display::{
-    exhaustion_loss, loss_state, task_provisioning_guidance, LossState, WorkspaceHeader,
+    exhaustion_loss, loss_state, loss_termination, task_provisioning_guidance, termination_summary,
+    LossState, WorkspaceHeader,
 };
 
 /// Soft cap on the raw bytes of one relayed conversation page.
@@ -531,6 +532,27 @@ pub fn attention_lines(task: &TaskSummary) -> Vec<ToneLine> {
         .collect()
 }
 
+/// How the removed workload of an interrupted task ended: the exit code and
+/// reason, then the last lines the runner wrote (#325).
+pub fn termination_lines(task: &TaskSummary) -> Vec<ToneLine> {
+    let Some(termination) = loss_termination(task.runner_state, &task.resume) else {
+        return Vec::new();
+    };
+    let mut lines = vec![ToneLine::new(
+        format!("Ended      {}", termination_summary(termination)),
+        Tone::Error,
+    )];
+    let last = narsor_protocol::display::termination_lines(termination);
+    if !last.is_empty() {
+        lines.push(ToneLine::new("Last lines", Tone::Muted));
+        lines.extend(
+            last.into_iter()
+                .map(|line| ToneLine::new(format!("  {line}"), Tone::Muted)),
+        );
+    }
+    lines
+}
+
 /// What a failed provisioning means and what to do next, from the cause
 /// the backend named, with its own message as the detail (#308). Empty for
 /// a task whose provisioning did not fail.
@@ -962,6 +984,7 @@ pub fn detail_lines(
     }
     lines.extend(attention_lines(task));
     lines.extend(provisioning_lines(task));
+    lines.extend(termination_lines(task));
     lines.extend(gate_lines(task));
 
     match &task.controller {

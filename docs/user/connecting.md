@@ -15,6 +15,9 @@ narsor-cli auth login --server https://<user>.narsor.example.com   # or https://
 narsor                           # the TUI, on the saved server
 ```
 
+`narsor` needs no earlier `auth login`: without a login it opens and shows
+its [sign-in window](tui.md#sign-in).
+
 When you own the instance at the end, `auth login` saves the URL as
 `client.server` (see [Save the server](#save-the-server)). Later commands
 need no address.
@@ -51,8 +54,9 @@ flowchart LR
 | `This instance is assigned to another identity.` | The instance has an owner value that is not yours. Send the `Owner claim:` line of the output to the administrator. |
 | `This instance is owned by another identity.` | Someone else owns the instance. Send your `Identity:` line of `narsor-cli auth whoami` to the administrator. |
 
-`narsor` (the TUI) and `narsor-web` do the same before they open: they
-ask for the claim code, or show the reason and do not open.
+`narsor-web` does the same before it opens: it asks for the claim code, or
+shows the reason and does not open. The TUI opens first and asks inside its
+screen: see [Sign in](tui.md#sign-in).
 
 ### Your owner value
 

@@ -13,8 +13,8 @@ use chrono::{DateTime, Utc};
 use narsor_catalog_client::{
     BaseView, Change, Conflict, ConsentKind, ExampleReport, FileDifference, FolderNote,
     ItemDifference, JobResult, LineKind, MergeReport, Overview, ProblemView, Proposal,
-    RestorePreview, SecretNeed, Shown, ShownLine, SourceDifferences, UnsentView, UpstreamView,
-    Waiting,
+    RestorePreview, SecretNeed, Shown, ShownLine, SourceConfig, SourceDifferences, SourceView,
+    UnsentView, UpstreamView, Waiting,
 };
 
 /// The equal lines that are shown around a changed one.
@@ -792,6 +792,93 @@ fn last_check(overview: &Overview) -> String {
     };
     let mut out = format!("\nLast check for new versions: {}\n", time(check.at));
     out.push_str(&check_problems(&check.problems));
+    out
+}
+
+/// One source alone: its configuration, then its state. It names secrets
+/// and never holds a value.
+pub fn marked_source(view: &SourceView) -> Marked {
+    let mut out = Marked::default();
+    let _ = writeln!(out, "{} — {}", view.label, view.mark.text());
+    match &view.config {
+        SourceConfig::Own(own) => {
+            let _ = writeln!(out, "Folder:        {}", own.folder);
+            let _ = writeln!(out, "Address:       {}", own.address);
+        }
+        SourceConfig::Set(set) => {
+            let _ = writeln!(out, "Repository:    {}", set.repository);
+            let git_ref = match &set.git_ref {
+                Some(git_ref) => git_ref.to_string(),
+                None => "the default branch".to_string(),
+            };
+            let _ = writeln!(out, "Ref:           {git_ref}");
+            let _ = writeln!(out, "Set file:      {}", set.file);
+            let names = |names: &[Shown]| match names {
+                [] => "none".to_string(),
+                names => names
+                    .iter()
+                    .map(Shown::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            };
+            let _ = writeln!(out, "Credentials:   {}", names(&set.credentials));
+            let secret = set
+                .secret
+                .as_ref()
+                .map_or("none".to_string(), Shown::to_string);
+            let _ = writeln!(out, "Fetch secret:  {secret}");
+            for mapping in &set.local_files {
+                let _ = writeln!(out, "Local file:    {mapping}");
+            }
+        }
+    }
+    if !view.is_registered {
+        out.push_str(
+            "
+This set is no longer in catalog-sets.yaml: an approval of it removes it.
+",
+        );
+    }
+    if let Some(commit) = &view.approved_commit {
+        let _ = writeln!(
+            out,
+            "
+Approved commit: {commit}"
+        );
+    }
+    let lists: [(&str, &[Shown]); 4] = [
+        ("Conflicts", &view.conflicts),
+        ("Waits for your consent", &view.consents),
+        ("Secrets that need a value", &view.secrets),
+        ("Problems", &view.problems),
+    ];
+    for (heading, list) in lists {
+        if list.is_empty() {
+            continue;
+        }
+        let _ = writeln!(out, "\n{heading}:");
+        for entry in list {
+            let _ = writeln!(out, "  {}", entry.as_str().replace('\n', "\n    "));
+        }
+    }
+    if view.never_fetched {
+        out.push_str("\nNever fetched: check it for new versions first.\n");
+    }
+    let changes = SourceDifferences {
+        choice: view.choice.clone(),
+        label: Shown::line("Changes of an approval"),
+        is_selected: true,
+        commit: view.commit.clone(),
+        items: view.items.clone(),
+    };
+    out.push_marked(sources(std::slice::from_ref(&changes), &BTreeSet::new()));
+    match &view.last_check {
+        None => out.push_str("\nNever checked for new versions.\n"),
+        Some(check) => {
+            let _ = writeln!(out, "\nLast check for new versions: {}", time(check.at));
+            out.push_str(&check_problems(&check.problems));
+        }
+    }
     out
 }
 

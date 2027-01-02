@@ -157,6 +157,7 @@ pub fn observe(
             observation,
             resource: None,
             summary: ObservedSummary {
+                termination: None,
                 workload_present: true,
                 storage_present: true,
                 runner_status: None,

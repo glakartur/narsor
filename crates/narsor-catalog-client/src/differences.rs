@@ -345,16 +345,18 @@ fn commit_change(before: &Files, after: &Files, source: &CatalogSource) -> Optio
     let CatalogSource::Set(prefix) = source else {
         return None;
     };
-    let commit = |files: &Files| -> Option<Shown> {
-        let meta = files.get(&format!("{}/{SET_META_FILE}", set_dir(prefix)))?;
-        let meta: SetMeta = serde_json::from_slice(&meta.bytes.0).ok()?;
-        Some(Shown::line(meta.commit))
-    };
     let change = CommitChange {
-        before: commit(before),
-        after: commit(after),
+        before: set_commit(before, prefix),
+        after: set_commit(after, prefix),
     };
     (change.before != change.after).then_some(change)
+}
+
+/// The commit of the copy of the set `prefix` in `files`.
+pub(crate) fn set_commit(files: &Files, prefix: &str) -> Option<Shown> {
+    let meta = files.get(&format!("{}/{SET_META_FILE}", set_dir(prefix)))?;
+    let meta: SetMeta = serde_json::from_slice(&meta.bytes.0).ok()?;
+    Some(Shown::line(meta.commit))
 }
 
 #[cfg(test)]

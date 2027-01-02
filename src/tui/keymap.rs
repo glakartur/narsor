@@ -116,8 +116,12 @@ pub enum Context {
     /// A layer over [`Context::Repositories`]: the edits of the owner's
     /// folder. In force only while this computer has the folder.
     RepositoryEdits,
-    /// The catalogue view: its state and what can be done.
-    Catalogue,
+    /// The catalogue view with the focus on its list of sources.
+    CatalogueSets,
+    /// The catalogue view with the focus on the details of a source.
+    CatalogueDetails,
+    /// The catalogue view with the focus on what can be done.
+    CatalogueActions,
     /// A question of the catalogue view over the text it is about.
     CatalogueConfirm,
     /// The task egress view: the allowlist, the on/off switch and the
@@ -127,7 +131,7 @@ pub enum Context {
 
 impl Context {
     /// Every context, in the order help and tests walk them.
-    pub const ALL: [Context; 26] = [
+    pub const ALL: [Context; 28] = [
         Context::Global,
         Context::List,
         Context::Details,
@@ -151,7 +155,9 @@ impl Context {
         Context::ViewMenu,
         Context::Help,
         Context::RepositoryEdits,
-        Context::Catalogue,
+        Context::CatalogueSets,
+        Context::CatalogueDetails,
+        Context::CatalogueActions,
         Context::CatalogueConfirm,
         Context::Egress,
     ];
@@ -181,7 +187,9 @@ impl Context {
             Self::ViewMenu => "view menu",
             Self::Help => "help",
             Self::RepositoryEdits => "repositories: edits",
-            Self::Catalogue => "catalogue",
+            Self::CatalogueSets => "catalogue: sets",
+            Self::CatalogueDetails => "catalogue: details",
+            Self::CatalogueActions => "catalogue: actions",
             Self::CatalogueConfirm => "catalogue: question",
             Self::Egress => "egress",
         }
@@ -404,6 +412,8 @@ pub enum Action {
     /// Write the problem log of the last half hour to a temporary file.
     DumpProblems,
     ToggleMouse,
+    /// Open the sign-in window.
+    SignIn,
 }
 
 /// The part of help's "here" a key is listed under. The keys of
@@ -445,7 +455,7 @@ pub fn section_of(action: Action) -> Section {
         ActionMenu | NewTask | MoveUp | MoveDown | OpenLink | Comment | Submit | Newline
         | ClearDraft | Confirm | Accept | Compose | UndoDecision | RereadState | RetrySend
         | AddRepository | RemoveRepository | AddEgressEntry | RemoveEgressEntry | ToggleEgress
-        | Quit | Help | DumpProblems | ToggleMouse => Section::Actions,
+        | Quit | Help | DumpProblems | ToggleMouse | SignIn => Section::Actions,
     }
 }
 
@@ -719,6 +729,13 @@ pub static BINDINGS: &[Binding] = &[
         Action::ToggleMouse,
         "",
         MOUSE_ON_DESCRIPTION,
+    ),
+    bind(
+        Context::Global,
+        Key::char('L'),
+        Action::SignIn,
+        "",
+        "sign in to the server again (a remote server with a login of its own)",
     ),
 
     // The task list.
@@ -1644,69 +1661,190 @@ pub static BINDINGS: &[Binding] = &[
         "previous entry",
     ),
 
-    // The catalogue view: a text that can be long, and the entries under it.
+    // The catalogue view: the sources, the details of one, and the actions.
+    // `Tab` and `Shift+Tab` go round the three panels as in the other views;
+    // `N` and `E` stay free for the editor of catalog sets.
     bind(
-        Context::Catalogue,
+        Context::CatalogueSets,
         Key::code(KeyCode::Enter),
         Action::Confirm,
-        "choose",
-        "do what the selected entry says; what changes something asks first",
+        "only this set",
+        "limit the actions to the selected source, with its own approval and check",
     ),
     bind(
-        Context::Catalogue,
+        Context::CatalogueSets,
         Key::code(KeyCode::Esc),
         Action::ViewMenu,
         "menu",
         VIEW_MENU_FROM_LIST,
     ),
     bind(
-        Context::Catalogue,
+        Context::CatalogueSets,
+        Key::code(KeyCode::Tab),
+        Action::SwitchFocus,
+        "focus",
+        "move the focus: sets, details, actions (Shift+Tab goes back)",
+    ),
+    bind(
+        Context::CatalogueSets,
+        Key::code(KeyCode::BackTab),
+        Action::SwitchFocus,
+        "focus",
+        "move the focus: sets, details, actions (Shift+Tab goes back)",
+    ),
+    bind(
+        Context::CatalogueSets,
         Key::code(KeyCode::Down),
         Action::Down,
         "",
-        "next entry",
+        "next source",
     ),
     bind(
-        Context::Catalogue,
+        Context::CatalogueSets,
         Key::code(KeyCode::Up),
         Action::Up,
         "",
-        "previous entry",
+        "previous source",
     ),
     bind(
-        Context::Catalogue,
-        Key::Digit,
-        Action::Pick,
+        Context::CatalogueDetails,
+        Key::code(KeyCode::Esc),
+        Action::Back,
+        "sets",
+        "back to the sets",
+    ),
+    bind(
+        Context::CatalogueDetails,
+        Key::code(KeyCode::Tab),
+        Action::SwitchFocus,
+        "focus",
+        "move the focus: sets, details, actions (Shift+Tab goes back)",
+    ),
+    bind(
+        Context::CatalogueDetails,
+        Key::code(KeyCode::BackTab),
+        Action::SwitchFocus,
+        "focus",
+        "move the focus: sets, details, actions (Shift+Tab goes back)",
+    ),
+    bind(
+        Context::CatalogueDetails,
+        Key::code(KeyCode::Down),
+        Action::Down,
         "",
-        "pick an entry by its number",
+        "scroll the text a line down",
     ),
     bind(
-        Context::Catalogue,
+        Context::CatalogueDetails,
+        Key::code(KeyCode::Up),
+        Action::Up,
+        "",
+        "scroll the text a line up",
+    ),
+    bind(
+        Context::CatalogueDetails,
         Key::code(KeyCode::PageDown),
         Action::PageDown,
         "scroll",
         "scroll the text a page down",
     ),
     bind(
-        Context::Catalogue,
+        Context::CatalogueDetails,
         Key::code(KeyCode::PageUp),
         Action::PageUp,
         "",
         "scroll the text a page up",
     ),
     bind(
-        Context::Catalogue,
+        Context::CatalogueDetails,
         Key::code(KeyCode::Home),
         Action::Top,
         "",
         "to the start of the text",
     ),
     bind(
-        Context::Catalogue,
+        Context::CatalogueDetails,
         Key::code(KeyCode::End),
         Action::Bottom,
         "",
         "to the end of the text",
+    ),
+    bind(
+        Context::CatalogueActions,
+        Key::code(KeyCode::Enter),
+        Action::Confirm,
+        "choose",
+        "do what the selected entry says; what changes something asks first",
+    ),
+    bind(
+        Context::CatalogueActions,
+        Key::code(KeyCode::Esc),
+        Action::Back,
+        "back",
+        "show every action again; without a limit, back to the sets",
+    ),
+    bind(
+        Context::CatalogueActions,
+        Key::code(KeyCode::Tab),
+        Action::SwitchFocus,
+        "focus",
+        "move the focus: sets, details, actions (Shift+Tab goes back)",
+    ),
+    bind(
+        Context::CatalogueActions,
+        Key::code(KeyCode::BackTab),
+        Action::SwitchFocus,
+        "focus",
+        "move the focus: sets, details, actions (Shift+Tab goes back)",
+    ),
+    bind(
+        Context::CatalogueActions,
+        Key::code(KeyCode::Down),
+        Action::Down,
+        "",
+        "next entry",
+    ),
+    bind(
+        Context::CatalogueActions,
+        Key::code(KeyCode::Up),
+        Action::Up,
+        "",
+        "previous entry",
+    ),
+    bind(
+        Context::CatalogueActions,
+        Key::Digit,
+        Action::Pick,
+        "",
+        "pick an entry by its number",
+    ),
+    bind(
+        Context::CatalogueActions,
+        Key::code(KeyCode::PageDown),
+        Action::PageDown,
+        "scroll",
+        "scroll the details a page down",
+    ),
+    bind(
+        Context::CatalogueActions,
+        Key::code(KeyCode::PageUp),
+        Action::PageUp,
+        "",
+        "scroll the details a page up",
+    ),
+    bind(
+        Context::CatalogueActions,
+        Key::code(KeyCode::Home),
+        Action::Top,
+        "",
+        "to the start of the details",
+    ),
+    bind(
+        Context::CatalogueActions,
+        Key::code(KeyCode::End),
+        Action::Bottom,
+        "",
+        "to the end of the details",
     ),
     // A question of that view: the text above it is what the answer is about.
     bind(
@@ -2341,10 +2479,15 @@ pub fn hint_line(stack: impl Into<Stack>, styles: &Styles, width: usize) -> Line
     let stack = stack.into();
     // The Catalogue view has keys that its owner needs at hand: the bar lists
     // every key that carries a label, then help (once, as `help`).
-    if stack
-        .scopes()
-        .any(|scope| matches!(scope, Context::Catalogue | Context::CatalogueConfirm))
-    {
+    if stack.scopes().any(|scope| {
+        matches!(
+            scope,
+            Context::CatalogueSets
+                | Context::CatalogueDetails
+                | Context::CatalogueActions
+                | Context::CatalogueConfirm
+        )
+    }) {
         let help = key_of(stack, Action::Help).map(|key| (key, "help"));
         let keys = help_entries(stack)
             .into_iter()
@@ -2427,6 +2570,7 @@ pub fn everywhere_label(action: Action, mouse_captured: bool) -> Option<&'static
         Action::DumpProblems => "dump logs",
         Action::ToggleMouse if mouse_captured => "mouse off",
         Action::ToggleMouse => "mouse on",
+        Action::SignIn => "sign in",
         _ => return None,
     })
 }

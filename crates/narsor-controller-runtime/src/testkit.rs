@@ -65,8 +65,9 @@ pub struct ProbeCounters {
     /// Work launches (provision or resume) attempted while a reader of the
     /// task still existed. A correct controller never does that (R15).
     pub launches_over_reader: u64,
-    /// Readers started while a working runner of the task was alive. A
-    /// correct controller never does that (R15).
+    /// Readers started while a working runner of the task was on the
+    /// platform, alive or dead. A correct controller never does that (R15,
+    /// #325).
     pub readers_over_workload: u64,
     /// Archives attempted while a reader of the task still existed: the
     /// reader goes before the storage under it (R15).
@@ -510,7 +511,7 @@ impl<B: ExecutionBackend> ExecutionBackend for Probed<B> {
             .inner
             .observe(task)
             .await
-            .is_ok_and(|o| o.workload.is_some_and(|w| w.phase.is_alive()))
+            .is_ok_and(|o| o.workload.is_some())
         {
             self.lock().counters.readers_over_workload += 1;
         }

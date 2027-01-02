@@ -986,7 +986,8 @@ pub async fn a_dead_workload_is_resumed_automatically<T: ContractTarget>() {
 }
 
 /// Without the resume policy a dead workload waits for the owner, who
-/// resumes it on the same storage (R13).
+/// resumes it on the same storage (R13). The dead workload itself goes once
+/// its loss is reported, so the resume creates the only one (#325).
 pub async fn workload_death_waits_for_the_owner_without_the_policy<T: ContractTarget>() {
     let Some(mut h) = Harness::<T>::without_auto_resume().await else {
         return;
@@ -999,13 +1000,16 @@ pub async fn workload_death_waits_for_the_owner_without_the_policy<T: ContractTa
         .await;
     h.settle().await;
     assert_eq!(h.runner_state("task-1"), RunnerState::Interrupted);
-    assert_eq!(h.counters().workloads_created, 1, "nothing replaces it");
+    let counters = h.counters();
+    assert_eq!(counters.workloads_created, 1, "nothing replaces it");
+    assert_eq!(counters.workload_deletions, 1, "the dead one goes");
 
     h.must("task-1", OwnerCommand::Resume, "resume-1");
     h.wait_runner_state("task-1", RunnerState::Running).await;
     let counters = h.counters();
     assert_eq!(counters.workloads_created, 2, "{counters:?}");
-    assert_eq!(counters.launches_over_existing, 0, "{counters:?}");
+    assert_eq!(counters.workload_deletions, 1, "{counters:?}");
+    assert!(counters.never_two_runners_on_one_storage(), "{counters:?}");
     assert_eq!(counters.storages_created, 1, "the same storage");
 }
 

@@ -207,6 +207,7 @@ pub fn render_at(
         }
         // The menu stays visible, at the corner; the view name it hangs
         // from is not drawn, and the mouse reaches nothing here.
+        super::sign_in::render(frame, areas.outer, app, styles);
         app.view_menu.set_name_area(None);
         view_menu::render(frame, areas.outer, app, styles);
         return;
@@ -248,6 +249,9 @@ pub fn render_at(
     if app.is_help_open() {
         app.render_help(frame, body, styles);
     }
+    // The sign-in window takes every key; only the view menu (its `q`) goes
+    // over it.
+    super::sign_in::render(frame, body, app, styles);
     // Last, over everything; the view keeps drawing under it (AE1).
     view_menu::render(frame, areas.outer, app, styles);
 }
@@ -570,6 +574,12 @@ pub fn render_bar(
         frame.render_widget(Paragraph::new(hints), area);
         return;
     }
+    if let Some(hints) = app.sign_in_hints() {
+        // Only the window's keys: it takes every key while it is shown.
+        let hints = keymap::hint_line_from(hints, styles, usize::from(area.width));
+        frame.render_widget(Paragraph::new(hints), area);
+        return;
+    }
     if matches!(app.view, View::Opening(_)) {
         // The keys `on_opening_key` takes: `Esc`, and `q`, which opens the
         // view menu on Quit, as everywhere (R9).
@@ -601,10 +611,7 @@ pub fn render_bar(
     } else {
         let right = bar_right(app, styles, now_utc, room, false);
         let hints_width = room.saturating_sub(right.width().min(room) + 1);
-        (
-            keymap::hint_line(app.key_context(), styles, hints_width),
-            right,
-        )
+        (bar_hints(app, styles, hints_width), right)
     };
     frame.render_widget(Paragraph::new(left), area);
     let right_width = right.width().min(room);
@@ -615,6 +622,23 @@ pub fn render_bar(
             Rect::new(area.x + area.width - width, area.y, width, 1),
         );
     }
+}
+
+/// The keys on the left of the bar: `L` first while a sign-in is offered,
+/// then the hint of the place.
+fn bar_hints(app: &TaskApp, styles: &Styles, width: usize) -> Line<'static> {
+    if !app.sign_in_offered() {
+        return keymap::hint_line(app.key_context(), styles, width);
+    }
+    let sign_in = keymap::key_of(Context::Global, Action::SignIn).unwrap_or_default();
+    let mut line = keymap::hint_line_from(vec![(sign_in, "sign in")], styles, width);
+    let rest = keymap::hint_line(
+        app.key_context(),
+        styles,
+        width.saturating_sub(line.width()),
+    );
+    line.spans.extend(rest.spans);
+    line
 }
 
 /// What the bar says while the mouse is not reported, before what else is on

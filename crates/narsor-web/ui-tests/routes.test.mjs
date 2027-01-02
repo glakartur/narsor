@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { pageKeyAction } from '../ui/js/keys.js';
-import { Store, hashOf, routeOf } from '../ui/js/store.js';
+import { PAGES, Store, hashOf, routeOf } from '../ui/js/store.js';
 
 test('every view address round-trips through the route', () => {
   const views = [
@@ -23,6 +23,12 @@ test('every view address round-trips through the route', () => {
     const back = { ...state, selectedTaskId: route.taskId ?? null, tab: route.tab, queue: route.queue ?? null };
     assert.equal(hashOf(back), hash);
   }
+});
+
+test('old catalog set links open the catalogue', () => {
+  assert.deepEqual(routeOf('#/catalog-sets'), { page: 'catalogue' });
+  assert.ok(!PAGES.includes('sets'));
+  for (const page of PAGES) assert.notEqual(hashOf({ page }), '#/catalog-sets', page);
 });
 
 test('old queue links open the automations page, any other address the tasks', () => {

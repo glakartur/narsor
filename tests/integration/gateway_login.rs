@@ -20,12 +20,13 @@ use narsor_gateway::proxy::{router, GatewayState};
 use narsor_gateway::settings::{Args, GatewaySettings};
 use narsor_gateway::supervisor::Supervisor;
 
-struct Platform {
+/// One gateway with Alice's instance behind it; `tui_sign_in` uses it too.
+pub(crate) struct Platform {
     /// Alice's instance through the gateway.
-    server: String,
+    pub(crate) server: String,
     issuer: FakeIssuer,
     /// The client secret and the login store.
-    dir: std::path::PathBuf,
+    pub(crate) dir: std::path::PathBuf,
 }
 
 impl Drop for Platform {
@@ -43,7 +44,7 @@ async fn listen() -> (tokio::net::TcpListener, u16) {
 impl Platform {
     /// `localhost` is the login host and `127.0.0.1` the instances' host of
     /// one gateway in path mode.
-    async fn start() -> Platform {
+    pub(crate) async fn start() -> Platform {
         let issuer = FakeIssuer::start().await;
         let dir = std::env::temp_dir().join(format!("narsor-gateway-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -51,19 +52,30 @@ impl Platform {
         std::fs::write(&secret_file, CLIENT_SECRET).unwrap();
 
         let (instance, instance_port) = listen().await;
-        let whoami = Router::new().route(
-            "/auth/v1/whoami",
-            get(|headers: HeaderMap| async move {
-                if !headers.contains_key(header::AUTHORIZATION) {
-                    return Err(StatusCode::UNAUTHORIZED);
-                }
-                Ok(Json(serde_json::json!({
-                    "mode": "network", "issuer": "i", "subject": "alice",
-                    "owner": true, "claimed": true, "expires_at": null
-                })))
-            }),
-        );
-        tokio::spawn(async move { axum::serve(instance, whoami).await.unwrap() });
+        let signed_in = |headers: &HeaderMap| headers.contains_key(header::AUTHORIZATION);
+        let routes = Router::new()
+            .route(
+                "/auth/v1/whoami",
+                get(move |headers: HeaderMap| async move {
+                    if !signed_in(&headers) {
+                        return Err(StatusCode::UNAUTHORIZED);
+                    }
+                    Ok(Json(serde_json::json!({
+                        "mode": "network", "issuer": "i", "subject": "alice",
+                        "owner": true, "claimed": true, "expires_at": null
+                    })))
+                }),
+            )
+            .route(
+                "/control/v1/tasks",
+                get(move |headers: HeaderMap| async move {
+                    if !signed_in(&headers) {
+                        return Err(StatusCode::UNAUTHORIZED);
+                    }
+                    Ok(Json(serde_json::json!({"tasks": [], "cursor": "c1"})))
+                }),
+            );
+        tokio::spawn(async move { axum::serve(instance, routes).await.unwrap() });
 
         let (listener, port) = listen().await;
         let settings = GatewaySettings::from_args(
@@ -146,7 +158,7 @@ impl Platform {
 
 /// The browser: follows every redirect with the gateway's cookie, down to
 /// the last page, and returns its text.
-async fn browse(url: &str) -> String {
+pub(crate) async fn browse(url: &str) -> String {
     let http = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .build()
@@ -214,10 +226,11 @@ async fn a_login_without_a_local_browser_takes_the_typed_code() {
         options,
         &platform.dir,
         &|_| panic!("no browser is opened here"),
+        &|_| {},
         &mut Person,
     )
     .await
-    .unwrap_or_else(|error| panic!("{}", error.message));
+    .unwrap_or_else(|error| panic!("{error:?}"));
 
     assert_eq!(summary.subject.as_deref(), Some("alice"));
     assert!(platform.stored().exists());

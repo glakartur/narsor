@@ -259,6 +259,48 @@ fn a_quota_refusal_says_what_it_means_what_to_do_and_keeps_the_backends_message(
 }
 
 #[test]
+fn the_details_of_a_lost_task_show_how_its_removed_runner_ended() {
+    // #325: the dead working Pod is removed; its exit reason and last log
+    // lines stay in the loss record, and the details show them.
+    let mut subject = task_app_support::exhausted(
+        task("t-1", "interrupted", 1),
+        "could not resume automatically: the runner cannot get the secret 'github-token'",
+    );
+    subject.resume.last_loss = Some(narsor_protocol::controller::WorkloadLoss {
+        from: RunnerState::Running,
+        at: Utc.with_ymd_and_hms(2026, 10, 3, 12, 0, 0).unwrap(),
+        lease_epoch: 1,
+        reason: Some("the runner's workload exited with code 3".into()),
+        cause: None,
+        termination: Some(narsor_protocol::controller::WorkloadTermination::new(
+            Some(3),
+            Some("Error".into()),
+            Some("starting\nsecret 'github-token' cannot be delivered\x1b[31m\n".into()),
+        )),
+        runner_problem: None,
+    });
+
+    let text: Vec<String> = detail_lines(&subject, None, None)
+        .into_iter()
+        .map(|line| line.text)
+        .collect();
+
+    let has = |needle: &str| text.iter().any(|line| line.contains(needle));
+    assert!(
+        has("Ended      the runner exited with code 3 (Error)"),
+        "{text:#?}"
+    );
+    assert!(has("Last lines"), "{text:#?}");
+    assert!(
+        text.iter()
+            .any(|line| line.ends_with("secret 'github-token' cannot be delivered[31m")),
+        "the escape character is dropped: {text:#?}"
+    );
+    let running = detail_lines(&task("t-2", "running", 1), None, None);
+    assert!(!running.iter().any(|line| line.text.starts_with("Ended")));
+}
+
+#[test]
 fn an_unschedulable_failure_promises_a_retry_only_while_narsor_still_tries() {
     // #308: past the resume limit the owner has to start the task.
     for (retries_stopped, next_step) in [

@@ -4,6 +4,31 @@ This page tells you what to do before and after an update that changes the
 protocol between the processes or the stored data. Updates that are not
 listed here need no special order.
 
+## Update to the check of one catalogue source
+
+The [*Catalogue* view of the TUI](../user/tui.md#the-catalogue) and the
+[**Catalogue** page](../user/web.md#the-catalogue-page) can check and approve
+one source alone. The client on the owner's computer keeps the last check of
+each source. Nothing is migrated.
+
+### What changes
+
+| Area | Before | After |
+| --- | --- | --- |
+| `state.json` of an instance on the owner's computer | `last_check`: the last check of everything | Also `checks`: the last check of each source, by the key `own` or `set:<prefix>`. `last_check` stays the last check of everything, and the automatic check counts from it. |
+| `narsor-web` routes below `/gateway/v1/catalog` | — | `GET` and the bodies of `POST /consents` and `POST /approve` accept `only`: one source alone. `POST /check` accepts `?source=`. An unknown query parameter of `POST /check` gets `400`. |
+
+### Update order
+
+No order is necessary. The browser page and its routes come from the same
+`narsor-web`. A `state.json` without `checks` gives each source the time of
+the last check of everything until the next check.
+
+### Rollback
+
+The previous build ignores `checks` and removes it at its next write of
+`state.json`. `last_check` stays readable.
+
 ## Update to the task egress filter
 
 Every task Pod on Kubernetes gets the [egress filter](task-egress.md): the
@@ -74,6 +99,43 @@ the field and keeps the automatic retries.
 ### Rollback
 
 The previous build ignores the field. Stored records stay readable.
+
+## Update to the record of an ended working Pod
+
+The report of a lost workload and the loss record carry an optional
+`termination` (`exit_code`, `reason`, `message`) and an optional
+`runner_problem`. Nothing is migrated.
+
+### What changes
+
+| Area | Before | After |
+| --- | --- | --- |
+| A working Pod that ended with an error | Stayed beside the reader Pod. | The controller stores how it ended, then deletes it. A reader starts only when no working Pod exists. |
+| Runner problem `secret_unavailable` | Resumed up to 5 times. | No automatic resume. One message names the secret, the Secret, the key and the next step. |
+| Reader Pod | No role mark. | Label `narsor.dev/role` and annotation `narsor.dev/role-description`. |
+| Task details | No end of the Pod. | `narsor-cli`, the TUI and the web show the exit code, reason and last lines. |
+
+### Before the update
+
+A task that is `Interrupted` before the update has no stored end, and its
+dead working Pod is the only record of it. The new controller deletes that
+Pod at its first pass. To keep the reason, read the log of each ended
+working Pod before you update the controller:
+
+```bash
+kubectl -n <instance namespace> get pods -l narsor.dev/component=workload --field-selector=status.phase=Failed
+kubectl -n <instance namespace> logs <pod>
+```
+
+### Update order
+
+Update the server first, then the controller and the clients. An older
+server ignores the fields, and an older controller sends none: the task shows
+no end and keeps the old resume policy.
+
+### Rollback
+
+The previous build ignores the fields. Stored records stay readable.
 
 ## Update to runtime image tags by origin
 

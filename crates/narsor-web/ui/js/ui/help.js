@@ -27,7 +27,8 @@ export function Help({ onClose }) {
         <dl class="keys">
           ${KEYS.map(([key, text]) => html`<dt><kbd>${key}</kbd></dt><dd>${text}</dd>`)}
         </dl>
-        <p class="muted small-text">Views (Tasks, History, Automations, Repositories, Catalogue, Catalog sets), harness and limit: the menu under the view name in the header.</p>
+        <p class="muted small-text">Views (Tasks, History, Automations, Repositories, Catalogue), harness and limit: the menu under the view name in the header.</p>
+        <p class="muted small-text">Catalogue: Enter on a set shows only its actions; Esc shows all actions again.</p>
         <button class="primary" onClick=${onClose}>Close</button>
       </div>
     </div>`;

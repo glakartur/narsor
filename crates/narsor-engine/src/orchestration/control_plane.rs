@@ -1175,7 +1175,23 @@ impl ControlPlane {
                             lease_epoch: report.lease.epoch,
                             reason: report.summary.detail.clone(),
                             cause: report.summary.cause,
+                            termination: report.summary.termination.clone(),
+                            runner_problem: current_runner_problem(record),
                         });
+                    } else if report.observation == Observation::LossConfirmed {
+                        // The loss remembered at `Unknown` could not see the
+                        // workload; the confirmation can. Keep how it ended
+                        // and the runner's problem before the controller
+                        // removes the dead workload (#325).
+                        let problem = current_runner_problem(record);
+                        if let Some(loss) = record.resume.last_loss.as_mut() {
+                            if loss.termination.is_none() {
+                                loss.termination = report.summary.termination.clone();
+                            }
+                            if loss.runner_problem.is_none() {
+                                loss.runner_problem = problem;
+                            }
+                        }
                     }
                     if next == RunnerState::Interrupted {
                         count_loss(record, &self.resume_policy, now);
@@ -1801,4 +1817,17 @@ fn is_redelivery(record: &TaskRecord, incoming: &ObservedState) -> bool {
             && previous.lease_epoch == incoming.lease_epoch
             && previous.desired_generation == incoming.desired_generation
     })
+}
+
+/// The problem the runner of the task's current generation reported last,
+/// if any: what the loss of its workload most likely comes from (#325). A
+/// problem of an older incarnation says nothing about this one.
+pub(crate) fn current_runner_problem(
+    record: &TaskRecord,
+) -> Option<narsor_protocol::controller::RunnerProblem> {
+    record
+        .runner
+        .as_ref()
+        .filter(|runner| runner.launch_generation == record.generation)
+        .and_then(|runner| runner.snapshot.problem.clone())
 }

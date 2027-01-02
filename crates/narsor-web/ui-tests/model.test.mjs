@@ -214,6 +214,17 @@ test('a failed provisioning says what its cause means, what to do next and keeps
   assert.match(model.provisioningFailure(stopped).nextStep, /^Narsor stopped trying/, 'no retry promised past the limit');
 });
 
+test('a lost task shows how its removed runner ended like the TUI and the CLI', () => {
+  // #325.
+  const termination = { exit_code: 3, reason: 'Error', message: 'starting\n\nsecret missing\n' };
+  const lost = task({ runner_state: 'interrupted', resume: { last_loss: { from: 'running', termination } } });
+  assert.deepEqual(model.lossTermination(lost), {
+    summary: 'the runner exited with code 3 (Error)',
+    lines: ['starting', 'secret missing'],
+  });
+  assert.equal(model.lossTermination({ ...lost, runner_state: 'running' }), null);
+});
+
 test('a prompt header names its author like the TUI', () => {
   const cases = [
     ['engine', 'NARSOR', 'narsor'],

@@ -16,9 +16,10 @@ use narsor::api::login::{
 };
 use narsor::api::{OidcClientConfig, TokenSource};
 use narsor::cli::remote::{
-    claim_after_login, login, logout, ClaimInput, ClaimStepOutcome, CodeSource, LoginOptions,
-    LoginSummary, TerminalPrompt,
+    claim_after_login, login, login_with_prompt, logout, ClaimInput, ClaimStepOutcome, CodeSource,
+    LoginOptions, LoginSummary, SignInError, TerminalPrompt,
 };
+use narsor::cli::sign_in_text::SignInNotice;
 
 use crate::oidc_issuer_support::{follow, FakeIssuer, FakeIssuerOptions};
 
@@ -512,6 +513,80 @@ async fn a_rejected_token_is_refreshed_even_before_expiry() {
     assert_eq!(issuer.token_calls("refresh_token"), 1);
 }
 
+/// A server whose `whoami` answers `401` to every token: each request ends
+/// in a refresh of the stored login.
+async fn refusing_server() -> String {
+    let server = Router::new().route(
+        "/auth/v1/whoami",
+        get(|| async { StatusCode::UNAUTHORIZED }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
+    url
+}
+
+#[tokio::test]
+async fn a_client_over_the_login_store_says_why_a_sign_in_is_needed() {
+    let issuer = FakeIssuer::start(FakeIssuerOptions::default()).await;
+    let url = refusing_server().await;
+    let no_login = TempDir::new();
+    let missing = login_path(&no_login.0, SERVER).unwrap();
+    let revoked_dir = TempDir::new();
+    let (revoked, _) = saved_login(&revoked_dir.0, &issuer, 3600).await;
+    issuer.refuse_refresh();
+
+    for (path, expect_missing, expected_text) in [
+        (
+            missing.clone(),
+            true,
+            format!(
+                "no usable API token: The login configuration is not usable: there is no login \
+                 in {}; run `narsor-cli auth login`.",
+                missing.display()
+            ),
+        ),
+        (
+            revoked,
+            false,
+            format!(
+                "no usable API token: The login for {SERVER} has expired or was revoked; run \
+                 `narsor-cli auth login`."
+            ),
+        ),
+    ] {
+        let client = narsor::api::ApiClient::remote(&url, TokenSource::Login(path)).unwrap();
+
+        let error = client.whoami().await.unwrap_err();
+
+        assert_eq!(error.to_string(), expected_text);
+        assert!(
+            matches!(error, narsor::api::ClientError::LoginNeeded { missing, .. } if missing == expect_missing),
+            "{error:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_unreachable_token_endpoint_is_not_a_lost_login() {
+    let issuer = FakeIssuer::start(FakeIssuerOptions::default()).await;
+    let dir = TempDir::new();
+    let (path, _) = saved_login(&dir.0, &issuer, -10).await;
+    let mut stored = load_login(&path).unwrap().unwrap();
+    // Nothing listens on port 9 of the loopback.
+    stored.token_endpoint = "http://127.0.0.1:9/token".to_string();
+    save_login(&path, &stored).unwrap();
+    let url = refusing_server().await;
+    let client = narsor::api::ApiClient::remote(&url, TokenSource::Login(path)).unwrap();
+
+    let error = client.whoami().await.unwrap_err();
+
+    assert!(
+        matches!(error, narsor::api::ClientError::Credential(_)),
+        "{error:?}"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // `narsor-cli auth login` and `auth logout`.
 
@@ -609,18 +684,98 @@ async fn login_reports_a_token_the_server_rejects() {
 }
 
 #[tokio::test]
+async fn login_reports_the_browser_address_through_the_notice() {
+    for device in [false, true] {
+        let issuer = FakeIssuer::start(FakeIssuerOptions {
+            device,
+            ..FakeIssuerOptions::default()
+        })
+        .await;
+        let server = narsor_server(&issuer, true, true).await;
+        let dir = TempDir::new();
+        let opened = std::sync::Mutex::new(Vec::new());
+        let notices = std::sync::Mutex::new(Vec::new());
+        let open = |url: &str| {
+            opened.lock().unwrap().push(url.to_string());
+            browser(None)(url);
+        };
+
+        login_with_prompt(
+            &server,
+            login_options(),
+            &dir.0,
+            &open,
+            &|notice| notices.lock().unwrap().push(notice),
+            &mut TerminalPrompt::from_reader(std::io::Cursor::new("")),
+        )
+        .await
+        .unwrap_or_else(|error| panic!("{error:?}"));
+
+        let url = opened.lock().unwrap()[0].clone();
+        assert_eq!(
+            *notices.lock().unwrap(),
+            [SignInNotice::Browser {
+                url,
+                device_offered: device,
+                remote: false,
+            }]
+        );
+    }
+}
+
+#[tokio::test]
 async fn login_without_published_config_needs_issuer_and_client_id() {
     let issuer = FakeIssuer::start(FakeIssuerOptions::default()).await;
     let server = narsor_server(&issuer, false, true).await;
     let dir = TempDir::new();
 
-    let error = login(&server, login_options(), &dir.0, &browser(None))
-        .await
-        .unwrap_err();
+    let error = login_with_prompt(
+        &server,
+        login_options(),
+        &dir.0,
+        &browser(None),
+        &|_| {},
+        &mut TerminalPrompt::from_reader(std::io::Cursor::new("")),
+    )
+    .await
+    .unwrap_err();
 
+    assert!(
+        matches!(error, SignInError::NotPublished { .. }),
+        "{error:?}"
+    );
+    let error = narsor::cli::commands::CliError::from(error);
     assert_eq!(error.exit_code, 2);
     assert!(error.message.contains("--issuer"), "{}", error.message);
     assert!(error.message.contains("--client-id"), "{}", error.message);
+}
+
+#[tokio::test]
+async fn a_tui_client_without_a_login_needs_a_sign_in_and_then_works() {
+    let issuer = FakeIssuer::start(FakeIssuerOptions::default()).await;
+    let server = narsor_server(&issuer, true, true).await;
+    let dir = TempDir::new();
+    let (client, source) =
+        narsor::tui::task_app::sign_in::remote_client(&server, None, Some(&dir.0)).unwrap();
+    assert!(matches!(
+        source,
+        narsor::tui::task_app::sign_in::CredentialSource::Login(_)
+    ));
+
+    let before = client.whoami().await.unwrap_err();
+    login(&server, login_options(), &dir.0, &browser(None))
+        .await
+        .unwrap_or_else(|error| panic!("{}", error.message));
+    let after = client.whoami().await.unwrap();
+
+    assert!(
+        matches!(
+            before,
+            narsor::api::ClientError::LoginNeeded { missing: true, .. }
+        ),
+        "{before:?}"
+    );
+    assert_eq!(after.subject.as_deref(), Some("ann"));
 }
 
 #[tokio::test]

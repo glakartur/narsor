@@ -292,7 +292,8 @@ impl Drop for TerminalGuard {
     }
 }
 
-/// Runs the interface over `client` until the operator quits.
+/// Runs the interface over `client`, whose token comes from `credential`,
+/// until the operator quits.
 ///
 /// Keys are read on a dedicated thread because `crossterm` reads block, and
 /// are forwarded over a channel so the loop can wait on keys, control-plane
@@ -308,6 +309,7 @@ impl Drop for TerminalGuard {
 /// the terminal is given back and nothing that it started runs any more.
 pub async fn run(
     client: ApiClient,
+    credential: task_app::sign_in::CredentialSource,
     connection_name: String,
     refresh_interval: Option<Duration>,
     catalogue: impl FnOnce(&ApiClient) -> CatalogueClient,
@@ -320,7 +322,8 @@ pub async fn run(
     let mut stopped = None;
 
     let styles = Styles::from_env();
-    let mut app = TaskApp::new(client, connection_name, refresh_interval);
+    let mut app =
+        TaskApp::new(client, connection_name, refresh_interval).with_credential(credential);
     // The observed client, so that its failed calls are in the problem log.
     let catalogue = catalogue(app.client());
     app = app.with_catalogue(catalogue, check_interval);
@@ -354,6 +357,10 @@ pub async fn run(
 
             if first_read_pending {
                 first_read_pending = false;
+                // A remote server is asked who the token is: a missing
+                // login, or an identity that does not own the instance,
+                // opens the sign-in window.
+                app.start_owner_check();
                 app.start_refresh();
                 app.start_usage_if_due(Instant::now());
                 app.start_catalogue();
@@ -383,7 +390,7 @@ pub async fn run(
                 // The terminal took the last frame: what was drawn meanwhile goes
                 // with the next draw.
                 _ = written.notified() => {}
-                Some(outcome) = app.next_outcome(), if app.has_running() => app.on_outcome(outcome),
+                outcome = app.next_event() => app.on_outcome(outcome),
                 _ = tokio::time::sleep(wait) => app.advance_animation(),
                 signal = signals.next() => {
                     stopped = Some(signal);

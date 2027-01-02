@@ -421,6 +421,11 @@ button.queue-mark { cursor: pointer; text-decoration: none; padding: 0 2px; }
 
 /* History: the archived tasks as a table beside the details of one. */
 .panes.history-panes { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+
+/* Catalogue: Sets beside Details, over the Actions, as in the TUI. */
+.catalogue-page { display: flex; flex-direction: column; min-height: 0; }
+.panes.catalogue-panes { grid-template-columns: minmax(200px, 280px) 1fr; flex: 1; }
+.actions-pane { margin: 0 12px 12px; max-height: 45vh; }
 .history-scroll { flex: 1; min-height: 0; overflow: auto; }
 .history-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .history-table th { position: sticky; top: 0; z-index: 1; background: var(--surface); text-align: left; padding: 0; border-bottom: 1px solid var(--border); }
@@ -473,6 +478,8 @@ th[aria-sort='ascending'] .sort-button, th[aria-sort='descending'] .sort-button 
   .details-pane { display: none; }
   .details-open .list-pane { display: none; }
   .details-open .details-pane { display: flex; }
+  .catalogue-page .details-pane { display: flex; }
+  .actions-pane { margin: 0 8px 8px; max-height: none; }
   .back { display: inline-block; }
   .progress { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
   .axis { border-right: none; border-bottom: 1px solid var(--border); max-height: 40vh; }

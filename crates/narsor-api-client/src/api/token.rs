@@ -73,7 +73,7 @@ impl TokenSource {
             })?,
             TokenSource::Login(path) => super::login::fresh_access_token(path, None)
                 .await
-                .map_err(|error| ClientError::Credential(error.to_string()))?,
+                .map_err(login_failure)?,
             TokenSource::Command(command) => {
                 let output = tokio::process::Command::new("/bin/sh")
                     .arg("-c")
@@ -108,6 +108,22 @@ impl TokenSource {
             ));
         }
         Ok(token)
+    }
+}
+
+/// Why the login store gave no token. A missing login and one that can no
+/// longer be refreshed need a new sign-in; any other failure (an issuer that
+/// cannot be reached, a bad file) does not, so it stays a credential error.
+fn login_failure(error: super::login::LoginError) -> ClientError {
+    use super::login::LoginError;
+    let missing = match &error {
+        LoginError::Missing { .. } => true,
+        LoginError::NeedsLogin { .. } => false,
+        _ => return ClientError::Credential(error.to_string()),
+    };
+    ClientError::LoginNeeded {
+        missing,
+        detail: error.to_string(),
     }
 }
 
@@ -164,7 +180,7 @@ impl TokenCell {
         if let TokenSource::Login(path) = &self.source {
             let token = super::login::fresh_access_token(path, Some(rejected))
                 .await
-                .map_err(|error| ClientError::Credential(error.to_string()))?;
+                .map_err(login_failure)?;
             return Ok(token != rejected);
         }
         let mut current = self.current.lock().await;

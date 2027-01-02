@@ -188,6 +188,8 @@ pub(crate) struct Draft {
     /// The components whose scripts the builds run. The approval needs a
     /// consent for each, and runs no other script.
     pub build_scripts: BTreeSet<String>,
+    /// The chosen sets that have no copy yet.
+    pub never_fetched: Vec<String>,
 }
 
 /// Composes, stages, validates and compares. It runs no script and no git.
@@ -360,6 +362,7 @@ pub(crate) fn draft(
         kept,
         scripts,
         build_scripts,
+        never_fetched: composed.never_fetched,
     })
 }
 

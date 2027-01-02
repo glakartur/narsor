@@ -317,6 +317,7 @@ impl LocalBackend {
             launch_generation: record.launch_generation,
             phase,
             problem,
+            termination: None,
         }))
     }
 

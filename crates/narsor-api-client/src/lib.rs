@@ -24,7 +24,7 @@ pub mod api {
         error_kind, reconnect_delay, ApiClient, BranchRead, BranchSource, CallFailure,
         CatalogueWriteError, FailureObserver, ForwardAuth, UsageRead, UsageSource,
     };
-    pub use connect::{connect, resolve_server, ServerOrigin, ServerTarget};
+    pub use connect::{connect, no_token_message, resolve_server, ServerOrigin, ServerTarget};
     pub use discovery::{ensure_daemon_running, DiscoveryError};
     pub use narsor_protocol::api::*;
     pub use narsor_shared::api_error::ClientError;

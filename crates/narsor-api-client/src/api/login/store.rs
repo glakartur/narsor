@@ -286,11 +286,8 @@ pub fn choose_token_source(
 }
 
 fn load_existing(path: &Path) -> Result<StoredLogin, LoginError> {
-    load_login(path)?.ok_or_else(|| {
-        LoginError::Config(format!(
-            "there is no login in {}; run `narsor-cli auth login`",
-            path.display()
-        ))
+    load_login(path)?.ok_or_else(|| LoginError::Missing {
+        path: path.to_path_buf(),
     })
 }
 

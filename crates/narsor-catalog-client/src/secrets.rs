@@ -11,6 +11,7 @@ use narsor_shared::automation_secrets::AutomationSecretsDir;
 use narsor_shared::task_secrets::task_secrets_dir;
 use serde::Serialize;
 
+use crate::choice::Choice;
 use crate::facts::{Facts, ItemRef};
 use crate::shown::Shown;
 
@@ -50,6 +51,8 @@ pub struct SecretNeed {
     pub runtime: RuntimeKind,
     /// The items that name it.
     pub items: Vec<Shown>,
+    /// The sources of those items.
+    pub sources: Vec<Choice>,
     /// `true`: it has no value. `false`: it is new with this approval, and
     /// this computer cannot see whether the instance has a value.
     pub is_missing: bool,
@@ -69,7 +72,7 @@ pub(crate) fn needs(
     // here.
     let on_kubernetes = matches!(target, Some(ImageCapability::Registry { .. }));
     let local = local.filter(|_| !on_kubernetes);
-    let mut found: BTreeMap<(RuntimeKind, &String), BTreeSet<&String>> = BTreeMap::new();
+    let mut found: BTreeMap<(RuntimeKind, &String), BTreeSet<&ItemRef>> = BTreeMap::new();
     for (runtime, item, name) in declared(after, target) {
         let is_needed = match local {
             Some(local) => !local.has(runtime, name),
@@ -79,7 +82,7 @@ pub(crate) fn needs(
                 .is_some_and(|secrets| secrets.contains_key(name)),
         };
         if is_needed {
-            found.entry((runtime, name)).or_default().insert(&item.key);
+            found.entry((runtime, name)).or_default().insert(item);
         }
     }
     found
@@ -87,7 +90,13 @@ pub(crate) fn needs(
         .map(|((runtime, name), items)| SecretNeed {
             name: Shown::line(name),
             runtime,
-            items: items.into_iter().map(Shown::line).collect(),
+            items: items.iter().map(|item| Shown::line(&item.key)).collect(),
+            sources: items
+                .iter()
+                .map(|item| Choice::of(&item.source))
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect(),
             is_missing: local.is_some(),
             store: Shown::line(store(name, runtime)),
         })

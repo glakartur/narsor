@@ -3,7 +3,9 @@
 //! failed provisioning means ([`task_provisioning_guidance`]), and the sanitizers
 //! that make text from outside safe to print.
 
-use crate::controller::{ProvisioningFailureCause, ResumeState, RunnerState, TaskSummary};
+use crate::controller::{
+    ProvisioningFailureCause, ResumeState, RunnerState, TaskSummary, WorkloadTermination,
+};
 use serde::{Deserialize, Serialize};
 
 /// Appended to captured output when the server truncates it at the byte cap.
@@ -67,6 +69,45 @@ pub fn loss_state(runner_state: RunnerState, resume: &ResumeState) -> Option<Los
         Some(loss) if loss.from == RunnerState::PauseRequested => Some(LossState::LostWhilePausing),
         _ => None,
     }
+}
+
+/// How the removed workload of an interrupted task ended, as its loss
+/// record keeps it (#325); `None` for a task that is not interrupted or
+/// whose loss kept nothing.
+pub fn loss_termination(
+    runner_state: RunnerState,
+    resume: &ResumeState,
+) -> Option<&WorkloadTermination> {
+    if runner_state != RunnerState::Interrupted {
+        return None;
+    }
+    resume.last_loss.as_ref()?.termination.as_ref()
+}
+
+/// How the runner ended, in one line every client shows: `the runner exited
+/// with code 3 (Error)`.
+pub fn termination_summary(termination: &WorkloadTermination) -> String {
+    let mut text = match termination.exit_code {
+        Some(code) => format!("the runner exited with code {code}"),
+        None => "the runner ended".to_string(),
+    };
+    if let Some(reason) = &termination.reason {
+        text.push_str(&format!(" ({})", without_unsafe_chars(reason)));
+    }
+    text
+}
+
+/// The last lines the runner wrote, each safe to print; empty when the
+/// backend kept none.
+pub fn termination_lines(termination: &WorkloadTermination) -> Vec<String> {
+    termination
+        .message
+        .as_deref()
+        .unwrap_or_default()
+        .lines()
+        .map(without_unsafe_chars)
+        .filter(|line| !line.trim().is_empty())
+        .collect()
 }
 
 /// What a failed provisioning with a cause means and what the owner can do

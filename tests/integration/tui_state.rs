@@ -596,6 +596,21 @@ mod foundations {
             assert_eq!(check_consistency(keymap::BINDINGS), Ok(()));
         }
 
+        /// `N` and `E` wait for the editor of catalog sets.
+        #[test]
+        fn the_catalogue_view_keeps_n_and_e_free() {
+            for context in [
+                Context::CatalogueSets,
+                Context::CatalogueDetails,
+                Context::CatalogueActions,
+            ] {
+                for letter in ['n', 'N', 'e', 'E'] {
+                    let pressed = press(KeyCode::Char(letter));
+                    assert_eq!(lookup(context, &pressed), None, "{context:?} {letter}");
+                }
+            }
+        }
+
         #[test]
         fn shift_delete_clears_a_draft_only_with_shift_alone_and_only_in_the_panel() {
             let with = |modifiers| KeyEvent::new(KeyCode::Delete, modifiers);
@@ -790,7 +805,6 @@ mod foundations {
                 press(KeyCode::Char('A')),
                 press(KeyCode::Char('O')),
                 press(KeyCode::Char('C')),
-                press(KeyCode::Char('L')),
                 press(KeyCode::Char('M')),
                 press(KeyCode::Char('P')),
                 ctrl(KeyCode::Up),
@@ -807,6 +821,9 @@ mod foundations {
                 (press(KeyCode::Char('-')), Action::MoveDown),
                 (press(KeyCode::F(5)), Action::ToggleMouse),
                 (press(KeyCode::Char('f')), Action::FollowTask),
+                // A removed key with a new meaning: the sign-in window, which
+                // opens only where a sign-in can help.
+                (press(KeyCode::Char('L')), Action::SignIn),
             ] {
                 assert_eq!(lookup(Context::List, &event), Some(action), "{event:?}");
             }
@@ -953,6 +970,7 @@ mod foundations {
                     ("Alt+6", "Egress"),
                     ("D", "dump logs"),
                     ("F5", "mouse off"),
+                    ("L", "sign in"),
                 ]
             );
             let off = keymap::help_content(Context::List, None, false, false);
@@ -1085,7 +1103,7 @@ mod foundations {
             let menu = keymap::help_content(Context::ViewMenu, None, false, true);
             assert!(row_of(&menu, "q").is_some() && row_of(&menu, "Alt+1").is_some());
             let opening = keymap::help_content(Context::Global, None, false, true);
-            assert!(opening.here.is_empty() && opening.everywhere.len() == 11);
+            assert!(opening.here.is_empty() && opening.everywhere.len() == 12);
 
             let axis = keymap::help_content(
                 Stack::layered(Context::Axis, Context::Details),
@@ -14773,6 +14791,7 @@ pub(crate) mod task_app_catalogue {
 
     use narsor::api::{ApiClient, BranchRead, BranchSource, ClientError};
     use narsor::tui::keymap::{Context, Stack};
+    use narsor::tui::task_app::catalogue::CatalogueFocus;
     use narsor::tui::task_app::view_menu::MenuItem;
     use narsor::tui::task_app::{MainView, TaskApp};
 
@@ -14834,8 +14853,48 @@ pub(crate) mod task_app_catalogue {
         app.drain_jobs().await;
     }
 
+    /// `Tab` until the Actions panel has the focus.
+    pub fn focus_actions(app: &mut TaskApp) {
+        for _ in 0..3 {
+            let dialog = app.catalogue_dialog().expect("the window");
+            if dialog.question().is_some() || dialog.focus() == CatalogueFocus::Actions {
+                return;
+            }
+            press(app, KeyCode::Tab);
+        }
+    }
+
+    /// The row `label` of the Sets panel, and `Enter`: the Actions panel
+    /// shows that source alone.
+    pub async fn limit_to(app: &mut TaskApp, label: &str) {
+        while app.catalogue_dialog().unwrap().focus() != CatalogueFocus::Sets {
+            press(app, KeyCode::Tab);
+        }
+        let rows = app.catalogue_dialog().unwrap().sets();
+        let index = rows.iter().position(|(row, _)| row == label);
+        let index = index.unwrap_or_else(|| panic!("no row {label} in {rows:?}"));
+        for _ in 0..rows.len() {
+            press(app, KeyCode::Up);
+        }
+        for _ in 0..index {
+            press(app, KeyCode::Down);
+        }
+        assert_eq!(
+            app.catalogue_dialog().unwrap().selected_source(),
+            Some(label)
+        );
+        press(app, KeyCode::Enter);
+        app.drain_jobs().await;
+    }
+
+    fn labels(app: &TaskApp) -> Vec<String> {
+        let chooser = app.catalogue_dialog().unwrap().chooser();
+        chooser.items().iter().map(|it| it.label.clone()).collect()
+    }
+
     /// The entry of the window whose label contains `label`, and `Enter`.
     pub fn choose(app: &mut TaskApp, label: &str) {
+        focus_actions(app);
         let chooser = app.catalogue_dialog().expect("the window").chooser();
         let labels: Vec<&str> = chooser.items().iter().map(|it| it.label.as_str()).collect();
         let index = labels
@@ -15071,6 +15130,7 @@ pub(crate) mod task_app_catalogue {
 
         // S1: a part that is left out is not a part of the question.
         opened(&mut app).await;
+        focus_actions(&mut app);
         let shown = app.catalogue_dialog().unwrap().text().to_string();
         assert!(shown.contains("review"), "{shown}");
         choose(&mut app, "[x] new versions for");
@@ -15149,6 +15209,63 @@ pub(crate) mod task_app_catalogue {
         app.drain_jobs().await;
         choose(&mut app, "Approve");
         assert!(question(&app).is_some());
+    }
+
+    /// R8: without a limit, the Actions panel has the entries of the view
+    /// before the panels, in the same order.
+    #[tokio::test]
+    async fn every_action_of_the_old_view_is_in_the_actions_panel() {
+        let root = TempDir::new();
+        let instance = Instance::start(root.0.join("server")).await;
+        // A conflict of the own folder with a newer active version.
+        let a = Computer::new(&root.0, "a", instance.clone());
+        fill(&a);
+        a.approve_all().await;
+        let b = Computer::new(&root.0, "b", instance);
+        b.client.download().await.unwrap();
+        a.write("workflows/wf.yaml", &workflow("wf", 2));
+        a.approve_all().await;
+        b.write("workflows/wf.yaml", &workflow("wf", 3));
+        b.client.merge().await.unwrap();
+        // A new commit of a set, fetched, next to a change of the folder.
+        let (_instance, _set, c) = own_and_set_changed(&root).await;
+        let empty = Computer::new(&root.0, "d", Instance::start(root.0.join("d")).await);
+        let cases: [(&str, &Computer, &[&str]); 3] = [
+            (
+                "conflict",
+                &b,
+                &[
+                    "Resolve workflow/wf",
+                    "Approve",
+                    "[x] own folder",
+                    "Check for new versions",
+                    "Restore the previous version",
+                ],
+            ),
+            (
+                "set",
+                &c,
+                &[
+                    "Approve",
+                    "[x] own folder",
+                    "[x] set 'team'",
+                    "[x] new versions for runtime-runner",
+                    "Skip these versions for runtime-runner",
+                    "Check for new versions",
+                    "Restore the previous version",
+                ],
+            ),
+            ("no folder", &empty, &["Create an example"]),
+        ];
+
+        for (case, computer, expected) in cases {
+            let mut app = app_on(computer, None);
+            opened(&mut app).await;
+
+            let dialog = app.catalogue_dialog().unwrap();
+            assert_eq!(dialog.focus(), CatalogueFocus::Sets, "{case}");
+            assert_eq!(labels(&app), *expected, "{case}");
+        }
     }
 
     /// AE11, and the edits of repositories that need the folder (R18).
@@ -15303,6 +15420,243 @@ pub(crate) mod task_app_catalogue {
         app.drain_jobs().await;
 
         assert_eq!(question(&app).map(str::to_string), asked);
+    }
+
+    #[tokio::test]
+    async fn tab_moves_the_focus_through_sets_details_and_actions_and_back() {
+        let root = TempDir::new();
+        let instance = Instance::start(root.0.join("server")).await;
+        let computer = Computer::new(&root.0, "a", instance);
+        fill(&computer);
+        let mut app = app_on(&computer, None);
+        opened(&mut app).await;
+        let focus = |app: &TaskApp| app.catalogue_dialog().unwrap().focus();
+        use CatalogueFocus::{Actions, Details, Sets};
+
+        let mut seen = vec![focus(&app)];
+        for code in [KeyCode::Tab; 3].into_iter().chain([KeyCode::BackTab; 3]) {
+            press(&mut app, code);
+            seen.push(focus(&app));
+        }
+        press(&mut app, KeyCode::BackTab);
+        press(&mut app, KeyCode::BackTab);
+        let in_details = focus(&app);
+        press(&mut app, KeyCode::Esc);
+
+        assert_eq!(seen, [Sets, Details, Actions, Sets, Actions, Details, Sets]);
+        assert_eq!((in_details, focus(&app)), (Details, Sets));
+    }
+
+    /// AE5.
+    #[tokio::test]
+    async fn the_details_follow_the_operation_only_while_the_actions_have_the_focus() {
+        let root = TempDir::new();
+        let instance = Instance::start(root.0.join("server")).await;
+        let computer = Computer::new(&root.0, "a", instance);
+        fill(&computer);
+        computer.hold_builds(true);
+        let mut app = app_on(&computer, None);
+        opened(&mut app).await;
+        choose(&mut app, "Approve");
+        press(&mut app, KeyCode::Char('y'));
+        let text = |app: &TaskApp| app.catalogue_dialog().unwrap().text().to_string();
+        until(&mut app, |app| text(app).contains("Step 1")).await;
+
+        press(&mut app, KeyCode::Tab);
+        let on_sets = text(&app);
+        press(&mut app, KeyCode::BackTab);
+        let on_actions = text(&app);
+        computer.hold_builds(false);
+        app.drain_jobs().await;
+
+        assert!(
+            on_sets.starts_with("local") && on_sets.contains("Folder:"),
+            "{on_sets}"
+        );
+        assert!(!on_sets.contains("Step 1"), "{on_sets}");
+        assert!(on_actions.contains("The approval runs"), "{on_actions}");
+    }
+
+    /// A computer with the set `team` approved, then a change of its own
+    /// workflow and a new commit of the set, both fetched.
+    async fn own_and_set_changed(root: &TempDir) -> (Arc<Instance>, Arc<SetRepository>, Computer) {
+        let instance = Instance::start(root.0.join("server")).await;
+        let set = SetRepository::new(&root.0);
+        let url = "https://narsor.example.com";
+        let computer = Computer::at(&root.0, "a", url, instance.clone(), Some(set.clone()));
+        fill_with_set(&computer);
+        fetch_set(&computer).await;
+        computer.approve_all().await;
+        computer.write("workflows/build.yaml", &workflow("build", 2));
+        crate::catalogue_approval::write(&set.dir, "flows/review.yaml", &workflow("review", 2));
+        set.commit();
+        computer
+            .client
+            .check(narsor_catalog_client::Prompts::Never)
+            .await
+            .unwrap();
+        (instance, set, computer)
+    }
+
+    /// AE2.
+    #[tokio::test]
+    async fn approving_one_set_keeps_the_own_catalogue_as_approved() {
+        let root = TempDir::new();
+        let (instance, _set, computer) = own_and_set_changed(&root).await;
+        let before = instance.active().await.content;
+        let mut app = app_on(&computer, None);
+        opened(&mut app).await;
+
+        limit_to(&mut app, "team").await;
+        choose(&mut app, "Approve team");
+        press(&mut app, KeyCode::Char('y'));
+        app.drain_jobs().await;
+
+        let after = instance.active().await.content;
+        let build = "workflows/build.yaml";
+        assert_eq!(
+            after.files[build], before.files[build],
+            "the own item stays"
+        );
+        let review = "sets/team/workflows/review.yaml";
+        assert_ne!(
+            after.files[review], before.files[review],
+            "the set's change is in"
+        );
+    }
+
+    /// AE3, and the check of the set alone.
+    #[tokio::test]
+    async fn esc_removes_the_limit_and_the_panel_checks_only_its_set() {
+        let root = TempDir::new();
+        let (_instance, set, computer) = own_and_set_changed(&root).await;
+        let mut app = app_on(&computer, None);
+        opened(&mut app).await;
+        let title = |app: &TaskApp| app.catalogue_dialog().unwrap().actions_title();
+        let fetched = set.fetched_sets().len();
+
+        limit_to(&mut app, "team").await;
+        let limited = (title(&app), labels(&app));
+        choose(&mut app, "Check team for new versions");
+        app.drain_jobs().await;
+        press(&mut app, KeyCode::Esc);
+        app.drain_jobs().await;
+
+        assert!(limited.0.contains("team"), "{}", limited.0);
+        assert!(
+            !limited
+                .1
+                .iter()
+                .any(|label| label == "Check for new versions"),
+            "{:?}",
+            limited.1
+        );
+        assert_eq!(set.fetched_sets()[fetched..], ["team"]);
+        assert!(said(&app).contains("team"), "{}", said(&app));
+        assert!(!title(&app).contains("team"), "{}", title(&app));
+        let all = labels(&app);
+        assert!(
+            all.iter().any(|label| label == "Check for new versions"),
+            "{all:?}"
+        );
+        assert!(all.iter().any(|label| label == "Approve"), "{all:?}");
+    }
+
+    /// A limit to a source without news does not hide the news of another
+    /// source from the marker of the view menu.
+    #[tokio::test]
+    async fn the_view_menu_marks_the_news_of_a_set_while_the_actions_show_local() {
+        let root = TempDir::new();
+        let instance = Instance::start(root.0.join("server")).await;
+        let set = SetRepository::new(&root.0);
+        let url = "https://narsor.example.com";
+        let computer = Computer::at(&root.0, "a", url, instance, Some(set.clone()));
+        fill_with_set(&computer);
+        fetch_set(&computer).await;
+        computer.approve_all().await;
+        crate::catalogue_approval::write(&set.dir, "flows/review.yaml", &workflow("review", 2));
+        set.commit();
+        let prompts = narsor_catalog_client::Prompts::Never;
+        computer.client.check(prompts).await.unwrap();
+        let mut app = app_on(&computer, None);
+        opened(&mut app).await;
+
+        limit_to(&mut app, "local").await;
+        app.open_view_menu(MenuItem::View(MainView::Catalogue));
+
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+        terminal
+            .draw(|frame| {
+                let styles = narsor::tui::style::Styles::new(false);
+                let now = std::time::Instant::now();
+                narsor::tui::task_app::layout::render(frame, &mut app, &styles, now)
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        let rows: Vec<String> = buffer
+            .content()
+            .chunks(100)
+            .map(|row| row.iter().map(|cell| cell.symbol()).collect())
+            .collect();
+        let item = rows.iter().skip(1).find(|row| row.contains("Catalogue"));
+        let item = item.unwrap_or_else(|| panic!("no Catalogue item: {rows:#?}"));
+        assert!(item.contains("!"), "{rows:#?}");
+    }
+
+    #[tokio::test]
+    async fn a_removed_set_can_be_approved_away_but_not_checked() {
+        let root = TempDir::new();
+        let (_instance, _set, computer) = own_and_set_changed(&root).await;
+        // No own item names the set any more, then the set goes.
+        computer.write(
+            "runtime/runtime-runner.yaml",
+            "base: debian:trixie-slim\ncomponents: [tool]\n",
+        );
+        computer.approve_all().await;
+        computer.write("catalog-sets.yaml", "sets: {}\n");
+        let mut app = app_on(&computer, None);
+        opened(&mut app).await;
+
+        limit_to(&mut app, "team").await;
+
+        let items = app.catalogue_dialog().unwrap().chooser().items();
+        let find = |label: &str| items.iter().find(|it| it.label == label).expect(label);
+        let check = find("Check team for new versions");
+        assert!(check.unavailable.is_some(), "{check:?}");
+        assert_eq!(find("Approve team").unavailable, None);
+    }
+
+    /// R10: an open conflict of the own folder stops the approval of one set
+    /// too.
+    #[tokio::test]
+    async fn a_limited_approval_keeps_the_blockers_of_its_selection() {
+        let root = TempDir::new();
+        let (instance, set, a) = own_and_set_changed(&root).await;
+        let b = Computer::at(
+            &root.0,
+            "b",
+            "https://narsor.example.com",
+            instance,
+            Some(set),
+        );
+        b.client.download().await.unwrap();
+        fetch_set(&b).await;
+        b.write("workflows/build.yaml", &workflow("build", 3));
+        b.approve_all().await;
+        a.client.merge().await.unwrap();
+        let mut app = app_on(&a, None);
+        opened(&mut app).await;
+
+        limit_to(&mut app, "team").await;
+
+        let items = app.catalogue_dialog().unwrap().chooser().items();
+        let approve = items.iter().find(|it| it.label == "Approve team");
+        let reason = approve.and_then(|it| it.unavailable.as_deref());
+        assert!(
+            reason.is_some_and(|it| it.contains("resolve each conflict first")),
+            "{approve:?}"
+        );
     }
 
     #[tokio::test]
