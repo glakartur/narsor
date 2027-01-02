@@ -122,6 +122,7 @@ pub mod panel;
 pub mod problems;
 pub mod queues;
 pub mod repositories;
+pub mod set_editor;
 pub mod sign_in;
 pub mod tabs;
 pub mod usage;
@@ -1159,6 +1160,7 @@ impl TaskApp {
         match self.view {
             View::NewTask(_) if self.focus == Focus::Details => self.on_new_task_paste(pasted),
             View::Repositories(_) => self.on_repositories_paste(pasted),
+            View::Catalogue(_) => self.on_catalogue_paste(pasted),
             View::Egress(_) => self.on_egress_paste(pasted),
             View::Tasks if self.panel_typing() => self.on_panel_paste(pasted),
             View::Tasks if self.conductor_typing() => self.on_conductor_paste(pasted),

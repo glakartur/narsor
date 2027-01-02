@@ -86,10 +86,14 @@ pub enum FieldKind {
     /// One line of free text, with a list of suggestions that narrows to
     /// what was typed. The text is never checked against the list.
     Suggest(Vec<String>),
+    /// One line of text that is never drawn: one `•` for each character.
+    /// It is for a secret. Its `Debug` does not show it, and it leaves the
+    /// field only in the answer.
+    Secret,
 }
 
 /// One field of an entry, with what has been typed into it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ChooserField {
     /// The name shown above the value and returned with it.
     pub name: String,
@@ -116,6 +120,19 @@ pub struct ChooserField {
     wrap_width: WrapWidth,
     /// The first row drawn of a field taller than its window.
     window_row: WindowRow,
+}
+
+impl std::fmt::Debug for ChooserField {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut shown = f.debug_struct("ChooserField");
+        shown.field("name", &self.name).field("kind", &self.kind);
+        // The value of a secret is in no `{:?}` and no log.
+        match self.kind {
+            FieldKind::Secret => shown.field("value", &format_args!("<hidden>")),
+            _ => shown.field("value", &self.buffer.value()),
+        };
+        shown.finish_non_exhaustive()
+    }
 }
 
 impl ChooserField {
@@ -161,6 +178,11 @@ impl ChooserField {
     /// typed in. Any text is allowed, listed or not.
     pub fn suggest(name: impl Into<String>, suggestions: Vec<String>) -> Self {
         Self::new(name, FieldKind::Suggest(suggestions))
+    }
+
+    /// A single-line field for a secret: it draws `•` for each character.
+    pub fn secret(name: impl Into<String>) -> Self {
+        Self::new(name, FieldKind::Secret)
     }
 
     /// A whole-number field.
@@ -355,6 +377,15 @@ impl ChooserField {
         self.buffer.value()
     }
 
+    /// What is drawn for the value: the value, or one `•` for each character
+    /// of a secret.
+    pub fn shown_value(&self) -> std::borrow::Cow<'_, str> {
+        match self.kind {
+            FieldKind::Secret => "•".repeat(self.buffer.value().chars().count()).into(),
+            _ => self.buffer.value().into(),
+        }
+    }
+
     /// Whether the value is still the one the conductor proposed.
     pub fn is_proposed(&self) -> bool {
         self.proposed
@@ -434,7 +465,10 @@ impl ChooserField {
             _ if newline => return false,
             // A chord (`Alt+0`, `Ctrl+X`) is a command, not text (AE4).
             (_, KeyCode::Char(_)) if is_chord(event.modifiers) => return false,
-            (FieldKind::Text { .. } | FieldKind::Suggest(_), KeyCode::Char(character)) => {
+            (
+                FieldKind::Text { .. } | FieldKind::Suggest(_) | FieldKind::Secret,
+                KeyCode::Char(character),
+            ) => {
                 if self.room() > 0 {
                     self.buffer.insert(character);
                 }
@@ -448,7 +482,10 @@ impl ChooserField {
                 true
             }
             (
-                FieldKind::Text { .. } | FieldKind::Suggest(_) | FieldKind::Integer,
+                FieldKind::Text { .. }
+                | FieldKind::Suggest(_)
+                | FieldKind::Integer
+                | FieldKind::Secret,
                 KeyCode::Backspace,
             ) => {
                 self.buffer.backspace();
@@ -456,7 +493,10 @@ impl ChooserField {
                 true
             }
             (
-                FieldKind::Text { .. } | FieldKind::Suggest(_) | FieldKind::Integer,
+                FieldKind::Text { .. }
+                | FieldKind::Suggest(_)
+                | FieldKind::Integer
+                | FieldKind::Secret,
                 KeyCode::Delete,
             ) => {
                 self.buffer.delete();
@@ -464,7 +504,10 @@ impl ChooserField {
                 true
             }
             (
-                FieldKind::Text { .. } | FieldKind::Suggest(_) | FieldKind::Integer,
+                FieldKind::Text { .. }
+                | FieldKind::Suggest(_)
+                | FieldKind::Integer
+                | FieldKind::Secret,
                 KeyCode::Left,
             ) => {
                 self.buffer.left();
@@ -472,21 +515,33 @@ impl ChooserField {
                 return true;
             }
             (
-                FieldKind::Text { .. } | FieldKind::Suggest(_) | FieldKind::Integer,
+                FieldKind::Text { .. }
+                | FieldKind::Suggest(_)
+                | FieldKind::Integer
+                | FieldKind::Secret,
                 KeyCode::Right,
             ) => {
                 self.buffer.right();
                 return true;
             }
             (
-                FieldKind::Text { .. } | FieldKind::Suggest(_) | FieldKind::Integer,
+                FieldKind::Text { .. }
+                | FieldKind::Suggest(_)
+                | FieldKind::Integer
+                | FieldKind::Secret,
                 KeyCode::Home,
             ) => {
                 self.buffer.home();
                 self.narrowed_by = None;
                 return true;
             }
-            (FieldKind::Text { .. } | FieldKind::Suggest(_) | FieldKind::Integer, KeyCode::End) => {
+            (
+                FieldKind::Text { .. }
+                | FieldKind::Suggest(_)
+                | FieldKind::Integer
+                | FieldKind::Secret,
+                KeyCode::End,
+            ) => {
                 self.buffer.end();
                 return true;
             }
@@ -914,6 +969,20 @@ impl Chooser {
         self.select(index);
         self.focus = ChooserFocus::Fields;
         self.field = position;
+        true
+    }
+
+    /// Empties the field `name` of entry `index`, with its complaint, as after
+    /// a value that was sent. Returns whether there is such a field.
+    pub fn clear_field_of(&mut self, index: usize, name: &str) -> bool {
+        let Some(field) = self
+            .items
+            .get_mut(index)
+            .and_then(|item| item.fields.iter_mut().find(|field| field.name == name))
+        else {
+            return false;
+        };
+        field.clear();
         true
     }
 

@@ -508,3 +508,17 @@ th[aria-sort='ascending'] .sort-button, th[aria-sort='descending'] .sort-button 
 .state-path { flex: none; color: var(--muted); }
 .state-value { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .state-full { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 4px 2ch; padding: 4px 8px; background: var(--surface-2); border-radius: 6px; font: inherit; }
+
+/* Catalogue: the editor of a catalog set */
+.set-editor-page { overflow-y: auto; padding: 12px; }
+.set-editor { max-width: 720px; }
+.set-editor h3 { font-size: 13px; margin: 0; }
+.set-part { display: grid; gap: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
+.set-part.stale { opacity: 0.6; }
+.set-rows { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.set-row { display: grid; gap: 4px; }
+.set-row input[type='text'] { width: 100%; }
+.set-secret { display: flex; gap: 8px; }
+.set-secret input { flex: 1; min-width: 0; }
+.set-editor button[aria-busy='true'] { cursor: progress; }
+.set-reason { padding: 4px 14px; }

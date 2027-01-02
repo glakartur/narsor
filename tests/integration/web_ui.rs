@@ -562,7 +562,37 @@ fn catalogue_routes() -> Vec<(Method, &'static str, Value)> {
             json!({ "id": "app", "remote": "https://git.example/app.git" }),
         ),
         (Method::DELETE, "/repositories/app", Value::Null),
+        (Method::POST, "/sets/open", json!({})),
+        (
+            Method::POST,
+            "/sets/read",
+            json!({ "form": set_form("team"), "is_new": true }),
+        ),
+        (
+            Method::POST,
+            "/sets/consent",
+            json!({ "form": set_form("team"), "consent": "x" }),
+        ),
+        (
+            Method::POST,
+            "/sets/save",
+            json!({ "form": set_form("team"), "is_new": true, "stamp": "no file" }),
+        ),
+        (
+            Method::PUT,
+            "/secrets/runner/gitlab-token",
+            json!({ "value": "x" }),
+        ),
     ]
+}
+
+/// The form of a set `prefix` of the test repository.
+fn set_form(prefix: &str) -> Value {
+    json!({
+        "prefix": prefix,
+        "url": "https://git.example.com/team/catalog.git",
+        "file": "narsor-set.yaml",
+    })
 }
 
 #[tokio::test]
@@ -626,6 +656,19 @@ async fn the_passthrough_mode_has_no_catalogue_route_and_passes_no_write_on() {
         .await
         .unwrap();
     assert_eq!(read.status(), StatusCode::OK, "the active version is shown");
+    let secrets = owner
+        .base
+        .replace("/gateway/v1/catalog", "/control/v1/secrets");
+    let put = ask(
+        Method::PUT,
+        format!("{secrets}/runner/gitlab-token"),
+        json!({ "value": "x" }),
+    );
+    assert_eq!(
+        put.await.unwrap().status(),
+        StatusCode::NOT_FOUND,
+        "a secret is given through the catalogue routes only"
+    );
     for route in ["/versions", "/restore", "//versions", "/%76ersions"] {
         let write = ask(Method::POST, format!("{control}{route}"), json!({}));
         assert_eq!(
@@ -914,4 +957,136 @@ async fn a_repository_changes_only_the_folder_and_waits_for_an_approval() {
     let removed = owner.ask(Method::DELETE, "/repositories/app", None).await;
     assert_eq!(removed.0, StatusCode::OK);
     assert_eq!(owner.get("/note").await, Value::Null);
+}
+
+// ---------------------------------------------------------------------
+// The set editor
+// ---------------------------------------------------------------------
+
+#[tokio::test]
+async fn the_set_editor_refuses_a_prefix_of_the_owner_and_names_the_field() {
+    let owner = Owner::new(TokenMode::Server).await;
+    owner
+        .computer
+        .write("workflows/wf.yaml", &workflow("wf", 1));
+    let (status, opened) = owner.post("/sets/open", json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, body) = owner
+        .post(
+            "/sets/save",
+            json!({ "form": set_form("local"), "is_new": true, "stamp": opened["stamp"] }),
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body["code"], "catalog_fields");
+    assert_eq!(body["fields"][0]["field"], "prefix");
+    assert!(!owner.computer.folder.join("catalog-sets.yaml").exists());
+}
+
+#[tokio::test]
+async fn a_set_from_the_page_is_read_after_the_consent_and_saved() {
+    let owner = Owner::new(TokenMode::Server).await;
+    owner
+        .computer
+        .write("workflows/wf.yaml", &workflow("wf", 1));
+    let (_, opened) = owner.post("/sets/open", json!({})).await;
+    let form = json!({ "form": set_form("team"), "is_new": true });
+
+    let (status, waiting) = owner.post("/sets/read", form.clone()).await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(waiting["waiting"]["kind"], "fetch_repository");
+    assert_eq!(owner.repository.fetches(), 0);
+    let consent = json!({ "form": set_form("team"), "consent": waiting["waiting"]["id"] });
+    assert_eq!(
+        owner.post("/sets/consent", consent).await.0,
+        StatusCode::NO_CONTENT
+    );
+    let (status, read) = owner.post("/sets/read", form.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{read}");
+    assert_eq!(read["slots"], json!([]));
+    assert_eq!(owner.repository.fetches(), 1);
+
+    let save = json!({ "form": set_form("team"), "is_new": true, "stamp": opened["stamp"] });
+    let (status, saved) = owner.post("/sets/save", save).await;
+
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["prefix"], "team");
+    let file = std::fs::read_to_string(owner.computer.folder.join("catalog-sets.yaml")).unwrap();
+    assert!(file.contains("team:"), "{file}");
+    let overview = owner.get("").await;
+    let team = row(&overview, "team");
+    assert_eq!(team["is_registered"], true);
+    assert_ne!(team["mark"], "up_to_date", "the set is not approved");
+}
+
+#[tokio::test]
+async fn a_save_with_an_old_stamp_is_refused_and_keeps_the_file_as_it_is() {
+    let owner = Owner::new(TokenMode::Server).await;
+    owner
+        .computer
+        .write("workflows/wf.yaml", &workflow("wf", 1));
+    let (_, opened) = owner.post("/sets/open", json!({})).await;
+    let form = json!({ "form": set_form("team"), "is_new": true });
+    let (_, waiting) = owner.post("/sets/read", form.clone()).await;
+    owner
+        .post(
+            "/sets/consent",
+            json!({ "form": set_form("team"), "consent": waiting["waiting"]["id"] }),
+        )
+        .await;
+    owner.post("/sets/read", form).await;
+    owner
+        .computer
+        .write("catalog-sets.yaml", "# written by hand\nsets: {}\n");
+
+    let (status, body) = owner
+        .post(
+            "/sets/save",
+            json!({ "form": set_form("team"), "is_new": true, "stamp": opened["stamp"] }),
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "catalog_changed");
+    let file = std::fs::read_to_string(owner.computer.folder.join("catalog-sets.yaml")).unwrap();
+    assert_eq!(file, "# written by hand\nsets: {}\n");
+}
+
+#[tokio::test]
+async fn a_secret_from_the_page_goes_to_the_server_and_has_its_own_size_limit() {
+    let owner = Owner::new(TokenMode::Server).await;
+    // The server of this test has no controller, so it cannot choose a store:
+    // its own refusal comes back, and no value with it.
+    let (status, refused) = owner
+        .ask(
+            Method::PUT,
+            "/secrets/runner/gitlab-token",
+            Some(json!({ "value": "MARKER-web-secret" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["code"], "controller_unavailable");
+    assert!(!refused.to_string().contains("MARKER-web-secret"));
+
+    let (status, bad) = owner
+        .ask(
+            Method::PUT,
+            "/secrets/everyone/gitlab-token",
+            Some(json!({ "value": "x" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+    let large = json!({ "value": "x".repeat(300 * 1024) });
+    let (status, _) = owner
+        .ask(Method::PUT, "/secrets/runner/gitlab-token", Some(large))
+        .await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    // The other routes keep the small limit.
+    let (status, _) = owner
+        .post("/sets/open", json!({ "prefix": "x".repeat(70_000) }))
+        .await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
 }

@@ -55,14 +55,14 @@ fn cells(text: &str) -> usize {
 pub fn layout_of(field: &ChooserField, width: usize, focused: bool) -> Wrapped {
     let text = text_width(width);
     field.wrap_width().set(text);
-    wrap(field.value(), focused.then(|| field.cursor()), text)
+    wrap(&field.shown_value(), focused.then(|| field.cursor()), text)
 }
 
 /// How a field is laid out at the width it was last drawn at, the cursor in
 /// it. Used by `↑`/`↓`, which have no area of their own.
 pub fn layout_of_current(field: &ChooserField) -> Wrapped {
     wrap(
-        field.value(),
+        &field.shown_value(),
         Some(field.cursor()),
         field.wrap_width().get(),
     )
@@ -135,7 +135,7 @@ pub fn value_rows(field: &ChooserField, width: usize, focused: bool) -> usize {
         return 1;
     }
     let text = text_width(width);
-    wrap(field.value(), focused.then(|| field.cursor()), text)
+    wrap(&field.shown_value(), focused.then(|| field.cursor()), text)
         .rows
         .len()
         .max(1)

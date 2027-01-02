@@ -16,7 +16,7 @@ use futures::future::BoxFuture;
 use narsor::cli::{secret, Cli, Command};
 use narsor_api_client::api::token::TokenSource;
 use narsor_api_client::api::{ApiClient, ClientError};
-use narsor_catalog_client::DeclaredSecret;
+use narsor_catalog_client::{DeclaredSecret, Prompts, SetForm, SetRead};
 use narsor_controller::kubernetes::manifest::KubernetesBackendConfig;
 use narsor_controller_runtime::{Controller, ControllerConfig};
 use narsor_engine::auth::{ControllerCredential, ControllerKey};
@@ -27,9 +27,14 @@ use narsor_engine::orchestration::ControlPlane;
 use narsor_engine::persistence::ServerStatePaths;
 use narsor_protocol::controller::{SecretChangeView, SecretRuntime, SecretValue, SecretsView};
 use narsor_server::api::{start_with_services, ApiServices};
+use narsor_web::catalog::CatalogueService;
+use narsor_web::gateway::{Gateway, Upstream};
+use narsor_web::settings::TokenMode;
 use tokio::sync::oneshot;
 
+use crate::catalogue_approval::{workflow, Computer, Instance, SetRepository};
 use crate::kubernetes_support::{MockCluster, DELETE_CLASS};
+use crate::set_editor::SET_URL;
 
 const MARKER: &str = "MARKER-7c1d-secret";
 
@@ -154,9 +159,20 @@ fn enroll(service: &ProtocolService) -> String {
     ControllerCredential::new(enrolled.controller_id, key).expose()
 }
 
-/// Covers AE6.
-#[tokio::test]
-async fn a_secret_value_is_in_no_log_record_file_or_error() {
+/// The served control plane with a real controller on the in-memory cluster.
+struct Stack {
+    root: PathBuf,
+    service: Arc<ProtocolService>,
+    server: narsor_server::api::ApiHandle,
+    url: String,
+    token: String,
+    client: ApiClient,
+    cluster: Arc<MockCluster>,
+    stop: oneshot::Sender<()>,
+    running: tokio::task::JoinHandle<()>,
+}
+
+fn capture_logs() -> (LogBuffer, tracing::subscriber::DefaultGuard) {
     let logs = LogBuffer::default();
     let subscriber = tracing_subscriber::fmt()
         .with_writer({
@@ -166,8 +182,10 @@ async fn a_secret_value_is_in_no_log_record_file_or_error() {
         .with_ansi(false)
         .with_max_level(tracing::Level::TRACE)
         .finish();
-    let _guard = tracing::subscriber::set_default(subscriber);
+    (logs, tracing::subscriber::set_default(subscriber))
+}
 
+async fn stack(logs: &LogBuffer) -> Stack {
     let root = std::env::temp_dir().join(format!("narsor-secret-leak-{}", uuid::Uuid::new_v4()));
     let state = root.join("state");
     let scratch = root.join("cluster");
@@ -209,23 +227,52 @@ async fn a_secret_value_is_in_no_log_record_file_or_error() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     assert!(ready, "the controller reports its backend: {}", logs.text());
+    Stack {
+        root,
+        service,
+        server,
+        url,
+        token,
+        client,
+        cluster,
+        stop,
+        running,
+    }
+}
+
+impl Stack {
+    async fn finish(self) -> (Arc<MockCluster>, PathBuf) {
+        let _ = self.stop.send(());
+        let _ = self.running.await;
+        self.cluster.shutdown();
+        drop(self.server);
+        (self.cluster, self.root)
+    }
+}
+
+/// Covers AE6.
+#[tokio::test]
+async fn a_secret_value_is_in_no_log_record_file_or_error() {
+    let (logs, _guard) = capture_logs();
+    let stack = stack(&logs).await;
+    let (url, token, client, cluster) = (&stack.url, &stack.token, &stack.client, &stack.cluster);
 
     let set_url = format!("{url}/control/v1/secrets/runner/gitlab-token");
     let body = serde_json::json!({ "value": MARKER }).to_string();
     let mut texts = vec![
         cli(
-            &client,
+            client,
             &["set", "gitlab-token", "--runtime", "runner"],
             &format!("{MARKER}\n"),
         )
         .await,
-        cli(&client, &["list"], "").await,
-        cli(&client, &["list", "--json"], "").await,
-        owner_call(reqwest::Method::PUT, &set_url, &token, Some(body.clone())).await,
+        cli(client, &["list"], "").await,
+        cli(client, &["list", "--json"], "").await,
+        owner_call(reqwest::Method::PUT, &set_url, token, Some(body.clone())).await,
         owner_call(
             reqwest::Method::GET,
             &format!("{url}/control/v1/secrets"),
-            &token,
+            token,
             None,
         )
         .await,
@@ -233,7 +280,7 @@ async fn a_secret_value_is_in_no_log_record_file_or_error() {
     let stored = cluster.secret("narsor-task-secrets").expect("the store");
     texts.push(
         cli(
-            &client,
+            client,
             &["remove", "gitlab-token", "--runtime", "runner"],
             "",
         )
@@ -245,19 +292,20 @@ async fn a_secret_value_is_in_no_log_record_file_or_error() {
     cluster.refuse_secret_patch();
     texts.push(
         cli(
-            &client,
+            client,
             &["set", "gitlab-token", "--runtime", "runner"],
             MARKER,
         )
         .await,
     );
-    texts.push(owner_call(reqwest::Method::PUT, &set_url, &token, Some(body)).await);
+    texts.push(owner_call(reqwest::Method::PUT, &set_url, token, Some(body)).await);
     assert!(texts[6].contains("kubectl"), "{texts:#?}");
     assert!(texts[7].starts_with("409"), "{texts:#?}");
 
     // The capture reaches the blocking threads where the server holds the
     // value (the claim of a request), so the checks below can fail.
-    service
+    stack
+        .service
         .run_blocking(|_| {
             tracing::info!("secret-leak probe on a blocking thread");
             Ok(())
@@ -268,10 +316,20 @@ async fn a_secret_value_is_in_no_log_record_file_or_error() {
         .text()
         .contains("secret-leak probe on a blocking thread"));
 
-    let _ = stop.send(());
-    let _ = running.await;
-    cluster.shutdown();
+    let (cluster, root) = stack.finish().await;
+    assert_no_trace(&logs, &cluster, &root, &stored, &texts);
+    let _ = fs::remove_dir_all(&root);
+}
 
+/// What a test may not find after a value went through: the value, and the
+/// text that it is stored as, in the log, an answer, a request path or a file.
+fn assert_no_trace(
+    logs: &LogBuffer,
+    cluster: &MockCluster,
+    root: &Path,
+    stored: &serde_json::Value,
+    texts: &[String],
+) {
     let encoded = base64::engine::general_purpose::STANDARD.encode(MARKER);
     assert_eq!(
         stored["data"]["gitlab-token"], encoded,
@@ -280,18 +338,150 @@ async fn a_secret_value_is_in_no_log_record_file_or_error() {
     let log = logs.text();
     for needle in [MARKER, encoded.as_str()] {
         assert!(!log.contains(needle), "the value is in the log:\n{log}");
-        for text in &texts {
+        for text in texts {
             assert!(!text.contains(needle), "the value is in an answer: {text}");
         }
         for request in cluster.requests() {
             assert!(!request.path.contains(needle), "{request:?}");
         }
         assert_eq!(
-            files_holding(&root, needle.as_bytes()),
+            files_holding(root, needle.as_bytes()),
             Vec::<PathBuf>::new(),
             "the value is in a file"
         );
     }
-    drop(server);
+}
+
+/// Covers the set editor: a set is read and saved in a folder of the owner,
+/// its masked field sends the value through the gateway of `narsor-web`, and
+/// the value stays out of the catalogue folder, `catalog-sets.yaml`, the
+/// client state, the log and every answer. The set shows `has_value` after
+/// the save, and the entry holds the name of the credential only.
+#[tokio::test]
+async fn a_value_from_the_set_editor_is_in_no_file_of_the_catalogue_or_log() {
+    let (logs, _guard) = capture_logs();
+    let stack = stack(&logs).await;
+
+    let computer_root = stack.root.join("computer");
+    let instance = Arc::new(Instance::at(
+        computer_root.clone(),
+        &stack.url,
+        &stack.token,
+    ));
+    let computer = Computer::at(
+        &computer_root,
+        "owner",
+        "https://narsor.example.com",
+        instance,
+        None,
+    );
+    let client = ApiClient::remote(&stack.url, TokenSource::Static(stack.token.clone())).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let session = "session-token-of-the-leak-test";
+    let gateway = Gateway::new(
+        Upstream::fixed(client),
+        TokenMode::Server,
+        Some(session.to_string()),
+        address.port(),
+    )
+    .with_catalogue(CatalogueService::new(computer.client.clone()));
+    let app = gateway.router();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let route = format!("http://{address}/gateway/v1/catalog/secrets/runner/gitlab-token");
+    let body = serde_json::json!({ "value": MARKER }).to_string();
+
+    // The owner's folder of the set editor: its own catalogue server reads the
+    // set, and the secrets come from the served control plane above.
+    let repository = SetRepository::new(&stack.root);
+    let editor = Computer::at(
+        &stack.root,
+        "editor",
+        "https://narsor.example.com",
+        Instance::start(stack.root.join("editor-server")).await,
+        Some(repository),
+    );
+    editor.write("workflows/build.yaml", &workflow("build", 1));
+    let form = SetForm {
+        prefix: "team".to_string(),
+        url: SET_URL.to_string(),
+        git_ref: None,
+        file: "narsor-set.yaml".to_string(),
+        credentials: vec!["gitlab-token".to_string()],
+        local_files: Default::default(),
+    };
+    let opened = editor.client.open_set(None).await.unwrap();
+    let mut read = editor
+        .client
+        .read_set(&form, true, Prompts::Never)
+        .await
+        .unwrap();
+    if let SetRead::Waiting(waiting) = &read {
+        editor.client.agree_fetch(&form, &waiting.id).await.unwrap();
+        read = editor
+            .client
+            .read_set(&form, true, Prompts::Never)
+            .await
+            .unwrap();
+    }
+    let SetRead::Read(preview) = read else {
+        panic!("the consent was given");
+    };
+    let has_value = |view: &SecretsView| {
+        preview
+            .clone()
+            .with_state(view)
+            .secrets
+            .into_iter()
+            .find(|secret| secret.name.as_str() == "gitlab-token")
+            .map(|secret| secret.has_value)
+    };
+    assert_eq!(
+        has_value(&stack.client.control_secrets().await.unwrap()),
+        Some(Some(false)),
+        "the set lists the credential without a value"
+    );
+
+    let mut texts =
+        vec![owner_call(reqwest::Method::PUT, &route, session, Some(body.clone())).await];
+    assert!(texts[0].starts_with("200"), "{texts:#?}");
+    let stored = stack
+        .cluster
+        .secret("narsor-task-secrets")
+        .expect("the store");
+    let view = stack.client.control_secrets().await.unwrap();
+    assert!(
+        format!("{view:?}").contains("gitlab-token"),
+        "the value is stored: {view:?}"
+    );
+
+    editor
+        .client
+        .save_set(&form, true, &opened.stamp)
+        .await
+        .unwrap();
+    let entry = fs::read_to_string(editor.folder.join("catalog-sets.yaml")).unwrap();
+    assert!(
+        entry.contains("team:") && entry.contains("gitlab-token"),
+        "{entry}"
+    );
+    assert_eq!(
+        has_value(&view),
+        Some(Some(true)),
+        "the saved set shows the value as stored"
+    );
+
+    stack.cluster.refuse_secret_patch();
+    texts.push(owner_call(reqwest::Method::PUT, &route, session, Some(body)).await);
+    assert!(texts[1].starts_with("409"), "{texts:#?}");
+    assert!(texts[1].contains("kubectl"), "{texts:#?}");
+
+    // The catalogue folder and the client state of the computer are inside
+    // the root, which is searched below.
+    let (cluster, root) = stack.finish().await;
+    assert_no_trace(&logs, &cluster, &root, &stored, &texts);
+    assert!(computer.folder.starts_with(&root));
     let _ = fs::remove_dir_all(&root);
 }

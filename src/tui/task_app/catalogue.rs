@@ -14,6 +14,8 @@
 //! | `Approval` | the approval or the send that runs, until its result |
 //! | `Change` | one short action: a merge, a consent, a restore… |
 //! | `Repository` | an edit of a repository in the folder |
+//! | `SetEditor` | one step of the set editor: open, read the set file, agree, save |
+//! | `SetSecret` | the value of a secret that the set editor sends to the instance |
 //!
 //! *Catalogue* is a main view (`Alt+5`) that is listed only when the TUI has a
 //! catalogue client. It has three panels, and `Tab` moves the focus round
@@ -63,6 +65,7 @@ use super::actions::{Confirmation, Confirmed, Overlay};
 use super::background::{JobKey, Outcome};
 use super::layout::SPLIT_MIN_WIDTH;
 use super::notify::Severity;
+use super::set_editor::SetEditor;
 use super::{Request, TaskApp, View};
 
 /// Where the owner finds the view, for a text on the bar.
@@ -77,6 +80,8 @@ pub(super) enum CatalogueJob {
     Approval,
     Change,
     Repository,
+    SetEditor,
+    SetSecret,
 }
 
 impl CatalogueJob {
@@ -89,11 +94,13 @@ impl CatalogueJob {
             Self::Approval => "Catalogue — approval",
             Self::Change => "Catalogue — action",
             Self::Repository => "Repositories — change the folder",
+            Self::SetEditor => "Catalogue — set editor",
+            Self::SetSecret => "Catalogue — send a secret",
         }
     }
 }
 
-const fn key(job: CatalogueJob) -> JobKey {
+pub(super) const fn key(job: CatalogueJob) -> JobKey {
     JobKey::Catalogue(job)
 }
 
@@ -129,6 +136,9 @@ pub(super) struct Catalogue {
     job: Option<JobView>,
     /// What the last action did, for the view.
     report: String,
+    /// The number of the last editor that was opened: the answer of a job
+    /// belongs to the editor that started it, and to none that came after.
+    pub(super) editor_seq: u64,
 }
 
 impl Catalogue {
@@ -152,7 +162,7 @@ impl Catalogue {
 
     /// The sources of the last read, whatever its selection: their state does
     /// not depend on it.
-    fn sources(&self) -> &[SourceView] {
+    pub(super) fn sources(&self) -> &[SourceView] {
         self.seen
             .as_ref()
             .map_or(&[], |(_, overview)| overview.sources.as_slice())
@@ -315,6 +325,8 @@ pub struct CatalogueDialog {
     chooser: Chooser,
     question: Option<Question>,
     drawn: Drawn,
+    /// The editor of a catalog set, while it is open. It takes the view.
+    pub(super) editor: Option<Box<SetEditor>>,
 }
 
 impl CatalogueDialog {
@@ -329,7 +341,13 @@ impl CatalogueDialog {
             chooser: Chooser::new(Vec::new()),
             question: None,
             drawn: Drawn::default(),
+            editor: None,
         }
+    }
+
+    /// The editor of a catalog set, while it is open.
+    pub fn editor(&self) -> Option<&SetEditor> {
+        self.editor.as_deref()
     }
 
     /// The panel with the keys.
@@ -357,12 +375,18 @@ impl CatalogueDialog {
         }
     }
 
+    /// The source that the Sets panel has selected: its choice and whether
+    /// `catalog-sets.yaml` still has it.
+    pub(super) fn selected_source_choice(&self) -> Option<Choice> {
+        self.selected_set().map(|row| row.choice.clone())
+    }
+
     fn selected_set(&self) -> Option<&SetRow> {
         self.sets.get(self.set)
     }
 
     /// Moves the focus, and the Details panel shows what goes with it.
-    fn move_focus(&mut self, to: CatalogueFocus) {
+    pub(super) fn move_focus(&mut self, to: CatalogueFocus) {
         let shows_operation = |focus| focus == CatalogueFocus::Actions;
         if shows_operation(to) != shows_operation(self.focus) && self.question.is_none() {
             self.text = LongText::default();
@@ -406,6 +430,9 @@ impl CatalogueDialog {
 
     /// The keys that apply now.
     pub(super) fn context(&self) -> Context {
+        if let Some(editor) = &self.editor {
+            return editor.context();
+        }
         match (&self.question, self.focus) {
             (Some(_), _) => Context::CatalogueConfirm,
             (None, CatalogueFocus::Sets) => Context::CatalogueSets,
@@ -480,18 +507,22 @@ impl CatalogueDialog {
 /// A text that is wrapped to the view and scrolled by screen rows. Nothing
 /// of it is cut: the owner agrees to what it says.
 #[derive(Debug, Clone, Default)]
-struct LongText {
+pub(super) struct LongText {
     text: Marked,
-    rows: Vec<String>,
+    pub(super) rows: Vec<String>,
     /// The kind of each of `rows`: a wrapped line keeps the kind of its line.
     kinds: Vec<LineKind>,
     /// The width that `rows` were made for; 0: none yet.
     width: usize,
-    scroll: ScrollState,
+    pub(super) scroll: ScrollState,
 }
 
 impl LongText {
-    fn set(&mut self, text: Marked) {
+    pub(super) fn as_str(&self) -> &str {
+        self.text.as_str()
+    }
+
+    pub(super) fn set(&mut self, text: Marked) {
         if self.text != text {
             self.text = text;
             self.width = 0;
@@ -499,7 +530,7 @@ impl LongText {
     }
 
     /// Wraps for an area of `width` × `height` and keeps the position.
-    fn fit(&mut self, width: usize, height: usize) {
+    pub(super) fn fit(&mut self, width: usize, height: usize) {
         if self.width != width.max(1) {
             self.width = width.max(1);
             self.rows.clear();
@@ -516,7 +547,7 @@ impl LongText {
         self.scroll.clamp(self.rows.len());
     }
 
-    fn on_action(&mut self, action: Action) {
+    pub(super) fn on_action(&mut self, action: Action) {
         let total = self.rows.len();
         match action {
             Action::Down => self.scroll.line_down(total),
@@ -529,7 +560,7 @@ impl LongText {
         }
     }
 
-    fn has_more_below(&self) -> bool {
+    pub(super) fn has_more_below(&self) -> bool {
         self.scroll.offset() + self.scroll.viewport() < self.rows.len()
     }
 }
@@ -537,7 +568,7 @@ impl LongText {
 /// The rows of `line` in `width` columns, by the width a terminal gives each
 /// character. A row that continues a line is indented more than the line: the
 /// text of a file then never stands where this program writes.
-fn wrap(line: &str, width: usize) -> Vec<String> {
+pub(super) fn wrap(line: &str, width: usize) -> Vec<String> {
     let line = line.replace('\t', "    ");
     let indent = line.len() - line.trim_start_matches(' ').len() + 2;
     let indent = " ".repeat(indent.min(width / 2));
@@ -1031,6 +1062,7 @@ impl TaskApp {
             note: None,
             job: None,
             report: String::new(),
+            editor_seq: 0,
         });
         self
     }
@@ -1049,7 +1081,7 @@ impl TaskApp {
         }
     }
 
-    fn catalogue_dialog_mut(&mut self) -> Option<&mut CatalogueDialog> {
+    pub(super) fn catalogue_dialog_mut(&mut self) -> Option<&mut CatalogueDialog> {
         match &mut self.view {
             View::Catalogue(dialog) => Some(dialog),
             _ => None,
@@ -1248,7 +1280,7 @@ impl TaskApp {
         }
     }
 
-    fn report_catalogue(&mut self, report: String) {
+    pub(super) fn report_catalogue(&mut self, report: String) {
         // The report stands at the start of the text.
         if let (false, Some(dialog)) = (report.is_empty(), self.catalogue_dialog_mut()) {
             if dialog.question.is_none() {
@@ -1263,7 +1295,7 @@ impl TaskApp {
 
     /// Shows the present state in the view. An open question keeps its
     /// text.
-    fn sync_catalogue_dialog(&mut self) {
+    pub(super) fn sync_catalogue_dialog(&mut self) {
         let is_approving = self.is_approving();
         let is_checking = self.background.is_running(&key(CatalogueJob::Check));
         let (Some(catalogue), View::Catalogue(dialog)) = (&self.catalogue, &mut self.view) else {
@@ -1406,7 +1438,10 @@ impl TaskApp {
     /// A wheel notch or a click over the view.
     pub(super) fn on_catalogue_mouse(&mut self, mouse: ListMouse, column: u16, row: u16) {
         if let Some(dialog) = self.catalogue_dialog_mut() {
-            dialog.on_mouse(mouse, column, row);
+            match &mut dialog.editor {
+                Some(editor) => editor.on_mouse(mouse, column, row),
+                None => dialog.on_mouse(mouse, column, row),
+            }
         }
         self.sync_catalogue_dialog();
     }
@@ -1416,6 +1451,9 @@ impl TaskApp {
         let Some(dialog) = self.catalogue_dialog_mut() else {
             return Request::None;
         };
+        if dialog.editor.is_some() {
+            return self.on_set_editor_key(pressed);
+        }
         let context = dialog.context();
         let Some(action) = keymap::lookup(context, &pressed) else {
             return Request::None;
@@ -1427,6 +1465,14 @@ impl TaskApp {
             }
             Action::Quit => {
                 self.on_quit();
+                return Request::None;
+            }
+            Action::NewSet => {
+                self.open_set_editor(None);
+                return Request::None;
+            }
+            Action::EditSet => {
+                self.edit_selected_set();
                 return Request::None;
             }
             _ => {}
@@ -1478,7 +1524,7 @@ impl TaskApp {
     }
 
     /// Limits the Actions panel to `choice`, or shows every action again.
-    fn limit_actions(&mut self, choice: Option<Choice>) {
+    pub(super) fn limit_actions(&mut self, choice: Option<Choice>) {
         let Some(catalogue) = &mut self.catalogue else {
             return;
         };
@@ -1702,7 +1748,7 @@ impl TaskApp {
         self.sync_catalogue_dialog();
     }
 
-    fn tell_busy(&mut self, started: bool) {
+    pub(super) fn tell_busy(&mut self, started: bool) {
         if !started {
             self.notify(
                 Severity::Warning,
@@ -1860,6 +1906,8 @@ impl TaskApp {
                 CatalogueJob::Approval,
                 CatalogueJob::Change,
                 CatalogueJob::Repository,
+                CatalogueJob::SetEditor,
+                CatalogueJob::SetSecret,
             ]
             .into_iter()
             .any(|job| app.background.is_running(&key(job)))
@@ -2016,6 +2064,10 @@ pub(super) fn render(
     styles: &Styles,
 ) {
     frame.render_widget(Clear, area);
+    if let Some(editor) = &mut dialog.editor {
+        super::set_editor::render(frame, area, editor, loading, styles);
+        return;
+    }
     let block = styles.padded(styles.panel(
         dialog.actions_title(),
         dialog.focus == CatalogueFocus::Actions || dialog.question.is_some(),

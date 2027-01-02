@@ -727,3 +727,30 @@ fn a_value_set_in_code_is_not_cut_and_backspace_still_works() {
     press(&mut chooser, KeyCode::Backspace);
     assert_eq!(value(&chooser, 0), "abcde");
 }
+
+// -- a secret field ------------------------------------------------------------
+
+#[test]
+fn a_secret_field_keeps_what_is_typed_and_pasted_and_shows_it_in_no_debug_text() {
+    let mut chooser = Chooser::new(vec![ChooserItem::new("give", "Give a value.")
+        .with_field(ChooserField::secret("value").required())]);
+    into_fields(&mut chooser);
+
+    type_text(&mut chooser, "abc");
+    assert!(chooser.paste("def\n"));
+    assert!(
+        !chooser.paste("two\nlines"),
+        "a value with a line break inside is no value of a one-line field"
+    );
+
+    let debug = format!("{chooser:?} {:?}", chooser.fields_of(0));
+    assert!(!debug.contains("abcdef"), "{debug}");
+    let sent = press(&mut chooser, KeyCode::Enter);
+    let ChooserAction::Submit(submission) = sent else {
+        panic!("{sent:?}");
+    };
+    assert_eq!(
+        submission.values,
+        [("value".to_string(), "abcdef".to_string())]
+    );
+}

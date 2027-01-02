@@ -34,7 +34,9 @@
 //! | `merge` | the three-way comparison with another computer's version |
 //! | `images` | when an image is needed, and the container engine that makes it |
 //! | `owner_folder`, `example` | the edits of the folder that a client offers, and the example |
+//! | `registrations_text` | changes one entry of `catalog-sets.yaml` as text and keeps the rest |
 //! | `note` | whether the folder has changes without an approval |
+//! | `set_editor` | adds or changes one set: the checks of a form, the read of the set file, and the save |
 //! | `secrets` | which secrets the catalogue declares, which need a value, and where it is stored |
 //! | `lines` | the comparison of two texts line by line |
 //! | `local_files` | the owner's local files in the slots of set components, read only here |
@@ -63,8 +65,10 @@ mod merge;
 mod note;
 mod overview;
 mod owner_folder;
+mod registrations_text;
 mod secrets;
 mod server;
+mod set_editor;
 mod shown;
 mod signals;
 mod sources;
@@ -76,7 +80,7 @@ pub use consent::{ConsentId, ConsentKind, Waiting, WaitingText};
 pub use differences::{
     Change, CommitChange, FileDifference, ItemDifference, SecretDifference, SourceDifferences,
 };
-pub use error::Error;
+pub use error::{Error, FieldProblem};
 pub use example::ExampleReport;
 pub use job::{JobResult, JobStep, JobView};
 pub use lines::{LineKind, ShownLine};
@@ -91,6 +95,9 @@ pub use overview::{
 pub use owner_folder::{NewRepository, OwnerFolder, RepositoryChange};
 pub use secrets::{DeclaredSecret, LocalSecrets, SecretNeed};
 pub use server::CatalogueServer;
+pub use set_editor::{
+    OpenedSet, SavedSet, SetForm, SetPreview, SetRead, SetSecret, SetStamp, SlotView,
+};
 pub use shown::Shown;
 pub use signals::{StopSignal, StopSignals};
 pub use state::{unsent_images, CatalogueStatePaths};

@@ -22,7 +22,7 @@ flowchart LR
 
 | Topic | Page |
 | --- | --- |
-| Approve, compare, download and restore a catalogue | [`narsor-cli catalog`](cli.md#catalog), [*Catalogue*](tui.md#the-catalogue) in the TUI, [the Catalogue page](web.md#the-catalogue-page) of the browser interface |
+| Approve, compare, download and restore a catalogue; add and change a set | [`narsor-cli catalog`](cli.md#catalog), [*Catalogue*](tui.md#the-catalogue) in the TUI, [the Catalogue page](web.md#the-catalogue-page) of the browser interface |
 | Workflows | [Workflows](workflows.md) |
 | Automations and queues | [Automations and queues](automations.md) |
 | The images of tasks and automation scripts | [The runtime images](task-image.md) |
@@ -441,6 +441,51 @@ file unusable.
 A fetch gets only the one commit of `ref`. An example with comments is
 [`examples/catalog/catalog-sets.yaml.example`](../../examples/catalog/catalog-sets.yaml.example).
 
+### Add or change a set with the set editor
+
+You do not have to edit `catalog-sets.yaml` by hand. The set editor adds a set
+and changes one. Use **N** (new) and **E** (edit) in [*Catalogue*](tui.md#the-set-editor)
+of the TUI, **New set** and **Edit set** on the
+[Catalogue page](web.md#the-set-editor), or
+[`narsor-cli catalog set`](cli.md#catalog-set).
+
+```mermaid
+flowchart LR
+    p1["1. prefix, url, ref,<br/>file, credentials"] --> read["read the set file<br/>(your git access, consent)"]
+    read --> p2["2. linked files:<br/>a path for each slot"]
+    read --> p3["3. secrets:<br/>has a value / no value"]
+    p2 --> save["save:<br/>one entry of<br/>catalog-sets.yaml"]
+    p3 --> save
+    save --> check["not approved:<br/>Check, Approve"]
+    class p1,read,p2,p3 narsor
+    class save,check focal
+    classDef narsor fill:#c7d2fe,stroke:#3730a3,color:#111827
+    classDef focal fill:#fde68a,stroke:#ea580c,color:#111827
+```
+
+| Part | What you give or see |
+| --- | --- |
+| 1. Repository and set file | The prefix (a new set only: the prefix of an existing set is read-only), `url`, `ref`, `file` and `credentials`. The editor then reads the set file with your own git access. It asks the same first-fetch [consent](cli.md#consent) as a check. A read saves nothing. |
+| 2. Linked files | One row for each slot that the components of the set declare: a local path, or none. See [Local files of a set component](#local-files-of-a-set-component). |
+| 3. Secrets | The secrets of the set (the runtime secrets and the `credentials` names). Each shows `has a value` or `no value`, never the value. A value that you type in the masked field goes to the instance on the route of `narsor-cli secret set` (see [Secrets](#secrets)). It is in no file of the catalogue folder. |
+
+After a change of part 1 (also of `credentials`), the rows of parts 2 and 3 are
+from the last read. You cannot save before a read, or after a change of part 1
+without a new read. Read the set file again first.
+
+| Rule | Meaning |
+| --- | --- |
+| The file that is written | Only the entry of the set in `catalog-sets.yaml`, as text. The comments and the other sets stay. A new set goes to the end. |
+| A change on the disk | When `catalog-sets.yaml` changed after the editor opened, the save is refused. The values in the form stay. |
+| A required slot | A path that does not exist is refused, with a message that names the slot. An optional slot can stay empty. |
+| After the save | The set is not approved. *Actions* is limited to the set and offers **Check** and **Approve**. |
+| Not possible | `E` on `local`, or on a set that is no longer in `catalog-sets.yaml`: the editor shows the reason. Removing a set, renaming a prefix and the `secret` field are not part of the editor. Remove a secret value with `narsor-cli secret remove`. |
+
+The editor and `narsor-cli catalog set` refuse these values and name the field:
+the prefix `local`, a prefix that exists, a prefix that is not valid, an address
+that is not `https://` or SSH or has a login or a token, and an empty set file
+path. A refusal writes nothing.
+
 ### The set file
 
 The set file is in the set repository. It lists the items by their path
@@ -727,9 +772,9 @@ list the slots in the proposal: component, slot, target, local path and state.
 | State | Meaning |
 | --- | --- |
 | `mapped` | The path is read. |
-| `unmapped (optional)` | An optional slot with no mapping or path. |
-| `missing` | A required slot with no mapping or path. The approval is blocked. |
-| `problem` | The slot, the target or the content has a problem. The approval is blocked. |
+| `unmapped (optional)` | An optional slot with no mapping, or with a path that does not exist. It is empty. |
+| `missing` | A required slot with no mapping, or with a path that does not exist. The approval is blocked. |
+| `problem` | The path cannot be used (for example it cannot be read, or it is not a regular file or a directory), or the target or the content has a problem. The approval is blocked. |
 
 > **Warning:** the files must hold no credentials. Every task that uses the
 > component can read them, and Narsor does not mask them. Use `secrets`.

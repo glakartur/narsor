@@ -156,6 +156,13 @@ pub fn pasted_text(kind: &FieldKind, pasted: &str) -> Option<String> {
             c => text.push(c),
         }
     }
+    if matches!(kind, FieldKind::Secret) {
+        // One line: a value with a line break inside is no secret of this
+        // field, and a space for the break would change it. The break at the
+        // end of a copied line goes.
+        let value = text.strip_suffix('\n').unwrap_or(&text);
+        return (!value.contains('\n')).then(|| value.to_string());
+    }
     Some(match kind {
         FieldKind::Text { multiline: true } => text,
         FieldKind::Text { multiline: false } | FieldKind::Suggest(_) => text.replace('\n', " "),

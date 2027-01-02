@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use narsor_catalog::layout::ItemKind;
+use narsor_catalog::layout::{CatalogSource, ItemKind};
 use narsor_model::domain::is_reference_name;
 use narsor_protocol::controller::{ImageCapability, RuntimeKey, RuntimeKind, SecretRuntime};
 use narsor_shared::automation_secrets::AutomationSecretsDir;
@@ -119,8 +119,21 @@ pub(crate) fn declared_secrets(
     facts: &Facts,
     target: Option<&ImageCapability>,
 ) -> Vec<DeclaredSecret> {
+    declared_secrets_of(facts, target, None)
+}
+
+/// [`declared_secrets`] of the items of the set `prefix` alone; `None`: of
+/// every item.
+pub(crate) fn declared_secrets_of(
+    facts: &Facts,
+    target: Option<&ImageCapability>,
+    prefix: Option<&str>,
+) -> Vec<DeclaredSecret> {
     let mut found: BTreeMap<(SecretRuntime, &String), BTreeSet<&String>> = BTreeMap::new();
-    for (runtime, item, name) in declared(facts, target) {
+    let is_wanted = |item: &ItemRef| {
+        prefix.is_none_or(|prefix| item.source == CatalogSource::Set(prefix.to_string()))
+    };
+    for (runtime, item, name) in declared(facts, target).filter(|(_, item, _)| is_wanted(item)) {
         let runtime = match runtime {
             RuntimeKind::Runner => SecretRuntime::Runner,
             RuntimeKind::Automation => SecretRuntime::Automation,

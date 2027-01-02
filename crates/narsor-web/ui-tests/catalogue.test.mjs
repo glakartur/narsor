@@ -140,6 +140,7 @@ test('passthrough lists the approved sets with their commits and no actions', ()
   assert.match(textOf(onLocal), /approval runs in narsor-web or the TUI on the computer that has the catalogue folder/i);
   for (const page of [onLocal, onTeam]) {
     assert.deepEqual(buttonsOf(page), {});
+    assert.doesNotMatch(textOf(page), /New set|Edit set/);
     assert.ok(!elementsOf(page).some((element) => element.props?.['aria-label'] === 'Actions'));
   }
 });

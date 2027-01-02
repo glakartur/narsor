@@ -227,6 +227,11 @@ impl Gateway {
         host_ok && origin_ok
     }
 
+    /// The server that the gateway stands in front of.
+    pub(crate) fn upstream(&self) -> &Arc<Upstream> {
+        &self.upstream
+    }
+
     pub(crate) fn session_matches(&self, headers: &HeaderMap) -> bool {
         let Some(session) = &self.session else {
             return false;

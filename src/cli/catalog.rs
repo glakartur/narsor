@@ -9,6 +9,7 @@
 //! | `download` | brings the approved catalogue into the folder |
 //! | `resolve <ITEM>` | closes the conflict of an item |
 //! | `restore` | activates the previous version again |
+//! | `set add|edit|show` | adds, changes or shows one catalog set (see `catalog_set`) |
 //!
 //! The rules are in [`narsor_catalog_client`]; this module decides what to
 //! ask and when. It talks to the owner through [`Terminal`], which is what
@@ -27,8 +28,10 @@ use narsor_catalog_client::{
     Overview, Prompts, Proposal, Selection, Shown, StopSignals, Waiting,
 };
 
+use super::catalog_set;
 use super::catalog_text as text;
 use super::commands::{CliError, Result};
+use super::secret::SecretApi;
 use super::EXIT_PROPOSAL;
 use crate::api::{ApiClient, ServerTarget};
 use crate::config::{Flags, Resolved};
@@ -83,6 +86,14 @@ pub enum CatalogCommand {
     /// Shows what the previous version changes, asks, and activates it again.
     /// It needs a terminal.
     Restore,
+
+    /// Adds a catalog set to your `catalog-sets.yaml`, changes one, or shows
+    /// one with its slots and secrets.
+    Set {
+        /// What to do.
+        #[command(subcommand)]
+        command: catalog_set::SetCommand,
+    },
 }
 
 const NOTHING_TO_APPROVE: &str = "\nThere is nothing to approve: the active version is the same.\n";
@@ -151,10 +162,11 @@ pub async fn catalog(
         require_terminal(&command, &StdTerminal)?;
     }
     let api = super::remote::client(target, state, flags).await?;
-    let client = catalogue_client(config, target.server.as_deref(), api);
+    let client = catalogue_client(config, target.server.as_deref(), api.clone());
     let mut signals = StopSignals::listen()
         .map_err(|error| CliError::failure(format!("cannot listen for signals: {error}")))?;
-    let work = operate(&client, command, &StdTerminal);
+    let instance = super::secret::Instance::new(api, client.clone());
+    let work = operate_with(&client, Some(&instance), command, &StdTerminal);
     match client.until_signal(&mut signals, work).await {
         Ok(result) => result,
         Err(signal) => {
@@ -206,7 +218,7 @@ fn require_terminal(command: &CatalogCommand, terminal: &dyn Terminal) -> Result
     }))
 }
 
-fn cli_error(error: Error) -> CliError {
+pub(super) fn cli_error(error: Error) -> CliError {
     CliError::failure(match error {
         Error::NewAddress { known, now } => format!(
             "This computer knows the instance as {known}, and it is now {now}. Accept the new \
@@ -230,6 +242,17 @@ pub async fn operate(
     command: CatalogCommand,
     terminal: &dyn Terminal,
 ) -> Result<()> {
+    operate_with(client, None, command, terminal).await
+}
+
+/// [`operate`] with the secret routes of the instance, which `catalog set`
+/// uses to tell which secrets have a value.
+pub async fn operate_with(
+    client: &CatalogueClient,
+    secrets: Option<&dyn SecretApi>,
+    command: CatalogCommand,
+    terminal: &dyn Terminal,
+) -> Result<()> {
     if needs_terminal(&command) {
         require_terminal(&command, terminal)?;
     }
@@ -244,6 +267,9 @@ pub async fn operate(
         CatalogCommand::Download => owner.download().await,
         CatalogCommand::Resolve { item } => owner.resolve(&item).await,
         CatalogCommand::Restore => owner.restore().await,
+        CatalogCommand::Set { command } => {
+            catalog_set::operate(client, secrets, command, terminal).await
+        }
     }
 }
 

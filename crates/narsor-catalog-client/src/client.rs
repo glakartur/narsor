@@ -126,11 +126,13 @@ pub fn owner_fetcher() -> FetcherFor {
 /// taken.
 #[derive(Clone)]
 pub struct CatalogueClient {
-    inner: Arc<Inner>,
+    pub(crate) inner: Arc<Inner>,
 }
 
-struct Inner {
-    options: ClientOptions,
+pub(crate) struct Inner {
+    pub(crate) options: ClientOptions,
+    /// What the set editor read last: the declared slots of one set file.
+    pub(crate) last_read: Mutex<Option<crate::set_editor::LastRead>>,
     /// The active version, to load it once.
     active: Mutex<Option<Arc<Active>>>,
     job: JobSlot,
@@ -145,7 +147,7 @@ struct Inner {
     listing: Arc<tokio::sync::RwLock<()>>,
 }
 
-fn guard<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn guard<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     // No code that can panic runs under these locks.
     mutex
         .lock()
@@ -167,6 +169,7 @@ impl CatalogueClient {
         Self {
             inner: Arc::new(Inner {
                 options,
+                last_read: Mutex::new(None),
                 active: Mutex::new(None),
                 job: Mutex::new(None),
                 stop: Mutex::new(CancelToken::default()),
@@ -363,11 +366,11 @@ impl CatalogueClient {
         self.situation(self.status().await?).await
     }
 
-    fn store(&self, instance: &InstanceId) -> StateStore {
+    pub(crate) fn store(&self, instance: &InstanceId) -> StateStore {
         StateStore::new(&self.inner.options.state_root, instance)
     }
 
-    async fn status(&self) -> Result<CatalogueStatusResponse, Error> {
+    pub(crate) async fn status(&self) -> Result<CatalogueStatusResponse, Error> {
         Ok(self.inner.options.server.status().await?)
     }
 
@@ -785,7 +788,7 @@ impl CatalogueClient {
         let _listing = self.inner.listing.write().await;
     }
 
-    fn stop_token(&self) -> CancelToken {
+    pub(crate) fn stop_token(&self) -> CancelToken {
         guard(&self.inner.stop).clone()
     }
 

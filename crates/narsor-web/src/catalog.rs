@@ -37,13 +37,22 @@
 //! | `POST /resolve` | closes the conflict of `{item}` |
 //! | `GET  /restore`, `POST /restore` | what it changes; restores over `{expected}` |
 //! | `POST /repositories`, `DELETE /repositories/{id}` | edits the folder |
+//! | `POST /sets/open` | the form of a new set, or of the set `{prefix}`, with the stamp of `catalog-sets.yaml` |
+//! | `POST /sets/read` | `{form, is_new}`: the fetch that waits for the consent, or the slots and the secrets of the set file, each secret with whether it has a value |
+//! | `POST /sets/consent` | the consent `{form, consent}` for that fetch: the one of a check |
+//! | `POST /sets/save` | `{form, is_new, stamp}`: writes the entry of that set into `catalog-sets.yaml` |
+//! | `PUT  /secrets/{runtime}/{name}` | `{value}`: gives the secret of a set to the instance, as `narsor-cli secret set` does |
 //!
 //! They need the session token, behind the `Host`/`Origin` guard of
 //! [`crate::gateway`]. A request names what the page showed: an approval the
 //! id of the proposal and each consent, so an old page starts nothing. No
 //! request means "everything that waits". No path, URL or command of the
 //! computer comes from a request, except the address of a repository, which
-//! is only written to the folder.
+//! is only written to the folder, and the set editor: its address is fetched
+//! with the owner's git access only after the consent of a check, and the
+//! local paths of its slots are checked by the rule of the approval and
+//! written only to `catalog-sets.yaml`. The value of a secret goes to the
+//! instance and nowhere else: it is in no file, no log and no answer.
 //!
 //! # A page that closes
 //!
@@ -62,19 +71,22 @@ use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::StatusCode;
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
+use axum::Extension;
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use futures::future::BoxFuture;
 use narsor_api_client::api::{CatalogueWriteError, ClientError};
 use narsor_catalog_client::{
     CatalogueClient, CatalogueServer, CheckScope, Choice, ConsentId, Error, ExampleReport,
-    FolderNote, JobView, LastCheckView, MergeReport, NewAddress, NewRepository, Overview, Prompts,
-    ProposalId, RepositoryChange, RestorePreview, Selection, Shown,
+    FolderNote, JobView, LastCheckView, MergeReport, NewAddress, NewRepository, OpenedSet,
+    Overview, Prompts, ProposalId, RepositoryChange, RestorePreview, SavedSet, Selection, SetForm,
+    SetPreview, SetRead, SetStamp, Shown, Waiting,
 };
 use narsor_protocol::controller::{
     CatalogueCommitRequest, CatalogueCommitResponse, CatalogueStatusResponse, CatalogueVersionId,
-    CatalogueVersionResponse,
+    CatalogueVersionResponse, SecretChangeView, SecretRuntime, SetSecretRequest,
+    MAX_SECRET_VALUE_BYTES,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock;
@@ -87,6 +99,10 @@ const CHECK_TICK: Duration = Duration::from_secs(15 * 60);
 
 /// The largest request body: ids and names, never a file.
 const BODY_LIMIT: usize = 64 * 1024;
+
+/// The largest body of the route of a secret: the value, and the JSON around
+/// it.
+const SECRET_BODY_LIMIT: usize = MAX_SECRET_VALUE_BYTES + 4 * 1024;
 
 /// A local daemon can restart on another port, so each call goes through
 /// [`Upstream::call`]. A repeated write is safe: the server answers it with
@@ -254,12 +270,17 @@ impl IntoResponse for Refusal {
             Self::Client(Error::Refused(_) | Error::RepositoryId(_)) => {
                 (StatusCode::UNPROCESSABLE_ENTITY, "catalog_refused")
             }
+            Self::Client(Error::Fields(_)) => (StatusCode::UNPROCESSABLE_ENTITY, "catalog_fields"),
             Self::Client(Error::Server(_)) => (StatusCode::BAD_GATEWAY, "catalog_server"),
             Self::Client(Error::Disk(_)) => (StatusCode::INTERNAL_SERVER_ERROR, "catalog_disk"),
             Self::Request(_) => (StatusCode::BAD_REQUEST, "catalog_request"),
             Self::Broken => (StatusCode::INTERNAL_SERVER_ERROR, "catalog_broken"),
         };
-        let body = serde_json::json!({ "code": code, "message": self.to_string() });
+        let mut body = serde_json::json!({ "code": code, "message": self.to_string() });
+        // A form shows each problem at its field.
+        if let Self::Client(Error::Fields(problems)) = &self {
+            body["fields"] = serde_json::json!(problems);
+        }
         (status, Json(body)).into_response()
     }
 }
@@ -290,7 +311,18 @@ pub(crate) fn routes(service: CatalogueService, gateway: Arc<Gateway>) -> Router
         .route("/restore", get(restore_preview).post(restore))
         .route("/repositories", post(add_repository))
         .route("/repositories/{id}", delete(remove_repository))
+        .route("/sets/open", post(open_set))
+        .route("/sets/read", post(read_set))
+        .route("/sets/consent", post(agree_fetch))
+        .route("/sets/save", post(save_set))
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
+        // A value is larger than the other bodies, and only this route takes it.
+        .merge(
+            Router::new()
+                .route("/secrets/{runtime}/{name}", put(put_secret))
+                .layer(DefaultBodyLimit::max(SECRET_BODY_LIMIT)),
+        )
+        .layer(Extension(Arc::clone(&gateway)))
         // The last layer runs first: without the token no body is read.
         .route_layer(middleware::from_fn_with_state(gateway, session))
         .with_state(service);
@@ -642,4 +674,134 @@ async fn restore(
 ) -> Answer<CatalogueVersionId> {
     let restored = service.act(|client| async move { client.restore(&shown.expected).await });
     Ok(Json(restored.await?))
+}
+
+// ---------------------------------------------------------------------
+// The set editor
+// ---------------------------------------------------------------------
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OpenSet {
+    /// `None`: a new set.
+    prefix: Option<String>,
+}
+
+async fn open_set(State(service): Service, Json(open): Json<OpenSet>) -> Answer<OpenedSet> {
+    let opened = service
+        .act(move |client| async move { client.open_set(open.prefix.as_deref()).await })
+        .await?;
+    Ok(Json(opened))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FormRequest {
+    form: SetForm,
+    is_new: bool,
+}
+
+/// What a read of the set file gives: the fetch that waits for the consent,
+/// or what the set file declares.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum ReadAnswer {
+    Waiting { waiting: Waiting },
+    Read(SetPreview),
+}
+
+async fn read_set(
+    State(service): Service,
+    Extension(gateway): Extension<Arc<Gateway>>,
+    Json(request): Json<FormRequest>,
+) -> Answer<ReadAnswer> {
+    let read = service
+        .act(move |client| async move {
+            // A web server has no terminal: it never asks.
+            client
+                .read_set(&request.form, request.is_new, Prompts::Never)
+                .await
+        })
+        .await?;
+    Ok(Json(match read {
+        SetRead::Waiting(waiting) => ReadAnswer::Waiting { waiting },
+        SetRead::Read(preview) => {
+            // Names only: a value never leaves the stores of the instance.
+            let view = gateway
+                .upstream()
+                .call(|client| async move { client.control_secrets().await })
+                .await;
+            ReadAnswer::Read(match view {
+                Ok(view) => preview.with_state(&view),
+                Err(_) => preview,
+            })
+        }
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FetchConsent {
+    form: SetForm,
+    consent: ConsentId,
+}
+
+async fn agree_fetch(
+    State(service): Service,
+    Json(request): Json<FetchConsent>,
+) -> Result<StatusCode, Refusal> {
+    service
+        .act(move |client| async move { client.agree_fetch(&request.form, &request.consent).await })
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SaveRequest {
+    form: SetForm,
+    is_new: bool,
+    stamp: SetStamp,
+}
+
+async fn save_set(State(service): Service, Json(request): Json<SaveRequest>) -> Answer<SavedSet> {
+    let saved = service
+        .act(move |client| async move {
+            client
+                .save_set(&request.form, request.is_new, &request.stamp)
+                .await
+        })
+        .await?;
+    Ok(Json(saved))
+}
+
+/// Gives a value to the instance with the route that `narsor-cli secret set`
+/// uses. The value is in no log and no answer; a refusal of the store is the
+/// text of the server, which names the `kubectl` command and never a value.
+async fn put_secret(
+    Extension(gateway): Extension<Arc<Gateway>>,
+    Path((runtime, name)): Path<(String, String)>,
+    Json(request): Json<SetSecretRequest>,
+) -> Result<Json<SecretChangeView>, Response> {
+    let Some(runtime) = SecretRuntime::parse(&runtime) else {
+        return Err(
+            Refusal::Request("the runtime is 'runner' or 'automation'".into()).into_response(),
+        );
+    };
+    let value = request.value;
+    let stored = gateway
+        .upstream()
+        .call(|client| {
+            let (name, value) = (name.clone(), value.clone());
+            async move { client.control_set_secret(runtime, &name, &value).await }
+        })
+        .await;
+    stored.map(Json).map_err(|error| match error {
+        ClientError::Refused { code, message } => (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({ "code": code, "message": message })),
+        )
+            .into_response(),
+        error => Refusal::Client(Error::Server(Shown::line(error.to_string()))).into_response(),
+    })
 }

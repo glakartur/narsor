@@ -243,6 +243,8 @@ source. They name secrets and never show a value.
 | `Enter` | *Sets* | Limits *Actions* to the selected source and moves the focus there. |
 | `↓` / `↑`, `PgDn` / `PgUp`, `Home` / `End` | *Details* | Scrolls the text. |
 | `Esc` | *Details* | Back to *Sets*. |
+| `N` | *Sets*, *Details*, *Actions* | Opens the [set editor](#the-set-editor) for a new set. |
+| `E` | *Sets*, *Details*, *Actions* | Opens the set editor for the selected set. |
 | `Esc` | *Actions* | Shows every action again; without a limit, back to *Sets*. |
 
 After `Enter` on a set, the title is `Actions · <set>` and the panel has only
@@ -293,6 +295,27 @@ versions of the tools and the base images.
 > **Note:** Git cannot ask for a password, a passphrase or a host key in the
 > TUI. When the problems of a check say that git needs an answer, run
 > `narsor-cli catalog check` in a terminal.
+
+### The set editor
+
+`N` opens an editor for a new set. `E` opens the selected set. On `local` and
+on a set that is no longer registered, `E` shows the reason and opens nothing.
+The editor takes the view and has three parts in one list: the repository and
+the set file, the linked files and the secrets. **Read the set file** fetches
+the repository with your git access, after the same consent as *Check*. **Save
+the set** closes the list. `Esc` closes the question, then the editor, and
+writes nothing.
+
+| Row | What you do |
+| --- | --- |
+| Set | Give the prefix (a new set only), the address, the ref, the set file and the credentials. |
+| Linked file | Give a local path for a slot, or none. |
+| Secret | Shows `has a value` or `no value`. `Enter` on its field sends a value that you type in a masked field (`•`). The field is empty after it is stored. |
+
+The parts, the rules and the refusals are in
+[Add or change a set with the set editor](catalogue.md#add-or-change-a-set-with-the-set-editor).
+After the save, *Actions* is limited to the set and offers **Check** and
+**Approve**.
 
 ## Connection
 

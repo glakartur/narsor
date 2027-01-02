@@ -325,6 +325,23 @@ In the `passthrough` mode the page has no *Actions* pane. It says that an
 approval runs in `narsor-web` or the TUI on the computer that has the
 catalogue folder.
 
+### The set editor
+
+The *Sets* pane has the buttons **New set** and **Edit set**. **Edit set** is
+disabled, with the reason, for `local` and for a set that is no longer in
+`catalog-sets.yaml`. In the `passthrough` mode the page has neither button.
+The editor replaces the panes and has three parts: *Repository and set file*
+(**Read the set file**, then **Agree** for the first-fetch consent), *Linked
+files* and *Secrets*. A secret shows `has a value` or `no value`. The masked
+field and **Send** send a value to the instance; the page does not keep it.
+**Save** writes the set, **Cancel** closes the editor and writes nothing.
+**Save** is not available while the rows come from an earlier read.
+
+The parts, the rules and the refusals are in
+[Add or change a set with the set editor](catalogue.md#add-or-change-a-set-with-the-set-editor).
+After the save, *Actions* is limited to the set and offers **Check** and
+**Approve**.
+
 ## Keyboard
 
 Shortcuts do nothing while the focus is in a text field. `?` shows them.
