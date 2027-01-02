@@ -23,12 +23,16 @@ impl ProtocolService {
     /// A check is async so that it can run its store work off the async
     /// workers; the wait between checks never holds one.
     ///
+    /// With `wakes`, a change of that counter also runs the check again
+    /// (the commands long-poll wakes for a secret request so).
+    ///
     /// Subscribes *before* the first check, so a change landing between the
     /// check and the wait is never missed.
     pub(super) async fn wait_for_or_until<T, Fut>(
         &self,
         wait: std::time::Duration,
         only: Option<&TaskId>,
+        mut wakes: Option<watch::Receiver<u64>>,
         mut check: impl FnMut() -> Fut,
     ) -> ProtocolResult<Option<T>>
     where
@@ -60,6 +64,7 @@ impl ProtocolService {
                     Ok(Err(RecvError::Closed)) => return Ok(None),
                 },
                 Ok(()) = harness_changed(&mut harness_changes) => true,
+                Ok(()) = harness_changed(&mut wakes) => true,
             };
         }
     }
@@ -76,8 +81,8 @@ pub(super) enum Checked<T> {
     },
 }
 
-/// Resolves when the default harness `changes` watches changes; never
-/// without one.
+/// Resolves when the counter `changes` watches changes (the default
+/// harness, the secret requests); never without one.
 async fn harness_changed(
     changes: &mut Option<watch::Receiver<u64>>,
 ) -> Result<(), watch::error::RecvError> {

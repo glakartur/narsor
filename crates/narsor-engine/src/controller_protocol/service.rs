@@ -25,6 +25,8 @@ mod operator;
 mod reads;
 mod runner_channel;
 mod scheduling;
+mod secrets;
+pub use secrets::SecretRequestError;
 mod sleep;
 pub use sleep::{BusyReason, SleepVerdict};
 mod task_egress;
@@ -109,6 +111,11 @@ type DetailsRelay = Relay<ExecutionDetailsRequest, ExecutionDetails>;
 
 type StateRelay = Relay<ExecutionStateRequest, ExecutionState>;
 
+/// How long an owner's secret request waits for the controller, unless the
+/// configuration says otherwise. The owner client waits longer, so the owner
+/// reads the server's answer rather than a client timeout.
+pub const SECRET_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// Timing policy of the protocol.
 #[derive(Debug, Clone)]
 pub struct ProtocolConfig {
@@ -168,6 +175,9 @@ pub struct ProtocolConfig {
     /// When a slot is freed and when a task that waits for a usage limit is
     /// resumed: the server settings, read once at start.
     pub slot_release_timings: SlotReleaseTimings,
+    /// How long an owner's secret request waits for the controller's
+    /// outcome before it is dropped.
+    pub secret_request_timeout: std::time::Duration,
 }
 
 impl Default for ProtocolConfig {
@@ -192,6 +202,7 @@ impl Default for ProtocolConfig {
             runner_max_in_flight: 128,
             runner_max_in_flight_per_task: 4,
             slot_release_timings: SlotReleaseTimings::default(),
+            secret_request_timeout: SECRET_REQUEST_TIMEOUT,
         }
     }
 }
@@ -254,6 +265,12 @@ pub struct ProtocolService {
     /// Counts the changes of what the effective task egress allowlist is
     /// made of: the owner's settings and the active catalogue version.
     task_egress_changes: watch::Sender<u64>,
+    /// The owner's secret requests that wait for the controller, in memory
+    /// only.
+    secret_requests: secrets::SecretRequests,
+    /// The directory of the automations' secrets, which the server writes
+    /// itself on a local backend.
+    automation_secrets: Option<narsor_shared::automation_secrets::AutomationSecretsDir>,
 }
 
 impl std::fmt::Debug for ProtocolService {
@@ -300,6 +317,8 @@ impl ProtocolService {
             task_egress_attempts,
             task_egress_required: false,
             task_egress_changes: watch::Sender::new(0),
+            secret_requests: secrets::SecretRequests::default(),
+            automation_secrets: None,
             materials,
             observers,
             automation_worker: AutomationWorkerPolicy::default(),

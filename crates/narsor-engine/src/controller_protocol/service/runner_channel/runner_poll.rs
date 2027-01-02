@@ -222,7 +222,7 @@ impl ProtocolService {
         });
         let wait = self.long_poll(query.wait_secs);
         let found = self
-            .wait_for_or_until(wait, Some(task_id), || {
+            .wait_for_or_until(wait, Some(task_id), None, || {
                 let look = Arc::clone(&look);
                 async move { look.check().await }
             })
