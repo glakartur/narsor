@@ -261,7 +261,8 @@ labels. An admission rule can enforce it: see
 
 ### The task Secret
 
-The chart does not create the task Secret. The owner creates it in the
+The chart does not create the task Secret. The first `narsor-cli secret set`
+creates it when it is missing. The owner can also create it in the
 instance namespace, with one key for each secret name that the approved
 `runtime-runner` or a profile declares:
 
@@ -273,8 +274,10 @@ kubectl -n narsor-u-alice create secret generic narsor-task-secrets \
 Each task Pod mounts the keys its environment declares as optional items,
 so a missing key does not keep the Pod from starting: the runner checks
 every declared secret before any work and reports the missing one, and the
-task stops with a problem that names it. The controller has no right to
-read the Secret. See [Secrets](../user/catalogue.md#secrets).
+task stops with a problem that names it. The controller has no `get`,
+`list` or `watch` right on the Secret, but it sees the values in the answer
+to a patch (see [The right to write secrets](#the-right-to-write-secrets)).
+See [Secrets](../user/catalogue.md#secrets).
 
 ### The right to write secrets
 

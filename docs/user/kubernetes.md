@@ -57,7 +57,8 @@ With the role `admin` in your namespace you own:
   of the automation workers (`automation_worker_log`);
 - Secrets: the task Secret `narsor-task-secrets` (Git tokens and every
   secret that `runtime-runner` or a profile declares, one key per secret
-  name; you create it, the chart does not), the Claude Code profile, and
+  name; the chart does not create it, the first `narsor-cli secret set`
+  does, or you create it), the Claude Code profile, and
   `narsor-observer-secrets` (every secret that `runtime-automation` or an
   `automation.yaml` declares). You write their keys with
   `narsor-cli secret set` (see [Secrets on Kubernetes](#secrets-on-kubernetes));
@@ -134,11 +135,11 @@ $ narsor-cli secret remove github-token --runtime runner
 | `runner` | the task Secret (`task_secret`, default `narsor-task-secrets`) |
 | `automation` | `narsor-observer-secrets` |
 
-The controller creates a Secret that is missing. It patches one key and reads
-no value: its Role has `patch` on these two Secrets by name, and no `get`,
-`list`, `watch` or `update`. A running Pod keeps the value it started with;
-a task gets the new value at its next start (or after *Refresh environment*
-and a start).
+The controller creates a Secret that is missing. It patches one key and
+keeps only the key names of the answer: its Role has `patch` on these two
+Secrets by name, and no `get`, `list`, `watch` or `update`. A running Pod
+keeps the value it started with; a task gets the new value at its next
+start (or after *Refresh environment* and a start).
 
 If the platform administrator turned the permission off (see
 [The instance chart](../operations/instance-chart.md#the-right-to-write-secrets)),
@@ -257,8 +258,8 @@ flowchart LR
 The volume's own entries (`..data`, `..<timestamp>`) are not part of the
 profile. Profile files are written readable by their owner only. Nothing is
 ever written back: changes a task's harness makes stay in that task. The
-controller Role does not name the Secret: the controller can neither read
-nor update any Secret.
+controller Role does not name this Secret: the controller can neither read
+nor patch it.
 
 ### Edit the profile
 

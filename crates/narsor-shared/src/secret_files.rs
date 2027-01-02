@@ -221,7 +221,7 @@ fn prepare_automation_dir(secrets: &AutomationSecretsDir) -> Result<(), SecretEr
         Ok(metadata) if metadata.uid() != unsafe { libc::geteuid() } => {
             Err(SecretError::Directory(format!(
                 "no permission to store a secret in {}: the directory belongs to another user \
-                 (uid {}); run the command as that user",
+                 (uid {}); it must belong to the user that runs the server",
                 dir.display(),
                 metadata.uid()
             )))

@@ -389,8 +389,8 @@ each with only the rights that its runtime needs.
 The value comes from standard input, never from the command line. The
 directories have the mode `0700` and the files `0600` (`server.state` is the
 state root, see [the on-disk layout](configuration.md#the-on-disk-layout)).
-A directory that belongs to another user is refused: run the command as that
-user.
+A directory that belongs to another user is refused. It must belong to the
+user that runs the server (`automation`) or the local controller (`runner`).
 
 At each start the controller copies the tokens a task needs into the task's
 workload directory and mounts them read-only. The runner delivers each one as

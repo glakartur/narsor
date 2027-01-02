@@ -3,7 +3,7 @@
 //! [`SECRETS`] for the automations.
 //!
 //! The controller's Role lets it `patch` only these two Secrets, by name,
-//! and `create` Secrets; it has no right to read, list or watch one. So
+//! and `create` Secrets; it has no `get`, `list` or `watch` right. So
 //! every operation is a JSON merge patch:
 //!
 //! | operation | patch | a missing Secret |
