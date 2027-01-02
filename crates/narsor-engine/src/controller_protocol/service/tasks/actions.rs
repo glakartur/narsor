@@ -610,22 +610,18 @@ fn move_reason(task: &TaskSummary) -> Option<String> {
 /// the offer gives in this state.
 fn failed_step_verdict(task: &TaskSummary, id: TaskActionId) -> Option<Option<String>> {
     let unreachable = runner_unreachable(task);
-    Some(match id {
-        TaskActionId::Restart | TaskActionId::Stop => unreachable,
+    let reason = match id {
+        TaskActionId::Restart | TaskActionId::Stop => return Some(unreachable),
         TaskActionId::Pause | TaskActionId::Interrupt | TaskActionId::Resume => {
-            Some(unreachable.unwrap_or_else(|| {
-                "the step failed and nothing runs — stop the task or start the step again"
-                    .to_string()
-            }))
+            "the step failed and nothing runs — stop the task or start the step again"
         }
-        TaskActionId::Transition => {
-            Some("the step failed — start the step again or change the step".to_string())
-        }
-        TaskActionId::Comment => {
-            Some("the step failed — stop the task, then write to the agent".to_string())
-        }
+        TaskActionId::Transition => "the step failed — start the step again or change the step",
+        TaskActionId::Comment => "the step failed — stop the task, then write to the agent",
         _ => return None,
-    })
+    };
+    // A runner that does not answer refuses Stop and Start again too: the
+    // reason is then the runner's, never one that sends the owner to them.
+    Some(Some(unreachable.unwrap_or_else(|| reason.to_string())))
 }
 
 /// Why the owner cannot choose a step of the workflow now.
@@ -2995,11 +2991,6 @@ terminal_states: { completed: completed, cancelled: cancelled }
             .flatten()
             .map(|offer| offer.id)
             .collect();
-        let refused: Vec<(TaskActionId, String)> = OFFERED
-            .into_iter()
-            .filter_map(|id| unavailable_reason(&served, id).map(|reason| (id, reason)))
-            .collect();
-
         for wanted in [
             TaskActionId::Restart,
             TaskActionId::Stop,
@@ -3032,20 +3023,42 @@ terminal_states: { completed: completed, cancelled: cancelled }
                 }
             )))
         );
-        // A reason never sends the owner to an action refused in the same state.
-        let hints = [
+        // A reason never sends the owner to an action refused in the same
+        // state: with a live runner, and with one that no longer answers
+        // (which refuses Start again and Stop).
+        let mut silent = served.clone();
+        if let Some(runner) = silent.runner.as_mut() {
+            runner.freshness = narsor_protocol::controller::Freshness::Stale;
+        }
+        let names = [
             ("pause it", TaskActionId::Pause),
             ("start it again", TaskActionId::Restart),
+            ("start the step again", TaskActionId::Restart),
+            ("stop the task", TaskActionId::Stop),
             ("choose a step", TaskActionId::SelectStep),
+            ("change the step", TaskActionId::SelectStep),
             ("write a comment", TaskActionId::Comment),
+            ("write to the agent", TaskActionId::Comment),
+            ("refresh the environment", TaskActionId::RefreshEnvironment),
         ];
-        for (id, reason) in &refused {
-            for (words, action) in hints {
-                let action_refused = refused.iter().any(|(other, _)| *other == action);
-                assert!(
-                    !(reason.contains(words) && action_refused),
-                    "{id:?} says \"{reason}\", but {action:?} is refused too"
-                );
+        for (case, task) in [("live", &served), ("silent", &silent)] {
+            let refused: Vec<(TaskActionId, String)> = OFFERED
+                .into_iter()
+                .filter_map(|id| unavailable_reason(task, id).map(|reason| (id, reason)))
+                .collect();
+            if case == "silent" {
+                for id in [TaskActionId::Restart, TaskActionId::Stop] {
+                    assert!(refused.iter().any(|(other, _)| *other == id), "{id:?}");
+                }
+            }
+            for (id, reason) in &refused {
+                for (words, action) in names {
+                    let action_refused = refused.iter().any(|(other, _)| *other == action);
+                    assert!(
+                        action == *id || !(reason.contains(words) && action_refused),
+                        "{case}: {id:?} says \"{reason}\", but {action:?} is refused too"
+                    );
+                }
             }
         }
         // One rule decides the offer of Archive and its acceptance.
@@ -3074,6 +3087,42 @@ terminal_states: { completed: completed, cancelled: cancelled }
         let (service, record) = service_and_record(root, RunnerState::Running);
         let record = failed_step_with_a_waiting_runner(&service, record);
         (service, record)
+    }
+
+    /// The controller's report that the runner of `task-1` reached the safe
+    /// point it acknowledged, through the protocol service as a controller
+    /// sends it; returns the task as stored afterwards.
+    fn report_safe_point(service: &ProtocolService) -> TaskRecord {
+        use crate::controller_protocol::credentials::ControllerIdentity;
+        use narsor_protocol::controller::ReportRequest;
+        let task_id = crate::domain::TaskId::parse("task-1").unwrap();
+        let mut pausing = service.control.task(&task_id).unwrap();
+        if let Some(runner) = pausing.runner.as_mut() {
+            runner.safe_point_generation = Some(pausing.generation);
+        }
+        let pausing = stored(service, pausing);
+        let lease = service
+            .control
+            .acquire_lease("controller-1", chrono::Duration::minutes(5))
+            .unwrap();
+        let report = service
+            .report(
+                &ControllerIdentity {
+                    controller_id: "controller-1".to_string(),
+                },
+                ReportRequest {
+                    task_id: "task-1".to_string(),
+                    lease_epoch: lease.epoch,
+                    desired_generation: pausing.generation,
+                    observation: crate::orchestration::Observation::PausedAtSafePoint,
+                    resource: None,
+                    summary: Default::default(),
+                    observed_at: chrono::Utc::now(),
+                },
+            )
+            .expect("the safe point is reported");
+        assert!(report.applied);
+        service.control.task(&task_id).unwrap()
     }
 
     #[test]
@@ -3189,14 +3238,7 @@ terminal_states: { completed: completed, cancelled: cancelled }
 
         // The safe point: the task resumes, and the launch it orders is the
         // one the step waits for.
-        let mut stopped = pausing;
-        stopped.runner_state = RunnerState::Stopped;
-        let stopped = stored(&service, stopped);
-        service.resume_for_stranded_work(
-            &stopped,
-            crate::orchestration::Observation::PausedAtSafePoint,
-        );
-        let resumed = service.control.task(&record.task_id).unwrap();
+        let resumed = report_safe_point(&service);
         assert!(
             matches!(
                 resumed.runner_state,
@@ -3206,6 +3248,64 @@ terminal_states: { completed: completed, cancelled: cancelled }
             resumed.runner_state
         );
         assert_eq!(resumed.generation, chosen.launch_generation);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_refresh_sent_while_a_step_change_stops_the_task_is_refused_and_the_chosen_step_still_runs()
+    {
+        use narsor_protocol::controller::{
+            RefreshEnvironmentRequest, SubmitOperatorCommandRequest,
+        };
+        let root = temp_root();
+        let (service, record) = failed_step_task(&root);
+        let owner = record.owner.clone();
+        service
+            .submit_operator_command(
+                &owner,
+                "task-1",
+                SubmitOperatorCommandRequest {
+                    command: OperatorCommand::SelectStep {
+                        target: "check".to_string(),
+                        note: None,
+                    },
+                    idempotency_key: "change".to_string(),
+                    expected_generation: Some(record.generation),
+                },
+            )
+            .expect("the step choice is accepted");
+        let pausing = service.control.task(&record.task_id).unwrap();
+        let offer_refusal = unavailable_reason(
+            &service.summarize(&pausing).unwrap(),
+            TaskActionId::RefreshEnvironment,
+        )
+        .expect("the offer refuses a refresh while the task pauses");
+
+        // A client with an older offer, or the CLI, sends it anyway.
+        let sent = service.refresh_environment(
+            &owner,
+            "task-1",
+            RefreshEnvironmentRequest {
+                expected_generation: Some(pausing.generation),
+            },
+        );
+        let refusal = sent.expect_err("the send refuses what the offer refuses");
+        assert!(
+            refusal.to_string().contains(&offer_refusal),
+            "{refusal} / {offer_refusal}"
+        );
+
+        // The chosen step keeps its launch: the safe point resumes the task.
+        let resumed = report_safe_point(&service);
+        assert!(
+            matches!(
+                resumed.runner_state,
+                RunnerState::Provisioning | RunnerState::Queued
+            ),
+            "{:?}",
+            resumed.runner_state
+        );
+        assert!(resumed.environment_refresh_requested.is_none());
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -3233,17 +3333,8 @@ terminal_states: { completed: completed, cancelled: cancelled }
 
         // The safe point keeps the task stopped; Start again relaunches it
         // at a new generation, with the environment still to assemble.
-        let mut stopped = pausing;
-        stopped.runner_state = RunnerState::Stopped;
-        let stopped = stored(&service, stopped);
-        service.resume_for_stranded_work(
-            &stopped,
-            crate::orchestration::Observation::PausedAtSafePoint,
-        );
-        assert_eq!(
-            service.control.task(&record.task_id).unwrap().runner_state,
-            RunnerState::Stopped
-        );
+        let stopped = report_safe_point(&service);
+        assert_eq!(stopped.runner_state, RunnerState::Stopped);
         service
             .command(
                 &owner,

@@ -104,6 +104,12 @@ pub fn implicit_stop_key(work_key: &str) -> String {
     format!("{IMPLICIT_STOP_KEY_PREFIX}{work_key}")
 }
 
+/// The prefix of the work key of an environment refresh that stops a task
+/// whose step failed (`refresh-environment:<generation>`): only the stop
+/// under this key lets the refresh through while the task pauses
+/// ([`TaskRecord::environment_refresh_refusal`]).
+pub const REFRESH_ENVIRONMENT_WORK_PREFIX: &str = "refresh-environment:";
+
 /// The prefix of the idempotency keys of the resume that work sent to a
 /// paused task causes (`work-resume:<key of the work>`), reserved like
 /// [`AUTO_RESUME_KEY_PREFIX`]: a retry of the work resumes the task once.

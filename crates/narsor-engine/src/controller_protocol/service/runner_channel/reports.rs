@@ -60,7 +60,7 @@ impl ProtocolService {
     /// have, under a key of the work's own (a retry resumes once). A failure
     /// is logged only: the report is applied, and a retry of the work
     /// repairs the resume.
-    pub(crate) fn resume_for_stranded_work(&self, task: &TaskRecord, observation: Observation) {
+    fn resume_for_stranded_work(&self, task: &TaskRecord, observation: Observation) {
         if observation != Observation::PausedAtSafePoint
             || task.runner_state != RunnerState::Stopped
             || task.owner_stop

@@ -186,9 +186,10 @@ pub fn derive_task_state(
 /// its runner state. `holds_slot` is [`TaskRecord::holds_capacity`]: for a
 /// `Queued` task, whether the scheduler admitted it. `stops_first`: the
 /// refresh stops the task at a safe point first, because its step failed
-/// and its runner only waits (`Running`), or that stop is under way
-/// (`PauseRequested`, [`TaskRecord::implicit_stop_pending`]). The reasons
-/// are for the owner, in English like the rest of the offer.
+/// and its runner only waits (`Running`), or the refresh's own stop is
+/// under way (`PauseRequested`, [`TaskRecord::implicit_stop_pending_for`]);
+/// the stop before a change of the step does not let a refresh through.
+/// The reasons are for the owner, in English like the rest of the offer.
 pub fn environment_refresh_refusal(
     runner_state: RunnerState,
     task_state: TaskState,
@@ -862,7 +863,8 @@ impl TaskRecord {
             self.runner_state,
             self.task_state(),
             self.holds_capacity(),
-            self.failed_step_waits() || self.implicit_stop_pending(),
+            self.failed_step_waits()
+                || self.implicit_stop_pending_for(super::resume::REFRESH_ENVIRONMENT_WORK_PREFIX),
         )
     }
 
@@ -885,15 +887,21 @@ impl TaskRecord {
     /// next start, and a change of the step resumes the task at the safe
     /// point.
     pub fn implicit_stop_pending(&self) -> bool {
+        self.implicit_stop_pending_for("")
+    }
+
+    /// [`Self::implicit_stop_pending`] for the stop before the work whose
+    /// key starts with `work_prefix` only: a refresh passes its own stop,
+    /// never the stop of a step change.
+    pub fn implicit_stop_pending_for(&self, work_prefix: &str) -> bool {
+        let stop_prefix = super::resume::implicit_stop_key(work_prefix);
         self.runner_state == RunnerState::PauseRequested
             && !self.owner_stop
             && self.commands.iter().rev().any(|receipt| {
                 receipt.command == OwnerCommand::Pause
                     && receipt.generation_after == self.generation
                     && receipt.actor == CommandActor::Owner
-                    && receipt
-                        .idempotency_key
-                        .starts_with(super::resume::IMPLICIT_STOP_KEY_PREFIX)
+                    && receipt.idempotency_key.starts_with(&stop_prefix)
             })
     }
 

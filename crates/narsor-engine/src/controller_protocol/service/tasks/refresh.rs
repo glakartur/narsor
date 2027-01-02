@@ -28,7 +28,11 @@ impl ProtocolService {
         record.check_environment_refresh(request.expected_generation)?;
         let mut expected_generation = request.expected_generation;
         if record.failed_step_waits() {
-            let change_key = format!("refresh-environment:{}", record.generation);
+            let change_key = format!(
+                "{}{}",
+                crate::orchestration::REFRESH_ENVIRONMENT_WORK_PREFIX,
+                record.generation
+            );
             self.stop_before_change(&record, &change_key, expected_generation)?;
             // The pause moved the generation the owner saw.
             expected_generation = None;
