@@ -254,12 +254,17 @@ impl IntoResponse for Refusal {
             Self::Client(Error::Refused(_) | Error::RepositoryId(_)) => {
                 (StatusCode::UNPROCESSABLE_ENTITY, "catalog_refused")
             }
+            Self::Client(Error::Fields(_)) => (StatusCode::UNPROCESSABLE_ENTITY, "catalog_fields"),
             Self::Client(Error::Server(_)) => (StatusCode::BAD_GATEWAY, "catalog_server"),
             Self::Client(Error::Disk(_)) => (StatusCode::INTERNAL_SERVER_ERROR, "catalog_disk"),
             Self::Request(_) => (StatusCode::BAD_REQUEST, "catalog_request"),
             Self::Broken => (StatusCode::INTERNAL_SERVER_ERROR, "catalog_broken"),
         };
-        let body = serde_json::json!({ "code": code, "message": self.to_string() });
+        let mut body = serde_json::json!({ "code": code, "message": self.to_string() });
+        // A form shows each problem at its field.
+        if let Self::Client(Error::Fields(problems)) = &self {
+            body["fields"] = serde_json::json!(problems);
+        }
         (status, Json(body)).into_response()
     }
 }

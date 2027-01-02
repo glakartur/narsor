@@ -97,6 +97,7 @@ mod secret_leak;
 mod secret_store;
 mod server_config;
 mod server_listeners;
+mod set_editor;
 mod state_ownership;
 mod step_profile_flow;
 mod task_archive;

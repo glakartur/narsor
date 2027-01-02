@@ -311,7 +311,7 @@ fn component_dir(prefix: &str, component: &str) -> String {
 
 /// The `component.yaml` of each component of the set `prefix` in `files`, by
 /// the plain name of the component.
-fn component_files_of(files: &Files, prefix: &str) -> Vec<(String, FileEntry)> {
+pub(crate) fn component_files_of(files: &Files, prefix: &str) -> Vec<(String, FileEntry)> {
     let start = format!("{}/{COMPONENTS_DIR}/", set_dir(prefix));
     let end = format!("/{COMPONENT_FILE}");
     files
@@ -339,11 +339,8 @@ pub(crate) fn read_slot(
     component: &str,
     budget: &mut u64,
 ) -> Result<Option<Vec<(String, FileEntry)>>, String> {
-    let path = expand(local, home)?;
-    let metadata = match fs::metadata(&path) {
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("'{local}' cannot be read: {error}")),
-        Ok(metadata) => metadata,
+    let Some((path, metadata)) = locate(local, home)? else {
+        return Ok(None);
     };
     let mut reader = Reader {
         local,
@@ -353,12 +350,30 @@ pub(crate) fn read_slot(
     };
     if metadata.is_file() {
         reader.file(&path, &metadata, to.to_string(), "")?;
-    } else if metadata.is_dir() {
-        reader.directory(&path, to)?;
     } else {
-        return Err(format!("'{local}' is not a regular file or a directory"));
+        reader.directory(&path, to)?;
     }
     Ok(Some(reader.files))
+}
+
+/// Finds the local path `local` that fills a slot, with `~/` replaced by the
+/// home directory: the path and its metadata, or `None` when it does not
+/// exist. The approval and the set editor both ask this, so that the editor
+/// accepts exactly the paths that the approval reads.
+pub(crate) fn locate(
+    local: &str,
+    home: Option<&Path>,
+) -> Result<Option<(PathBuf, Metadata)>, String> {
+    let path = expand(local, home)?;
+    let metadata = match fs::metadata(&path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("'{local}' cannot be read: {error}")),
+        Ok(metadata) => metadata,
+    };
+    if !metadata.is_file() && !metadata.is_dir() {
+        return Err(format!("'{local}' is not a regular file or a directory"));
+    }
+    Ok(Some((path, metadata)))
 }
 
 /// `local` with `~/` replaced by the home directory.

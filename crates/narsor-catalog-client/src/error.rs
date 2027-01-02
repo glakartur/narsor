@@ -24,12 +24,44 @@ pub enum Error {
     /// [`Self::Refused`] so that a form can show it at the id.
     #[error("{0}")]
     RepositoryId(Shown),
+    /// A form was refused, and each problem names its field.
+    #[error("{}", fields(.0))]
+    Fields(Vec<FieldProblem>),
     /// The server gave no usable answer.
     #[error("{0}")]
     Server(Shown),
     /// A file of this computer could not be read or written.
     #[error("{0}")]
     Disk(Shown),
+}
+
+/// Why one field of a form cannot be used. `field` is the key that a form
+/// shows the problem at: `prefix`, `url`, `ref`, `file`, `credentials`,
+/// `local_files.<component>.<slot>` or `catalog-sets.yaml`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct FieldProblem {
+    pub field: String,
+    pub reason: Shown,
+}
+
+impl FieldProblem {
+    pub(crate) fn new(field: impl Into<String>, reason: impl AsRef<str>) -> Self {
+        Self {
+            field: field.into(),
+            reason: Shown::line(reason),
+        }
+    }
+}
+
+impl std::fmt::Display for FieldProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.field, self.reason)
+    }
+}
+
+fn fields(problems: &[FieldProblem]) -> String {
+    let lines: Vec<String> = problems.iter().map(ToString::to_string).collect();
+    lines.join("\n")
 }
 
 fn list(reasons: &[Shown]) -> String {

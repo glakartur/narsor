@@ -219,6 +219,23 @@ fn is_executable(metadata: &fs::Metadata) -> bool {
     metadata.permissions().mode() & 0o100 != 0
 }
 
+/// The file `path` of the folder as it is now; `None`: there is no file. It
+/// is the `before` of a [`Change`] of that file.
+pub(crate) fn read_file(folder: &Path, path: &str) -> io::Result<Option<FileEntry>> {
+    let target = folder.join(path);
+    match fs::symlink_metadata(&target) {
+        Ok(metadata) if metadata.is_file() => Ok(Some(FileEntry::new(
+            read_no_follow(&target)?,
+            is_executable(&metadata),
+        ))),
+        Ok(_) => Err(io::Error::other(format!(
+            "{path} is a symbolic link or not a file"
+        ))),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 /// One change of the folder.
 pub(crate) struct Change {
     pub path: String,
