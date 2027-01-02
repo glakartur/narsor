@@ -16,12 +16,20 @@
 //! | `Repository` | an edit of a repository in the folder |
 //!
 //! *Catalogue* is a main view (`Alt+5`) that is listed only when the TUI has a
-//! catalogue client. It shows a text that can be long and the entries for the
-//! present state; leaving it stops nothing, and it comes back as it was
-//! left. What changes something asks first, in
-//! the same view, above the complete text that the answer is about. The
-//! question keeps the identity of what the owner saw ([`Asked`]). A read in
-//! the background closes it only when exactly that changed, and says so.
+//! catalogue client. It has three panels, and `Tab` moves the focus round
+//! them:
+//!
+//! | panel | what it shows |
+//! | --- | --- |
+//! | Sets | `local`, then each catalog set, each with one mark |
+//! | Details | the selected source; with the focus on Actions, the running approval, the report of the last action, or the whole state that an approval takes |
+//! | Actions | every action of the present state, or after `Enter` on a set only that set's, with its own approval and check |
+//!
+//! Leaving the view stops nothing, and it comes back as it was left. What
+//! changes something asks first, in the same view, under the complete text
+//! that the answer is about. The question keeps the identity of what the
+//! owner saw ([`Asked`]). A read in the background closes it only when
+//! exactly that changed, and says so.
 //!
 //! The TUI owns the terminal, so git never asks here ([`Prompts::Never`]).
 //! `narsor-cli catalog check` is where it can.
@@ -32,12 +40,13 @@ use std::time::Duration;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use narsor_catalog_client::{
-    BaseView, CatalogueClient, Choice, Conflict, ConsentId, ConsentKind, Error, FolderNote,
-    JobResult, JobStep, JobView, LastCheckView, LineKind, NewAddress, Overview, Prompts, Proposal,
-    ProposalId, RestorePreview, Selection, UnsentView, VersionView,
+    BaseView, CatalogueClient, CheckScope, Choice, Conflict, ConsentId, ConsentKind, Error,
+    FolderNote, JobResult, JobStep, JobView, LastCheckView, LineKind, NewAddress, Overview,
+    Prompts, Proposal, ProposalId, RestorePreview, Selection, SourceMark, SourceView, UnsentView,
+    VersionView,
 };
 use narsor_protocol::controller::{CatalogueVersionId, RuntimeKey};
-use ratatui::layout::Rect;
+use ratatui::layout::{Position, Rect};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph};
 use ratatui::Frame;
@@ -52,6 +61,7 @@ use super::super::scroll::ScrollState;
 use super::super::style::{Role, Styles};
 use super::actions::{Confirmation, Confirmed, Overlay};
 use super::background::{JobKey, Outcome};
+use super::layout::SPLIT_MIN_WIDTH;
 use super::notify::Severity;
 use super::{Request, TaskApp, View};
 
@@ -102,7 +112,11 @@ pub(super) struct Catalogue {
     client: CatalogueClient,
     /// How old the last check may be at the start; `None`: no check.
     interval: Option<Duration>,
+    /// What the owner takes into an approval with every action shown.
     selection: Selection,
+    /// The source that the Actions panel is limited to: its read takes that
+    /// source alone. The owner's own selection stays for later.
+    limit: Option<Choice>,
     /// The last state that was read, and the selection it was read for.
     seen: Option<(Selection, Box<Overview>)>,
     /// Why the last read failed.
@@ -118,12 +132,30 @@ pub(super) struct Catalogue {
 }
 
 impl Catalogue {
+    /// What the present read takes: the limited source alone, or the
+    /// owner's selection.
+    fn effective(&self) -> Selection {
+        match &self.limit {
+            Some(choice) => Selection::only(choice),
+            None => self.selection.clone(),
+        }
+    }
+
     /// The state for the present selection; `None` while it is being read.
     fn current(&self) -> Option<&Overview> {
+        let effective = self.effective();
         self.seen
             .as_ref()
-            .filter(|(selection, _)| *selection == self.selection)
+            .filter(|(selection, _)| *selection == effective)
             .map(|(_, overview)| &**overview)
+    }
+
+    /// The sources of the last read, whatever its selection: their state does
+    /// not depend on it.
+    fn sources(&self) -> &[SourceView] {
+        self.seen
+            .as_ref()
+            .map_or(&[], |(_, overview)| overview.sources.as_slice())
     }
 }
 
@@ -168,6 +200,8 @@ enum Entry {
     /// Skips the new versions for a runtime, as this proposal shows them.
     SkipUpstream(ProposalId, RuntimeKey),
     Check,
+    /// Checks one source alone.
+    CheckSource(Choice),
     Restore,
 }
 
@@ -231,23 +265,128 @@ struct Question {
     asked: Asked,
 }
 
+/// The panel of the catalogue view that has the keys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CatalogueFocus {
+    Sets,
+    Details,
+    Actions,
+}
+
+impl CatalogueFocus {
+    /// The next panel for `Tab`, or the one before for `Shift+Tab`.
+    fn step(self, forward: bool) -> Self {
+        match (self, forward) {
+            (Self::Sets, true) | (Self::Actions, false) => Self::Details,
+            (Self::Details, true) | (Self::Sets, false) => Self::Actions,
+            (Self::Actions, true) | (Self::Details, false) => Self::Sets,
+        }
+    }
+}
+
+/// One row of the Sets panel.
+#[derive(Debug, Clone, PartialEq)]
+struct SetRow {
+    choice: Choice,
+    label: String,
+    mark: SourceMark,
+}
+
+/// Where the last frame drew the panels, for the mouse.
+#[derive(Debug, Clone, Copy, Default)]
+struct Drawn {
+    sets: Rect,
+    /// The first row of the Sets list that was drawn.
+    first_set: usize,
+    details: Rect,
+}
+
 /// The content of the catalogue view.
 #[derive(Debug, Clone)]
 pub struct CatalogueDialog {
+    focus: CatalogueFocus,
+    sets: Vec<SetRow>,
+    /// The selected row of `sets`.
+    set: usize,
+    /// The label of the source that the Actions panel is limited to.
+    limit: Option<String>,
     text: LongText,
     entries: Vec<Entry>,
     chooser: Chooser,
     question: Option<Question>,
+    drawn: Drawn,
 }
 
 impl CatalogueDialog {
     fn new() -> Self {
         Self {
+            focus: CatalogueFocus::Sets,
+            sets: Vec::new(),
+            set: 0,
+            limit: None,
             text: LongText::default(),
             entries: Vec::new(),
             chooser: Chooser::new(Vec::new()),
             question: None,
+            drawn: Drawn::default(),
         }
+    }
+
+    /// The panel with the keys.
+    pub fn focus(&self) -> CatalogueFocus {
+        self.focus
+    }
+
+    /// The labels of the Sets panel, each with the text of its mark.
+    pub fn sets(&self) -> Vec<(String, &'static str)> {
+        let rows = self.sets.iter();
+        rows.map(|row| (row.label.clone(), row.mark.text()))
+            .collect()
+    }
+
+    /// The label of the selected row of the Sets panel.
+    pub fn selected_source(&self) -> Option<&str> {
+        self.selected_set().map(|row| row.label.as_str())
+    }
+
+    /// The title of the Actions panel.
+    pub fn actions_title(&self) -> String {
+        match &self.limit {
+            Some(label) => format!(" Actions · {label} "),
+            None => " Actions ".to_string(),
+        }
+    }
+
+    fn selected_set(&self) -> Option<&SetRow> {
+        self.sets.get(self.set)
+    }
+
+    /// Moves the focus, and the Details panel shows what goes with it.
+    fn move_focus(&mut self, to: CatalogueFocus) {
+        let shows_operation = |focus| focus == CatalogueFocus::Actions;
+        if shows_operation(to) != shows_operation(self.focus) && self.question.is_none() {
+            self.text = LongText::default();
+        }
+        self.focus = to;
+    }
+
+    /// Selects row `index` of the Sets panel.
+    fn select_set(&mut self, index: usize) {
+        let index = index.min(self.sets.len().saturating_sub(1));
+        if index != self.set && self.focus != CatalogueFocus::Actions && self.question.is_none() {
+            self.text = LongText::default();
+        }
+        self.set = index;
+    }
+
+    /// Shows the rows of a new read. The selection stays on its source.
+    fn set_sets(&mut self, rows: Vec<SetRow>) {
+        let selected = self.selected_set().map(|row| row.choice.clone());
+        self.set = rows
+            .iter()
+            .position(|row| Some(&row.choice) == selected.as_ref())
+            .unwrap_or(0);
+        self.sets = rows;
     }
 
     /// The entries of the present state.
@@ -267,9 +406,11 @@ impl CatalogueDialog {
 
     /// The keys that apply now.
     pub(super) fn context(&self) -> Context {
-        match self.question {
-            Some(_) => Context::CatalogueConfirm,
-            None => Context::Catalogue,
+        match (&self.question, self.focus) {
+            (Some(_), _) => Context::CatalogueConfirm,
+            (None, CatalogueFocus::Sets) => Context::CatalogueSets,
+            (None, CatalogueFocus::Details) => Context::CatalogueDetails,
+            (None, CatalogueFocus::Actions) => Context::CatalogueActions,
         }
     }
 
@@ -301,14 +442,36 @@ impl CatalogueDialog {
         });
     }
 
-    /// A notch or a click: on the entries, or on the text.
+    /// A notch or a click: on the sources, the entries, or the text. A click
+    /// gives its panel the focus.
     pub(super) fn on_mouse(&mut self, mouse: ListMouse, column: u16, row: u16) {
+        let at = Position::new(column, row);
+        if self.question.is_none() && self.drawn.sets.contains(at) {
+            let index = match mouse {
+                ListMouse::WheelUp => self.set.saturating_sub(1),
+                ListMouse::WheelDown => self.set + 1,
+                ListMouse::Click => {
+                    self.move_focus(CatalogueFocus::Sets);
+                    self.drawn.first_set + usize::from(row - self.drawn.sets.y)
+                }
+            };
+            if index < self.sets.len() {
+                self.select_set(index);
+            }
+            return;
+        }
         if self.question.is_none() && self.chooser.on_mouse(mouse, column, row) {
+            if mouse == ListMouse::Click {
+                self.move_focus(CatalogueFocus::Actions);
+            }
             return;
         }
         match mouse {
             ListMouse::WheelUp => self.text.on_action(Action::Up),
             ListMouse::WheelDown => self.text.on_action(Action::Down),
+            ListMouse::Click if self.question.is_none() && self.drawn.details.contains(at) => {
+                self.move_focus(CatalogueFocus::Details);
+            }
             ListMouse::Click => {}
         }
     }
@@ -461,6 +624,28 @@ fn window_text(catalogue: &Catalogue, is_approving: bool) -> Marked {
     out
 }
 
+/// The text of the Details panel for the source `choice`.
+fn source_text(catalogue: &Catalogue, choice: Option<&Choice>) -> Marked {
+    let mut out = Marked::default();
+    if let Some(failure) = &catalogue.failure {
+        let _ = writeln!(out, "The state cannot be read: {failure}\n");
+    }
+    let sources = catalogue.sources();
+    let found = sources
+        .iter()
+        .find(|source| Some(&source.choice) == choice)
+        .or_else(|| sources.first());
+    match found {
+        Some(source) => out.push_marked(text::marked_source(source)),
+        None if catalogue.seen.is_some() => {
+            out.push_str("Nothing to show before the address of the instance is accepted.\n");
+        }
+        None if catalogue.failure.is_none() => out.push_str("The state is being read…\n"),
+        None => {}
+    }
+    out
+}
+
 fn job_text(job: &JobView) -> String {
     let step = match job.step {
         JobStep::Images => "the images are built and pushed",
@@ -603,22 +788,10 @@ fn entries(
         return out;
     }
     for conflict in &overview.conflicts {
-        out.push((
-            Entry::Resolve(conflict.clone()),
-            ChooserItem::new(
-                format!("Resolve {}", conflict.item),
-                "Shows the three texts and asks: your file, as it is now, is the one to approve.",
-            ),
-        ));
+        out.push(resolve_entry(conflict));
     }
     if overview.conflicts.is_empty() && matches!(overview.base, BaseView::Newer { .. }) {
-        out.push((
-            Entry::Merge,
-            item(
-                "Merge the newer version",
-                "Writes its changes into your folder. Your own changes stay.",
-            ),
-        ));
+        out.push(merge_entry());
     }
     if let Some(proposal) = &overview.proposal {
         out.extend(proposal_entries(proposal, selection, is_checking));
@@ -662,20 +835,7 @@ fn proposal_entries(
         ));
     }
     for waiting in &proposal.waiting {
-        let (label, description) = match waiting.kind {
-            ConsentKind::FetchRepository => (
-                format!("Consent: fetch {}", waiting.source),
-                "Shows the repository and asks whether git may connect to it with your access.",
-            ),
-            ConsentKind::RunScripts => (
-                format!("Consent: scripts of {}", waiting.item),
-                "Shows all files and asks whether the scripts may run on this computer.",
-            ),
-        };
-        out.push((
-            Entry::Agree(waiting.id.clone()),
-            ChooserItem::new(label, description),
-        ));
+        out.push(consent_entry(waiting));
     }
     let take = |choice: &Choice, label: String| {
         let takes = selection.includes(choice);
@@ -717,6 +877,130 @@ fn proposal_entries(
     out
 }
 
+/// The actions of the source `row` alone: its own ones, then its approval
+/// and its check. `overview` was read for that source alone.
+fn limited_entries(
+    overview: &Overview,
+    row: &SourceView,
+    selection: &Selection,
+    is_checking: bool,
+) -> Vec<(Entry, ChooserItem)> {
+    // What stops every approval is decided first, as without a limit.
+    if overview.new_address.is_some() || overview.unsent.is_some() || overview.lacks_catalogue {
+        return entries(overview, selection, is_checking);
+    }
+    let label = row.label.to_string();
+    let mut out = Vec::new();
+    let takes = selection.includes(&row.choice);
+    let (mark, description) = if takes {
+        (
+            "[x]",
+            "A part of the approval of every source. Choose it to leave it out.",
+        )
+    } else {
+        (
+            "[ ]",
+            "Left out of the approval of every source: its approved version stays. Choose it to \
+             take it.",
+        )
+    };
+    out.push((
+        Entry::Take(row.choice.clone(), !takes),
+        ChooserItem::new(format!("{mark} {label}"), description),
+    ));
+    if let Some(proposal) = &overview.proposal {
+        let source = proposal
+            .sources
+            .iter()
+            .find(|source| source.choice == row.choice)
+            .map(|source| &source.label);
+        for waiting in &proposal.waiting {
+            if Some(&waiting.source) != source {
+                continue;
+            }
+            out.push(consent_entry(waiting));
+        }
+    }
+    if row.choice == Choice::Own {
+        for conflict in &overview.conflicts {
+            out.push(resolve_entry(conflict));
+        }
+        if overview.conflicts.is_empty() && matches!(overview.base, BaseView::Newer { .. }) {
+            out.push(merge_entry());
+        }
+    }
+    if let Some(proposal) = &overview.proposal {
+        let approve = ChooserItem::new(
+            format!("Approve {label}"),
+            "Shows what changes in this source and asks once. The other sources keep their \
+             approved version.",
+        );
+        let blocker = proposal.blockers.first().map(|blocker| blocker.to_string());
+        let blocker = blocker.or_else(|| is_checking.then(|| "a check runs".to_string()));
+        out.push((
+            Entry::Approve,
+            match blocker {
+                Some(blocker) => approve.unavailable(blocker),
+                None => approve,
+            },
+        ));
+    }
+    let description = match row.choice {
+        Choice::Own => {
+            "Reads the new versions of the tools and the base images, in the \
+                        background. No catalog set is fetched."
+        }
+        _ => "Fetches this catalog set alone, in the background. No version of a tool is read.",
+    };
+    let check = ChooserItem::new(format!("Check {label} for new versions"), description);
+    let check = if !row.is_registered {
+        check.unavailable("the set is no longer in catalog-sets.yaml")
+    } else if is_checking {
+        check.unavailable("a check runs")
+    } else {
+        check
+    };
+    out.push((Entry::CheckSource(row.choice.clone()), check));
+    out
+}
+
+fn consent_entry(waiting: &narsor_catalog_client::Waiting) -> (Entry, ChooserItem) {
+    let (label, description) = match waiting.kind {
+        ConsentKind::FetchRepository => (
+            format!("Consent: fetch {}", waiting.source),
+            "Shows the repository and asks whether git may connect to it with your access.",
+        ),
+        ConsentKind::RunScripts => (
+            format!("Consent: scripts of {}", waiting.item),
+            "Shows all files and asks whether the scripts may run on this computer.",
+        ),
+    };
+    (
+        Entry::Agree(waiting.id.clone()),
+        ChooserItem::new(label, description),
+    )
+}
+
+fn resolve_entry(conflict: &Conflict) -> (Entry, ChooserItem) {
+    (
+        Entry::Resolve(conflict.clone()),
+        ChooserItem::new(
+            format!("Resolve {}", conflict.item),
+            "Shows the three texts and asks: your file, as it is now, is the one to approve.",
+        ),
+    )
+}
+
+fn merge_entry() -> (Entry, ChooserItem) {
+    (
+        Entry::Merge,
+        ChooserItem::new(
+            "Merge the newer version",
+            "Writes its changes into your folder. Your own changes stay.",
+        ),
+    )
+}
+
 // ---------------------------------------------------------------------
 // The application's part
 // ---------------------------------------------------------------------
@@ -730,6 +1014,7 @@ impl TaskApp {
             client,
             interval,
             selection: Selection::default(),
+            limit: None,
             seen: None,
             failure: None,
             read_again: false,
@@ -856,7 +1141,7 @@ impl TaskApp {
             return;
         }
         catalogue.read_again = false;
-        let (client, selection) = (catalogue.client.clone(), catalogue.selection.clone());
+        let (client, selection) = (catalogue.client.clone(), catalogue.effective());
         self.background.start(key(CatalogueJob::Read), async move {
             let read = client.refresh(&selection).await;
             Outcome::new(move |app: &mut TaskApp| app.on_catalogue_read(selection, read))
@@ -893,11 +1178,12 @@ impl TaskApp {
             }
             Err(error) => catalogue.failure = Some(error.to_string()),
         }
+        let effective = catalogue.effective();
         let is_old = catalogue.read_again
             || catalogue
                 .seen
                 .as_ref()
-                .is_some_and(|(selection, _)| *selection != catalogue.selection);
+                .is_some_and(|(selection, _)| *selection != effective);
         if let Some(tells) = tells {
             self.announce_catalogue(tells == Announce::Check);
         }
@@ -973,10 +1259,29 @@ impl TaskApp {
         let (Some(catalogue), View::Catalogue(dialog)) = (&self.catalogue, &mut self.view) else {
             return;
         };
+        let rows = catalogue.sources().iter().map(|source| SetRow {
+            choice: source.choice.clone(),
+            label: source.label.to_string(),
+            mark: source.mark,
+        });
+        dialog.set_sets(rows.collect());
+        let limited = catalogue.limit.as_ref().and_then(|choice| {
+            let sources = catalogue.sources().iter();
+            sources.clone().find(|source| source.choice == *choice)
+        });
+        dialog.limit = catalogue.limit.as_ref().map(|choice| match limited {
+            Some(source) => source.label.to_string(),
+            None => choice.to_string(),
+        });
+        let shows_operation = dialog.focus == CatalogueFocus::Actions;
         // While a new selection is read the old text stays, with its place.
         let is_waiting =
             !is_approving && catalogue.failure.is_none() && catalogue.current().is_none();
-        if dialog.question.is_none() && !(is_waiting && !dialog.text().is_empty()) {
+        let keeps_text = dialog.question.is_some() || is_waiting && !dialog.text().is_empty();
+        if dialog.question.is_none() && !shows_operation {
+            let choice = dialog.selected_set().map(|row| row.choice.clone());
+            dialog.text.set(source_text(catalogue, choice.as_ref()));
+        } else if !keeps_text {
             // The output of a build moves on under the reader who is at its
             // end, and stays for one who scrolled back.
             let follows = is_approving && !dialog.text.has_more_below();
@@ -1000,7 +1305,10 @@ impl TaskApp {
                     },
                 )]
             }
-            (false, _, Some(overview)) => entries(overview, &catalogue.selection, is_checking),
+            (false, _, Some(overview)) => match limited {
+                Some(row) => limited_entries(overview, row, &catalogue.selection, is_checking),
+                None => entries(overview, &catalogue.selection, is_checking),
+            },
             // The entries stay while a new selection is read, so the cursor
             // does too; none of them acts on the old state.
             (false, _, None) => return,
@@ -1029,32 +1337,33 @@ impl TaskApp {
         self.sync_catalogue_dialog();
     }
 
-    fn start_check(&mut self) {
+    fn start_check(&mut self, scope: CheckScope) {
         let Some(client) = self.catalogue_client() else {
             return;
         };
+        let what = match &scope {
+            CheckScope::All => "the check for new versions".to_string(),
+            CheckScope::Own => "the check of local for new versions".to_string(),
+            CheckScope::Set(prefix) => format!("the check of {prefix} for new versions"),
+        };
+        self.report_catalogue(format!("{} runs…", capitalized(&what)));
         self.background.start(key(CatalogueJob::Check), async move {
-            let checked = client.check(Prompts::Never).await;
-            Outcome::new(move |app: &mut TaskApp| app.on_check(checked))
+            let checked = client.check_scope(scope, Prompts::Never).await;
+            Outcome::new(move |app: &mut TaskApp| app.on_check(&what, checked))
         });
-        self.report_catalogue("The check for new versions runs…".to_string());
     }
 
-    fn on_check(&mut self, checked: Result<LastCheckView, Error>) {
+    /// A check ended. `what` names it: `the check of team for new versions`.
+    fn on_check(&mut self, what: &str, checked: Result<LastCheckView, Error>) {
         let (severity, said) = match checked {
-            Ok(checked) if checked.problems.is_empty() => (
-                Severity::Success,
-                "the check for new versions is done".to_string(),
-            ),
+            Ok(checked) if checked.problems.is_empty() => {
+                (Severity::Success, format!("{what} is done"))
+            }
             Ok(_) => (
                 Severity::Warning,
-                "the check could not do everything: the problems are at the end of the text"
-                    .to_string(),
+                format!("{what} could not do everything: the problems are in the details"),
             ),
-            Err(error) => (
-                Severity::Error,
-                format!("the check for new versions failed: {error}"),
-            ),
+            Err(error) => (Severity::Error, format!("{what} failed: {error}")),
         };
         self.report_catalogue(said.clone());
         self.notify(severity, said);
@@ -1082,11 +1391,12 @@ impl TaskApp {
         self.start_catalogue_read();
     }
 
-    /// A wheel notch over the view.
+    /// A wheel notch or a click over the view.
     pub(super) fn on_catalogue_mouse(&mut self, mouse: ListMouse, column: u16, row: u16) {
         if let Some(dialog) = self.catalogue_dialog_mut() {
             dialog.on_mouse(mouse, column, row);
         }
+        self.sync_catalogue_dialog();
     }
 
     /// A key while the view is shown.
@@ -1123,6 +1433,60 @@ impl TaskApp {
             }
             return Request::None;
         }
+        if action == Action::SwitchFocus {
+            let forward = pressed.code != KeyCode::BackTab;
+            dialog.move_focus(dialog.focus.step(forward));
+            self.sync_catalogue_dialog();
+            return Request::None;
+        }
+        match (dialog.focus, action) {
+            (CatalogueFocus::Sets, Action::Up) => dialog.select_set(dialog.set.saturating_sub(1)),
+            (CatalogueFocus::Sets, Action::Down) => dialog.select_set(dialog.set + 1),
+            (CatalogueFocus::Sets, Action::Confirm) => {
+                let choice = dialog.selected_set().map(|row| row.choice.clone());
+                dialog.move_focus(CatalogueFocus::Actions);
+                if let Some(choice) = choice {
+                    self.limit_actions(Some(choice));
+                }
+            }
+            (CatalogueFocus::Details, Action::Back) => dialog.move_focus(CatalogueFocus::Sets),
+            (CatalogueFocus::Actions, Action::Back) => {
+                let is_limited = self.catalogue.as_ref().is_some_and(|it| it.limit.is_some());
+                if is_limited {
+                    self.limit_actions(None);
+                } else if let Some(dialog) = self.catalogue_dialog_mut() {
+                    dialog.move_focus(CatalogueFocus::Sets);
+                }
+            }
+            (CatalogueFocus::Sets | CatalogueFocus::Details, _) => dialog.text.on_action(action),
+            (CatalogueFocus::Actions, _) => return self.on_catalogue_actions_key(action, pressed),
+        }
+        self.sync_catalogue_dialog();
+        Request::None
+    }
+
+    /// Limits the Actions panel to `choice`, or shows every action again.
+    fn limit_actions(&mut self, choice: Option<Choice>) {
+        let Some(catalogue) = &mut self.catalogue else {
+            return;
+        };
+        if catalogue.limit == choice {
+            return;
+        }
+        catalogue.limit = choice;
+        if let Some(dialog) = self.catalogue_dialog_mut() {
+            // The entries of another read: none of the old ones stays.
+            dialog.entries.clear();
+            dialog.chooser = Chooser::new(Vec::new());
+        }
+        self.start_catalogue_read();
+    }
+
+    /// A key while the Actions panel has the focus.
+    fn on_catalogue_actions_key(&mut self, action: Action, pressed: KeyEvent) -> Request {
+        let Some(dialog) = self.catalogue_dialog_mut() else {
+            return Request::None;
+        };
         match action {
             Action::Up | Action::Down | Action::Pick => {
                 dialog.chooser.on_key(pressed);
@@ -1150,7 +1514,7 @@ impl TaskApp {
             return;
         };
         let client = catalogue.client.clone();
-        let selection = catalogue.selection.clone();
+        let selection = catalogue.effective();
         match entry {
             Entry::CancelApproval => {
                 if !client.cancel() {
@@ -1180,7 +1544,9 @@ impl TaskApp {
         };
         match entry {
             Entry::CancelApproval | Entry::Take(..) => {}
-            Entry::Check => self.start_check(),
+            Entry::Check => self.start_check(CheckScope::All),
+            Entry::CheckSource(Choice::Set(prefix)) => self.start_check(CheckScope::Set(prefix)),
+            Entry::CheckSource(_) => self.start_check(CheckScope::Own),
             Entry::Download => self.start_change(async move {
                 let report = client.download().await?;
                 Ok(Done::new("the approved catalogue is in your folder")
@@ -1505,6 +1871,15 @@ impl TaskApp {
     }
 }
 
+/// `text` with a capital first letter.
+fn capitalized(text: &str) -> String {
+    let mut characters = text.chars();
+    match characters.next() {
+        Some(first) => first.to_uppercase().chain(characters).collect(),
+        None => String::new(),
+    }
+}
+
 /// Runs an edit of the folder where it may block.
 pub(super) async fn blocking_edit<T: Send + 'static>(
     edit: impl FnOnce() -> Result<T, Error> + Send + 'static,
@@ -1599,6 +1974,7 @@ fn question_of(
         | Entry::Take(..)
         | Entry::SkipUpstream(..)
         | Entry::Check
+        | Entry::CheckSource(_)
         | Entry::Restore => return None,
     })
 }
@@ -1607,15 +1983,19 @@ fn question_of(
 // Drawing
 // ---------------------------------------------------------------------
 
-/// Draws the view over `area` (the whole body), in a frame that keeps its
-/// content one blank column and one blank row away ([`Styles::padded`]).
-/// `loading`: the marker of a job that runs.
+/// How wide the Sets panel is beside the Details panel.
+const SETS_WIDTH: u16 = 28;
+
+/// Draws the view over `area` (the whole body): Sets and Details side by
+/// side over Actions, each in a frame that keeps its content one blank
+/// column and one blank row away ([`Styles::padded`]). Below
+/// [`SPLIT_MIN_WIDTH`] columns the upper part shows Sets while it has the
+/// focus and Details otherwise. `loading`: the marker of a job that runs.
 ///
-/// From top to bottom inside the frame: the text, one blank row, the lower
-/// part (the entries, or the question with its key options). A diff row of the
-/// text gets its background from [`diff::paint`]. `▲ more` and `▼ more` stand
-/// on the top and the bottom frame, so a blank row is always between the text
-/// and the question.
+/// A diff row of the details gets its background from [`diff::paint`].
+/// `▲ more` and `▼ more` stand on the frame of the details. A question
+/// stands in the Actions panel with its key options, under the text that it
+/// is about.
 pub(super) fn render(
     frame: &mut Frame,
     area: Rect,
@@ -1623,35 +2003,144 @@ pub(super) fn render(
     loading: Option<&str>,
     styles: &Styles,
 ) {
-    let (heading, role) = match &dialog.question {
-        Some(question) => (question.heading, Role::Problem),
-        None => ("Catalogue", Role::Focus),
-    };
-    let title = match loading {
-        Some(loading) => format!("{heading} {loading}"),
-        None => heading.to_string(),
-    };
-    let mut block = styles.padded(styles.popup(&title, role));
-    let inner = block.inner(area);
-    let columns = usize::from(inner.width);
+    frame.render_widget(Clear, area);
+    // The frame and its padding: two rows above and two below the content.
+    const FRAME_ROWS: u16 = 4;
+    let inner_width = area.width.saturating_sub(FRAME_ROWS + 2);
+    let columns = usize::from(inner_width);
     let question: Vec<Line> = dialog
         .question
         .iter()
         .flat_map(|question| wrap(&question.question, columns))
         .map(|row| Line::styled(row, styles.strong(Role::Attention)))
         .collect();
-    let lower = match dialog.question {
+    let content = match dialog.question {
         // The question, and under it the key options.
         Some(_) => u16::try_from(question.len() + 1).unwrap_or(u16::MAX),
-        None => dialog
-            .chooser
-            .preferred_height(inner.width)
-            .min(inner.height / 2),
+        None => dialog.chooser.footer_height(inner_width).max(1),
     };
-    // A blank row above the lower part.
-    let lower = lower.min(inner.height.saturating_sub(2));
-    let text_height = inner.height.saturating_sub(lower + 1);
-    dialog.text.fit(columns, usize::from(text_height));
+    let actions_height = (content + FRAME_ROWS)
+        .min(area.height / 2)
+        .max(FRAME_ROWS + 1);
+    let upper = Rect::new(area.x, area.y, area.width, area.height - actions_height);
+    let actions = Rect::new(area.x, upper.y + upper.height, area.width, actions_height);
+
+    let (sets, details) = if area.width >= SPLIT_MIN_WIDTH {
+        let width = SETS_WIDTH.min(upper.width / 2);
+        let sets = Rect::new(upper.x, upper.y, width, upper.height);
+        let details = Rect::new(upper.x + width, upper.y, upper.width - width, upper.height);
+        (Some(sets), Some(details))
+    } else if dialog.focus == CatalogueFocus::Sets && dialog.question.is_none() {
+        (Some(upper), None)
+    } else {
+        (None, Some(upper))
+    };
+    dialog.drawn = Drawn::default();
+    if let Some(sets) = sets {
+        render_sets(frame, sets, dialog, styles);
+    }
+    if let Some(details) = details {
+        render_details(frame, details, dialog, loading, styles);
+    }
+
+    let block = styles.padded(styles.panel(
+        dialog.actions_title(),
+        dialog.focus == CatalogueFocus::Actions || dialog.question.is_some(),
+    ));
+    let inner = block.inner(actions);
+    frame.render_widget(block, actions);
+    if dialog.question.is_some() {
+        let options = Rect::new(
+            inner.x,
+            inner.y + inner.height.saturating_sub(1),
+            inner.width,
+            1,
+        );
+        let asked = Rect {
+            height: inner.height.saturating_sub(1),
+            ..inner
+        };
+        frame.render_widget(Paragraph::new(question), asked);
+        frame.render_widget(
+            Paragraph::new(keymap::modal_hint_line(
+                dialog.context(),
+                styles,
+                usize::from(inner.width),
+            )),
+            options,
+        );
+        dialog.chooser.forget_drawn();
+    } else {
+        let focused = dialog.focus == CatalogueFocus::Actions;
+        chooser::render_footer(frame, inner, &mut dialog.chooser, styles, focused);
+    }
+}
+
+/// The glyph of a mark and its colour role.
+fn mark_glyph(mark: SourceMark) -> (&'static str, Role) {
+    match mark {
+        SourceMark::Conflict => ("✖", Role::Problem),
+        SourceMark::NeedsAttention => ("!", Role::Attention),
+        SourceMark::NewVersion => ("↑", Role::Live),
+        SourceMark::UpToDate => ("✓", Role::Done),
+    }
+}
+
+fn render_sets(frame: &mut Frame, area: Rect, dialog: &mut CatalogueDialog, styles: &Styles) {
+    let focused = dialog.focus == CatalogueFocus::Sets && dialog.question.is_none();
+    let block = styles.padded(styles.panel(" Sets ", focused));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let height = usize::from(inner.height).max(1);
+    let first = (dialog.set + 1).saturating_sub(height);
+    let rows: Vec<Line> = dialog
+        .sets
+        .iter()
+        .enumerate()
+        .skip(first)
+        .take(height)
+        .map(|(index, row)| {
+            let (glyph, role) = mark_glyph(row.mark);
+            let is_selected = index == dialog.set;
+            let label_style = match (is_selected, focused) {
+                (true, true) => styles.strong(Role::Focus),
+                (true, false) => styles.strong(Role::Calm),
+                (false, _) => styles.of(Role::Calm),
+            };
+            Line::from(vec![
+                Span::styled(if is_selected { "> " } else { "  " }, label_style),
+                Span::styled(glyph, styles.of(role)),
+                Span::raw(" "),
+                Span::styled(row.label.clone(), label_style),
+            ])
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(rows), inner);
+    dialog.drawn.sets = inner;
+    dialog.drawn.first_set = first;
+}
+
+fn render_details(
+    frame: &mut Frame,
+    area: Rect,
+    dialog: &mut CatalogueDialog,
+    loading: Option<&str>,
+    styles: &Styles,
+) {
+    let heading = match &dialog.question {
+        Some(question) => question.heading,
+        None => "Details",
+    };
+    let title = match loading {
+        Some(loading) => format!(" {heading} {loading} "),
+        None => format!(" {heading} "),
+    };
+    let focused = dialog.focus == CatalogueFocus::Details && dialog.question.is_none();
+    let mut block = styles.padded(styles.panel(title, focused));
+    let inner = block.inner(area);
+    dialog
+        .text
+        .fit(usize::from(inner.width), usize::from(inner.height));
     if dialog.text.scroll.offset() > 0 {
         block = block.title_top(Line::from(" ▲ more ").right_aligned());
     }
@@ -1659,11 +2148,9 @@ pub(super) fn render(
         block =
             block.title_bottom(Line::styled(" ▼ more ", styles.of(Role::Focus)).right_aligned());
     }
-    frame.render_widget(Clear, area);
     frame.render_widget(block, area);
-
     let first = dialog.text.scroll.offset();
-    let shown = usize::from(text_height);
+    let shown = usize::from(inner.height);
     let rows: Vec<Line> = dialog
         .text
         .rows
@@ -1672,35 +2159,15 @@ pub(super) fn render(
         .take(shown)
         .map(|row| Line::styled(row.clone(), row_style(row, styles)))
         .collect();
-    let text_area = Rect::new(inner.x, inner.y, inner.width, text_height);
-    frame.render_widget(Paragraph::new(rows), text_area);
+    frame.render_widget(Paragraph::new(rows), inner);
     let kinds = dialog.text.kinds.iter().skip(first).take(shown);
     diff::paint(
         frame.buffer_mut(),
-        text_area,
+        inner,
         &kinds.copied().collect::<Vec<_>>(),
         styles,
     );
-    let lower_area = Rect::new(inner.x, inner.y + text_height + 1, inner.width, lower);
-    if dialog.question.is_some() {
-        let options = Rect::new(
-            lower_area.x,
-            lower_area.y + lower_area.height.saturating_sub(1),
-            lower_area.width,
-            1,
-        );
-        let asked = Rect {
-            height: lower_area.height.saturating_sub(1),
-            ..lower_area
-        };
-        frame.render_widget(Paragraph::new(question), asked);
-        frame.render_widget(
-            Paragraph::new(keymap::modal_hint_line(dialog.context(), styles, columns)),
-            options,
-        );
-    } else {
-        chooser::render(frame, lower_area, &mut dialog.chooser, styles, true);
-    }
+    dialog.drawn.details = inner;
 }
 
 /// The headings of this program stand at the left edge; every line of a file
