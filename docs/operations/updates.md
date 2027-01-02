@@ -90,6 +90,18 @@ The report of a lost workload and the loss record carry an optional
 | Reader Pod | No role mark. | Label `narsor.dev/role` and annotation `narsor.dev/role-description`. |
 | Task details | No end of the Pod. | `narsor-cli`, the TUI and the web show the exit code, reason and last lines. |
 
+### Before the update
+
+A task that is `Interrupted` before the update has no stored end, and its
+dead working Pod is the only record of it. The new controller deletes that
+Pod at its first pass. To keep the reason, read the log of each ended
+working Pod before you update the controller:
+
+```bash
+kubectl -n <instance namespace> get pods -l narsor.dev/component=workload --field-selector=status.phase=Failed
+kubectl -n <instance namespace> logs <pod>
+```
+
 ### Update order
 
 Update the server first, then the controller and the clients. An older

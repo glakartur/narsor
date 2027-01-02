@@ -532,9 +532,6 @@ pub fn attention_lines(task: &TaskSummary) -> Vec<ToneLine> {
         .collect()
 }
 
-/// What a failed provisioning means and what to do next, from the cause
-/// the backend named, with its own message as the detail (#308). Empty for
-/// a task whose provisioning did not fail.
 /// How the removed workload of an interrupted task ended: the exit code and
 /// reason, then the last lines the runner wrote (#325).
 pub fn termination_lines(task: &TaskSummary) -> Vec<ToneLine> {
@@ -556,6 +553,9 @@ pub fn termination_lines(task: &TaskSummary) -> Vec<ToneLine> {
     lines
 }
 
+/// What a failed provisioning means and what to do next, from the cause
+/// the backend named, with its own message as the detail (#308). Empty for
+/// a task whose provisioning did not fail.
 pub fn provisioning_lines(task: &TaskSummary) -> Vec<ToneLine> {
     let failed = task
         .attention

@@ -4161,14 +4161,21 @@ mod tests {
         rig.backend.state().work = Some(workload(1, WorkloadPhase::Exited { code: Some(3) }));
 
         rig.controller.step().await;
+        rig.controller.step().await;
 
         let log = said(&rig.log);
         let released = position(&rig.log, "release_compute");
         assert!(released.is_some(), "the dead working Pod goes: {log:?}");
-        if let Some(started) = position(&rig.log, "start_reader") {
-            assert!(released < Some(started), "no reader beside it: {log:?}");
-        }
         assert!(rig.backend.state().work.is_none(), "{log:?}");
+        // Once the dead Pod is gone, the interrupted task still gets its
+        // reader, and only one.
+        let started = position(&rig.log, "start_reader");
+        assert!(
+            started.is_some(),
+            "a reader starts after the removal: {log:?}"
+        );
+        assert!(released < started, "no reader beside it: {log:?}");
+        assert_eq!(count(&rig.log, "start_reader"), 1, "{log:?}");
     }
 
     #[tokio::test]

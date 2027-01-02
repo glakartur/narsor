@@ -1178,6 +1178,20 @@ impl ControlPlane {
                             termination: report.summary.termination.clone(),
                             runner_problem: current_runner_problem(record),
                         });
+                    } else if report.observation == Observation::LossConfirmed {
+                        // The loss remembered at `Unknown` could not see the
+                        // workload; the confirmation can. Keep how it ended
+                        // and the runner's problem before the controller
+                        // removes the dead workload (#325).
+                        let problem = current_runner_problem(record);
+                        if let Some(loss) = record.resume.last_loss.as_mut() {
+                            if loss.termination.is_none() {
+                                loss.termination = report.summary.termination.clone();
+                            }
+                            if loss.runner_problem.is_none() {
+                                loss.runner_problem = problem;
+                            }
+                        }
                     }
                     if next == RunnerState::Interrupted {
                         count_loss(record, &self.resume_policy, now);

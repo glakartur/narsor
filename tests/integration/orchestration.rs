@@ -4216,6 +4216,49 @@ fn a_runner_that_cannot_get_a_declared_secret_is_not_resumed_automatically() {
 }
 
 #[test]
+fn a_loss_confirmed_after_unknown_keeps_how_the_workload_ended() {
+    // #325: the loss remembered at `Unknown` saw no workload; the
+    // confirmation carries its end and the runner's missing secret before
+    // the controller removes the dead Pod.
+    let fx = Fixture::new();
+    let lease = long_lease(&fx, "controller-a");
+    let before = unknown(&fx, "task-1", &lease);
+    assert_eq!(before.resume.last_loss.unwrap().termination, None);
+    let mut broken = safe_point_snapshot(1);
+    broken.problem = Some(narsor_engine::controller_protocol::RunnerProblem {
+        code: "secret_unavailable".into(),
+        message: "secret 'github-token' cannot be delivered".into(),
+    });
+    fx.control
+        .record_runner_snapshot(&task("task-1"), "pod-1", 1, broken)
+        .expect("the runner reports its problem");
+    let mut confirmation = report(
+        "task-1",
+        &lease,
+        before.generation,
+        Observation::LossConfirmed,
+        None,
+    );
+    let ended =
+        narsor_protocol::controller::WorkloadTermination::new(Some(3), Some("Error".into()), None);
+    confirmation.summary.termination = Some(ended.clone());
+
+    let confirmed = fx.control.report(confirmation).expect("confirmation").task;
+
+    assert_eq!(confirmed.runner_state, RunnerState::Interrupted);
+    let kept = confirmed.resume.last_loss.expect("the loss");
+    assert_eq!(kept.termination, Some(ended));
+    assert_eq!(
+        kept.runner_problem.map(|problem| problem.code),
+        Some("secret_unavailable".into())
+    );
+    assert!(
+        confirmed.resume.exhausted.is_some(),
+        "a missing secret stops automatic resume at once"
+    );
+}
+
+#[test]
 fn a_permanent_provisioning_failure_is_not_retried_and_a_passing_one_is() {
     // #308: another attempt fails the same way until somebody acts.
     let cases = [
