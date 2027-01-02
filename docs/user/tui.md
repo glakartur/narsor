@@ -163,7 +163,6 @@ confirmation (`y` / `n`).
 | *Stop* `!` | Stops the work at once. The agent session stays. Cancels an exit that a gate did not take yet. | — |
 | *Continue* | Resumes a paused task whose gate has an exit that waits. | `task resume` |
 | *Release slot* | Stops a task that waits for you now, to free its slot. | `task pause` |
-
 | *Choose exit* | Ends the current step with a declared exit of the workflow. | `task transition` |
 | *Change step* | Moves a stopped task to any step. A task whose step failed while its runner waits is stopped first. For an agent step, you can add a comment for the agent. | `task select-step` |
 | *Start again* | Starts again a script step, an interrupted task, a failed provisioning (it also assembles the environment again; see [Failed provisioning](tasks.md#failed-provisioning)), a `human` gate that waits or is stopped, or a failed step whose runner waits (no new workload). | `task start` (an interrupted task, a failed provisioning) or `task restart-step` (a script step, a gate) |
