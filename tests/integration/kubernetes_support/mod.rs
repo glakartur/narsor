@@ -10,8 +10,9 @@
 //!
 //! Exactly the endpoints and verbs the controller's RBAC grants
 //! (`deploy/kubernetes/controller-rbac.yaml`): Pods and PVCs get, create
-//! and delete, Pods also list and watch; Secrets create only (a read or
-//! delete of a Secret answers 403, as RBAC would); ConfigMaps list, create
+//! and delete, Pods also list and watch; Secrets create, and patch of the
+//! task Secret and `narsor-observer-secrets` by name (a read, a delete or
+//! a patch of another Secret answers 403, as RBAC would); ConfigMaps list, create
 //! and delete, and get and update of the task egress allowlist by its name
 //! only. Creates answer 409
 //! `AlreadyExists` for a taken name, deletes honour a UID precondition
@@ -67,7 +68,7 @@ use serde_json::{json, Value};
 use tokio::sync::Notify;
 
 use narsor_controller::kubernetes::client::{
-    KubeTransport, Method, StatusCode, TransportFuture, WatchAnswer, WatchStream,
+    BodyType, KubeTransport, Method, StatusCode, TransportFuture, WatchAnswer, WatchStream,
 };
 use narsor_controller::kubernetes::manifest::RUNNER_CONTAINER;
 use narsor_controller::kubernetes::{KubernetesBackend, KubernetesBackendConfig};
@@ -79,6 +80,18 @@ pub const NAMESPACE: &str = "narsor-user";
 
 /// Storage class the tests configure; the mock cluster does not model classes.
 pub const DELETE_CLASS: &str = "narsor-delete";
+
+/// One patch sent, as sent.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Patch {
+    pub path: String,
+    pub content_type: String,
+    pub body: Value,
+}
+
+/// The Secrets whose patch the Role allows by name, unless a test names
+/// others.
+pub const PATCHABLE_SECRETS: [&str; 2] = ["narsor-task-secrets", "narsor-observer-secrets"];
 
 /// One recorded API request.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -118,11 +131,34 @@ struct ClusterState {
     pod_lists: Vec<tokio::time::Instant>,
     /// When a Pod watch was opened, on the tokio clock.
     pod_watches: Vec<tokio::time::Instant>,
+    /// Every patch sent.
+    patches: Vec<Patch>,
+    /// The Secrets the Role lets the controller patch; empty is
+    /// [`PATCHABLE_SECRETS`].
+    patchable_secrets: Vec<String>,
+    /// A patch of a Secret is refused as an RBAC without the right would.
+    refuse_secret_patch: bool,
+    /// A write of a Secret is refused by an admission webhook with this
+    /// message.
+    secret_admission_refusal: Option<String>,
 }
 
 struct Runner {
     uid: String,
     child: Child,
+}
+
+impl ClusterState {
+    fn may_patch_secret(&self, name: &str) -> bool {
+        if self.refuse_secret_patch {
+            return false;
+        }
+        if self.patchable_secrets.is_empty() {
+            PATCHABLE_SECRETS.contains(&name)
+        } else {
+            self.patchable_secrets.iter().any(|allowed| allowed == name)
+        }
+    }
 }
 
 /// The mock cluster: API server plus kubelet.
@@ -146,7 +182,15 @@ impl KubeTransport for MockCluster {
         method: Method,
         path: &'a str,
         body: Option<&'a Value>,
+        body_type: BodyType,
     ) -> TransportFuture<'a, BackendResult<(StatusCode, Value)>> {
+        if method == Method::PATCH {
+            self.lock().patches.push(Patch {
+                path: path.to_string(),
+                content_type: body_type.content_type().to_string(),
+                body: body.cloned().unwrap_or(Value::Null),
+            });
+        }
         let answer = self.handle(method, path, body.cloned());
         Box::pin(async move { Ok(answer) })
     }
@@ -287,6 +331,48 @@ impl MockCluster {
     /// Names of the current Secrets.
     pub fn secret_names(&self) -> Vec<String> {
         self.lock().secrets.keys().cloned().collect()
+    }
+
+    /// The current Secret of that name.
+    pub fn secret(&self, name: &str) -> Option<Value> {
+        self.lock().secrets.get(name).cloned()
+    }
+
+    /// Adds an Opaque Secret that no controller made, with `data` (base64
+    /// values).
+    pub fn seed_secret_data(&self, name: &str, data: Value) {
+        self.lock().secrets.insert(
+            name.to_string(),
+            json!({
+                "apiVersion": "v1",
+                "kind": "Secret",
+                "type": "Opaque",
+                "metadata": { "name": name, "uid": uuid::Uuid::new_v4().to_string() },
+                "data": data,
+            }),
+        );
+    }
+
+    /// Every patch sent so far.
+    pub fn patches(&self) -> Vec<Patch> {
+        self.lock().patches.clone()
+    }
+
+    /// The Secrets the Role lets the controller patch, instead of
+    /// [`PATCHABLE_SECRETS`].
+    pub fn allow_secret_patches(&self, names: &[&str]) {
+        self.lock().patchable_secrets = names.iter().map(|name| name.to_string()).collect();
+    }
+
+    /// Refuses every patch of a Secret as an RBAC without the right would.
+    pub fn refuse_secret_patch(&self) {
+        self.lock().refuse_secret_patch = true;
+    }
+
+    /// Refuses every write of a Secret as an admission webhook would, with
+    /// `message`.
+    pub fn refuse_secret_writes_by_admission(&self, message: &str) {
+        self.lock().secret_admission_refusal = Some(message.to_string());
     }
 
     /// The current ConfigMaps by their names.
@@ -648,9 +734,27 @@ impl MockCluster {
                     state.config_maps.remove(name).unwrap_or_default(),
                 )
             }
-            ("secrets", Method::POST, None) => self.create(state, "secrets", body),
-            // The controller may only create Secrets (its Role): it never reads
-            // or updates one, the profile Secret included.
+            ("secrets", Method::POST, None) => {
+                if let Some(message) = &state.secret_admission_refusal {
+                    let message = format!("admission webhook \"narsor\" denied the request: {message}");
+                    return status(StatusCode::FORBIDDEN, "Forbidden", &message);
+                }
+                self.create(state, "secrets", body)
+            }
+            // The controller may patch, by name, the task Secret and the
+            // automations' Secret (its Role): one key with a JSON merge patch.
+            ("secrets", Method::PATCH, Some(name)) if state.may_patch_secret(name) => {
+                self.patch_secret(state, name, body)
+            }
+            // It never reads, lists, watches, updates or deletes one, the
+            // profile Secret included.
+            ("secrets", Method::PATCH, Some(name)) => status(
+                StatusCode::FORBIDDEN,
+                "Forbidden",
+                &format!(
+                    "secrets \"{name}\" is forbidden: User \"system:serviceaccount:{NAMESPACE}:narsor-controller\" cannot patch resource \"secrets\" in API group \"\" in the namespace \"{NAMESPACE}\""
+                ),
+            ),
             ("secrets", _, _) => forbidden(),
             ("pods", Method::POST, None) if state.refuse_pods_for_quota => status(
                 StatusCode::FORBIDDEN,
@@ -690,6 +794,43 @@ impl MockCluster {
             }
             _ => forbidden(),
         }
+    }
+
+    /// A JSON merge patch of the `data` of Secret `name`: a key set to
+    /// `null` goes, any other is set.
+    fn patch_secret(
+        &self,
+        state: &mut ClusterState,
+        name: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        if let Some(message) = &state.secret_admission_refusal {
+            let message = format!("admission webhook \"narsor\" denied the request: {message}");
+            return status(StatusCode::FORBIDDEN, "Forbidden", &message);
+        }
+        let Some(patch) = body else {
+            return status(StatusCode::BAD_REQUEST, "BadRequest", "no body");
+        };
+        state.next_version += 1;
+        let version = state.next_version.to_string();
+        let Some(secret) = state.secrets.get_mut(name) else {
+            return not_found(name);
+        };
+        if let Some(changes) = patch.get("data").and_then(Value::as_object) {
+            if !secret["data"].is_object() {
+                secret["data"] = json!({});
+            }
+            let data = secret["data"].as_object_mut().expect("an object");
+            for (key, value) in changes {
+                if value.is_null() {
+                    data.remove(key);
+                } else {
+                    data.insert(key.clone(), value.clone());
+                }
+            }
+        }
+        secret["metadata"]["resourceVersion"] = version.into();
+        (StatusCode::OK, secret.clone())
     }
 
     fn create(

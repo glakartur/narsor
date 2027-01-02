@@ -48,6 +48,25 @@ pub enum Created {
     AlreadyExists,
 }
 
+/// How a request body is sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BodyType {
+    /// `application/json`: an object to create, replace or delete with.
+    Json,
+    /// `application/merge-patch+json`: a JSON merge patch (RFC 7386).
+    MergePatch,
+}
+
+impl BodyType {
+    /// The `Content-Type` of the body.
+    pub fn content_type(self) -> &'static str {
+        match self {
+            BodyType::Json => "application/json",
+            BodyType::MergePatch => "application/merge-patch+json",
+        }
+    }
+}
+
 /// A boxed future, so [`KubeTransport`] stays object-safe.
 pub type TransportFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -151,13 +170,15 @@ pub enum Watched<'a> {
 /// categorization — is the adapter's own and runs in tests unchanged;
 /// tests supply an in-memory implementation instead of a server.
 pub trait KubeTransport: fmt::Debug + Send + Sync {
-    /// Sends the request; the status and the JSON body (`Null` when there is
-    /// none). `Err` is a failure to get any answer.
+    /// Sends the request, its body as `body_type`; the status and the JSON
+    /// body of the answer (`Null` when there is none). `Err` is a failure
+    /// to get any answer. Neither body is logged.
     fn send<'a>(
         &'a self,
         method: Method,
         path: &'a str,
         body: Option<&'a Value>,
+        body_type: BodyType,
     ) -> TransportFuture<'a, BackendResult<(StatusCode, Value)>>;
 
     /// Opens a watch: a GET of `path` (whose query asks for `watch=true`
@@ -189,6 +210,7 @@ impl HttpTransport {
         method: Method,
         path: &str,
         body: Option<&Value>,
+        body_type: BodyType,
     ) -> BackendResult<(StatusCode, Value)> {
         let mut request = self
             .http
@@ -198,7 +220,12 @@ impl HttpTransport {
             request = request.bearer_auth(token);
         }
         if let Some(body) = body {
-            request = request.json(body);
+            let bytes = serde_json::to_vec(body).map_err(|error| {
+                BackendError::transient(format!("a request body cannot be encoded: {error}"))
+            })?;
+            request = request
+                .header("Content-Type", body_type.content_type())
+                .body(bytes);
         }
         let response = request.send().await.map_err(|error| {
             BackendError::transient(format!("the Kubernetes API is unreachable: {error}"))
@@ -246,8 +273,9 @@ impl KubeTransport for HttpTransport {
         method: Method,
         path: &'a str,
         body: Option<&'a Value>,
+        body_type: BodyType,
     ) -> TransportFuture<'a, BackendResult<(StatusCode, Value)>> {
-        Box::pin(self.exchange(method, path, body))
+        Box::pin(self.exchange(method, path, body, body_type))
     }
 
     fn watch<'a>(
@@ -456,13 +484,37 @@ impl KubeClient {
         }
     }
 
+    /// Sends a JSON merge patch of the object at `path`; the status and the
+    /// answer as they are, for a caller that reads them itself.
+    pub async fn merge_patch(
+        &self,
+        path: &str,
+        patch: &Value,
+    ) -> BackendResult<(StatusCode, Value)> {
+        self.transport
+            .send(Method::PATCH, path, Some(patch), BodyType::MergePatch)
+            .await
+    }
+
+    /// POSTs `object` to `path`; the status and the answer as they are, for
+    /// a caller that reads them itself.
+    pub async fn post_answer(
+        &self,
+        path: &str,
+        object: &Value,
+    ) -> BackendResult<(StatusCode, Value)> {
+        self.send(Method::POST, path, Some(object)).await
+    }
+
     async fn send(
         &self,
         method: Method,
         path: &str,
         body: Option<&Value>,
     ) -> BackendResult<(StatusCode, Value)> {
-        self.transport.send(method, path, body).await
+        self.transport
+            .send(method, path, body, BodyType::Json)
+            .await
     }
 }
 

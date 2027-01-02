@@ -76,6 +76,7 @@ mod harness_profile_edit;
 mod harness_run;
 mod internal_status;
 mod kubernetes_adapter;
+mod kubernetes_secrets;
 mod launch_spec_contract;
 mod observers_decide;
 mod observers_effects;
