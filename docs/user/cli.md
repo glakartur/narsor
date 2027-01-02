@@ -834,6 +834,31 @@ then close the conflict:
 $ narsor-cli catalog resolve workflow/build
 ```
 
+### `catalog set`
+
+`catalog set` adds a [catalog set](catalogue.md#catalog-sets) to
+`catalog-sets.yaml` and changes one. It uses the checks and the writer of the
+[set editor](catalogue.md#add-or-change-a-set-with-the-set-editor). It reads the
+set file first; in a terminal it asks the first-fetch [consent](#consent).
+Without a terminal and without the consent it saves and says that it did not
+read the slots. It approves nothing and takes no secret value: use
+`narsor-cli secret set`. A refusal names the field, writes nothing and exits
+with a code that is not 0.
+
+```bash
+narsor-cli catalog set add team --url https://git.example.com/team/narsor-catalog.git \
+  --file narsor-set.yaml --credential gitlab-token \
+  --local-file claude-home.agents=~/.claude/AGENTS.md
+narsor-cli catalog set edit team --no-ref
+narsor-cli catalog set show team --json
+```
+
+| Command | What it does |
+| --- | --- |
+| `catalog set add <PREFIX> --url <URL> --file <PATH> [--ref <REF>] [--credential <NAME>]… [--local-file <COMPONENT.SLOT=PATH>]…` | Registers a new set. |
+| `catalog set edit <PREFIX> [--url <URL>] [--file <PATH>] [--ref <REF>] [--no-ref] [--credential <NAME>]… [--no-credential <NAME>]… [--local-file <COMPONENT.SLOT=PATH>]… [--no-local-file <COMPONENT.SLOT>]…` | Changes a set. What you do not give stays. The prefix cannot change. |
+| `catalog set show <PREFIX> [--json]` | Shows the entry, the slots with their paths and states, and the secrets with `has a value`, `no value` or `value not known`. Never a value. |
+
 ### `secret`
 
 Stores, removes and lists the secrets of the tasks and of the automations.
