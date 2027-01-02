@@ -877,6 +877,48 @@ fn the_frontend_role_installs_the_clients_and_no_part_of_a_server() {
     );
 }
 
+/// The installer refuses an archive with a file it does not know, so a binary
+/// added only to the packaging script breaks every installation.
+#[test]
+fn the_installer_accepts_every_binary_that_the_release_packages() {
+    let dist = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("dist");
+    let root = std::env::temp_dir().join(format!("narsor-install-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    // `curl` is the only replaced program: it copies the local archive.
+    let script = r#"eval "$(grep -E '^(binaries|target|archive_name)=' "$1/package-linux.sh")"
+        mkdir release tools home
+        for name in "${binaries[@]}"; do
+            printf '#!/bin/sh\n' > "release/$name"
+            chmod 755 "release/$name"
+        done
+        printf '{\n  "target": "%s",\n  "version": "1.2.3",\n}\n' "$target" > release/manifest.json
+        tar -C release -czf "$archive_name" manifest.json "${binaries[@]}"
+        sha256sum "$archive_name" > "$archive_name.sha256"
+        cat > tools/curl <<'CURL'
+#!/usr/bin/env bash
+while (($#)); do
+    case "$1" in
+        https://*) url=$1 ;;
+        --output) output=$2; shift ;;
+    esac
+    shift
+done
+cp "$RELEASE_DIR/${url##*/}" "$output"
+CURL
+        chmod 755 tools/curl
+        RELEASE_DIR=$PWD HOME=$PWD/home PATH="$PWD/tools:$PATH" \
+            bash "$1/install.sh" v1.2.3 --role admin --bin-dir "$PWD/bin" --non-interactive"#;
+    let output = std::process::Command::new("bash")
+        .args(["-euc", script, "bash"])
+        .arg(&dist)
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    let installed = root.join("bin/narsor-admin").is_file();
+    std::fs::remove_dir_all(&root).unwrap();
+    assert!(output.status.success() && installed, "{output:?}");
+}
+
 /// The `backend.yaml` the chart seeds with the chart values `extra` merged
 /// over the required ones; `None` when `helm` is not on `PATH`.
 fn seeded_backend_yaml(extra: serde_json::Value) -> Option<Result<String, String>> {
