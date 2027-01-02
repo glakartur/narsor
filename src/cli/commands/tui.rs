@@ -29,9 +29,22 @@ pub fn tui(config: &Resolved, flags: &Flags, target: &crate::api::ServerTarget) 
         .map(std::time::Duration::from_secs);
     tokio::task::block_in_place(move || {
         handle.block_on(async {
-            let client = crate::api::connect(target, state, flags)
-                .await
-                .map_err(CliError::failure)?;
+            let (client, credential) = match crate::api::resolve_server(target) {
+                // Without a login the interface opens all the same, and
+                // offers the sign-in.
+                Some(server) => crate::tui::task_app::sign_in::remote_client(
+                    &server,
+                    target.token.clone(),
+                    crate::api::login::default_login_dir().as_deref(),
+                )
+                .map_err(CliError::failure)?,
+                None => (
+                    crate::api::connect(target, state, flags)
+                        .await
+                        .map_err(CliError::failure)?,
+                    crate::tui::task_app::sign_in::CredentialSource::Daemon,
+                ),
+            };
             // A remote instance without an owner takes its claim code
             // before the full screen; a local daemon is trusted.
             if crate::api::resolve_server(target).is_some() {
@@ -43,6 +56,7 @@ pub fn tui(config: &Resolved, flags: &Flags, target: &crate::api::ServerTarget) 
             };
             let stopped = crate::tui::run(
                 client,
+                credential,
                 connection_name,
                 refresh_interval,
                 catalogue,

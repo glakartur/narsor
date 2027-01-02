@@ -122,6 +122,7 @@ pub mod panel;
 pub mod problems;
 pub mod queues;
 pub mod repositories;
+pub mod sign_in;
 pub mod tabs;
 pub mod usage;
 pub mod view_menu;
@@ -714,6 +715,8 @@ pub struct TaskApp {
     /// The owner's catalogue and its approval ([`catalogue`]); `None`: this
     /// interface has no client for it.
     catalogue: Option<catalogue::Catalogue>,
+    /// Where the token comes from, which decides what a refused call means.
+    credential: sign_in::CredentialSource,
 }
 
 /// What a read of the list must tell after work was sent to a task without a
@@ -794,7 +797,15 @@ impl TaskApp {
             mouse_captured: true,
             panels: mouse::Panels::default(),
             catalogue: None,
+            credential: sign_in::CredentialSource::Daemon,
         }
+    }
+
+    /// The application with its token from `source`: a refused call of a
+    /// remote server then shows as not signed in.
+    pub fn with_credential(mut self, source: sign_in::CredentialSource) -> Self {
+        self.credential = source;
+        self
     }
 
     /// The client, for opening the event stream.
@@ -2067,6 +2078,9 @@ impl TaskApp {
     }
 
     fn mark_failure(&mut self, error: &ClientError, now: Instant, delay: Duration) {
+        if self.sign_out_for(error) {
+            return;
+        }
         if let Some(retry_after) = error.waking() {
             self.connection.on_waking(now, retry_after.unwrap_or(delay));
         } else if !is_transport(error) {
@@ -2078,6 +2092,9 @@ impl TaskApp {
 
     /// A mutation that failed to reach the server counts as a failed read.
     fn note_transport(&mut self, error: &ClientError) {
+        if self.sign_out_for(error) {
+            return;
+        }
         if is_transport(error) {
             let now = Instant::now();
             let delay = self.schedule.fail(now);
@@ -2120,6 +2137,7 @@ impl TaskApp {
                 let delay = reconnect_delay(self.stream_failures);
                 self.mark_failure(&error, now, delay);
             }
+            Some(Err(error)) if self.sign_out_for(&error) => {}
             Some(Err(error)) => {
                 self.stream_ended = true;
                 self.connection.on_failure(now, None);
@@ -2130,6 +2148,21 @@ impl TaskApp {
                 self.connection.on_failure(now, None);
             }
         }
+    }
+}
+
+impl TaskApp {
+    /// When `error` is a refusal of the identity ([`sign_in::classify`]),
+    /// the header says why and the stream ends; no notification is added,
+    /// the header carries it. Returns whether it was one.
+    fn sign_out_for(&mut self, error: &ClientError) -> bool {
+        let Some(cause) = sign_in::classify(error, &self.credential, self.connection.signed_out())
+        else {
+            return false;
+        };
+        self.connection.on_signed_out(cause);
+        self.stream_ended = true;
+        true
     }
 }
 

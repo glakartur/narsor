@@ -751,6 +751,34 @@ async fn login_without_published_config_needs_issuer_and_client_id() {
 }
 
 #[tokio::test]
+async fn a_tui_client_without_a_login_needs_a_sign_in_and_then_works() {
+    let issuer = FakeIssuer::start(FakeIssuerOptions::default()).await;
+    let server = narsor_server(&issuer, true, true).await;
+    let dir = TempDir::new();
+    let (client, source) =
+        narsor::tui::task_app::sign_in::remote_client(&server, None, Some(&dir.0)).unwrap();
+    assert!(matches!(
+        source,
+        narsor::tui::task_app::sign_in::CredentialSource::Login(_)
+    ));
+
+    let before = client.whoami().await.unwrap_err();
+    login(&server, login_options(), &dir.0, &browser(None))
+        .await
+        .unwrap_or_else(|error| panic!("{}", error.message));
+    let after = client.whoami().await.unwrap();
+
+    assert!(
+        matches!(
+            before,
+            narsor::api::ClientError::LoginNeeded { missing: true, .. }
+        ),
+        "{before:?}"
+    );
+    assert_eq!(after.subject.as_deref(), Some("ann"));
+}
+
+#[tokio::test]
 async fn logout_revokes_and_removes_the_login() {
     let issuer = FakeIssuer::start(FakeIssuerOptions::default()).await;
     let server = narsor_server(&issuer, true, true).await;
