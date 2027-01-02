@@ -3115,9 +3115,21 @@ fn controller_rbac_is_namespaced_and_minimal() {
         .collect();
     assert_eq!(
         secrets,
-        BTreeSet::from(["create"]),
-        "launch Secret creation only: no Secret, the profile Secret included, is read or updated"
+        BTreeSet::from(["create", "patch"]),
+        "launch Secret creation and the patch of the two store Secrets only: no Secret, \
+         the profile Secret included, is read, updated or deleted"
     );
+    for rule in role["rules"].as_array().unwrap() {
+        if rule["resources"] == serde_json::json!(["secrets"])
+            && rule["verbs"] == serde_json::json!(["patch"])
+        {
+            assert_eq!(
+                rule["resourceNames"],
+                serde_json::json!(["narsor-task-secrets", "narsor-observer-secrets"]),
+                "the patch goes to the two store Secrets by name"
+            );
+        }
+    }
     let used = [
         ("pods", "get"),
         // The Pod watch that wakes the controller (R4).
@@ -3129,6 +3141,8 @@ fn controller_rbac_is_namespaced_and_minimal() {
         ("persistentvolumeclaims", "create"),
         ("persistentvolumeclaims", "delete"),
         ("secrets", "create"),
+        // One key of the task Secret or of the observer Secret, by name.
+        ("secrets", "patch"),
         // The copies of the component files.
         ("configmaps", "list"),
         ("configmaps", "create"),

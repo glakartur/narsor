@@ -396,6 +396,28 @@ EOF
     ok "default: a Pod outside the Narsor namespaces is admitted"
 }
 
+# 8b. The controller may patch the two store Secrets by name and can
+# never read a Secret back.
+check_controller_secret_rights() {
+    local ns=narsor-u-alice verb name answer
+    step "Secret rights of the controller in $ns"
+    can_i() {
+        kube -n "$ns" auth can-i "$@" --as="system:serviceaccount:$ns:narsor-controller" 2>/dev/null || true
+    }
+    for verb in get list watch; do
+        answer="$(can_i "$verb" secrets)"
+        [[ "$answer" == no ]] || fail "the controller may $verb secrets: $answer"
+    done
+    ok "$ns: the controller cannot get, list or watch a Secret"
+    for name in narsor-task-secrets narsor-observer-secrets; do
+        answer="$(can_i patch "secrets/$name")"
+        [[ "$answer" == yes ]] || fail "the controller may not patch secrets/$name: $answer"
+    done
+    answer="$(can_i patch secrets/probe-other)"
+    [[ "$answer" == no ]] || fail "the controller may patch another Secret: $answer"
+    ok "$ns: the controller may patch only narsor-task-secrets and narsor-observer-secrets"
+}
+
 # 9. The user's edits survive upgrades with seed=false and seed=true.
 check_seed_kept() {
     local ns=narsor-u-alice seed
@@ -491,6 +513,7 @@ check_ready bob
 check_enrollment
 check_public_port
 check_admission
+check_controller_secret_rights
 check_seed_kept
 check_quota_instance
 check_quota_gateway

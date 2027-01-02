@@ -187,7 +187,10 @@ spec:
                 operator: AnyIn
                 value: "{{ request.object.spec.volumes[?projected.sources[?configMap.name == 'narsor-task-egress-allowlist']].name || `[]` }}"
     # Another type of Secret would give the controller the token of any
-    # service account of the namespace.
+    # service account of the namespace. The rule also covers the patches of
+    # one key of the task Secret and of narsor-observer-secrets: a patch
+    # arrives as UPDATE, with the patched Secret as the object, so it is
+    # admitted while the Secret stays Opaque.
     - name: controller-creates-only-opaque-secrets
       match:
         any:
@@ -200,7 +203,7 @@ spec:
             operator: Equals
             value: "system:serviceaccount:{{ request.namespace }}:narsor-controller"
       validate:
-        message: "the controller creates only Secrets of the type Opaque"
+        message: "the controller creates and patches only Secrets of the type Opaque"
         pattern:
           type: Opaque
     # RBAC cannot limit the ConfigMaps that the controller creates to a name

@@ -3,12 +3,15 @@
 #
 # * no pods/exec, pods/attach, pods/portforward or pods/ephemeralcontainers —
 #   the controller never enters a workload (KTD3);
-# * Secrets: create only for each incarnation's launch Secret (the runner
+# * Secrets: create for each incarnation's launch Secret (the runner
 #   credential only; the runner fetches its launch spec from the control
-#   plane), owned by its Pod so the garbage collector
-#   deletes it; it can neither list nor delete a Secret. Creating Pods is
-#   still a secret-injection capability — the cluster's admission policy
-#   is what limits which Secrets a Pod may mount;
+#   plane), owned by its Pod so the garbage collector deletes it; and patch,
+#   by name only, of the task Secret and narsor-observer-secrets, where
+#   `narsor-cli secret set` and `remove` write or delete one key with a JSON
+#   merge patch. It can never get, list, watch, update or delete a Secret,
+#   so it cannot read a value back. Creating Pods is still a
+#   secret-injection capability — the cluster's admission policy is what
+#   limits which Secrets a Pod may mount;
 # * no right at all to the optional Claude profile Secret: the kubelet
 #   mounts it read-only into task Pods, and the user edits it on their own
 #   computer with `narsor-cli harness-profile edit` and their own kube
@@ -17,8 +20,8 @@
 #   component files that task Pods and the automation worker mount; get,
 #   update and patch only for the one ConfigMap narsor-task-egress-allowlist,
 #   which the controller keeps equal to the task egress allowlist;
-# * no other update/patch: a Pod or another ConfigMap is never modified,
-#   only replaced;
+# * no other update/patch: a Pod, another ConfigMap or another Secret is
+#   never modified, only replaced;
 # * pods list and watch: the controller follows its Pods (selected by the
 #   label app.kubernetes.io/managed-by=narsor) only to wake at once when
 #   one changes (R4). Without them it still works, at its periodic pace.
@@ -43,6 +46,18 @@ rules:
   - apiGroups: [""]
     resources: ["secrets"]
     verbs: ["create"]
+  # BEGIN narsor-secret-write
+  # One key of the task Secret or of narsor-observer-secrets, with a JSON
+  # merge patch: no right to read, list, watch, update or delete them.
+  # Delete this block, marker lines included, to turn the right off; the
+  # cluster then refuses `narsor-cli secret set` and `remove`. When
+  # task_secret in the controller's backend.yaml names another Secret,
+  # change narsor-task-secrets here to that name.
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["narsor-task-secrets", "narsor-observer-secrets"]
+    verbs: ["patch"]
+  # END narsor-secret-write
   # The files of the components in the catalogue. RBAC cannot limit these
   # rights to a name prefix or a label: the controller itself touches only
   # ConfigMaps named narsor-component-* that carry its labels, and the

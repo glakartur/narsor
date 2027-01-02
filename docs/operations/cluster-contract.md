@@ -720,8 +720,10 @@ spec:
       matchLabels:
         narsor.dev/policy: enforce
 ---
-# The controller creates only the credentials of a launch. Another type of
-# Secret would give it the token of any service account of the namespace.
+# The controller creates only the credentials of a launch, and patches one
+# key of the task Secret or of narsor-observer-secrets (a patch arrives as
+# UPDATE, with the patched Secret as the object). Another type of Secret
+# would give it the token of any service account of the namespace.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -741,7 +743,7 @@ spec:
         'system:serviceaccount:' + request.namespace + ':narsor-controller'
   validations:
     - expression: "has(object.type) && object.type == 'Opaque'"
-      message: "the controller creates only Secrets of the type Opaque"
+      message: "the controller creates and patches only Secrets of the type Opaque"
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
