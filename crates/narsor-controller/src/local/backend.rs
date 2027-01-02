@@ -56,10 +56,11 @@ use narsor_controller_runtime::LaunchSpecs;
 use narsor_model::domain::{ResolvedEnvironment, TaskId, TaskLaunchSpec};
 use narsor_protocol::controller::{
     ActiveRuntime, ImageCapability, ImageUser, InstanceId, KeptImages, RemainingResource,
-    ResourcePart, RuntimeKey,
+    ResourcePart, RuntimeKey, SecretListing, SecretOp, SecretOutcome, SecretRuntime,
 };
 
 use super::container::docker::DockerTransport;
+use super::container::secrets::SecretStore;
 use super::container::{ContainerMode, ContainerRunners};
 use super::docker_check::{DockerCheck, DockerCheckIntervals};
 use super::paths::{ControllerStatePaths, ControllerWorkPaths};
@@ -509,6 +510,58 @@ impl LocalBackend {
     }
 }
 
+/// Does `op` on the token store `store`.
+fn token_store_secret(store: &SecretStore, op: SecretOp) -> SecretOutcome {
+    let label = format!(
+        "the token store of the local controller ({})",
+        store.dir().display()
+    );
+    let failed = |error: super::container::secrets::SecretError| SecretOutcome::Failed {
+        message: error.to_string(),
+    };
+    let automation = || SecretOutcome::Failed {
+        message: "the server keeps the automations' secrets of a local backend; this controller \
+                  does not"
+            .into(),
+    };
+    match op {
+        SecretOp::Set {
+            runtime: SecretRuntime::Runner,
+            name,
+            value,
+        } => match store.set(&name, value.expose()) {
+            Ok(()) => SecretOutcome::Stored { store: label },
+            Err(error) => failed(error),
+        },
+        SecretOp::Remove {
+            runtime: SecretRuntime::Runner,
+            name,
+        } => match store.remove(&name) {
+            Ok(()) => SecretOutcome::Removed { store: label },
+            Err(error) => failed(error),
+        },
+        SecretOp::List => match store.names() {
+            Ok(names) => SecretOutcome::Listed {
+                runner: SecretListing {
+                    store: label,
+                    names,
+                    problem: None,
+                },
+                automation: None,
+            },
+            Err(error) => failed(error),
+        },
+        SecretOp::Set {
+            runtime: SecretRuntime::Automation,
+            ..
+        }
+        | SecretOp::Remove {
+            runtime: SecretRuntime::Automation,
+            ..
+        } => automation(),
+    }
+}
+
 /// The launch spec of `launch`, refused when it is malformed.
 fn read_launch_spec(launch: &WorkloadLaunch) -> BackendResult<TaskLaunchSpec> {
     serde_json::from_value(launch.launch_spec.clone())
@@ -516,6 +569,18 @@ fn read_launch_spec(launch: &WorkloadLaunch) -> BackendResult<TaskLaunchSpec> {
 }
 
 impl ExecutionBackend for LocalBackend {
+    /// The tasks' secrets go to the token store, in either work mode. The
+    /// server keeps the automations' secrets of a local backend itself and
+    /// never sends them here.
+    async fn secret(&self, op: SecretOp) -> SecretOutcome {
+        let store = SecretStore::of(&self.config.state);
+        tokio::task::spawn_blocking(move || token_store_secret(&store, op))
+            .await
+            .unwrap_or_else(|error| SecretOutcome::Failed {
+                message: format!("the token store could not be used: {error}"),
+            })
+    }
+
     async fn assemble_environment(
         &self,
         _task_id: &TaskId,
@@ -764,6 +829,82 @@ impl ExecutionBackend for LocalBackend {
 mod tests {
     use super::*;
     use crate::local::test_support::Scratch;
+    use narsor_protocol::controller::{
+        SecretListing, SecretOp, SecretOutcome, SecretRuntime, SecretValue,
+    };
+
+    #[tokio::test]
+    async fn a_local_controller_stores_removes_and_lists_runner_secrets_in_its_token_store() {
+        let scratch = Scratch::new();
+        let backend = &scratch.backend;
+        let file = backend.config.state.secrets_dir().join("gh");
+        let set = SecretOp::Set {
+            runtime: SecretRuntime::Runner,
+            name: "gh".into(),
+            value: SecretValue::new("ghp-value"),
+        };
+        let remove = || SecretOp::Remove {
+            runtime: SecretRuntime::Runner,
+            name: "gh".into(),
+        };
+
+        let stored = backend.secret(set).await;
+        assert_eq!(fs::read_to_string(&file).unwrap(), "ghp-value");
+        let listed = backend.secret(SecretOp::List).await;
+        let removed = backend.secret(remove()).await;
+        let removed_again = backend.secret(remove()).await;
+
+        let store = format!(
+            "the token store of the local controller ({})",
+            backend.config.state.secrets_dir().display()
+        );
+        assert_eq!(
+            stored,
+            SecretOutcome::Stored {
+                store: store.clone()
+            }
+        );
+        assert_eq!(
+            listed,
+            SecretOutcome::Listed {
+                runner: SecretListing {
+                    store: store.clone(),
+                    names: vec!["gh".into()],
+                    problem: None,
+                },
+                automation: None,
+            }
+        );
+        assert!(!file.exists());
+        for outcome in [removed, removed_again] {
+            assert_eq!(
+                outcome,
+                SecretOutcome::Removed {
+                    store: store.clone()
+                }
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_automation_operation_is_not_done_by_the_local_controller() {
+        let scratch = Scratch::new();
+
+        let outcome = scratch
+            .backend
+            .secret(SecretOp::Set {
+                runtime: SecretRuntime::Automation,
+                name: "x".into(),
+                value: SecretValue::new("v"),
+            })
+            .await;
+
+        assert!(
+            matches!(outcome, SecretOutcome::Failed { .. }),
+            "{outcome:?}"
+        );
+        assert!(!scratch.backend.config.state.secrets_dir().exists());
+    }
 
     #[test]
     fn removal_commands_fit_the_work_mode() {
