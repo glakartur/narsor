@@ -30,6 +30,10 @@ jobs:
         run: cargo test --locked --workspace
 
       - name: Build and inspect release archive
+        env:
+          # Not the version of any crate, so that a binary that does not
+          # report narsor_protocol::VERSION fails here, not in the release.
+          NARSOR_BUILD_VERSION: 0.0.1
         run: bash dist/package-linux.sh
 
       - name: Smoke-test packaged binaries
@@ -44,7 +48,7 @@ jobs:
           tar -xzf "$archive" -C "$temp_dir"
           "$temp_dir/narsor-cli" --version
           "$temp_dir/narsor-cli" validate tests/fixtures/cli/greet.yaml
-          for binary in narsor narsor-web narsor-server narsor-controller narsor-runner narsor-observer-worker narsor-admin narsor-gateway; do
+          for binary in narsor narsor-web narsor-server narsor-controller narsor-runner narsor-observer-worker narsor-admin narsor-gateway narsor-egress-filter; do
             "$temp_dir/$binary" --help >/dev/null
           done
 

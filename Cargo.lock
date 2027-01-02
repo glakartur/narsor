@@ -2110,6 +2110,7 @@ dependencies = [
  "hickory-proto",
  "libc",
  "narsor-model",
+ "narsor-protocol",
  "reqwest",
  "serde_json",
  "tokio",

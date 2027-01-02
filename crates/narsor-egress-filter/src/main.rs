@@ -5,7 +5,7 @@ use tracing_subscriber::{EnvFilter, FmtSubscriber};
 
 /// The egress filter of a Kubernetes task Pod.
 #[derive(Parser)]
-#[command(name = "narsor-egress-filter", version)]
+#[command(name = "narsor-egress-filter", version = narsor_protocol::VERSION)]
 struct Args {
     #[command(subcommand)]
     command: Command,
