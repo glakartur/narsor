@@ -377,6 +377,7 @@ fn owner_observation_and_queue_views_keep_their_shapes() {
     let observation = ObservationView {
         observation: Observation::RunnerReady,
         summary: ObservedSummary {
+            termination: None,
             workload_present: true,
             storage_present: true,
             runner_status: Some(crate::api::ExecutionStatusDto::Running),

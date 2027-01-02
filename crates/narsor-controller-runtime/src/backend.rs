@@ -13,6 +13,7 @@ use narsor_catalog::worker_definition::worker_definition;
 use narsor_model::domain::runtime_catalog::start_manifest_problem;
 use narsor_model::domain::{is_reference_name, ResolvedEnvironment, SecretGrant, TaskLaunchSpec};
 pub use narsor_protocol::controller::ProvisioningFailureCause;
+pub use narsor_protocol::controller::WorkloadTermination;
 use narsor_protocol::controller::{
     is_automation_secret_env, ActiveRuntime, AutomationWorkerReport, CatalogueVersionId,
     ComponentStartManifest, ControllerTaskEgress, HeartbeatRequest, ImageCapability, InstanceId,
@@ -102,6 +103,11 @@ pub struct WorkloadState {
     /// pull, no node for it): read while it is `Starting`, and kept when it
     /// gives up before it was ready.
     pub problem: Option<StartProblem>,
+    /// How the runner ended, when it is `Exited` and the platform recorded
+    /// it (the exit reason and the last lines the runner wrote). The
+    /// controller reports it with the loss before it removes the workload
+    /// (#325). `None` from a backend that cannot tell.
+    pub termination: Option<WorkloadTermination>,
 }
 
 /// Why a workload does not start, in the backend-neutral cause and the

@@ -24,6 +24,7 @@ use super::model::{
     Observation, ResumeExhaustion, RunnerState, TaskEvent, TaskEventKind, TaskRecord, WorkloadLoss,
 };
 use chrono::{DateTime, Duration, Utc};
+use narsor_protocol::controller::{RunnerProblem, RUNNER_PROBLEM_SECRET_UNAVAILABLE};
 
 /// The prefix of the idempotency keys of the resume policy's commands
 /// (`auto-resume:<generation>`), reserved: an owner's key may not use it.
@@ -222,6 +223,25 @@ pub(crate) fn count_loss(record: &mut TaskRecord, policy: &ResumePolicy, now: Da
         });
         return;
     }
+    // The runner said why it stopped, and another attempt meets the same
+    // problem until the owner repairs it (a missing secret): give up at
+    // once with what to repair (#325).
+    let permanent = loss.runner_problem.as_ref().and_then(|problem| {
+        permanent_runner_problem(problem, &record.launch_spec).map(|reason| (problem, reason))
+    });
+    if let Some((problem, reason)) = permanent {
+        tracing::info!(
+            task = %record.task_id,
+            code = %problem.code,
+            "resume: the runner's problem is permanent; no automatic resume"
+        );
+        resume.exhausted = Some(ResumeExhaustion {
+            reason: exhaustion_reason(Some(&reason)),
+            at: now,
+            announced: false,
+        });
+        return;
+    }
     // A runner that stayed up starts the count anew, whatever lost it.
     if started_successfully {
         resume.consecutive_losses = 0;
@@ -257,6 +277,56 @@ pub use narsor_protocol::display::{
     UNSPECIFIED_LOSS,
 };
 
+/// What the owner must repair for a runner problem that another attempt
+/// meets again, or `None` when another attempt may pass.
+fn permanent_runner_problem(
+    problem: &RunnerProblem,
+    launch_spec: &narsor_model::domain::TaskLaunchSpec,
+) -> Option<String> {
+    if problem.code != RUNNER_PROBLEM_SECRET_UNAVAILABLE {
+        return None;
+    }
+    let name = secret_name(&problem.message);
+    let locator = name.and_then(|name| {
+        launch_spec
+            .pinned_environment()?
+            .secrets
+            .iter()
+            .find(|secret| secret.name == name)
+            .map(|secret| secret.key.as_str())
+    });
+    let what = match name {
+        Some(name) => format!("the runner cannot get the secret '{name}'"),
+        None => "the runner cannot get a declared secret".to_string(),
+    };
+    let key = name.unwrap_or("<secret name>");
+    let place = match locator.and_then(|locator| locator.split_once('/')) {
+        Some((secret, key)) => format!("key '{key}' in the Secret '{secret}'"),
+        None => match locator {
+            Some(locator) => format!("'{locator}'"),
+            None => format!(
+                "key '{key}' in the Secret '{DEFAULT_TASK_SECRETS}' on Kubernetes, unless the \
+                 backend configuration names another Secret"
+            ),
+        },
+    };
+    Some(format!(
+        "{what} ({}). Set its value at {place}, then resume the task",
+        problem.message
+    ))
+}
+
+/// The name a runner's secret problem is about: its message starts with
+/// `secret '<name>'` (the runner's own wording).
+fn secret_name(message: &str) -> Option<&str> {
+    let rest = &message[message.find("secret '")? + "secret '".len()..];
+    let name = &rest[..rest.find('\'')?];
+    (!name.is_empty()).then_some(name)
+}
+
+/// The Secret a Kubernetes backend reads task secrets from by default.
+const DEFAULT_TASK_SECRETS: &str = "narsor-task-secrets";
+
 /// Why the policy gave up, for people.
 fn exhaustion_reason(loss_reason: Option<&str>) -> String {
     format!(
@@ -286,6 +356,8 @@ pub(crate) fn loss_from_history(record: &TaskRecord, events: &[TaskEvent]) -> Wo
         .filter(|observed| matches!(observed.observation, Observation::WorkloadLost { .. }));
     let reason = lost_report.and_then(|observed| observed.summary.detail.clone());
     let cause = lost_report.and_then(|observed| observed.summary.cause);
+    let termination = lost_report.and_then(|observed| observed.summary.termination.clone());
+    let runner_problem = super::control_plane::current_runner_problem(record);
     match entered {
         Some(pair) => WorkloadLoss {
             from: pair[0].runner_state,
@@ -296,6 +368,8 @@ pub(crate) fn loss_from_history(record: &TaskRecord, events: &[TaskEvent]) -> Wo
             },
             reason,
             cause,
+            termination,
+            runner_problem,
         },
         None => WorkloadLoss {
             from: RunnerState::Running,
@@ -303,6 +377,8 @@ pub(crate) fn loss_from_history(record: &TaskRecord, events: &[TaskEvent]) -> Wo
             lease_epoch: record.last_report_epoch.unwrap_or(0),
             reason,
             cause,
+            termination,
+            runner_problem,
         },
     }
 }

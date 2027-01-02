@@ -418,6 +418,7 @@ impl ContainerRunners {
             launch_generation: record.launch_generation,
             phase: WorkloadPhase::Starting,
             problem: None,
+            termination: None,
         })
     }
 

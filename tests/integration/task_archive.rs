@@ -63,6 +63,7 @@ impl Store {
                 observation,
                 resource: None,
                 summary: ObservedSummary {
+                    termination: None,
                     workload_present: false,
                     storage_present: false,
                     runner_status: None,

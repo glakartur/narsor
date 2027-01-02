@@ -116,7 +116,7 @@ use narsor_controller_runtime::backend::{
     ArchiveProgress, BackendError, BackendResult, ExecutionBackend, PreLaunch, Provisioned,
     ProvisioningFailureCause, ReaderStart, Removal, StartProblem, StorageState, TaskObservation,
     TaskResources, WakeListener, WakeSignal, WorkerInstance, WorkerLaunch, WorkerSpec,
-    WorkloadLaunch, WorkloadPhase, WorkloadState,
+    WorkloadLaunch, WorkloadPhase, WorkloadState, WorkloadTermination,
 };
 use narsor_controller_runtime::component_start::ComponentCopy;
 use narsor_model::domain::task_egress::TaskEgressAllowlistFile;
@@ -296,6 +296,7 @@ impl KubernetesBackend {
             launch_generation,
             phase,
             problem: start_problem(pod),
+            termination: termination(pod),
         })
     }
 
@@ -780,6 +781,26 @@ pub fn launched_under_epoch(pod: &Value) -> Option<u64> {
     ))
     .and_then(Value::as_str)
     .and_then(|value| value.parse().ok())
+}
+
+/// How the Pod's runner container ended, as the kubelet recorded it: the
+/// exit code, the reason and the termination message — the last lines of
+/// its log, because the container falls back to its logs on an error
+/// (#325). `None` while the runner did not terminate.
+fn termination(pod: &Pod) -> Option<WorkloadTermination> {
+    let terminated = pod
+        .status
+        .container_statuses
+        .iter()
+        .find(|status| status.name == manifest::RUNNER_CONTAINER)?
+        .state
+        .terminated
+        .as_ref()?;
+    Some(WorkloadTermination::new(
+        terminated.exit_code,
+        terminated.reason.clone(),
+        terminated.message.clone(),
+    ))
 }
 
 /// Why the Pending Pod `pod` does not start, when Kubernetes says it in a

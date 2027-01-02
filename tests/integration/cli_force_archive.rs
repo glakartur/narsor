@@ -117,6 +117,7 @@ impl Fixture {
                 observation,
                 resource: None,
                 summary: ObservedSummary {
+                    termination: None,
                     workload_present: false,
                     storage_present: !remaining.is_empty(),
                     runner_status: None,

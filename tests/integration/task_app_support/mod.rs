@@ -777,6 +777,8 @@ pub fn interrupted(id: &str, from: RunnerState, losses: u32, planned: bool) -> T
         consecutive_losses: losses,
         next_attempt_at: planned.then(at),
         last_loss: Some(WorkloadLoss {
+            termination: None,
+            runner_problem: None,
             from,
             at: at(),
             lease_epoch: 1,

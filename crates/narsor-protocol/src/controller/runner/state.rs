@@ -72,6 +72,62 @@ pub struct ObservedSummary {
     /// controller.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub remaining: Vec<RemainingResource>,
+    /// How the runner's workload ended, as the backend recorded it: on a
+    /// lost workload whose runner terminated. Absent from an older
+    /// controller and from a backend that cannot tell (#325).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub termination: Option<WorkloadTermination>,
+}
+
+/// How a runner's workload ended, as the backend recorded it before the
+/// controller removed the workload (#325).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WorkloadTermination {
+    /// The runner's exit code, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    /// Why it ended, as one word of the backend (for example `Error`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// The last lines the runner wrote, shortened to
+    /// [`WorkloadTermination::MESSAGE_LIMIT`] bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+impl WorkloadTermination {
+    /// The most bytes of `message` that are kept: the end of the text,
+    /// where the runner wrote why it stopped.
+    pub const MESSAGE_LIMIT: usize = 2048;
+
+    /// A termination with `message` shortened to its last
+    /// [`Self::MESSAGE_LIMIT`] bytes and blank texts dropped.
+    pub fn new(exit_code: Option<i32>, reason: Option<String>, message: Option<String>) -> Self {
+        let blank = |text: &Option<String>| text.as_deref().is_none_or(|t| t.trim().is_empty());
+        let reason = if blank(&reason) { None } else { reason };
+        let message = if blank(&message) {
+            None
+        } else {
+            message.map(|text| last_bytes(text.trim_end(), Self::MESSAGE_LIMIT))
+        };
+        Self {
+            exit_code,
+            reason,
+            message,
+        }
+    }
+}
+
+/// The last `limit` bytes of `text`, cut at a character boundary.
+fn last_bytes(text: &str, limit: usize) -> String {
+    if text.len() <= limit {
+        return text.to_string();
+    }
+    let mut start = text.len() - limit;
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    text[start..].to_string()
 }
 
 /// Why a backend could not provision a task's workload, in words that do not
@@ -178,6 +234,13 @@ pub struct WorkloadLoss {
     /// Why the backend could not provision the workload, when it said.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cause: Option<ProvisioningFailureCause>,
+    /// How the runner's workload ended, when the backend recorded it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub termination: Option<WorkloadTermination>,
+    /// The problem the runner reported before it was lost, when it reported
+    /// one (for example `secret_unavailable`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner_problem: Option<RunnerProblem>,
 }
 
 /// Why the resume policy gave up.
@@ -210,6 +273,11 @@ pub struct HarnessUnavailable {
     pub kept: String,
     pub reason: String,
 }
+
+/// Runner problem code: a secret the task declares is not mounted or not
+/// deliverable. Another attempt meets it again until the owner sets the
+/// value, so the resume policy does not retry it (#325).
+pub const RUNNER_PROBLEM_SECRET_UNAVAILABLE: &str = "secret_unavailable";
 
 /// A condition that keeps a runner from doing its work.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

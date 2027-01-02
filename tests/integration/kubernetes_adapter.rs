@@ -1177,6 +1177,51 @@ async fn a_failed_egress_init_or_a_crashing_filter_is_the_start_problem() {
     }
 }
 
+/// A runner Pod that ended keeps why in its status: the exit code, the
+/// reason and the termination message (the last log lines, since the
+/// runner container falls back to its logs). They reach the workload state
+/// so the loss can carry them before the dead Pod goes (#325).
+#[tokio::test]
+async fn a_failed_runner_pod_tells_its_exit_reason_and_last_lines() {
+    let quiet = Quiet::with(config());
+    let task = task_resources(&quiet.backend, "task-1");
+    quiet
+        .backend
+        .provision(&task, &filtered_launch_of("task-1"))
+        .await
+        .expect("provision");
+    let lines = format!(
+        "{}secret 'github-token' cannot be delivered\n",
+        "earlier output\n".repeat(400)
+    );
+    assert!(quiet.cluster.set_pod_status(
+        &task.workload,
+        serde_json::json!({"phase": "Failed", "containerStatuses": [{
+            "name": manifest::RUNNER_CONTAINER,
+            "state": {"terminated": {"exitCode": 3, "reason": "Error", "message": lines}},
+        }]}),
+    ));
+
+    let workload = quiet
+        .backend
+        .observe(&task)
+        .await
+        .unwrap()
+        .workload
+        .unwrap();
+
+    assert_eq!(workload.phase, WorkloadPhase::Exited { code: Some(3) });
+    let ended = workload.termination.expect("how it ended");
+    assert_eq!(ended.exit_code, Some(3));
+    assert_eq!(ended.reason.as_deref(), Some("Error"));
+    let message = ended.message.expect("the last lines");
+    assert!(
+        message.ends_with("secret 'github-token' cannot be delivered"),
+        "{message}"
+    );
+    assert!(message.len() <= 2048, "shortened: {}", message.len());
+}
+
 /// Tool secrets: one projected file per reference name, the Git clone credential included, no value in the
 /// Pod spec, no secret as an environment variable (R19).
 #[test]
@@ -1437,6 +1482,15 @@ fn the_reader_pod_mounts_the_storage_read_only_and_carries_nothing_for_work() {
         "workload"
     );
     assert_eq!(reader["spec"]["restartPolicy"], "Never");
+    // Its role is told to a person who lists the task's Pods (#325).
+    assert_eq!(reader["metadata"]["labels"]["narsor.dev/role"], "reader");
+    assert!(work["metadata"]["labels"].get("narsor.dev/role").is_none());
+    let role = reader["metadata"]["annotations"]["narsor.dev/role-description"]
+        .as_str()
+        .expect("the role annotation");
+    for part in ["read-only reader", "idle", "before the task starts work"] {
+        assert!(role.contains(part), "{part} missing from: {role}");
+    }
 
     let volumes = reader["spec"]["volumes"].as_array().unwrap();
     let claim = volumes

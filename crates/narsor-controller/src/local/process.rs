@@ -361,6 +361,7 @@ impl ProcessRunners {
             launch_generation: record.launch_generation,
             phase: WorkloadPhase::Running,
             problem: None,
+            termination: None,
         })
     }
 

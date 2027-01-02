@@ -164,7 +164,7 @@ pub const PROBLEM_BASE_IMAGE: &str = "base_image_contract";
 /// Problem code: the launch spec or its definition snapshot is unusable.
 pub const PROBLEM_LAUNCH_SPEC: &str = "launch_spec_invalid";
 /// Problem code: a referenced secret is not mounted or not deliverable.
-pub const PROBLEM_SECRET: &str = "secret_unavailable";
+pub const PROBLEM_SECRET: &str = narsor_protocol::controller::RUNNER_PROBLEM_SECRET_UNAVAILABLE;
 /// Problem code: the storage could not be initialized (clone, marker).
 pub const PROBLEM_INITIALIZATION: &str = "initialization_failed";
 /// Problem code: a component could not prepare the container: its files are

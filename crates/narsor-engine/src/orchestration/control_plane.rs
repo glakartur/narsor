@@ -1175,6 +1175,8 @@ impl ControlPlane {
                             lease_epoch: report.lease.epoch,
                             reason: report.summary.detail.clone(),
                             cause: report.summary.cause,
+                            termination: report.summary.termination.clone(),
+                            runner_problem: current_runner_problem(record),
                         });
                     }
                     if next == RunnerState::Interrupted {
@@ -1801,4 +1803,17 @@ fn is_redelivery(record: &TaskRecord, incoming: &ObservedState) -> bool {
             && previous.lease_epoch == incoming.lease_epoch
             && previous.desired_generation == incoming.desired_generation
     })
+}
+
+/// The problem the runner of the task's current generation reported last,
+/// if any: what the loss of its workload most likely comes from (#325). A
+/// problem of an older incarnation says nothing about this one.
+pub(crate) fn current_runner_problem(
+    record: &TaskRecord,
+) -> Option<narsor_protocol::controller::RunnerProblem> {
+    record
+        .runner
+        .as_ref()
+        .filter(|runner| runner.launch_generation == record.generation)
+        .and_then(|runner| runner.snapshot.problem.clone())
 }
